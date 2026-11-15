@@ -15,15 +15,28 @@ import {
   buildTerrain, CELL, COLS, DEPTH, LAT0, LON0, MeshData, ROWS, SEABED, WIDTH, X0, Z0, loadOsm,
   type Ring,
 } from './lib/mapdata.ts';
-import { buildRoads, buildStreetMesh, carveRoads, parkRings, placeSigns, type Road } from './lib/streets.ts';
-import { buildBuildings, collectFootprints, placeProps, placeTrees } from './lib/city.ts';
-import { buildLandmarks, LANDMARK_BUILDING_NAMES } from './lib/landmarks.ts';
+import { buildRoads, buildStreetMesh, buildTrolleyWires, carveRoads, parkRings, placeSigns, SegmentIndex, type Road } from './lib/streets.ts';
+import { buildBuildings, collectFootprints, footprintRaster, placeProps, placeTrees } from './lib/city.ts';
+import { buildLandmarks, LANDMARK_BUILDING_NAMES, type PikeCorner } from './lib/landmarks.ts';
 
 const enum Ground { Urban = 0, Park = 1, Water = 2 }
+
+/** Slopes steeper than this (rise/run) are greenbelt: Seattle's bluffs are ivy and trees, not dirt. */
+const GREENBELT_SLOPE = 0.42;
 
 function classifyGround(parks: Ring[], terrain: Float32Array): Uint8Array {
   const cls = new Uint8Array(ROWS * COLS);
   for (let k = 0; k < cls.length; k++) if (terrain[k] <= SEABED) cls[k] = Ground.Water;
+  for (let r = 1; r < ROWS - 1; r++) {
+    for (let c = 1; c < COLS - 1; c++) {
+      const k = r * COLS + c;
+      if (cls[k] !== Ground.Urban) continue;
+      const gx = (terrain[k + 1] - terrain[k - 1]) / (2 * CELL);
+      const gz = (terrain[k + COLS] - terrain[k - COLS]) / (2 * CELL);
+      // Low slopes by the water are seawall and riprap, not greenbelt.
+      if (Math.hypot(gx, gz) > GREENBELT_SLOPE && terrain[k] > 6) cls[k] = Ground.Park;
+    }
+  }
   for (const ring of parks) {
     let minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity;
     for (const [x, z] of ring) {
@@ -53,14 +66,31 @@ function classifyGround(parks: Ring[], terrain: Float32Array): Uint8Array {
   return cls;
 }
 
-function spawnPoint(roads: Road[]) {
+/** Where Pike Street meets Pike Place, and the direction up Pike toward 1st Ave. */
+function pikeCorner(roads: Road[], nodes: Map<number, [number, number]>): PikeCorner {
+  const nodesOf = (name: string) => new Set(roads.filter((r) => r.name === name).flatMap((r) => r.way.nodes));
+  const pikePlace = nodesOf('Pike Place');
+  const first = nodesOf('1st Avenue');
+  const pike = roads.filter((r) => r.name === 'Pike Street');
+  const corner = pike.flatMap((r) => r.way.nodes).find((n) => pikePlace.has(n));
+  const toward = pike.flatMap((r) => r.way.nodes).find((n) => first.has(n));
+  if (corner === undefined || toward === undefined) throw new Error('Pike St / Pike Pl / 1st Ave corner not found in OSM');
+  const [x, z] = nodes.get(corner)!;
+  const [tx, tz] = nodes.get(toward)!;
+  const len = Math.hypot(tx - x, tz - z);
+  return { x, z, dx: (tx - x) / len, dz: (tz - z) / len };
+}
+
+/** Start on Pike Street's centerline ~35 m past 1st Ave, looking down the hill at the Market sign. */
+function spawnPoint(roads: Road[], pike: PikeCorner) {
   const first = new Set(roads.filter((r) => r.name === '1st Avenue').flatMap((r) => r.way.nodes));
-  const road = roads.find((r) => r.name === 'Pike Street' && !r.bridge && r.way.nodes.some((n) => first.has(n)) && r.pts[r.pts.length - 1][0] > r.pts[0][0]);
-  if (!road) throw new Error('spawn: eastbound Pike St way starting at 1st Ave not found');
-  const pts = road.pts;
-  let i = 1;
-  for (let walked = 0; i < pts.length - 1 && walked < 8; i++) walked += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
-  return { x: pts[i - 1][0], z: pts[i - 1][1], yaw: Math.atan2(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]) };
+  const pts = roads
+    .filter((r) => r.name === 'Pike Street' && !r.bridge && r.way.nodes.some((n) => first.has(n)))
+    .flatMap((r) => r.pts);
+  // The centerline point closest to "35 m past 1st Ave" along the corner's heading.
+  const target = { x: pike.x + pike.dx * 80, z: pike.z + pike.dz * 80 };
+  const best = pts.reduce((a, b) => (Math.hypot(b[0] - target.x, b[1] - target.z) < Math.hypot(a[0] - target.x, a[1] - target.z) ? b : a));
+  return { x: best[0], z: best[1], yaw: Math.atan2(pike.x - best[0], pike.z - best[1]) };
 }
 
 async function main() {
@@ -82,7 +112,9 @@ async function main() {
 
   const { outlines, parts } = collectFootprints(osm.ways, osm.relations, osm.nodes, byId);
   const skip = new Set(LANDMARK_BUILDING_NAMES);
-  const buildings = buildBuildings(outlines, parts, terrain, (f) => skip.has(f.tags.name ?? ''));
+  const streetIndex = new SegmentIndex();
+  for (const r of roads) streetIndex.add(r);
+  const buildings = buildBuildings(outlines, parts, terrain, streetIndex, (f) => skip.has(f.tags.name ?? ''));
   console.log(`buildings: ${buildings.total} solids (${buildings.estimated} heights estimated) from ${outlines.length} outlines + ${parts.length} parts`);
 
   const piers = osm.ways
@@ -90,15 +122,18 @@ async function main() {
     .map((w) => ({ ring: w.nodes.slice(0, -1).map((id) => osm.nodes.get(id)).filter((p): p is [number, number] => !!p), tags: w.tags }))
     .filter((p) => p.ring.length >= 3);
 
-  const landmarks = buildLandmarks(terrain, osm.nodes, osm.ways, piers);
+  const pike = pikeCorner(roads, osm.nodes);
+  const landmarks = buildLandmarks(terrain, piers, pike);
+  const wires = buildTrolleyWires(roads);
+  console.log(`trolley wires: ${(wires.segs.length / 6 / 1000).toFixed(1)}k segments, ${wires.poles.length} poles`);
   console.log(`landmarks: ${landmarks.names.join(', ')}`);
 
-  const trees = placeTrees(osm.nodes, osm.nodeTags, roads, parks, terrain);
+  const ground = classifyGround(parks, terrain);
+  const occupied = footprintRaster([...outlines, ...parts]);
+  const trees = placeTrees(osm.nodes, osm.nodeTags, roads, ground, occupied, streetIndex, terrain);
   const { signals, lamps } = placeProps(osm.nodes, osm.nodeTags, terrain);
   const signs = placeSigns(roads, osm.nodes, terrain);
   console.log(`trees: ${trees.length}, signals: ${signals.length}, lamps: ${lamps.length}, signs: ${signs.length}`);
-
-  const ground = classifyGround(parks, terrain);
 
   const chunks: Buffer[] = [];
   const buffers: Record<string, { offset: number; length: number; type: string }> = {};
@@ -109,6 +144,7 @@ async function main() {
     chunks.push(bytes, Buffer.alloc((4 - (bytes.length % 4)) % 4));
     offset += bytes.length + ((4 - (bytes.length % 4)) % 4);
   };
+  const clampU16 = (v: number) => Math.max(0, Math.min(65535, v));
   add('terrain', terrain);
   add('ground', ground);
   for (const [name, m] of [['buildings', buildings.mesh], ['streets', street], ['marks', marks], ['landmarks', landmarks.mesh]] as const) {
@@ -121,7 +157,8 @@ async function main() {
       const attr = new Uint16Array(m.attr.length);
       for (let i = 0; i < m.attr.length; i += 4) {
         attr[i] = Math.min(65535, Math.round(Math.abs(m.attr[i]) * 10));
-        attr[i + 1] = Math.min(65535, Math.round(Math.abs(m.attr[i + 1]) * 10));
+        // v can be negative (walls running below grade on hillsides): stored with a +100 m bias.
+        attr[i + 1] = clampU16(Math.round((m.attr[i + 1] + 100) * 10));
         attr[i + 2] = Math.round(m.attr[i + 2] * 1000);
         attr[i + 3] = m.attr[i + 3];
       }
@@ -129,16 +166,19 @@ async function main() {
     }
   }
 
+  add('wires', new Float32Array(wires.segs));
+
   const meta = {
     origin: { lat: LAT0, lon: LON0 },
     area: AREA,
     terrain: { cols: COLS, rows: ROWS, cell: CELL, x0: X0, z0: Z0 },
     buffers,
-    spawn: spawnPoint(roads),
+    spawn: spawnPoint(roads, pike),
     signs,
     trees,
     signals,
     lamps,
+    trolleyPoles: wires.poles,
     attribution: '© OpenStreetMap contributors (ODbL) · Elevation: USGS 3DEP',
   };
   await mkdir(OUT_DIR, { recursive: true });

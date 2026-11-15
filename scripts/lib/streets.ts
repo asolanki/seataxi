@@ -19,6 +19,8 @@ export const CURB_COLOR = new THREE.Color('#a5a29a');
 export const ASPHALT_COLOR = new THREE.Color('#5a6065');
 const YELLOW = new THREE.Color('#e8b63c');
 const WHITE = new THREE.Color('#e9e6de');
+/** Seattle paints its bike lanes green along Pike/Pine, Broadway and 2nd Ave. */
+const BIKE_GREEN = new THREE.Color('#4f9a5c');
 
 const CURB_HEIGHT = 0.15;
 const ROAD_LIFT = 0.02;
@@ -50,6 +52,10 @@ export interface Road {
   oneway: boolean;
   rank: number;
   sidewalk: number;
+  /** OSM trolley_wire: Seattle's electric buses hang wires over these streets. */
+  trolley: boolean;
+  /** Painted bike lane on the right (+n) / left (-n) side of travel. */
+  bike: { right: boolean; left: boolean };
   /** Resampled centerline (PROFILE_STEP apart) and its height. */
   pts: [number, number][];
   heights: number[];
@@ -81,6 +87,17 @@ function resample(pts: [number, number][]): [number, number][] {
     for (let k = 1; k <= n; k++) out.push([ax + ((bx - ax) * k) / n, az + ((bz - az) * k) / n]);
   }
   return out;
+}
+
+const BIKE_LANE = /^(lane|track|shared_lane_no)$/;
+
+function bikeSides(t: Tags): { right: boolean; left: boolean } {
+  const both = BIKE_LANE.test(t['cycleway:both'] ?? '') || BIKE_LANE.test(t.cycleway ?? '');
+  const oneway = t.oneway === 'yes';
+  return {
+    right: both || BIKE_LANE.test(t['cycleway:right'] ?? ''),
+    left: (both && !oneway) || BIKE_LANE.test(t['cycleway:left'] ?? ''),
+  };
 }
 
 const IN_X = (x: number) => x > X0 - 40 && x < X0 + (COLS - 1) * CELL + 40;
@@ -122,6 +139,8 @@ export function buildRoads(ways: OsmWay[], nodes: Map<number, [number, number]>,
         oneway: way.tags.oneway === 'yes' || way.tags.oneway === '1' || way.tags.junction === 'roundabout',
         rank: ROAD_RANK[way.tags.highway] ?? 1,
         sidewalk: SIDEWALK[way.tags.highway] ?? 3,
+        trolley: way.tags.trolley_wire === 'yes' || !!way.tags['trolley_wire:forward'] || !!way.tags['trolley_wire:backward'],
+        bike: bikeSides(way.tags),
         pts: run,
         heights: [],
       };
@@ -224,7 +243,7 @@ export function carveRoads(terrain: Float32Array, roads: Road[]) {
 }
 
 /** Distance from each point to the nearest other road's centerline, for junction detection. */
-class SegmentIndex {
+export class SegmentIndex {
   private readonly cellSize = 16;
   private readonly cells = new Map<string, number[]>();
   private readonly segs: { x1: number; z1: number; x2: number; z2: number; half: number; way: number }[] = [];
@@ -242,7 +261,7 @@ class SegmentIndex {
     }
   }
 
-  /** How far (m) the point clears the edge of the nearest road that isn't `way`. */
+  /** How far (m) the point clears the edge of the nearest road that isn't `way` (-1: any road). */
   clearance(x: number, z: number, way: number): number {
     let best = Infinity;
     const cx = Math.floor(x / this.cellSize);
@@ -331,22 +350,58 @@ export function buildStreetMesh(roads: Road[], surface: MeshData, markings: Mesh
       surface.quad(a.E, b.E, b.F, a.F); // sidewalk (-n side)
     }
 
-    // Double yellow on straight two-way streets, suppressed through junctions.
-    const wide = road.width >= 6.5 && !road.oneway && road.rank >= 2 && !road.bridge;
-    if (wide) {
+    /** Paint a strip between lateral offsets o0..o1 (+n = right of travel), skipping junctions. */
+    const paint = (o0: number, o1: number, color: THREE.Color, dash?: { on: number; period: number }) => {
+      let along = 0;
       for (let i = 1; i < st.length; i++) {
         const a = st[i - 1];
         const b = st[i];
+        const t0 = along;
+        along += Math.hypot(b.x - a.x, b.z - a.z);
         if (a.kerb < 0.95 || b.kerb < 0.95) continue;
-        for (const off of [-0.14, 0.14]) {
-          const y = (s: Station) => s.h + MARK_LIFT;
-          markings.quad(
-            markings.vert(a.x + a.nx * off, y(a), a.z + a.nz * off, YELLOW),
-            markings.vert(b.x + b.nx * off, y(b), b.z + b.nz * off, YELLOW),
-            markings.vert(b.x + b.nx * (off + 0.11), y(b), b.z + b.nz * (off + 0.11), YELLOW),
-            markings.vert(a.x + a.nx * (off + 0.11), y(a), a.z + a.nz * (off + 0.11), YELLOW),
-          );
+        if (dash && t0 % dash.period >= dash.on) continue;
+        markings.quad(
+          markings.vert(a.x + a.nx * o0, a.h + MARK_LIFT, a.z + a.nz * o0, color),
+          markings.vert(b.x + b.nx * o0, b.h + MARK_LIFT, b.z + b.nz * o0, color),
+          markings.vert(b.x + b.nx * o1, b.h + MARK_LIFT, b.z + b.nz * o1, color),
+          markings.vert(a.x + a.nx * o1, a.h + MARK_LIFT, a.z + a.nz * o1, color),
+        );
+      }
+    };
+    if (!road.bridge && road.rank >= 2) {
+      // Double yellow down the middle of two-way streets.
+      if (!road.oneway && road.width >= 6.5) {
+        paint(-0.22, -0.1, YELLOW);
+        paint(0.1, 0.22, YELLOW);
+      }
+      // Dashed white lane lines (Seattle: 10 ft dash, 30 ft gap).
+      const lanes = parseInt(road.way.tags.lanes ?? '', 10);
+      const dash = { on: 3, period: 12 };
+      if (Number.isFinite(lanes)) {
+        if (road.oneway && lanes >= 2) {
+          const travel = Math.min(road.width - 1, lanes * 3.3);
+          for (let k = 1; k < lanes; k++) {
+            const o = -travel / 2 + (k * travel) / lanes;
+            paint(o - 0.07, o + 0.07, WHITE, dash);
+          }
+        } else if (!road.oneway && lanes >= 4) {
+          const per = Math.floor(lanes / 2);
+          const travel = Math.min(road.width - 1, lanes * 3.3) / 2;
+          for (const side of [1, -1]) {
+            for (let k = 1; k < per; k++) {
+              const o = side * ((k * travel) / per);
+              paint(o - 0.07, o + 0.07, WHITE, dash);
+            }
+          }
         }
+      }
+      // Green bike lanes with a white edge line, inside the parking lane.
+      for (const [on, side] of [[road.bike.right, 1], [road.bike.left, -1]] as const) {
+        if (!on || road.width < 8) continue;
+        const outer = half - 0.4;
+        const inner = outer - 1.7;
+        paint(side * inner, side * outer, BIKE_GREEN);
+        paint(side * (inner - 0.16), side * inner, WHITE);
       }
     }
 
@@ -406,6 +461,46 @@ export function buildStreetMesh(roads: Road[], surface: MeshData, markings: Mesh
       surface.quad(c0, c1, d1, d0);
     }
   }
+}
+
+// ---------- trolley wires ----------
+export interface WirePole { x: number; y: number; z: number; r: number }
+
+const WIRE_HEIGHT = 6.2;
+const SPAN_EVERY = 34;
+
+/**
+ * Overhead trolleybus wires: a pair of contact wires above each direction of travel,
+ * held by span wires strung between poles on either sidewalk.
+ */
+export function buildTrolleyWires(roads: Road[]): { segs: number[]; poles: WirePole[] } {
+  const segs: number[] = [];
+  const poles: WirePole[] = [];
+  for (const road of roads) {
+    if (!road.trolley) continue;
+    const half = road.width / 2;
+    const lane = road.oneway ? [0] : [-half * 0.42, half * 0.42];
+    const offsets = lane.flatMap((o) => [o - 0.3, o + 0.3]);
+    let along = 0;
+    for (let i = 1; i < road.pts.length; i++) {
+      const [ax, az] = road.pts[i - 1];
+      const [bx, bz] = road.pts[i];
+      const len = Math.hypot(bx - ax, bz - az) || 1;
+      const nx = -(bz - az) / len;
+      const nz = (bx - ax) / len;
+      const ya = road.heights[i - 1] + WIRE_HEIGHT;
+      const yb = road.heights[i] + WIRE_HEIGHT;
+      for (const o of offsets) segs.push(ax + nx * o, ya, az + nz * o, bx + nx * o, yb, bz + nz * o);
+      along += len;
+      if (along < SPAN_EVERY || road.bridge) continue;
+      along = 0;
+      const reach = half + road.sidewalk * 0.45;
+      const top = road.heights[i] + WIRE_HEIGHT + 0.7;
+      segs.push(bx + nx * reach, top, bz + nz * reach, bx - nx * reach, top, bz - nz * reach);
+      for (const s of [1, -1]) poles.push({ x: bx + nx * reach * s, y: road.heights[i], z: bz + nz * reach * s, r: 0 });
+    }
+  }
+  return { segs, poles };
 }
 
 // ---------- street signs ----------

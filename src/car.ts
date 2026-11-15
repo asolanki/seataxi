@@ -287,30 +287,122 @@ export class Car {
     for (const w of this.wheels) w.compression = 0;
   }
 
+  /** Stylized cab: extruded side profile with wheel arches, glass cabin, roof light and checker band. */
   private buildMesh(gradient: THREE.Texture): Wheel[] {
     const mat = (color: string) => new THREE.MeshToonMaterial({ color, gradientMap: gradient });
-    const part = (w: number, h: number, d: number, y: number, z: number, color: string) => {
-      const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat(color));
-      m.position.set(0, y, z);
+    const add = (geo: THREE.BufferGeometry, material: THREE.Material, x = 0, y = 0, z = 0) => {
+      const m = new THREE.Mesh(geo, material);
+      m.position.set(x, y, z);
       m.castShadow = true;
       this.mesh.add(m);
+      return m;
     };
-    part(HALF.x * 2, 0.62, HALF.z * 2, -0.18, 0, '#ffc629');
-    part(1.7, 0.55, 2.1, 0.4, -0.25, '#ffc629');
-    part(1.72, 0.4, 2.0, 0.42, -0.25, '#3b4a5a'); // windows band
-    part(0.7, 0.24, 0.32, 0.8, -0.25, '#ffffff'); // roof sign
-    part(1.6, 0.18, 0.05, -0.05, HALF.z + 0.01, '#fff6d5'); // headlights
+    /** Extrude a side profile drawn in (z, y) across the car's width, centered on x = 0. */
+    const profile = (points: [number, number][], width: number, bevel: number, build?: (s: THREE.Shape) => void) => {
+      const shape = new THREE.Shape();
+      if (build) build(shape);
+      else {
+        shape.moveTo(points[0][0], points[0][1]);
+        for (const [z, y] of points.slice(1)) shape.lineTo(z, y);
+      }
+      const depth = width - bevel * 2;
+      return new THREE.ExtrudeGeometry(shape, { depth, bevelEnabled: bevel > 0, bevelThickness: bevel, bevelSize: bevel, bevelSegments: 2, curveSegments: 10 })
+        .rotateY(-Math.PI / 2)
+        .translate(depth / 2, 0, 0);
+    };
 
-    const tireGeo = new THREE.CylinderGeometry(WHEEL_RADIUS, WHEEL_RADIUS, 0.32, 16).rotateZ(Math.PI / 2);
-    const hubGeo = new THREE.BoxGeometry(0.34, 0.18, 0.5);
+    const yellow = mat('#f4c12a');
+    const ARCH = 0.47;
+    const AXLE_Y = -0.41;
+    add(
+      profile([], HALF.x * 2 - 0.06, 0.05, (s) => {
+        s.moveTo(-2.15, -0.45);
+        for (const zc of [-1.35, 1.35]) {
+          s.lineTo(zc - ARCH, -0.45);
+          s.absarc(zc, AXLE_Y, ARCH, Math.PI, 0, true);
+          s.lineTo(zc + ARCH, -0.45);
+        }
+        s.lineTo(2.1, -0.45);
+        s.lineTo(2.22, -0.28);
+        s.lineTo(2.2, 0.04);
+        s.lineTo(2.0, 0.17);
+        s.lineTo(0.95, 0.25);
+        s.lineTo(-1.45, 0.25);
+        s.lineTo(-2.05, 0.2);
+        s.lineTo(-2.2, 0.02);
+        s.lineTo(-2.2, -0.3);
+        s.closePath();
+      }),
+      yellow,
+    );
+    // Glass cabin with a body-colored roof and B-pillar.
+    add(profile([[0.95, 0.24], [0.4, 0.74], [-0.95, 0.76], [-1.5, 0.24]], 1.6, 0.03), mat('#26333f'));
+    add(new THREE.BoxGeometry(1.64, 0.07, 1.32), yellow, 0, 0.79, -0.28);
+    add(new THREE.BoxGeometry(1.63, 0.5, 0.12), yellow, 0, 0.5, -0.28);
+
+    const dark = mat('#2c2f33');
+    add(new THREE.BoxGeometry(1.86, 0.15, 0.16), dark, 0, -0.33, 2.17);
+    add(new THREE.BoxGeometry(1.86, 0.15, 0.16), dark, 0, -0.33, -2.17);
+    add(new THREE.BoxGeometry(0.8, 0.12, 0.05), dark, 0, -0.1, 2.215);
+    const headlight = new THREE.MeshBasicMaterial({ color: '#fff6d8' });
+    const taillight = new THREE.MeshBasicMaterial({ color: '#d8352e' });
+    for (const x of [-0.62, 0.62]) {
+      add(new THREE.BoxGeometry(0.34, 0.13, 0.05), headlight, x, 0.02, 2.2);
+      add(new THREE.BoxGeometry(0.3, 0.12, 0.05), taillight, x, 0.06, -2.2);
+      add(new THREE.BoxGeometry(0.08, 0.1, 0.16), dark, x * 1.52, 0.42, 0.62); // mirrors
+    }
+
+    // Roof light and checker band, painted on canvases.
+    const canvasTex = (w: number, h: number, draw: (ctx: CanvasRenderingContext2D) => void) => {
+      const c = document.createElement('canvas');
+      c.width = w;
+      c.height = h;
+      draw(c.getContext('2d')!);
+      const t = new THREE.CanvasTexture(c);
+      t.colorSpace = THREE.SRGBColorSpace;
+      t.anisotropy = 4;
+      return t;
+    };
+    const signTex = canvasTex(128, 48, (ctx) => {
+      ctx.fillStyle = '#fbf7ea';
+      ctx.fillRect(0, 0, 128, 48);
+      ctx.fillStyle = '#1b1b1b';
+      ctx.font = 'bold 34px Arial, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('TAXI', 64, 26);
+    });
+    const checkerTex = canvasTex(256, 16, (ctx) => {
+      for (let i = 0; i < 32; i++) {
+        for (let r = 0; r < 2; r++) {
+          ctx.fillStyle = (i + r) % 2 ? '#1b1b1b' : '#f5f2e8';
+          ctx.fillRect(i * 8, r * 8, 8, 8);
+        }
+      }
+    });
+    checkerTex.magFilter = THREE.NearestFilter;
+    add(new THREE.BoxGeometry(0.74, 0.24, 0.3), mat('#fbf7ea'), 0, 0.95, -0.3);
+    const signMat = new THREE.MeshBasicMaterial({ map: signTex });
+    add(new THREE.PlaneGeometry(0.7, 0.22), signMat, 0, 0.95, -0.14);
+    add(new THREE.PlaneGeometry(0.7, 0.22).rotateY(Math.PI), signMat, 0, 0.95, -0.46);
+    const checker = new THREE.MeshBasicMaterial({ map: checkerTex });
+    add(new THREE.PlaneGeometry(3.2, 0.13).rotateY(Math.PI / 2), checker, HALF.x - 0.02, 0.06, 0.1);
+    add(new THREE.PlaneGeometry(3.2, 0.13).rotateY(-Math.PI / 2), checker, -HALF.x + 0.02, 0.06, 0.1);
+
+    const tireGeo = new THREE.CylinderGeometry(WHEEL_RADIUS, WHEEL_RADIUS, 0.3, 18).rotateZ(Math.PI / 2);
+    const hubGeo = new THREE.CylinderGeometry(WHEEL_RADIUS * 0.55, WHEEL_RADIUS * 0.55, 0.32, 10).rotateZ(Math.PI / 2);
+    const spokeGeo = new THREE.BoxGeometry(0.33, 0.07, WHEEL_RADIUS * 1.0);
+    const tire = mat('#1f2022');
+    const hub = mat('#c9ccce');
     return [
-      [0.85, 1.35, true],
-      [-0.85, 1.35, true],
-      [0.85, -1.35, false],
-      [-0.85, -1.35, false],
+      [0.82, 1.35, true],
+      [-0.82, 1.35, true],
+      [0.82, -1.35, false],
+      [-0.82, -1.35, false],
     ].map(([x, z, front]) => {
       const wheel = new THREE.Group();
-      wheel.add(new THREE.Mesh(tireGeo, mat('#222222')), new THREE.Mesh(hubGeo, mat('#bbbbbb')));
+      // The spoke makes wheel spin visible.
+      wheel.add(new THREE.Mesh(tireGeo, tire), new THREE.Mesh(hubGeo, hub), new THREE.Mesh(spokeGeo, tire));
       wheel.children.forEach((c) => (c.castShadow = true));
       this.mesh.add(wheel);
       return { mount: new THREE.Vector3(x as number, -0.15, z as number), front: front as boolean, compression: 0, grounded: false, spin: 0, mesh: wheel };
