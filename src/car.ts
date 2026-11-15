@@ -167,7 +167,8 @@ export class Car {
     for (const w of this.wheels) {
       origin.copy(w.mount).applyQuaternion(this.q).add(this.pos);
       this.ray.origin = origin;
-      this.ray.dir = { x: -up.x, y: -up.y, z: -up.z };
+      // Rapier's heightfield misses perfectly vertical rays, so every ground ray leans slightly.
+      this.ray.dir = { x: -up.x + 0.006, y: -up.y, z: -up.z + 0.006 };
       const hit = this.physics.castRayAndGetNormal(this.ray, RAY_LENGTH, true, undefined, undefined, undefined, body);
       const prev = w.compression;
       w.grounded = hit !== null;
@@ -273,8 +274,8 @@ export class Car {
   private respawn() {
     const p = this.safe.position;
     this.ray.origin = { x: p.x, y: p.y + 3, z: p.z };
-    this.ray.dir = { x: 0, y: -1, z: 0 };
-    const hit = this.physics.castRay(this.ray, 1000, true, undefined, undefined, undefined, this.body);
+    this.ray.dir = { x: 0.006, y: -1, z: 0.006 };
+    const hit = this.physics.castRay(this.ray, 1200, true, undefined, undefined, undefined, this.body);
     const y = (hit ? p.y + 3 - hit.timeOfImpact : p.y) + 1.2;
     const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), this.safe.yaw);
     this.body.setTranslation({ x: p.x, y, z: p.z }, true);

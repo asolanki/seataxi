@@ -3,7 +3,8 @@ import * as THREE from 'three';
 import { ChaseCamera } from './camera';
 import { Car } from './car';
 import { Input } from './input';
-import { buildMap, loadMap, toonGradient } from './map';
+import { buildMap, loadMap } from './map';
+import { skyDome, toonGradient } from './materials';
 
 const STEP = 1 / 60;
 const MAX_STEPS_PER_FRAME = 5;
@@ -19,17 +20,20 @@ renderer.shadowMap.type = THREE.PCFShadowMap;
 document.body.prepend(renderer.domElement);
 
 const scene = new THREE.Scene();
-const sky = new THREE.Color('#8fd3f4');
-scene.background = sky;
-scene.fog = new THREE.Fog(sky, 300, 1500);
+// Late-afternoon over Elliott Bay: warm sun from the west, cool blue above, haze at the horizon.
+const HORIZON = new THREE.Color('#dfe5e2');
+scene.background = HORIZON;
+scene.fog = new THREE.Fog(HORIZON, 320, 2100);
+scene.add(skyDome('#7aa7cf', '#e6e9e3'));
 
-scene.add(new THREE.HemisphereLight('#dff4ff', '#6b8f5a', 1.4));
-const sun = new THREE.DirectionalLight('#fff3d6', 2.2);
+scene.add(new THREE.HemisphereLight('#cfe0ef', '#6f6d60', 1.35));
+const sun = new THREE.DirectionalLight('#ffeccc', 2.1);
 sun.castShadow = true;
 sun.shadow.mapSize.set(2048, 2048);
-Object.assign(sun.shadow.camera, { left: -60, right: 60, top: 60, bottom: -60, near: 1, far: 300 });
+sun.shadow.bias = -0.0006;
+Object.assign(sun.shadow.camera, { left: -110, right: 110, top: 110, bottom: -110, near: 1, far: 700 });
 scene.add(sun, sun.target);
-const SUN_OFFSET = new THREE.Vector3(-80, 140, 60);
+const SUN_OFFSET = new THREE.Vector3(-150, 210, 90);
 
 const physics = new RAPIER.World({ x: 0, y: -20, z: 0 });
 physics.timestep = STEP;
@@ -52,6 +56,16 @@ addEventListener('resize', () => {
   renderer.setSize(innerWidth, innerHeight);
 });
 
+// Dev-only free camera for capture/verification; the game loop keeps running.
+const freeCam: { pos: THREE.Vector3; target: THREE.Vector3 } | null = null;
+function setFreeCam(pos: [number, number, number] | null, target?: [number, number, number]) {
+  if (!pos) {
+    (window as unknown as { __freeCam: typeof freeCam }).__freeCam = null;
+    return;
+  }
+  (window as unknown as { __freeCam: typeof freeCam }).__freeCam = { pos: new THREE.Vector3(...pos), target: new THREE.Vector3(...(target ?? [0, 0, 0])) };
+}
+
 let last = performance.now();
 let accumulator = 0;
 renderer.setAnimationLoop((now) => {
@@ -64,7 +78,14 @@ renderer.setAnimationLoop((now) => {
     accumulator -= STEP;
   }
   car.sync();
-  chase.update(frameDt, car);
+  const free = (window as unknown as { __freeCam?: { pos: THREE.Vector3; target: THREE.Vector3 } }).__freeCam;
+  if (free) {
+    camera.position.copy(free.pos);
+    camera.lookAt(free.target);
+    camera.updateProjectionMatrix();
+  } else {
+    chase.update(frameDt, car);
+  }
 
   // Keep the shadow frustum centered on the car.
   sun.target.position.copy(car.mesh.position);
@@ -75,4 +96,4 @@ renderer.setAnimationLoop((now) => {
 });
 
 // Dev hook for automated checks from the browser console.
-if (import.meta.env.DEV) Object.assign(window, { __game: { car, physics, scene, camera, renderer } });
+if (import.meta.env.DEV) Object.assign(window, { __game: { car, physics, scene, camera, renderer, setFreeCam, freeCam } });

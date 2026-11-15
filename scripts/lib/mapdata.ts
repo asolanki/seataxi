@@ -1,0 +1,291 @@
+/**
+ * Shared data plumbing for the map pipeline: projection, terrain, OSM parsing
+ * and the vertex accumulator every layer feeds.
+ */
+import { readFile } from 'node:fs/promises';
+import { fromArrayBuffer } from 'geotiff';
+import * as THREE from 'three';
+import { AREA, CACHE_DIR } from '../area.ts';
+
+export const CELL = 2;
+export const WATER_DEM = 0.2; // DEM at or below this is Elliott Bay
+export const SEABED = -3;
+
+// ---------- projection: meters, origin at AREA center, +x east, +z south, +y up ----------
+export const LAT0 = (AREA.north + AREA.south) / 2;
+export const LON0 = (AREA.east + AREA.west) / 2;
+export const M_PER_DEG_LAT = 111_200;
+export const M_PER_DEG_LON = M_PER_DEG_LAT * Math.cos((LAT0 * Math.PI) / 180);
+export const project = (lon: number, lat: number): [number, number] => [(lon - LON0) * M_PER_DEG_LON, (LAT0 - lat) * M_PER_DEG_LAT];
+export const unproject = (x: number, z: number): [number, number] => [LON0 + x / M_PER_DEG_LON, LAT0 - z / M_PER_DEG_LAT];
+export const WIDTH = (AREA.east - AREA.west) * M_PER_DEG_LON;
+export const DEPTH = (AREA.north - AREA.south) * M_PER_DEG_LAT;
+export const COLS = Math.floor(WIDTH / CELL) + 1;
+export const ROWS = Math.floor(DEPTH / CELL) + 1;
+export const X0 = -((COLS - 1) * CELL) / 2;
+export const Z0 = -((ROWS - 1) * CELL) / 2;
+
+export const smoothstep = (a: number, b: number, x: number) => THREE.MathUtils.smoothstep(x, a, b);
+
+export function mulberry32(seed: number) {
+  return () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** Stable 0..1 hash of an OSM id, so a building looks the same on every rebuild. */
+export const hash01 = (n: number) => {
+  let h = Math.imul(n ^ 0x9e3779b9, 0x85ebca6b);
+  h ^= h >>> 13;
+  h = Math.imul(h, 0xc2b2ae35);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+};
+
+// ---------- terrain ----------
+interface DemTile { west: number; south: number; east: number; north: number; w: number; h: number; data: Float32Array }
+
+/** Read the 2x2 tile grid fetch-data.ts wrote and stitch it into one lon/lat raster. */
+async function loadDem() {
+  const { tiles } = JSON.parse(await readFile(new URL('dem.json', CACHE_DIR), 'utf8')) as {
+    tiles: { file: string; bbox: [number, number, number, number] }[];
+  };
+  const decoded: DemTile[] = [];
+  for (const t of tiles) {
+    const buf = await readFile(new URL(t.file, CACHE_DIR));
+    const img = await (await fromArrayBuffer(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer)).getImage();
+    const [data] = (await img.readRasters()) as unknown as Float32Array[];
+    const [west, south, east, north] = img.getBoundingBox();
+    decoded.push({ west, south, east, north, w: img.getWidth(), h: img.getHeight(), data });
+  }
+  const west = Math.min(...decoded.map((d) => d.west));
+  const south = Math.min(...decoded.map((d) => d.south));
+  const east = Math.max(...decoded.map((d) => d.east));
+  const north = Math.max(...decoded.map((d) => d.north));
+  const res = (decoded[0].east - decoded[0].west) / decoded[0].w;
+  const w = Math.round((east - west) / res);
+  const h = Math.round((north - south) / res);
+  const grid = new Float32Array(w * h);
+  for (const d of decoded) {
+    const ox = Math.round((d.west - west) / res);
+    const oy = Math.round((north - d.north) / res);
+    for (let y = 0; y < d.h; y++) grid.set(d.data.subarray(y * d.w, (y + 1) * d.w), (oy + y) * w + ox);
+  }
+  // Pixel-is-area: sample centers sit half a pixel in from the edges.
+  return (lon: number, lat: number): number => {
+    const fx = THREE.MathUtils.clamp(((lon - west) / (east - west)) * w - 0.5, 0, w - 1.001);
+    const fy = THREE.MathUtils.clamp(((north - lat) / (north - south)) * h - 0.5, 0, h - 1.001);
+    const x = Math.floor(fx);
+    const y = Math.floor(fy);
+    const tx = fx - x;
+    const ty = fy - y;
+    const i = y * w + x;
+    return (grid[i] * (1 - tx) + grid[i + 1] * tx) * (1 - ty) + (grid[i + w] * (1 - tx) + grid[i + w + 1] * tx) * ty;
+  };
+}
+
+export async function buildTerrain(): Promise<Float32Array> {
+  const dem = await loadDem();
+  const raw = new Float32Array(ROWS * COLS);
+  for (let r = 0; r < ROWS; r++) {
+    const lat = LAT0 - (Z0 + r * CELL) / M_PER_DEG_LAT;
+    for (let c = 0; c < COLS; c++) {
+      const lon = LON0 + (X0 + c * CELL) / M_PER_DEG_LON;
+      raw[r * COLS + c] = dem(lon, lat);
+    }
+  }
+  // 3x3 binomial blur knocks lidar noise (curbs, hedges, parked cars) off the drivable surface.
+  const out = new Float32Array(raw.length);
+  const k = [1, 2, 1];
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      let sum = 0;
+      let wsum = 0;
+      for (let dr = -1; dr <= 1; dr++) {
+        for (let dc = -1; dc <= 1; dc++) {
+          const rr = r + dr;
+          const cc = c + dc;
+          if (rr < 0 || rr >= ROWS || cc < 0 || cc >= COLS) continue;
+          const wgt = k[dr + 1] * k[dc + 1];
+          sum += raw[rr * COLS + cc] * wgt;
+          wsum += wgt;
+        }
+      }
+      out[r * COLS + c] = raw[r * COLS + c] <= WATER_DEM ? SEABED : sum / wsum;
+    }
+  }
+  return out;
+}
+
+export function sampleGrid(grid: Float32Array, x: number, z: number): number {
+  const fx = THREE.MathUtils.clamp((x - X0) / CELL, 0, COLS - 1.001);
+  const fz = THREE.MathUtils.clamp((z - Z0) / CELL, 0, ROWS - 1.001);
+  const c = Math.floor(fx);
+  const r = Math.floor(fz);
+  const tx = fx - c;
+  const tz = fz - r;
+  const i = r * COLS + c;
+  return (grid[i] * (1 - tx) + grid[i + 1] * tx) * (1 - tz) + (grid[i + COLS] * (1 - tx) + grid[i + COLS + 1] * tx) * tz;
+}
+
+// ---------- OSM ----------
+export type Tags = Record<string, string>;
+export interface OsmWay { id: number; nodes: number[]; tags: Tags }
+export interface OsmRelation { id: number; members: { type: string; ref: number; role: string }[]; tags: Tags }
+export type Ring = [number, number][];
+
+type OsmElement =
+  | { type: 'node'; id: number; lat: number; lon: number; tags?: Tags }
+  | { type: 'way'; id: number; nodes: number[]; tags?: Tags }
+  | { type: 'relation'; id: number; members: OsmRelation['members']; tags?: Tags };
+
+export interface OsmData {
+  nodes: Map<number, [number, number]>;
+  nodeTags: Map<number, Tags>;
+  nodeLatLon: Map<number, [number, number]>;
+  ways: OsmWay[];
+  relations: OsmRelation[];
+}
+
+export async function loadOsm(): Promise<OsmData> {
+  // Our own Overpass download (fetch-data.ts); its shape is fixed by the query, so no runtime schema.
+  const osm = JSON.parse(await readFile(new URL('osm.json', CACHE_DIR), 'utf8')) as { elements: OsmElement[] };
+  const nodes = new Map<number, [number, number]>();
+  const nodeTags = new Map<number, Tags>();
+  const nodeLatLon = new Map<number, [number, number]>();
+  const ways = new Map<number, OsmWay>();
+  const relations: OsmRelation[] = [];
+  for (const e of osm.elements) {
+    if (e.type === 'node') {
+      nodes.set(e.id, project(e.lon, e.lat));
+      nodeLatLon.set(e.id, [e.lon, e.lat]);
+      if (e.tags && Object.keys(e.tags).length) nodeTags.set(e.id, e.tags);
+    } else if (e.type === 'way') {
+      const prev = ways.get(e.id);
+      // Ways appear twice (tagged body, then bare skeleton); keep the tagged copy.
+      if (!prev || (e.tags && Object.keys(prev.tags).length === 0)) ways.set(e.id, { id: e.id, nodes: e.nodes, tags: e.tags ?? {} });
+    } else if (e.type === 'relation' && e.tags) relations.push({ id: e.id, members: e.members, tags: e.tags });
+  }
+  return { nodes, nodeTags, nodeLatLon, ways: [...ways.values()], relations };
+}
+
+export function wayRing(way: OsmWay, nodes: Map<number, [number, number]>): Ring | null {
+  if (way.nodes.length < 4 || way.nodes[0] !== way.nodes[way.nodes.length - 1]) return null;
+  const pts = way.nodes.map((id) => nodes.get(id)).filter((p): p is [number, number] => !!p);
+  return pts.length >= 4 ? pts.slice(0, -1) : null;
+}
+
+/** Stitch a multipolygon relation's member ways into closed rings. */
+export function relationRings(rel: OsmRelation, ways: Map<number, OsmWay>, nodes: Map<number, [number, number]>, role: string): Ring[] {
+  const segments = rel.members
+    .filter((m) => m.type === 'way' && (m.role === role || (role === 'outer' && m.role === '')))
+    .map((m) => ways.get(m.ref)?.nodes.slice())
+    .filter((n): n is number[] => !!n && n.length > 1);
+  const rings: Ring[] = [];
+  while (segments.length) {
+    let ring = segments.shift()!;
+    let grew = true;
+    while (ring[0] !== ring[ring.length - 1] && grew) {
+      grew = false;
+      for (let i = 0; i < segments.length; i++) {
+        const s = segments[i];
+        const end = ring[ring.length - 1];
+        if (s[0] === end) ring = ring.concat(s.slice(1));
+        else if (s[s.length - 1] === end) ring = ring.concat(s.slice(0, -1).reverse());
+        else continue;
+        segments.splice(i, 1);
+        grew = true;
+        break;
+      }
+    }
+    if (ring[0] !== ring[ring.length - 1]) continue;
+    const pts = ring.slice(0, -1).map((id) => nodes.get(id)).filter((p): p is [number, number] => !!p);
+    if (pts.length >= 3) rings.push(pts);
+  }
+  return rings;
+}
+
+export function signedArea(ring: Ring): number {
+  let a = 0;
+  for (let i = 0; i < ring.length; i++) {
+    const [x1, z1] = ring[i];
+    const [x2, z2] = ring[(i + 1) % ring.length];
+    a += x1 * z2 - x2 * z1;
+  }
+  return a / 2;
+}
+
+export function pointInRing(x: number, z: number, ring: Ring): boolean {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [xi, zi] = ring[i];
+    const [xj, zj] = ring[j];
+    if (zi > z !== zj > z && x < ((xj - xi) * (z - zi)) / (zj - zi) + xi) inside = !inside;
+  }
+  return inside;
+}
+
+export function ringBounds(ring: Ring) {
+  let minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity;
+  for (const [x, z] of ring) {
+    minX = Math.min(minX, x); maxX = Math.max(maxX, x);
+    minZ = Math.min(minZ, z); maxZ = Math.max(maxZ, z);
+  }
+  return { minX, minZ, maxX, maxZ };
+}
+
+// ---------- vertex accumulator ----------
+/**
+ * One indexed triangle soup. `attr` carries per-vertex facade data used by the
+ * window shader: (u meters along the wall, v meters above base, seed, kind).
+ */
+export class MeshData {
+  readonly pos: number[] = [];
+  readonly col: number[] = [];
+  readonly attr: number[] = [];
+  readonly idx: number[] = [];
+
+  constructor(private readonly kind: 'flat' | 'building' = 'flat') {}
+
+  vert(x: number, y: number, z: number, c: THREE.Color, u = 0, v = 0, seed = 0, kind = 0): number {
+    this.pos.push(x, y, z);
+    this.col.push(Math.round(c.r * 255), Math.round(c.g * 255), Math.round(c.b * 255));
+    this.attr.push(u, v, seed, kind);
+    return this.pos.length / 3 - 1;
+  }
+
+  tri(a: number, b: number, c: number) {
+    this.idx.push(a, b, c);
+  }
+
+  quad(a: number, b: number, c: number, d: number) {
+    this.idx.push(a, b, c, a, c, d);
+  }
+
+  /** Append any three.js geometry, transformed, in one flat color. */
+  append(geo: THREE.BufferGeometry, matrix: THREE.Matrix4, color: THREE.Color) {
+    const p = geo.attributes.position as THREE.BufferAttribute;
+    const base = this.pos.length / 3;
+    const v = new THREE.Vector3();
+    for (let i = 0; i < p.count; i++) {
+      v.fromBufferAttribute(p, i).applyMatrix4(matrix);
+      this.vert(v.x, v.y, v.z, color);
+    }
+    if (geo.index) {
+      const ix = geo.index.array;
+      for (let i = 0; i < ix.length; i++) this.idx.push(base + ix[i]);
+    } else {
+      for (let i = 0; i < p.count; i++) this.idx.push(base + i);
+    }
+  }
+
+  get empty() {
+    return this.idx.length === 0;
+  }
+
+  get kindTag() {
+    return this.kind;
+  }
+}

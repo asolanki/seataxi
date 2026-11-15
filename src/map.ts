@@ -1,34 +1,28 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
+import { buildingMaterial, flatMaterial } from './materials';
 import { buildSigns, type SignData } from './signs';
 
 /** Layout of public/map/map.json, written by scripts/build-map.ts. */
 export interface MapMeta {
   origin: { lat: number; lon: number };
   terrain: { cols: number; rows: number; cell: number; x0: number; z0: number };
-  buffers: Record<string, { offset: number; length: number; type: 'Float32Array' | 'Uint32Array' | 'Uint8Array' }>;
+  buffers: Record<string, { offset: number; length: number; type: 'Float32Array' | 'Uint32Array' | 'Uint16Array' | 'Uint8Array' }>;
   spawn: { x: number; z: number; yaw: number };
   signs: SignData[];
+  trees: { x: number; y: number; z: number; s: number; t: number; r: number }[];
+  signals: { x: number; y: number; z: number; r: number }[];
+  lamps: { x: number; y: number; z: number; r: number }[];
   attribution: string;
 }
 
 const CHUNK = 128; // terrain cells per render chunk side
-const GROUND_COLORS = [new THREE.Color('#c9c2b4'), new THREE.Color('#79b866'), new THREE.Color('#d9c48f')]; // urban, park, seabed
+const GROUND_COLORS = [new THREE.Color('#8e8a80'), new THREE.Color('#6f9e5f'), new THREE.Color('#2a5470')]; // urban, park, seabed
 
 export async function loadMap(): Promise<{ meta: MapMeta; bin: ArrayBuffer }> {
-  const [meta, bin] = await Promise.all([
-    fetch('/map/map.json').then((r) => r.json() as Promise<MapMeta>),
-    fetch('/map/map.bin').then((r) => r.arrayBuffer()),
-  ]);
+  const meta = (await fetch('/map/map.json').then((r) => r.json())) as MapMeta;
+  const bin = await fetch('/map/map.bin').then((r) => r.arrayBuffer());
   return { meta, bin };
-}
-
-export function toonGradient(): THREE.DataTexture {
-  const tones = new Uint8Array([90, 180, 255]);
-  const tex = new THREE.DataTexture(tones, tones.length, 1, THREE.RedFormat);
-  tex.minFilter = tex.magFilter = THREE.NearestFilter;
-  tex.needsUpdate = true;
-  return tex;
 }
 
 export function buildMap(
@@ -38,39 +32,47 @@ export function buildMap(
   renderer: THREE.WebGLRenderer,
   { meta, bin }: { meta: MapMeta; bin: ArrayBuffer },
 ): void {
-  const view = <T extends Float32Array | Uint32Array | Uint8Array>(name: string): T => {
+  const view = <T extends Float32Array | Uint32Array | Uint16Array | Uint8Array>(name: string): T => {
     const b = meta.buffers[name];
-    const Ctor = { Float32Array, Uint32Array, Uint8Array }[b.type];
+    const Ctor = { Float32Array, Uint32Array, Uint16Array, Uint8Array }[b.type];
     return new Ctor(bin, b.offset, b.length) as T;
   };
 
   buildTerrain(scene, physics, gradient, meta, view<Float32Array>('terrain'), view<Uint8Array>('ground'));
 
-  const buildings = staticMesh(view('buildings.pos'), view('buildings.col'), view('buildings.idx'), gradient);
+  const buildings = mesh(view('buildings.pos'), view('buildings.idx'), buildingMaterial(gradient), view<Uint8Array>('buildings.col'), view<Uint16Array>('buildings.attr'));
   buildings.castShadow = buildings.receiveShadow = true;
   scene.add(buildings);
   addTrimesh(physics, view('buildings.pos'), view('buildings.idx'));
 
-  const roads = staticMesh(view('roads.pos'), view('roads.col'), view('roads.idx'), gradient);
-  const roadMat = roads.material as THREE.MeshToonMaterial;
-  roadMat.polygonOffset = true;
-  roadMat.polygonOffsetFactor = roadMat.polygonOffsetUnits = -2;
-  roads.receiveShadow = true;
-  scene.add(roads);
+  const streets = mesh(view('streets.pos'), view('streets.idx'), flatMaterial(gradient, { side: THREE.DoubleSide }), view<Uint8Array>('streets.col'));
+  streets.receiveShadow = true;
+  scene.add(streets);
 
-  const decks = staticMesh(view('decks.pos'), view('decks.col'), view('decks.idx'), gradient);
-  decks.castShadow = decks.receiveShadow = true;
-  scene.add(decks);
-  addTrimesh(physics, view('decks.pos'), view('decks.idx'));
+  const marks = mesh(view('marks.pos'), view('marks.idx'), flatMaterial(gradient, { side: THREE.DoubleSide }), view<Uint8Array>('marks.col'));
+  marks.receiveShadow = true;
+  scene.add(marks);
 
-  const water = new THREE.Mesh(
-    new THREE.PlaneGeometry(20000, 20000).rotateX(-Math.PI / 2),
-    new THREE.MeshToonMaterial({ color: '#2f6f9f', gradientMap: gradient }),
-  );
-  water.receiveShadow = true;
-  scene.add(water);
+  if (meta.buffers['landmarks.idx']) {
+    const landmarks = mesh(view('landmarks.pos'), view('landmarks.idx'), flatMaterial(gradient), view<Uint8Array>('landmarks.col'));
+    landmarks.castShadow = landmarks.receiveShadow = true;
+    scene.add(landmarks);
+    addTrimesh(physics, view('landmarks.pos'), view('landmarks.idx'));
+  }
 
+  scene.add(water(gradient));
+  scene.add(scenery(meta, gradient));
   scene.add(buildSigns(meta.signs, renderer.capabilities.getMaxAnisotropy()));
+}
+
+function mesh(pos: Float32Array, idx: Uint32Array, material: THREE.Material, col?: Uint8Array, attr?: Uint16Array): THREE.Mesh {
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  if (col) geo.setAttribute('color', new THREE.BufferAttribute(col, 3, true));
+  if (attr) geo.setAttribute('aFacade', new THREE.BufferAttribute(attr, 4));
+  geo.setIndex(new THREE.BufferAttribute(idx, 1));
+  geo.computeVertexNormals();
+  return new THREE.Mesh(geo, material);
 }
 
 function buildTerrain(
@@ -100,21 +102,23 @@ function buildTerrain(
           GROUND_COLORS[ground[k]].toArray(col, v);
         }
       }
-      const idx: number[] = [];
+      const idx = new Uint32Array((nr - 1) * (nc - 1) * 6);
+      let o = 0;
       for (let r = 0; r < nr - 1; r++) {
         for (let c = 0; c < nc - 1; c++) {
           const a = r * nc + c;
-          idx.push(a, a + nc, a + 1, a + 1, a + nc, a + nc + 1);
+          idx[o++] = a; idx[o++] = a + nc; idx[o++] = a + 1;
+          idx[o++] = a + 1; idx[o++] = a + nc; idx[o++] = a + nc + 1;
         }
       }
       const geo = new THREE.BufferGeometry();
       geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
       geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
-      geo.setIndex(idx);
+      geo.setIndex(new THREE.BufferAttribute(idx, 1));
       geo.computeVertexNormals();
-      const mesh = new THREE.Mesh(geo, material);
-      mesh.receiveShadow = true;
-      scene.add(mesh);
+      const chunk = new THREE.Mesh(geo, material);
+      chunk.receiveShadow = true;
+      scene.add(chunk);
     }
   }
 
@@ -125,18 +129,96 @@ function buildTerrain(
     RAPIER.RigidBodyDesc.fixed().setTranslation(x0 + ((cols - 1) * cell) / 2, 0, z0 + ((rows - 1) * cell) / 2),
   );
   physics.createCollider(
-    RAPIER.ColliderDesc.heightfield(rows - 1, cols - 1, hf, { x: (cols - 1) * cell, y: 1, z: (rows - 1) * cell }).setFriction(0.8),
+    RAPIER.ColliderDesc.heightfield(rows - 1, cols - 1, hf, { x: (cols - 1) * cell, y: 1, z: (rows - 1) * cell }).setFriction(0.85),
     body,
   );
 }
 
-function staticMesh(pos: Float32Array, col: Uint8Array, idx: Uint32Array, gradient: THREE.Texture): THREE.Mesh {
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  geo.setAttribute('color', new THREE.BufferAttribute(col, 3, true));
-  geo.setIndex(new THREE.BufferAttribute(idx, 1));
-  geo.computeVertexNormals();
-  return new THREE.Mesh(geo, new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: gradient }));
+function water(gradient: THREE.Texture) {
+  const mesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(24000, 24000).rotateX(-Math.PI / 2),
+    new THREE.MeshToonMaterial({ color: '#38627a', gradientMap: gradient }),
+  );
+  mesh.position.y = 0.8; // hides the shallow shelf so the shoreline reads as water to the seawall
+  return mesh;
+}
+
+/** Trees, signals and lamps: one instanced draw per kind. */
+function scenery(meta: MapMeta, gradient: THREE.Texture): THREE.Group {
+  const group = new THREE.Group();
+  const m = new THREE.Matrix4();
+  const q = new THREE.Quaternion();
+  const v = new THREE.Vector3();
+  const up = new THREE.Vector3(0, 1, 0);
+
+  const trunkGeo = new THREE.CylinderGeometry(0.16, 0.28, 1, 5).translate(0, 0.5, 0);
+  const trunks = new THREE.InstancedMesh(trunkGeo, new THREE.MeshLambertMaterial({ color: '#4a3a2c' }), meta.trees.length);
+  const blobGeo = new THREE.IcosahedronGeometry(1, 0);
+  const canopy = new THREE.InstancedMesh(blobGeo, new THREE.MeshToonMaterial({ gradientMap: gradient }), meta.trees.length * 2);
+  const leaf = new THREE.Color();
+  let blob = 0;
+  meta.trees.forEach((t, i) => {
+    const trunkH = (t.t === 1 ? 3.2 : 2.4) * t.s;
+    q.setFromAxisAngle(up, t.r);
+    m.compose(v.set(t.x, t.y - 0.2, t.z), q, new THREE.Vector3(t.s, trunkH, t.s));
+    trunks.setMatrixAt(i, m);
+    const hueShift = ((Math.round(t.r * 100) % 7) - 3) * 0.012;
+    if (t.t === 1) {
+      // Conifer: one tall cone-ish blob.
+      leaf.setHSL(0.32 + hueShift, 0.34, 0.22);
+      m.compose(v.set(t.x, t.y + trunkH + 1.6 * t.s, t.z), q, new THREE.Vector3(1.7 * t.s, 2.6 * t.s, 1.7 * t.s));
+      canopy.setMatrixAt(blob, m);
+      canopy.setColorAt(blob++, leaf);
+    } else {
+      leaf.setHSL(0.27 + hueShift, 0.4, 0.28);
+      m.compose(v.set(t.x, t.y + trunkH + 1.1 * t.s, t.z), q, new THREE.Vector3(2.1 * t.s, 1.7 * t.s, 2.1 * t.s));
+      canopy.setMatrixAt(blob, m);
+      canopy.setColorAt(blob++, leaf);
+      leaf.setHSL(0.26 + hueShift, 0.36, 0.24);
+      m.compose(v.set(t.x + 0.5 * t.s, t.y + trunkH + 2.2 * t.s, t.z - 0.4 * t.s), q, new THREE.Vector3(1.4 * t.s, 1.2 * t.s, 1.4 * t.s));
+      canopy.setMatrixAt(blob, m);
+      canopy.setColorAt(blob++, leaf);
+    }
+  });
+  canopy.count = blob;
+  trunks.castShadow = canopy.castShadow = true;
+  trunks.receiveShadow = canopy.receiveShadow = true;
+  group.add(trunks, canopy);
+
+  // Traffic signals: pole, mast arm, head.
+  const poleGeo = new THREE.CylinderGeometry(0.09, 0.11, 5.2, 6).translate(0, 2.6, 0);
+  const armGeo = new THREE.CylinderGeometry(0.07, 0.07, 4.2, 5).rotateZ(Math.PI / 2).translate(2.1, 5.05, 0);
+  const headGeo = new THREE.BoxGeometry(0.34, 1.0, 0.3).translate(3.7, 4.45, 0);
+  const poleMat = new THREE.MeshLambertMaterial({ color: '#4e5a52' });
+  const headMat = new THREE.MeshLambertMaterial({ color: '#2b3630' });
+  const poles = new THREE.InstancedMesh(poleGeo, poleMat, meta.signals.length);
+  const arms = new THREE.InstancedMesh(armGeo, poleMat, meta.signals.length);
+  const heads = new THREE.InstancedMesh(headGeo, headMat, meta.signals.length);
+  meta.signals.forEach((s, i) => {
+    q.setFromAxisAngle(up, s.r);
+    m.compose(v.set(s.x, s.y, s.z), q, new THREE.Vector3(1, 1, 1));
+    poles.setMatrixAt(i, m);
+    arms.setMatrixAt(i, m);
+    heads.setMatrixAt(i, m);
+  });
+  [poles, arms, heads].forEach((p) => (p.castShadow = true));
+  group.add(poles, arms, heads);
+
+  // Street lamps.
+  const lampGeo = new THREE.CylinderGeometry(0.08, 0.11, 7.4, 6).translate(0, 3.7, 0);
+  const lampHead = new THREE.BoxGeometry(0.5, 0.18, 0.9).translate(0, 7.4, 0.35);
+  const lampPoles = new THREE.InstancedMesh(lampGeo, poleMat, meta.lamps.length);
+  const lampHeads = new THREE.InstancedMesh(lampHead, new THREE.MeshLambertMaterial({ color: '#8f958f' }), meta.lamps.length);
+  meta.lamps.forEach((s, i) => {
+    q.setFromAxisAngle(up, s.r);
+    m.compose(v.set(s.x, s.y, s.z), q, new THREE.Vector3(1, 1, 1));
+    lampPoles.setMatrixAt(i, m);
+    lampHeads.setMatrixAt(i, m);
+  });
+  lampPoles.castShadow = true;
+  group.add(lampPoles, lampHeads);
+
+  return group;
 }
 
 function addTrimesh(physics: RAPIER.World, pos: Float32Array, idx: Uint32Array) {
