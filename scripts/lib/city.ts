@@ -143,8 +143,13 @@ function buildingHeight(f: Footprint, area: number, district: District): { top: 
   const t = f.tags;
   const minHeight = parseMeters(t.min_height) ?? (t['building:min_level'] ? parseFloat(t['building:min_level']) * LEVEL : 0);
   const tagged = parseMeters(t.height) ?? (t['building:levels'] ? parseFloat(t['building:levels']) * LEVEL + 1 : null);
-  if (tagged !== null) return { top: tagged, base: minHeight, estimated: false };
   const type = t.building ?? t['building:part'] ?? '';
+  // Canopies (building=roof) are a slab overhead, not a solid block: cars drive under them.
+  if (type === 'roof' || type === 'carport') {
+    const top = Math.max(tagged ?? 0, 6);
+    return { top, base: Math.max(minHeight, top - 0.6), estimated: tagged === null };
+  }
+  if (tagged !== null) return { top: tagged, base: minHeight, estimated: false };
   const levels =
     type === 'house' || type === 'detached' || type === 'shed' || type === 'garage' || type === 'hut' ? 2
     : type === 'apartments' || type === 'residential' || type === 'dormitory' ? 5
@@ -228,13 +233,52 @@ export interface StreetProbe {
   clearance(x: number, z: number, way: number): number;
 }
 
+/** Street centerline samples, bucketed so footprints can ask "does a street run under me?". */
+export class StreetPoints {
+  private readonly size = 24;
+  private readonly cells = new Map<string, { x: number; z: number; h: number }[]>();
+
+  constructor(roads: Road[]) {
+    for (const r of roads) {
+      const passage = r.way.tags.tunnel === 'building_passage' || r.way.tags.covered === 'yes';
+      if (r.bridge || (r.rank < 1 && !passage)) continue;
+      r.pts.forEach(([x, z], i) => {
+        const key = `${Math.floor(x / this.size)},${Math.floor(z / this.size)}`;
+        const list = this.cells.get(key);
+        const p = { x, z, h: r.heights[i] };
+        if (list) list.push(p);
+        else this.cells.set(key, [p]);
+      });
+    }
+  }
+
+  /** Highest street running through the ring, or null. */
+  under(ring: Ring): number | null {
+    const b = ringBounds(ring);
+    let best: number | null = null;
+    for (let cz = Math.floor(b.minZ / this.size); cz <= Math.floor(b.maxZ / this.size); cz++) {
+      for (let cx = Math.floor(b.minX / this.size); cx <= Math.floor(b.maxX / this.size); cx++) {
+        for (const p of this.cells.get(`${cx},${cz}`) ?? []) {
+          if (p.x < b.minX || p.x > b.maxX || p.z < b.minZ || p.z > b.maxZ || !pointInRing(p.x, p.z, ring)) continue;
+          best = best === null ? p.h : Math.max(best, p.h);
+        }
+      }
+    }
+    return best;
+  }
+}
+
+/** Clear height kept under any building a street runs beneath. */
+const PASSAGE_CLEARANCE = 6;
+
 export function buildBuildings(
   outlines: Footprint[],
   parts: Footprint[],
   terrain: Float32Array,
   streets: StreetProbe,
+  streetPoints: StreetPoints,
   excluded: (f: Footprint) => boolean,
-): { mesh: MeshData; total: number; estimated: number } {
+): { mesh: MeshData; total: number; estimated: number; lifted: number } {
   // Simple 3D Buildings: an outline that contains parts is drawn by its parts instead.
   const covered = new Set<Footprint>();
   for (const p of parts) {
@@ -249,14 +293,16 @@ export function buildBuildings(
   const mesh = new MeshData('building');
   let total = 0;
   let estimated = 0;
+  let lifted = 0;
   for (const f of [...outlines.filter((o) => !covered.has(o) && !excluded(o)), ...parts]) {
-    const solid = extrude(mesh, f, terrain, streets);
+    const solid = extrude(mesh, f, terrain, streets, streetPoints.under(f.outer));
     if (solid) {
       total++;
       if (solid.estimated) estimated++;
+      if (solid.lifted) lifted++;
     }
   }
-  return { mesh, total, estimated };
+  return { mesh, total, estimated, lifted };
 }
 
 /** Axis-aligned box in the building mesh, with plain (window-less) facade. */
@@ -280,7 +326,7 @@ function roofBox(mesh: MeshData, x: number, y: number, z: number, sx: number, sy
   mesh.quad(t[0], t[3], t[2], t[1]);
 }
 
-function extrude(mesh: MeshData, f: Footprint, terrain: Float32Array, streets: StreetProbe): { estimated: boolean } | null {
+function extrude(mesh: MeshData, f: Footprint, terrain: Float32Array, streets: StreetProbe, streetUnder: number | null): { estimated: boolean; lifted: boolean } | null {
   let outer = f.outer;
   const area = Math.abs(signedArea(outer));
   if (area < 6) return null;
@@ -292,7 +338,10 @@ function extrude(mesh: MeshData, f: Footprint, terrain: Float32Array, streets: S
   const grounds = outer.map(([x, z]) => sampleGrid(terrain, x, z));
   const groundMin = Math.min(...grounds);
   const groundAvg = grounds.reduce((a, b) => a + b, 0) / grounds.length;
-  const bottom = minHeight > 0 ? groundAvg + minHeight : groundMin - 1.5;
+  let bottom = minHeight > 0 ? groundAvg + minHeight : groundMin - 1.5;
+  // A street runs under this footprint (a passage, or an outline drawn over the road): keep it open.
+  const lifted = streetUnder !== null && bottom < streetUnder + PASSAGE_CLEARANCE;
+  if (lifted) bottom = streetUnder + PASSAGE_CLEARANCE;
   const top = groundAvg + height;
   if (top <= bottom + 0.6) return null;
 
@@ -323,7 +372,7 @@ function extrude(mesh: MeshData, f: Footprint, terrain: Float32Array, streets: S
   }
 
   // Awnings over street-facing ground floors.
-  if (style.awning && minHeight === 0 && height > 4.5) addAwnings(mesh, outer, f.id, style.awning, terrain, streets);
+  if (style.awning && minHeight === 0 && !lifted && height > 4.5) addAwnings(mesh, outer, f.id, style.awning, terrain, streets);
 
   // Roof: gable when compact and small, otherwise flat with a parapet and rooftop kit.
   const b = ringBounds(outer);
@@ -332,7 +381,7 @@ function extrude(mesh: MeshData, f: Footprint, terrain: Float32Array, streets: S
   const compact = area / Math.max(1, bw * bd) > 0.78;
   if (style.gable && compact && Math.max(bw, bd) < 22 && height < 14) {
     gableRoof(mesh, b, top, Math.min(Math.min(bw, bd) * 0.3, 3.2), style.roof);
-    return { estimated };
+    return { estimated, lifted };
   }
 
   const contour = outer.map(([x, z]) => new THREE.Vector2(x, z));
@@ -382,7 +431,7 @@ function extrude(mesh: MeshData, f: Footprint, terrain: Float32Array, streets: S
       }
     }
   }
-  return { estimated };
+  return { estimated, lifted };
 }
 
 function gableRoof(mesh: MeshData, b: { minX: number; minZ: number; maxX: number; maxZ: number }, top: number, rise: number, c: THREE.Color) {

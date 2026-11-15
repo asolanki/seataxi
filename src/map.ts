@@ -62,6 +62,13 @@ export function buildMap(
   marks.receiveShadow = true;
   scene.add(marks);
 
+  if (meta.buffers['decks.idx']) {
+    const decks = mesh(view('decks.pos'), view('decks.idx'), flatMaterial(gradient, { side: THREE.DoubleSide }), view<Uint8Array>('decks.col'));
+    decks.castShadow = decks.receiveShadow = true;
+    scene.add(decks);
+    addTrimesh(physics, view('decks.pos'), view('decks.idx'));
+  }
+
   if (meta.buffers['landmarks.idx']) {
     const landmarks = mesh(view('landmarks.pos'), view('landmarks.idx'), flatMaterial(gradient), view<Uint8Array>('landmarks.col'));
     landmarks.castShadow = landmarks.receiveShadow = true;
@@ -141,7 +148,8 @@ function buildTerrain(
     RAPIER.RigidBodyDesc.fixed().setTranslation(x0 + ((cols - 1) * cell) / 2, 0, z0 + ((rows - 1) * cell) / 2),
   );
   physics.createCollider(
-    RAPIER.ColliderDesc.heightfield(rows - 1, cols - 1, hf, { x: (cols - 1) * cell, y: 1, z: (rows - 1) * cell }).setFriction(0.85),
+    // FIX_INTERNAL_EDGES: no ghost contacts on triangle seams when the chassis scrapes the road.
+    RAPIER.ColliderDesc.heightfield(rows - 1, cols - 1, hf, { x: (cols - 1) * cell, y: 1, z: (rows - 1) * cell }, RAPIER.HeightFieldFlags.FIX_INTERNAL_EDGES).setFriction(0.85),
     body,
   );
 }
@@ -265,5 +273,5 @@ function trolleyWires(meta: MapMeta, segs: Float32Array): THREE.Group {
 function addTrimesh(physics: RAPIER.World, pos: Float32Array, idx: Uint32Array) {
   if (idx.length === 0) return;
   const body = physics.createRigidBody(RAPIER.RigidBodyDesc.fixed());
-  physics.createCollider(RAPIER.ColliderDesc.trimesh(pos, idx).setFriction(0.5), body);
+  physics.createCollider(RAPIER.ColliderDesc.trimesh(pos, idx, RAPIER.TriMeshFlags.FIX_INTERNAL_EDGES).setFriction(0.5), body);
 }

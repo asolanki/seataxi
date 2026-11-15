@@ -26,7 +26,6 @@ const CURB_HEIGHT = 0.15;
 const ROAD_LIFT = 0.02;
 const MARK_LIFT = 0.045;
 const PROFILE_STEP = 3; // meters between cross-sections
-const PROFILE_SMOOTH = 6; // samples averaged each way along a road
 
 /** Curb-to-curb defaults (m) when OSM has no lanes/width; downtown Seattle streets run ~14–16 m. */
 const ROAD_WIDTH: Record<string, number> = {
@@ -71,7 +70,8 @@ export function roadWidth(tags: Tags): number {
 
 export function isDrivable(tags: Tags): boolean {
   if (!(tags.highway in ROAD_WIDTH)) return false;
-  if (tags.tunnel && tags.tunnel !== 'no') return false;
+  // Real tunnels are skipped; passages under buildings (Pike St under the Convention Center) stay drivable.
+  if (tags.tunnel && tags.tunnel !== 'no' && tags.tunnel !== 'building_passage') return false;
   if (tags.area === 'yes') return false;
   if (tags.status === 'proposed' || tags.highway === 'construction') return false;
   if (tags.highway === 'service' && SKIP_SERVICE[tags.service ?? '']) return false;
@@ -100,8 +100,9 @@ function bikeSides(t: Tags): { right: boolean; left: boolean } {
   };
 }
 
-const IN_X = (x: number) => x > X0 - 40 && x < X0 + (COLS - 1) * CELL + 40;
-const IN_Z = (z: number) => z > Z0 - 40 && z < Z0 + (ROWS - 1) * CELL + 40;
+// Streets stop a few meters inside the terrain grid: past it there is nothing to drive on.
+const IN_X = (x: number) => x > X0 + 4 && x < X0 + (COLS - 1) * CELL - 4;
+const IN_Z = (z: number) => z > Z0 + 4 && z < Z0 + (ROWS - 1) * CELL - 4;
 
 /** Overpass returns whole ways, so long streets run far past the map: keep only in-bounds runs. */
 function clipRuns(pts: [number, number][]): [number, number][][] {
@@ -120,22 +121,19 @@ function clipRuns(pts: [number, number][]): [number, number][][] {
 
 const endKey = (x: number, z: number) => `${Math.round(x)},${Math.round(z)}`;
 
-export function buildRoads(ways: OsmWay[], nodes: Map<number, [number, number]>, terrain: Float32Array): Road[] {
+/** Drivable OSM ways as resampled, map-clipped centerlines. Heights come later, from carveRoads. */
+export function buildRoads(ways: OsmWay[], nodes: Map<number, [number, number]>): Road[] {
   const roads: Road[] = [];
-  const bridgeWays: Road[] = [];
-  const groundHeight = new Map<string, number>();
-
   for (const way of ways) {
     if (!isDrivable(way.tags)) continue;
     const raw = way.nodes.map((id) => nodes.get(id)).filter((p): p is [number, number] => !!p);
     if (raw.length < 2) continue;
-    const bridge = !!way.tags.bridge && way.tags.bridge !== 'no';
     for (const run of clipRuns(resample(raw))) {
-      const road: Road = {
+      roads.push({
         way,
         name: way.tags.name ?? '',
         width: roadWidth(way.tags),
-        bridge,
+        bridge: !!way.tags.bridge && way.tags.bridge !== 'no',
         oneway: way.tags.oneway === 'yes' || way.tags.oneway === '1' || way.tags.junction === 'roundabout',
         rank: ROAD_RANK[way.tags.highway] ?? 1,
         sidewalk: SIDEWALK[way.tags.highway] ?? 3,
@@ -143,72 +141,33 @@ export function buildRoads(ways: OsmWay[], nodes: Map<number, [number, number]>,
         bike: bikeSides(way.tags),
         pts: run,
         heights: [],
-      };
-      if (bridge) {
-        bridgeWays.push(road);
-      } else {
-        const natural = run.map(([x, z]) => sampleGrid(terrain, x, z));
-        // No street is below the tide line: the bare-earth DEM calls the seawall and piers
-        // water, so lift any road that sampled below quay level.
-        road.heights = natural.map((_, i) => {
-          let sum = 0;
-          let n = 0;
-          for (let k = Math.max(0, i - PROFILE_SMOOTH); k <= Math.min(natural.length - 1, i + PROFILE_SMOOTH); k++) {
-            sum += natural[k];
-            n++;
-          }
-          return Math.max(QUAY_LEVEL, sum / n);
-        });
-        const a = run[0];
-        const b = run[run.length - 1];
-        groundHeight.set(endKey(a[0], a[1]), road.heights[0]);
-        groundHeight.set(endKey(b[0], b[1]), road.heights[road.heights.length - 1]);
-      }
-      roads.push(road);
+      });
     }
-  }
-
-  // Bridge decks: ends that meet a ground road take its height; ends that only meet other
-  // decks (or were clipped at the map edge) relax toward their neighbours.
-  const endHeight = new Map<string, number>();
-  const neighbours = new Map<string, string[]>();
-  for (const b of bridgeWays) {
-    const a = b.pts[0];
-    const z = b.pts[b.pts.length - 1];
-    const ka = endKey(a[0], a[1]);
-    const kz = endKey(z[0], z[1]);
-    for (const [k, other] of [[ka, kz], [kz, ka]]) {
-      if (!neighbours.has(k)) neighbours.set(k, []);
-      neighbours.get(k)!.push(other);
-      if (!endHeight.has(k)) endHeight.set(k, groundHeight.get(k) ?? sampleGrid(terrain, k === ka ? a[0] : z[0], k === ka ? a[1] : z[1]));
-    }
-  }
-  for (let iter = 0; iter < 200; iter++) {
-    for (const [k, nbrs] of neighbours) {
-      if (groundHeight.has(k)) continue;
-      endHeight.set(k, nbrs.reduce((s, m) => s + endHeight.get(m)!, 0) / nbrs.length);
-    }
-  }
-  for (const b of bridgeWays) {
-    const h0 = endHeight.get(endKey(b.pts[0][0], b.pts[0][1]))!;
-    const h1 = endHeight.get(endKey(b.pts[b.pts.length - 1][0], b.pts[b.pts.length - 1][1]))!;
-    b.heights = b.pts.map((_, i) => THREE.MathUtils.lerp(h0, h1, i / (b.pts.length - 1)));
   }
   return roads;
 }
 
-const SHOULDER = 4;
+const SHOULDER = 5;
+/** No street is below the tide line: the bare-earth DEM calls the seawall and piers water. */
 const QUAY_LEVEL = 2.6;
+/** Masked 3x3 box-blur passes over street cells: σ ≈ CELL·√(2n/3) ≈ 11 m. */
+const SMOOTH_PASSES = 45;
 
-/** Flatten terrain under each ground road to its smoothed profile, blending out over a shoulder. */
-export function carveRoads(terrain: Float32Array, roads: Road[]) {
-  const best = new Float32Array(terrain.length).fill(Infinity); // (dist - halfWidth) of the claiming road
-  const target = new Float32Array(terrain.length);
-  const blend = new Float32Array(terrain.length);
+/**
+ * Street surface: one smooth height field over the whole street network (roadway and
+ * sidewalks), so crossing streets meet at a single height and lidar noise never reaches the
+ * tires. The blur only mixes street cells with street cells — hills keep their grade, but
+ * junctions, curbs and parked-car bumps in the lidar vanish. Surrounding ground then blends
+ * in over a shoulder, and every road profile is re-sampled from the result, so the street
+ * you see is exactly the surface the car drives on.
+ */
+export function carveRoads(terrain: Float32Array, roads: Road[]): void {
+  const N = terrain.length;
+  const edge = new Float32Array(N).fill(Infinity); // meters beyond the nearest street's outer edge
   for (const road of roads) {
     if (road.bridge) continue;
-    const half = road.width / 2;
-    const reach = half + road.sidewalk + SHOULDER;
+    const outer = road.width / 2 + road.sidewalk;
+    const reach = outer + SHOULDER;
     for (let i = 1; i < road.pts.length; i++) {
       const [ax, az] = road.pts[i - 1];
       const [bx, bz] = road.pts[i];
@@ -224,22 +183,144 @@ export function carveRoads(terrain: Float32Array, roads: Road[]) {
         for (let c = c0; c <= c1; c++) {
           const x = X0 + c * CELL;
           const t = THREE.MathUtils.clamp(((x - ax) * dx + (z - az) * dz) / len2, 0, 1);
-          const dist = Math.hypot(x - (ax + dx * t), z - (az + dz * t));
-          if (dist > reach) continue;
+          const d = Math.hypot(x - (ax + dx * t), z - (az + dz * t)) - outer;
           const k = r * COLS + c;
-          const inside = dist - half;
-          if (inside >= best[k]) continue;
-          best[k] = inside;
-          target[k] = THREE.MathUtils.lerp(road.heights[i - 1], road.heights[i], t);
-          blend[k] = inside <= 0 ? 1 : 1 - smoothstep(0, SHOULDER, inside);
+          if (d < edge[k]) edge[k] = d;
         }
       }
     }
   }
-  for (let k = 0; k < terrain.length; k++) {
-    // Also lift seabed cells under a street: that is the seawall / pier apron.
-    if (best[k] !== Infinity) terrain[k] = THREE.MathUtils.lerp(Math.max(terrain[k], QUAY_LEVEL), target[k], blend[k]);
+
+  const street = new Uint8Array(N);
+  const cells: number[] = [];
+  const shoulder: number[] = [];
+  for (let k = 0; k < N; k++) {
+    if (edge[k] <= 0) {
+      street[k] = 1;
+      cells.push(k);
+    } else if (edge[k] <= SHOULDER) shoulder.push(k);
   }
+
+  // Masked blur of the street surface.
+  let a = terrain.slice();
+  for (const k of cells) a[k] = Math.max(a[k], QUAY_LEVEL);
+  let b = a.slice();
+  for (let pass = 0; pass < SMOOTH_PASSES; pass++) {
+    for (const k of cells) {
+      const c = k % COLS;
+      let sum = 0;
+      let n = 0;
+      for (let dr = -COLS; dr <= COLS; dr += COLS) {
+        for (let dc = -1; dc <= 1; dc++) {
+          if ((c === 0 && dc < 0) || (c === COLS - 1 && dc > 0)) continue;
+          const nk = k + dr + dc;
+          if (nk < 0 || nk >= N || !street[nk]) continue;
+          sum += a[nk];
+          n++;
+        }
+      }
+      b[k] = sum / n;
+    }
+    [a, b] = [b, a];
+  }
+
+  // Carry the street height outward into the shoulder, then blend back to natural ground.
+  const ext = new Float32Array(N).fill(NaN);
+  for (const k of cells) ext[k] = a[k];
+  for (let pass = 0; pass < Math.ceil(SHOULDER / CELL) + 1; pass++) {
+    for (const k of shoulder) {
+      if (!Number.isNaN(ext[k])) continue;
+      let sum = 0;
+      let n = 0;
+      for (const nk of [k - 1, k + 1, k - COLS, k + COLS]) {
+        if (nk < 0 || nk >= N || Number.isNaN(ext[nk])) continue;
+        sum += ext[nk];
+        n++;
+      }
+      if (n) ext[k] = sum / n;
+    }
+  }
+  for (const k of cells) terrain[k] = a[k];
+  for (const k of shoulder) {
+    if (!Number.isNaN(ext[k])) terrain[k] = THREE.MathUtils.lerp(ext[k], terrain[k], smoothstep(0, SHOULDER, edge[k]));
+  }
+
+  for (const road of roads) if (!road.bridge) road.heights = road.pts.map(([x, z]) => sampleGrid(terrain, x, z));
+  solveBridges(roads, terrain);
+}
+
+/**
+ * Bridge decks: ends that meet a ground street take the street's height; ends that only meet
+ * other decks (or were clipped at the map edge) relax toward their neighbours.
+ */
+function solveBridges(roads: Road[], terrain: Float32Array) {
+  const groundEnds = new Set<string>();
+  for (const r of roads) {
+    if (r.bridge) continue;
+    groundEnds.add(endKey(r.pts[0][0], r.pts[0][1]));
+    groundEnds.add(endKey(r.pts[r.pts.length - 1][0], r.pts[r.pts.length - 1][1]));
+  }
+  const bridges = roads.filter((r) => r.bridge);
+  const endHeight = new Map<string, number>();
+  const neighbours = new Map<string, string[]>();
+  for (const br of bridges) {
+    const a = br.pts[0];
+    const z = br.pts[br.pts.length - 1];
+    const ka = endKey(a[0], a[1]);
+    const kz = endKey(z[0], z[1]);
+    for (const [k, other, p] of [[ka, kz, a], [kz, ka, z]] as const) {
+      if (!neighbours.has(k)) neighbours.set(k, []);
+      neighbours.get(k)!.push(other);
+      if (!endHeight.has(k)) endHeight.set(k, sampleGrid(terrain, p[0], p[1]));
+    }
+  }
+  for (let iter = 0; iter < 200; iter++) {
+    for (const [k, nbrs] of neighbours) {
+      if (groundEnds.has(k)) continue;
+      endHeight.set(k, nbrs.reduce((s, m) => s + endHeight.get(m)!, 0) / nbrs.length);
+    }
+  }
+  for (const br of bridges) {
+    const h0 = endHeight.get(endKey(br.pts[0][0], br.pts[0][1]))!;
+    const h1 = endHeight.get(endKey(br.pts[br.pts.length - 1][0], br.pts[br.pts.length - 1][1]))!;
+    br.heights = br.pts.map((_, i) => THREE.MathUtils.lerp(h0, h1, i / (br.pts.length - 1)));
+  }
+}
+
+/**
+ * Build diagnostic: how bumpy the drivable surface is along street centerlines.
+ * A "kink" is a >3 cm change in slope over half a meter — enough to jolt a car at speed.
+ */
+export function roadRoughness(roads: Road[], terrain: Float32Array): string {
+  let n = 0;
+  let kinks = 0;
+  let worst = 0;
+  let at = '';
+  for (const road of roads) {
+    if (road.bridge) continue;
+    let p2 = NaN;
+    let p1 = NaN;
+    for (let i = 1; i < road.pts.length; i++) {
+      const [ax, az] = road.pts[i - 1];
+      const [bx, bz] = road.pts[i];
+      const len = Math.hypot(bx - ax, bz - az);
+      for (let s = 0; s < len; s += 0.5) {
+        const y = sampleGrid(terrain, ax + ((bx - ax) * s) / len, az + ((bz - az) * s) / len);
+        if (!Number.isNaN(p2)) {
+          const k = Math.abs(y - 2 * p1 + p2);
+          n++;
+          if (k > 0.03) kinks++;
+          if (k > worst) {
+            worst = k;
+            at = `${road.name || road.way.tags.highway} @ ${Math.round(ax)},${Math.round(az)}`;
+          }
+        }
+        p2 = p1;
+        p1 = y;
+      }
+    }
+  }
+  return `${((kinks / Math.max(1, n)) * 100).toFixed(2)}% kinked (${kinks}/${n}), worst ${worst.toFixed(2)} m (${at})`;
 }
 
 /** Distance from each point to the nearest other road's centerline, for junction detection. */
@@ -316,11 +397,12 @@ function stations(road: Road, index: SegmentIndex): Station[] {
 }
 
 /** Sidewalk + curb + roadway strip for one road, plus its markings. */
-export function buildStreetMesh(roads: Road[], surface: MeshData, markings: MeshData) {
+export function buildStreetMesh(roads: Road[], surface: MeshData, markings: MeshData, decks: MeshData) {
   const index = new SegmentIndex();
   for (const road of roads) index.add(road);
 
   for (const road of roads) {
+    if (road.bridge) continue;
     const half = road.width / 2;
     const sw = road.sidewalk;
     const st = stations(road, index);
@@ -433,7 +515,7 @@ export function buildStreetMesh(roads: Road[], surface: MeshData, markings: Mesh
     }
   }
 
-  // Bridge decks are their own surface with fascias so you can drive over them.
+  // Bridge decks: their own mesh (it is also their collider), with fascias.
   for (const road of roads) {
     if (!road.bridge) continue;
     const half = road.width / 2;
@@ -442,23 +524,23 @@ export function buildStreetMesh(roads: Road[], surface: MeshData, markings: Mesh
     const sides: number[][] = [];
     for (const s of st) {
       const y = s.h;
-      const topL = surface.vert(s.x + s.nx * half, y, s.z + s.nz * half, ASPHALT_COLOR);
-      const topR = surface.vert(s.x - s.nx * half, y, s.z - s.nz * half, ASPHALT_COLOR);
+      const topL = decks.vert(s.x + s.nx * half, y, s.z + s.nz * half, ASPHALT_COLOR);
+      const topR = decks.vert(s.x - s.nx * half, y, s.z - s.nz * half, ASPHALT_COLOR);
       top.push([topL, topR]);
       sides.push([
-        surface.vert(s.x + s.nx * half, y, s.z + s.nz * half, SIDEWALK_COLOR),
-        surface.vert(s.x - s.nx * half, y, s.z - s.nz * half, SIDEWALK_COLOR),
-        surface.vert(s.x + s.nx * half, y - 1.3, s.z + s.nz * half, SIDEWALK_COLOR),
-        surface.vert(s.x - s.nx * half, y - 1.3, s.z - s.nz * half, SIDEWALK_COLOR),
+        decks.vert(s.x + s.nx * half, y, s.z + s.nz * half, SIDEWALK_COLOR),
+        decks.vert(s.x - s.nx * half, y, s.z - s.nz * half, SIDEWALK_COLOR),
+        decks.vert(s.x + s.nx * half, y - 1.3, s.z + s.nz * half, SIDEWALK_COLOR),
+        decks.vert(s.x - s.nx * half, y - 1.3, s.z - s.nz * half, SIDEWALK_COLOR),
       ]);
     }
     for (let i = 1; i < st.length; i++) {
-      surface.quad(top[i - 1][0], top[i][0], top[i][1], top[i - 1][1]);
+      decks.quad(top[i - 1][0], top[i][0], top[i][1], top[i - 1][1]);
       const [a0, b0, c0, d0] = sides[i - 1];
       const [a1, b1, c1, d1] = sides[i];
-      surface.quad(a0, a1, c1, c0);
-      surface.quad(b0, d0, d1, b1);
-      surface.quad(c0, c1, d1, d0);
+      decks.quad(a0, a1, c1, c0);
+      decks.quad(b0, d0, d1, b1);
+      decks.quad(c0, c1, d1, d0);
     }
   }
 }

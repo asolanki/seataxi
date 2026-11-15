@@ -15,8 +15,8 @@ import {
   buildTerrain, CELL, COLS, DEPTH, LAT0, LON0, MeshData, ROWS, SEABED, WIDTH, X0, Z0, loadOsm,
   type Ring,
 } from './lib/mapdata.ts';
-import { buildRoads, buildStreetMesh, buildTrolleyWires, carveRoads, parkRings, placeSigns, SegmentIndex, type Road } from './lib/streets.ts';
-import { buildBuildings, collectFootprints, footprintRaster, placeProps, placeTrees } from './lib/city.ts';
+import { buildRoads, buildStreetMesh, buildTrolleyWires, carveRoads, parkRings, placeSigns, roadRoughness, SegmentIndex, type Road } from './lib/streets.ts';
+import { buildBuildings, collectFootprints, footprintRaster, placeProps, placeTrees, StreetPoints } from './lib/city.ts';
 import { buildLandmarks, LANDMARK_BUILDING_NAMES, type PikeCorner } from './lib/landmarks.ts';
 
 const enum Ground { Urban = 0, Park = 1, Water = 2 }
@@ -101,21 +101,24 @@ async function main() {
 
   const byId = new Map(osm.ways.map((w) => [w.id, w]));
   const parks = parkRings(osm.ways, osm.relations, byId, osm.nodes);
-  const roads = buildRoads(osm.ways, osm.nodes, terrain);
+  const roads = buildRoads(osm.ways, osm.nodes);
+  const rough = roadRoughness(roads, terrain);
   carveRoads(terrain, roads);
+  console.log(`street surface roughness: natural ${rough} → carved ${roadRoughness(roads, terrain)}`);
   console.log(`roads: ${roads.length} ways (${roads.filter((r) => r.bridge).length} bridges), ${parks.length} parks`);
 
   const street = new MeshData();
   const marks = new MeshData();
-  buildStreetMesh(roads, street, marks);
+  const decks = new MeshData();
+  buildStreetMesh(roads, street, marks, decks);
   console.log(`street ${(street.idx.length / 3 / 1000).toFixed(0)}k tris, markings ${(marks.idx.length / 3 / 1000).toFixed(0)}k tris`);
 
   const { outlines, parts } = collectFootprints(osm.ways, osm.relations, osm.nodes, byId);
   const skip = new Set(LANDMARK_BUILDING_NAMES);
   const streetIndex = new SegmentIndex();
   for (const r of roads) streetIndex.add(r);
-  const buildings = buildBuildings(outlines, parts, terrain, streetIndex, (f) => skip.has(f.tags.name ?? ''));
-  console.log(`buildings: ${buildings.total} solids (${buildings.estimated} heights estimated) from ${outlines.length} outlines + ${parts.length} parts`);
+  const buildings = buildBuildings(outlines, parts, terrain, streetIndex, new StreetPoints(roads), (f) => skip.has(f.tags.name ?? ''));
+  console.log(`buildings: ${buildings.total} solids (${buildings.estimated} heights estimated, ${buildings.lifted} lifted over streets) from ${outlines.length} outlines + ${parts.length} parts`);
 
   const piers = osm.ways
     .filter((w) => w.tags.man_made === 'pier' || w.tags.man_made === 'breakwater')
@@ -147,7 +150,7 @@ async function main() {
   const clampU16 = (v: number) => Math.max(0, Math.min(65535, v));
   add('terrain', terrain);
   add('ground', ground);
-  for (const [name, m] of [['buildings', buildings.mesh], ['streets', street], ['marks', marks], ['landmarks', landmarks.mesh]] as const) {
+  for (const [name, m] of [['buildings', buildings.mesh], ['streets', street], ['marks', marks], ['decks', decks], ['landmarks', landmarks.mesh]] as const) {
     if (m.empty) continue;
     add(`${name}.pos`, new Float32Array(m.pos));
     add(`${name}.col`, new Uint8Array(m.col));
