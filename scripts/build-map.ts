@@ -16,8 +16,8 @@ import {
   buildTerrain, CELL, COLS, DEPTH, LAT0, LON0, MeshData, ROWS, SEABED, WIDTH, X0, Z0, loadOsm,
   type Ring,
 } from './lib/mapdata.ts';
-import { buildRoads, buildStreetMesh, buildTrolleyWires, carveRoads, parkRings, placeFurniture, roadRoughness, SegmentIndex, type Road } from './lib/streets.ts';
-import { buildBuildings, collectFootprints, footprintRaster, placeTrees, StreetPoints } from './lib/city.ts';
+import { buildRoads, buildStreetMesh, buildTrolleyWires, carveRoads, exportStreets, parkRings, placeFurniture, roadRoughness, SegmentIndex, type Road } from './lib/streets.ts';
+import { buildBuildings, collectFootprints, footprintRaster, NEIGHBORHOODS, placeTrees, StreetPoints } from './lib/city.ts';
 import { buildLandmarks, LANDMARK_BUILDING_NAMES, type PikeCorner } from './lib/landmarks.ts';
 
 const enum Ground { Urban = 0, Park = 1, Water = 2 }
@@ -137,7 +137,7 @@ async function main() {
   console.log(`landmarks: ${landmarks.names.join(', ')}`);
 
   const ground = classifyGround(parks, terrain);
-  const occupied = footprintRaster([...outlines, ...parts]);
+  const occupied = footprintRaster([...outlines, ...parts], true);
   const trees = placeTrees(osm.nodes, osm.nodeTags, roads, ground, occupied, streetIndex, terrain);
   const { signs, signals, lamps, hydrants, bins, utilityPoles, utilityWires } = placeFurniture(roads, osm.nodes, osm.nodeTags, terrain, streetIndex);
   // Tree grates: a dark square of soil and iron under each street tree, aligned to the street.
@@ -168,6 +168,8 @@ async function main() {
   add('ground', ground);
   add('streetField', streetField.field);
   add('streetKind', streetField.kind);
+  // Undilated building footprints, for the minimap.
+  add('footprints', footprintRaster(outlines, false));
   for (const [name, m] of [['buildings', buildings.mesh], ['marks', marks], ['decks', decks], ['landmarks', landmarks.mesh]] as const) {
     if (m.empty) continue;
     add(`${name}.pos`, new Float32Array(m.pos));
@@ -203,6 +205,8 @@ async function main() {
     hydrants,
     bins,
     utilityPoles,
+    streets: exportStreets(roads),
+    neighborhoods: NEIGHBORHOODS,
     attribution: '© OpenStreetMap contributors (ODbL) · Elevation: USGS 3DEP',
   };
   await mkdir(OUT_DIR, { recursive: true });

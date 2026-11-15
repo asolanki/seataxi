@@ -5,8 +5,10 @@ import { Car } from './car';
 import { Input } from './input';
 import { buildMap, loadMap } from './map';
 import { toonGradient } from './materials';
+import { Minimap } from './minimap';
 import { PostFX } from './post';
 import { createSky } from './sky';
+import { compass, StreetLookup } from './streets';
 
 const STEP = 1 / 60;
 const MAX_STEPS_PER_FRAME = 5;
@@ -67,6 +69,41 @@ const chase = new ChaseCamera(camera);
 const input = new Input(window);
 const post = new PostFX(renderer);
 const speedEl = document.getElementById('speed')!.firstChild as Text;
+const streets = new StreetLookup(map.meta.streets, map.meta.neighborhoods);
+const minimap = new Minimap(document.getElementById('minimap') as HTMLCanvasElement, map.meta.terrain, world.heights, world.ground, world.footprints, map.meta.streets);
+const streetName = document.getElementById('street-name')!;
+const streetSub = document.getElementById('street-sub')!;
+const streetNext = document.getElementById('street-next')!;
+const heading = new THREE.Vector3();
+
+/** Street HUD: refreshed a few times a second; a new name has to persist briefly before it shows. */
+const STREET_REFRESH = 0.15;
+const STREET_SETTLE = 0.35;
+let streetTimer = 0;
+let shown: string | null = '';
+let candidate: string | null = null;
+let candidateFor = 0;
+function updateStreetHud(dt: number) {
+  streetTimer += dt;
+  if (streetTimer < STREET_REFRESH) return;
+  const step = streetTimer;
+  streetTimer = 0;
+  const p = car.mesh.position;
+  const name = streets.streetAt(p.x, p.z, heading.x, heading.z);
+  if (name !== candidate) {
+    candidate = name;
+    candidateFor = 0;
+  }
+  candidateFor += step;
+  if (candidateFor >= STREET_SETTLE && candidate !== shown) {
+    shown = candidate;
+    streetName.textContent = shown ?? 'Off street';
+    streetName.classList.toggle('off', shown === null);
+  }
+  streetSub.textContent = `${streets.neighborhood(p.x, p.z)} · heading ${compass(heading.x, heading.z)}`;
+  const next = shown ? streets.nextCross(p.x, p.z, heading.x, heading.z, shown) : null;
+  streetNext.textContent = next ? `Next: ${next}` : '';
+}
 
 addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight;
@@ -111,6 +148,9 @@ renderer.setAnimationLoop((now) => {
   world.water.update(now / 1000);
 
   speedEl.data = String(Math.round(car.speed * MS_TO_MPH));
+  heading.set(0, 0, 1).applyQuaternion(car.mesh.quaternion).setY(0).normalize();
+  updateStreetHud(frameDt);
+  minimap.draw(car.mesh.position.x, car.mesh.position.z, heading.x, heading.z, car.speed);
   post.render(scene, camera);
 });
 

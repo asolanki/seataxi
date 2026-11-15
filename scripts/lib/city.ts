@@ -49,6 +49,14 @@ const DISTRICT_STYLE: Record<District, Palette> = {
   center: { walls: ['#c9c2b2', '#a8b0ae', '#8f9a9c', '#d6cdb8', '#7d8a8e'], brick: ['#9c6650'], glass: 0.4, awnings: null },
 };
 
+const DISTRICT_LABEL: Record<District, string> = {
+  market: 'Pike Place Market', waterfront: 'Waterfront', pioneer: 'Pioneer Square', downtown: 'Downtown',
+  slu: 'Denny Triangle', belltown: 'Belltown', capitol: 'Capitol Hill', firsthill: 'First Hill', center: 'Seattle Center',
+};
+
+/** Neighborhood seeds for the HUD: the same nearest-center rule the building styles use. */
+export const NEIGHBORHOODS = DISTRICT_CENTERS.map((c) => ({ name: DISTRICT_LABEL[c.d], x: c.x, z: c.z, maxR: c.maxR }));
+
 const districtAt = (x: number, z: number): District => {
   let best = DISTRICT_CENTERS[0];
   let bestD = Infinity;
@@ -513,7 +521,7 @@ function addAwnings(mesh: MeshData, outer: Ring, id: number, color: THREE.Color,
 }
 
 /** 1 where a building footprint covers the terrain cell (keeps trees out of buildings). */
-export function footprintRaster(footprints: Footprint[]): Uint8Array {
+export function footprintRaster(footprints: Footprint[], dilate: boolean): Uint8Array {
   const grid = new Uint8Array(ROWS * COLS);
   for (const f of footprints) {
     const b = ringBounds(f.outer);
@@ -527,6 +535,7 @@ export function footprintRaster(footprints: Footprint[]): Uint8Array {
       }
     }
   }
+  if (!dilate) return grid;
   // Dilate by one cell so canopies don't clip walls.
   const out = grid.slice();
   for (let r = 1; r < ROWS - 1; r++) {

@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { buildingMaterial, flatMaterial, terrainMaterial } from './materials';
 import { buildSigns, type SignData } from './signs';
+import type { Neighborhood, StreetNetwork } from './streets';
 import { createWater, type Water } from './water';
 
 /** Layout of public/map/map.json, written by scripts/build-map.ts. */
@@ -19,11 +20,17 @@ export interface MapMeta {
   hydrants: { x: number; y: number; z: number; r: number }[];
   bins: { x: number; y: number; z: number; r: number }[];
   utilityPoles: { x: number; y: number; z: number; r: number }[];
+  streets: StreetNetwork;
+  neighborhoods: Neighborhood[];
   attribution: string;
 }
 
 export interface MapRuntime {
   water: Water;
+  /** Terrain-grid rasters, shared with the minimap. */
+  heights: Float32Array;
+  ground: Uint8Array;
+  footprints: Uint8Array;
 }
 
 const CHUNK = 128; // terrain cells per render chunk side
@@ -88,7 +95,7 @@ export function buildMap(
   scene.add(scenery(meta, gradient));
   scene.add(trolleyWires(meta, view<Float32Array>('wires')));
   scene.add(buildSigns(meta.signs, renderer.capabilities.getMaxAnisotropy()));
-  return { water };
+  return { water, heights: view<Float32Array>('terrain'), ground: view<Uint8Array>('ground'), footprints: view<Uint8Array>('footprints') };
 }
 
 function mesh(pos: Float32Array, idx: Uint32Array, material: THREE.Material, col?: Uint8Array, attr?: Uint16Array): THREE.Mesh {

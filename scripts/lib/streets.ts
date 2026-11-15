@@ -580,6 +580,61 @@ export function buildStreetMesh(roads: Road[], markings: MeshData, decks: MeshDa
   }
 }
 
+// ---------- street network export (HUD street names, minimap, routing) ----------
+/** Douglas-Peucker: drop points within `tol` meters of the simplified line. */
+function simplify(pts: [number, number][], tol: number): [number, number][] {
+  if (pts.length < 3) return pts;
+  const keep = new Uint8Array(pts.length);
+  keep[0] = keep[pts.length - 1] = 1;
+  const stack: [number, number][] = [[0, pts.length - 1]];
+  while (stack.length) {
+    const [a, b] = stack.pop()!;
+    const [ax, az] = pts[a];
+    const [bx, bz] = pts[b];
+    const len = Math.hypot(bx - ax, bz - az) || 1;
+    let worst = -1;
+    let at = -1;
+    for (let i = a + 1; i < b; i++) {
+      const d = Math.abs((bx - ax) * (az - pts[i][1]) - (ax - pts[i][0]) * (bz - az)) / len;
+      if (d > worst) {
+        worst = d;
+        at = i;
+      }
+    }
+    if (worst > tol) {
+      keep[at] = 1;
+      stack.push([a, at], [at, b]);
+    }
+  }
+  return pts.filter((_, i) => keep[i]);
+}
+
+export interface StreetNetwork {
+  names: string[];
+  /** n: name index (-1 unnamed), k: rank, w: roadway width, b: bridge, o: one-way, h: highway class, p: flat x,z list (0.1 m). */
+  roads: { n: number; k: number; w: number; b: number; o: number; h: string; p: number[] }[];
+}
+
+export function exportStreets(roads: Road[]): StreetNetwork {
+  const names: string[] = [];
+  const index = new Map<string, number>();
+  const out: StreetNetwork['roads'] = [];
+  for (const r of roads) {
+    const label = r.name ? signText(r.name) : r.way.tags.ref ? r.way.tags.ref.split(';')[0] : '';
+    let n = -1;
+    if (label) {
+      if (!index.has(label)) {
+        index.set(label, names.length);
+        names.push(label);
+      }
+      n = index.get(label)!;
+    }
+    const p = simplify(r.pts, 0.75).flatMap(([x, z]) => [Math.round(x * 10) / 10, Math.round(z * 10) / 10]);
+    out.push({ n, k: r.rank, w: Math.round(r.width * 10) / 10, b: r.bridge ? 1 : 0, o: r.oneway ? 1 : 0, h: r.way.tags.highway, p });
+  }
+  return { names, roads: out };
+}
+
 // ---------- trolley wires ----------
 export interface WirePole { x: number; y: number; z: number; r: number }
 
