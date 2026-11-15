@@ -38,6 +38,16 @@ sun.shadow.normalBias = 0.04;
 Object.assign(sun.shadow.camera, { left: -120, right: 120, top: 120, bottom: -120, near: 1, far: 900 });
 scene.add(sun, sun.target);
 const SUN_DISTANCE = 400;
+// Shadow-map texel grid in light space. The shadow frustum follows the car; snapping its
+// center to whole texels stops shadow edges from crawling across walls as you drive.
+const SHADOW_TEXEL = (sun.shadow.camera.right - sun.shadow.camera.left) / sun.shadow.mapSize.x;
+const LIGHT_RIGHT = new THREE.Vector3().crossVectors(SUN_DIR, new THREE.Vector3(0, 1, 0)).normalize();
+const LIGHT_UP = new THREE.Vector3().crossVectors(LIGHT_RIGHT, SUN_DIR).normalize();
+const shadowFocus = new THREE.Vector3();
+const snapToTexel = (axis: THREE.Vector3) => {
+  const d = shadowFocus.dot(axis);
+  shadowFocus.addScaledVector(axis, Math.round(d / SHADOW_TEXEL) * SHADOW_TEXEL - d);
+};
 
 const gradient = toonGradient();
 const sky = createSky(SUN_DIR, gradient);
@@ -82,7 +92,7 @@ renderer.setAnimationLoop((now) => {
     physics.step();
     accumulator -= STEP;
   }
-  car.sync();
+  car.sync(accumulator / STEP);
   if (freeCam) {
     camera.position.copy(freeCam.pos);
     camera.lookAt(freeCam.target);
@@ -92,8 +102,11 @@ renderer.setAnimationLoop((now) => {
 
   // Keep the shadow frustum centered on what the camera is looking at.
   const focus = freeCam ? freeCam.target : car.mesh.position;
-  sun.target.position.copy(focus);
-  sun.position.copy(focus).addScaledVector(SUN_DIR, SUN_DISTANCE);
+  shadowFocus.copy(focus);
+  snapToTexel(LIGHT_RIGHT);
+  snapToTexel(LIGHT_UP);
+  sun.target.position.copy(shadowFocus);
+  sun.position.copy(shadowFocus).addScaledVector(SUN_DIR, SUN_DISTANCE);
   sky.update(camera, now / 1000);
   world.water.update(now / 1000);
 

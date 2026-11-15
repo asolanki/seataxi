@@ -85,6 +85,12 @@ export class Car {
   private safe = { position: new THREE.Vector3(), yaw: 0 };
   private safeTimer = 0;
   private stuckTimer = 0;
+  // Pose at the start of the latest physics step, for render interpolation.
+  private readonly prevPos = new THREE.Vector3();
+  private readonly prevQuat = new THREE.Quaternion();
+  private readonly currPos = new THREE.Vector3();
+  private readonly currQuat = new THREE.Quaternion();
+  private snapPose = true;
 
   // Scratch values reused every step.
   private readonly q = new THREE.Quaternion();
@@ -123,6 +129,10 @@ export class Car {
   }
 
   step(dt: number, input: DriveInput): void {
+    const t0 = this.body.translation();
+    const r0 = this.body.rotation();
+    this.prevPos.set(t0.x, t0.y, t0.z);
+    this.prevQuat.set(r0.x, r0.y, r0.z, r0.w);
     if (input.reset) return this.respawn();
 
     const body = this.body;
@@ -242,12 +252,24 @@ export class Car {
     this.trackSafety(dt, grounded, up);
   }
 
-  /** Copy the physics state onto the visible model. */
-  sync(): void {
+  /**
+   * Place the visible model between the last two physics poses. Physics runs at a fixed 60 Hz
+   * but displays refresh at 60-144 Hz; without this the car (and the camera chasing it) moves
+   * on some frames and not others, which reads as the whole city juddering.
+   * `alpha` is how far the render time is into the next physics step (0..1).
+   */
+  sync(alpha: number): void {
     const t = this.body.translation();
     const r = this.body.rotation();
-    this.mesh.position.set(t.x, t.y, t.z);
-    this.mesh.quaternion.set(r.x, r.y, r.z, r.w);
+    this.currPos.set(t.x, t.y, t.z);
+    this.currQuat.set(r.x, r.y, r.z, r.w);
+    if (this.snapPose) {
+      this.prevPos.copy(this.currPos);
+      this.prevQuat.copy(this.currQuat);
+      this.snapPose = false;
+    }
+    this.mesh.position.lerpVectors(this.prevPos, this.currPos, alpha);
+    this.mesh.quaternion.slerpQuaternions(this.prevQuat, this.currQuat, alpha);
     for (const w of this.wheels) {
       const drop = w.grounded ? RAY_LENGTH - w.compression - WHEEL_RADIUS : SUSPENSION_REST;
       w.mesh.position.set(w.mount.x, w.mount.y - drop, w.mount.z);
@@ -284,6 +306,7 @@ export class Car {
     this.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
     this.steerAngle = 0;
     this.stuckTimer = 0;
+    this.snapPose = true;
     for (const w of this.wheels) w.compression = 0;
   }
 
