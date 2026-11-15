@@ -5,16 +5,21 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc && vite build",
-    "typecheck": "tsc",
-    "preview": "vite preview"
+    "build": "pnpm typecheck && vite build",
+    "typecheck": "tsc && tsc -p scripts",
+    "preview": "vite preview",
+    "map:fetch": "tsx scripts/fetch-data.ts",
+    "map:build": "tsx scripts/build-map.ts"
   },
   "dependencies": {
     "@dimforge/rapier3d-compat": "^0.21.0",
     "three": "^0.187.0"
   },
   "devDependencies": {
+    "@types/node": "^26.6.6",
     "@types/three": "^0.187.0",
+    "geotiff": "^3.0.5",
+    "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vite": "^8.3.8"
   }

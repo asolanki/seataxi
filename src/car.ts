@@ -1,7 +1,6 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import type { DriveInput } from './input';
-import { terrainHeight } from './world';
 
 /**
  * Arcade raycast car: a single rigid body held up by four spring raycasts.
@@ -99,6 +98,7 @@ export class Car {
     private readonly physics: RAPIER.World,
     scene: THREE.Scene,
     gradient: THREE.Texture,
+    /** position.y only bounds the ground search from above; the car is dropped onto whatever is below. */
     spawn: { position: THREE.Vector3; yaw: number },
   ) {
     this.body = physics.createRigidBody(
@@ -159,6 +159,9 @@ export class Car {
     const origin = new THREE.Vector3();
     const quarterMass = MASS / 4;
     const scrub = new THREE.Vector3(); // summed lateral tire impulse this step
+    // Rapier applies impulses to velocity immediately; queue them so every wheel reads the same
+    // pre-step velocity. Applying in-loop made FL→RR order leak into a slow yaw drift.
+    const pending: { impulse: THREE.Vector3; point: THREE.Vector3 }[] = [];
     let grounded = 0;
 
     for (const w of this.wheels) {
@@ -175,7 +178,7 @@ export class Car {
       grounded++;
       w.compression = RAY_LENGTH - hit.timeOfImpact;
       const springForce = Math.max(0, SPRING * w.compression + DAMPER * ((w.compression - prev) / dt));
-      body.applyImpulseAtPoint(up.clone().multiplyScalar(springForce * dt), origin, true);
+      pending.push({ impulse: up.clone().multiplyScalar(springForce * dt), point: origin.clone() });
 
       n.set(hit.normal.x, hit.normal.y, hit.normal.z);
       contact.copy(origin).addScaledVector(up, -hit.timeOfImpact);
@@ -204,17 +207,10 @@ export class Car {
       if (input.handbrake && !drifting && !w.front) longitudinal -= THREE.MathUtils.clamp(wheelSpeed * quarterMass, -maxLateral, maxLateral);
 
       scrub.addScaledVector(side, lateral);
-      body.applyImpulseAtPoint(
-        {
-          x: side.x * lateral + wheelFwd.x * longitudinal,
-          y: side.y * lateral + wheelFwd.y * longitudinal,
-          z: side.z * lateral + wheelFwd.z * longitudinal,
-        },
-        point,
-        true,
-      );
+      pending.push({ impulse: side.clone().multiplyScalar(lateral).addScaledVector(wheelFwd, longitudinal), point });
       w.spin += (wheelSpeed / WHEEL_RADIUS) * dt;
     }
+    for (const { impulse, point } of pending) body.applyImpulseAtPoint(impulse, point, true);
 
     if (grounded > 0 && drifting) {
       const travel = new THREE.Vector3(lv.x, lv.y, lv.z).addScaledVector(up, -(lv.x * up.x + lv.y * up.y + lv.z * up.z));
@@ -276,7 +272,10 @@ export class Car {
 
   private respawn() {
     const p = this.safe.position;
-    const y = Math.max(p.y, terrainHeight(p.x, p.z)) + 1.2;
+    this.ray.origin = { x: p.x, y: p.y + 3, z: p.z };
+    this.ray.dir = { x: 0, y: -1, z: 0 };
+    const hit = this.physics.castRay(this.ray, 1000, true, undefined, undefined, undefined, this.body);
+    const y = (hit ? p.y + 3 - hit.timeOfImpact : p.y) + 1.2;
     const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), this.safe.yaw);
     this.body.setTranslation({ x: p.x, y, z: p.z }, true);
     this.body.setRotation(q, true);

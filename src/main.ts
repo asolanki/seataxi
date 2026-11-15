@@ -3,13 +3,13 @@ import * as THREE from 'three';
 import { ChaseCamera } from './camera';
 import { Car } from './car';
 import { Input } from './input';
-import { SPAWN, buildWorld, toonGradient } from './world';
+import { buildMap, loadMap, toonGradient } from './map';
 
 const STEP = 1 / 60;
 const MAX_STEPS_PER_FRAME = 5;
 const MS_TO_MPH = 2.23694;
 
-await RAPIER.init();
+const [, map] = await Promise.all([RAPIER.init(), loadMap()]);
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
@@ -21,7 +21,7 @@ document.body.prepend(renderer.domElement);
 const scene = new THREE.Scene();
 const sky = new THREE.Color('#8fd3f4');
 scene.background = sky;
-scene.fog = new THREE.Fog(sky, 150, 520);
+scene.fog = new THREE.Fog(sky, 300, 1500);
 
 scene.add(new THREE.HemisphereLight('#dff4ff', '#6b8f5a', 1.4));
 const sun = new THREE.DirectionalLight('#fff3d6', 2.2);
@@ -34,10 +34,14 @@ const SUN_OFFSET = new THREE.Vector3(-80, 140, 60);
 const physics = new RAPIER.World({ x: 0, y: -20, z: 0 });
 physics.timestep = STEP;
 const gradient = toonGradient();
-buildWorld(scene, physics, gradient);
-const car = new Car(physics, scene, gradient, SPAWN);
+buildMap(scene, physics, gradient, renderer, map);
+// One empty step registers the static map with scene queries before the car raycasts for ground.
+physics.step();
+const { spawn } = map.meta;
+const car = new Car(physics, scene, gradient, { position: new THREE.Vector3(spawn.x, 1000, spawn.z), yaw: spawn.yaw });
+document.getElementById('attribution')!.textContent = map.meta.attribution;
 
-const camera = new THREE.PerspectiveCamera(62, innerWidth / innerHeight, 0.1, 2000);
+const camera = new THREE.PerspectiveCamera(62, innerWidth / innerHeight, 0.1, 4000);
 const chase = new ChaseCamera(camera);
 const input = new Input(window);
 const speedEl = document.getElementById('speed')!.firstChild as Text;
@@ -71,4 +75,4 @@ renderer.setAnimationLoop((now) => {
 });
 
 // Dev hook for automated checks from the browser console.
-if (import.meta.env.DEV) Object.assign(window, { __game: { car, physics } });
+if (import.meta.env.DEV) Object.assign(window, { __game: { car, physics, scene, camera, renderer } });

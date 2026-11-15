@@ -11,12 +11,14 @@
       #speed { position: absolute; right: 24px; bottom: 16px; font-size: 48px; font-weight: 800; font-variant-numeric: tabular-nums; }
       #speed small { font-size: 18px; margin-left: 4px; }
       #help { position: absolute; left: 16px; bottom: 16px; font-size: 14px; line-height: 1.5; opacity: 0.9; }
+      #attribution { position: absolute; right: 8px; top: 6px; font-size: 11px; opacity: 0.85; }
     </style>
   </head>
   <body>
     <div id="hud">
       <div id="speed">0<small>mph</small></div>
       <div id="help">W/S or ↑/↓ drive · A/D steer · Space drift · R reset<br />Gamepad: RT/LT drive · stick steer · A drift · Y reset</div>
+      <div id="attribution"></div>
     </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
