@@ -1,7 +1,7 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { buildingMaterial, flatMaterial } from './materials';
+import { buildingMaterial, flatMaterial, terrainMaterial } from './materials';
 import { buildSigns, type SignData } from './signs';
 import { createWater, type Water } from './water';
 
@@ -16,6 +16,9 @@ export interface MapMeta {
   signals: { x: number; y: number; z: number; r: number }[];
   lamps: { x: number; y: number; z: number; r: number }[];
   trolleyPoles: { x: number; y: number; z: number; r: number }[];
+  hydrants: { x: number; y: number; z: number; r: number }[];
+  bins: { x: number; y: number; z: number; r: number }[];
+  utilityPoles: { x: number; y: number; z: number; r: number }[];
   attribution: string;
 }
 
@@ -47,16 +50,20 @@ export function buildMap(
     return new Ctor(bin, b.offset, b.length) as T;
   };
 
-  buildTerrain(scene, physics, gradient, meta, view<Float32Array>('terrain'), view<Uint8Array>('ground'));
+  const { cols, rows, cell, x0, z0 } = meta.terrain;
+  const field = new THREE.DataTexture(view<Uint8Array>('streetField'), cols, rows, THREE.RGBAFormat);
+  field.magFilter = field.minFilter = THREE.LinearFilter;
+  field.needsUpdate = true;
+  const kind = new THREE.DataTexture(view<Uint8Array>('streetKind'), cols, rows, THREE.RGBAFormat);
+  kind.magFilter = kind.minFilter = THREE.LinearFilter;
+  kind.needsUpdate = true;
+  const ground = terrainMaterial(gradient, { field, kind, grid: new THREE.Vector4(x0, z0, cell, 0), size: new THREE.Vector2(cols, rows) });
+  buildTerrain(scene, physics, ground, meta, view<Float32Array>('terrain'), view<Uint8Array>('ground'));
 
   const buildings = mesh(view('buildings.pos'), view('buildings.idx'), buildingMaterial(gradient), view<Uint8Array>('buildings.col'), view<Uint16Array>('buildings.attr'));
   buildings.castShadow = buildings.receiveShadow = true;
   scene.add(buildings);
   addTrimesh(physics, view('buildings.pos'), view('buildings.idx'));
-
-  const streets = mesh(view('streets.pos'), view('streets.idx'), flatMaterial(gradient, { side: THREE.DoubleSide }), view<Uint8Array>('streets.col'));
-  streets.receiveShadow = true;
-  scene.add(streets);
 
   const marks = mesh(view('marks.pos'), view('marks.idx'), flatMaterial(gradient, { side: THREE.DoubleSide }), view<Uint8Array>('marks.col'));
   marks.receiveShadow = true;
@@ -97,14 +104,12 @@ function mesh(pos: Float32Array, idx: Uint32Array, material: THREE.Material, col
 function buildTerrain(
   scene: THREE.Scene,
   physics: RAPIER.World,
-  gradient: THREE.Texture,
+  material: THREE.Material,
   meta: MapMeta,
   heights: Float32Array,
   ground: Uint8Array,
 ) {
   const { cols, rows, cell, x0, z0 } = meta.terrain;
-  const material = new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: gradient });
-
   for (let r0 = 0; r0 < rows - 1; r0 += CHUNK) {
     for (let c0 = 0; c0 < cols - 1; c0 += CHUNK) {
       const nr = Math.min(CHUNK, rows - 1 - r0) + 1;
@@ -238,19 +243,57 @@ function scenery(meta: MapMeta, gradient: THREE.Texture): THREE.Group {
   [poles, arms, heads].forEach((p) => (p.castShadow = true));
   group.add(poles, arms, heads);
 
-  // Street lamps.
-  const lampGeo = new THREE.CylinderGeometry(0.08, 0.11, 7.4, 6).translate(0, 3.7, 0);
-  const lampHead = new THREE.BoxGeometry(0.5, 0.18, 0.9).translate(0, 7.4, 0.35);
-  const lampPoles = new THREE.InstancedMesh(lampGeo, poleMat, meta.lamps.length);
-  const lampHeads = new THREE.InstancedMesh(lampHead, new THREE.MeshLambertMaterial({ color: '#8f958f' }), meta.lamps.length);
-  meta.lamps.forEach((s, i) => {
-    q.setFromAxisAngle(up, s.r);
-    m.compose(v.set(s.x, s.y, s.z), q, new THREE.Vector3(1, 1, 1));
-    lampPoles.setMatrixAt(i, m);
-    lampHeads.setMatrixAt(i, m);
-  });
-  lampPoles.castShadow = true;
-  group.add(lampPoles, lampHeads);
+  // Instanced street furniture: one draw per kind.
+  const place = (geo: THREE.BufferGeometry, material: THREE.Material, posts: { x: number; y: number; z: number; r: number }[], shadow = true) => {
+    const inst = new THREE.InstancedMesh(geo, material, posts.length);
+    posts.forEach((p, i) => {
+      q.setFromAxisAngle(up, p.r);
+      inst.setMatrixAt(i, m.compose(v.set(p.x, p.y, p.z), q, new THREE.Vector3(1, 1, 1)));
+    });
+    inst.castShadow = shadow;
+    group.add(inst);
+  };
+  const steel = new THREE.MeshToonMaterial({ color: '#7d8580', gradientMap: gradient });
+  // Cobra-head street light: tall pole, arm out over the road (+z), flat luminaire.
+  place(
+    mergeGeometries([
+      new THREE.CylinderGeometry(0.09, 0.14, 8.6, 6).translate(0, 4.3, 0),
+      new THREE.CylinderGeometry(0.05, 0.05, 2.0, 5).rotateX(Math.PI / 2 - 0.12).translate(0, 8.75, 0.95),
+      new THREE.BoxGeometry(0.42, 0.16, 0.85).translate(0, 8.82, 2.05),
+    ]),
+    steel,
+    meta.lamps,
+  );
+  // Seattle hydrants are yellow; city trash cans are dark green.
+  place(
+    mergeGeometries([
+      new THREE.CylinderGeometry(0.16, 0.19, 0.62, 8).translate(0, 0.31, 0),
+      new THREE.SphereGeometry(0.17, 8, 4, 0, Math.PI * 2, 0, Math.PI / 2).translate(0, 0.62, 0),
+      new THREE.CylinderGeometry(0.06, 0.06, 0.46, 6).rotateZ(Math.PI / 2).translate(0, 0.42, 0),
+    ]),
+    new THREE.MeshToonMaterial({ color: '#e0b632', gradientMap: gradient }),
+    meta.hydrants,
+    false,
+  );
+  place(
+    mergeGeometries([
+      new THREE.CylinderGeometry(0.32, 0.29, 0.95, 10).translate(0, 0.475, 0),
+      new THREE.CylinderGeometry(0.34, 0.34, 0.08, 10).translate(0, 0.99, 0),
+    ]),
+    new THREE.MeshToonMaterial({ color: '#2f4a3a', gradientMap: gradient }),
+    meta.bins,
+    false,
+  );
+  // Wooden utility poles with a crossarm (lines are in the wire buffer).
+  place(
+    mergeGeometries([
+      new THREE.CylinderGeometry(0.12, 0.17, 10.2, 7).translate(0, 5.1, 0),
+      new THREE.BoxGeometry(2.1, 0.12, 0.12).rotateY(Math.PI / 2).translate(0, 9.2, 0),
+      new THREE.BoxGeometry(0.5, 0.9, 0.5).translate(0, 7.9, 0.28),
+    ]),
+    new THREE.MeshToonMaterial({ color: '#6b5440', gradientMap: gradient }),
+    meta.utilityPoles,
+  );
 
   return group;
 }

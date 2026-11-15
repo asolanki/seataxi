@@ -539,7 +539,8 @@ export function footprintRaster(footprints: Footprint[]): Uint8Array {
 }
 
 // ---------- trees ----------
-export interface Tree { x: number; y: number; z: number; s: number; t: number; r: number }
+/** t: 1 = conifer. g: street trees stand in a sidewalk grate, aligned to this heading. */
+export interface Tree { x: number; y: number; z: number; s: number; t: number; r: number; g?: number }
 
 const CONIFER = /pinus|picea|abies|pseudotsuga|thuja|tsuga|sequoia|cupressus|chamaecyparis/i;
 
@@ -564,7 +565,7 @@ export function placeTrees(
     if (c < 0 || r < 0 || c >= COLS || r >= ROWS) return true;
     return occupied[r * COLS + c] === 1 || streets.clearance(x, z, -1) < 0.8;
   };
-  const push = (x: number, z: number, seed: number, coniferBias: number) => {
+  const push = (x: number, z: number, seed: number, coniferBias: number, grate?: number) => {
     if (blocked(x, z)) return;
     const h = hash01(seed);
     trees.push({
@@ -572,6 +573,7 @@ export function placeTrees(
       s: 0.75 + hash01(seed + 3) * 0.6,
       t: h < coniferBias ? 1 : 0,
       r: hash01(seed + 7) * Math.PI * 2,
+      g: grate,
     });
   };
 
@@ -594,11 +596,12 @@ export function placeTrees(
       travelled = 0;
       const dx = (bx - ax) / len;
       const dz = (bz - az) / len;
-      const off = road.width / 2 + road.sidewalk * 0.6;
+      if (road.sidewalk === 0) continue;
+      const off = road.width / 2 + Math.min(1.3, road.sidewalk * 0.4);
       for (const side of [1, -1]) {
         if (rnd() < 0.35) continue;
         const along = (rnd() - 0.5) * 3;
-        push(bx - dz * off * side + dx * along, bz + dx * off * side + dz * along, road.way.id * 31 + i * 2 + side, 0.08);
+        push(bx - dz * off * side + dx * along, bz + dx * off * side + dz * along, road.way.id * 31 + i * 2 + side, 0.08, Math.atan2(dx, dz));
       }
     }
   }
@@ -617,21 +620,4 @@ export function placeTrees(
   if (trees.length <= max) return trees;
   const keep = max / trees.length;
   return trees.filter((t) => hash01(Math.round(t.x * 31 + t.z * 17)) < keep);
-}
-
-// ---------- props ----------
-export interface Prop { x: number; y: number; z: number; r: number }
-
-export function placeProps(nodes: Map<number, [number, number]>, nodeTags: Map<number, Tags>, terrain: Float32Array) {
-  const signals: Prop[] = [];
-  const lamps: Prop[] = [];
-  for (const [id, tags] of nodeTags) {
-    const p = nodes.get(id);
-    if (!p) continue;
-    const y = sampleGrid(terrain, p[0], p[1]);
-    const r = hash01(id) * Math.PI * 2;
-    if (tags.highway === 'traffic_signals') signals.push({ x: p[0], y, z: p[1], r });
-    else if (tags.highway === 'street_lamp') lamps.push({ x: p[0], y, z: p[1], r });
-  }
-  return { signals, lamps };
 }

@@ -217,34 +217,54 @@ function spaceNeedle(mesh: MeshData, x: number, z: number, ground: number) {
 }
 
 // ---------- monorail ----------
-function monorail(mesh: MeshData, points: [number, number][], terrain: Float32Array) {
-  const deck = 8.4;
+/**
+ * Seattle Center Monorail along its real OSM alignment. The guideway is resampled every
+ * 12 m and held a constant height above the street; columns only stand where they're clear
+ * of every roadway, so the beam simply spans over intersections.
+ */
+function monorail(mesh: MeshData, line: [number, number][], terrain: Float32Array, canStand: (x: number, z: number) => boolean) {
+  const DECK = 9;
+  const STEP = 12;
   const beamColor = new THREE.Color('#cfd3d4');
   const stripe = new THREE.Color('#2f6f9f');
-  for (let i = 1; i < points.length; i++) {
-    const [ax, az] = points[i - 1];
-    const [bx, bz] = points[i];
-    const len = Math.hypot(bx - ax, bz - az);
-    const yaw = Math.atan2(bx - ax, bz - az);
-    const mid = new THREE.Vector3((ax + bx) / 2, sampleGrid(terrain, ax, az) + deck, (az + bz) / 2);
-    box(mesh, mid, new THREE.Vector3(3.4, 1.5, len + 0.4), yaw, beamColor);
-    box(mesh, mid.clone().add(new THREE.Vector3(0, -0.9, 0)), new THREE.Vector3(3.5, 0.5, len + 0.4), yaw, stripe);
-    // Columns every ~28 m.
-    const n = Math.max(1, Math.round(len / 28));
-    for (let k = 0; k < n; k++) {
-      const t = (k + 0.5) / n;
-      const px = ax + (bx - ax) * t;
-      const pz = az + (bz - az) * t;
-      const g = sampleGrid(terrain, px, pz);
-      if (g < SEABED + 0.5) continue;
-      rod(mesh, new THREE.Vector3(px, g, pz), new THREE.Vector3(px, sampleGrid(terrain, ax, az) + deck - 0.7, pz), 0.7, beamColor, 8);
+  const pts: THREE.Vector3[] = [];
+  for (let i = 1; i < line.length; i++) {
+    const [ax, az] = line[i - 1];
+    const [bx, bz] = line[i];
+    const n = Math.max(1, Math.ceil(Math.hypot(bx - ax, bz - az) / STEP));
+    for (let k = i === 1 ? 0 : 1; k <= n; k++) {
+      const x = ax + ((bx - ax) * k) / n;
+      const z = az + ((bz - az) * k) / n;
+      pts.push(new THREE.Vector3(x, sampleGrid(terrain, x, z) + DECK, z));
     }
   }
-  // Stations: a glazed hall at each end.
-  for (const [px, pz] of [points[0], points[points.length - 1]]) {
-    const g = sampleGrid(terrain, px, pz);
-    box(mesh, new THREE.Vector3(px, g + 9, pz), new THREE.Vector3(16, 7, 30), 0.35, new THREE.Color('#b9c4c8'));
-    box(mesh, new THREE.Vector3(px, g + 13.2, pz), new THREE.Vector3(17, 1.4, 31), 0.35, beamColor);
+  // Smooth the deck profile so the beam glides instead of following every bump.
+  for (let pass = 0; pass < 4; pass++) for (let i = 1; i < pts.length - 1; i++) pts[i].y = (pts[i - 1].y + 2 * pts[i].y + pts[i + 1].y) / 4;
+  const segment = (a: THREE.Vector3, b: THREE.Vector3, w: number, h: number, drop: number, color: THREE.Color) => {
+    const dir = b.clone().sub(a);
+    const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), dir.clone().normalize());
+    const c = a.clone().add(b).multiplyScalar(0.5).add(new THREE.Vector3(0, -drop, 0));
+    mesh.append(new THREE.BoxGeometry(w, h, dir.length() + 0.3), new THREE.Matrix4().compose(c, q, new THREE.Vector3(1, 1, 1)), color);
+  };
+  let sinceColumn = 99;
+  for (let i = 1; i < pts.length; i++) {
+    segment(pts[i - 1], pts[i], 3.4, 1.5, 0, beamColor);
+    segment(pts[i - 1], pts[i], 3.5, 0.5, 0.9, stripe);
+    sinceColumn += STEP;
+    const p = pts[i];
+    if (sinceColumn >= 30 && canStand(p.x, p.z)) {
+      const g = sampleGrid(terrain, p.x, p.z);
+      if (g > SEABED + 0.5) {
+        rod(mesh, new THREE.Vector3(p.x, g, p.z), new THREE.Vector3(p.x, p.y - 0.7, p.z), 0.75, beamColor, 8);
+        sinceColumn = 0;
+      }
+    }
+  }
+  // Stations: an elevated glazed hall at each end, clear of the street below.
+  for (const p of [pts[0], pts[pts.length - 1]]) {
+    const yaw = Math.atan2(pts[1].x - pts[0].x, pts[1].z - pts[0].z);
+    box(mesh, new THREE.Vector3(p.x, p.y + 2.6, p.z), new THREE.Vector3(14, 6, 28), yaw, new THREE.Color('#b9c4c8'));
+    box(mesh, new THREE.Vector3(p.x, p.y + 6.2, p.z), new THREE.Vector3(15, 1.2, 29), yaw, beamColor);
   }
 }
 
@@ -319,6 +339,8 @@ export function buildLandmarks(
   terrain: Float32Array,
   rings: { ring: Ring; tags: Tags }[],
   pike: PikeCorner,
+  monorailLines: [number, number][][],
+  canStand: (x: number, z: number) => boolean,
 ): LandmarkResult {
   const mesh = new MeshData();
   const names: string[] = [];
@@ -337,14 +359,7 @@ export function buildLandmarks(
   pikePlaceSign(mesh, sx2, sz2, sampleGrid(terrain, pike.x, pike.z), new THREE.Vector3(pike.dx, 0, pike.dz));
   names.push('Pike Place Market sign');
 
-  const monorailPts = [
-    at(-122.33747, 47.61137),
-    at(-122.34180, 47.61460),
-    at(-122.34600, 47.61760),
-    at(-122.34900, 47.62020),
-    at(-122.35095, 47.62168),
-  ];
-  monorail(mesh, monorailPts, terrain);
+  for (const line of monorailLines) if (line.length >= 2) monorail(mesh, line, terrain, canStand);
   names.push('Seattle Center Monorail');
 
   piers(mesh, rings, terrain);

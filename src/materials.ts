@@ -114,3 +114,138 @@ export function buildingMaterial(gradient: THREE.Texture) {
   material.customProgramCacheKey = () => 'seataxi-facade-v3';
   return material;
 }
+
+/**
+ * Ground shader: draws roadway, gutters, curbs and sidewalks from the street field
+ * (two signed distance fields plus the nearest street's direction), so curb lines are crisp at
+ * any distance and corners wrap around junctions without any per-street geometry.
+ */
+const STREET_HELPERS = /* glsl */ `
+  uniform sampler2D tStreet;
+  uniform sampler2D tKind;
+  uniform vec4 streetGrid; // x0, z0, cell, unused
+  uniform vec2 streetSize; // cols, rows
+  varying vec3 vWorld;
+  float sh(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+  float sn(vec2 p) {
+    vec2 i = floor(p), f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(sh(i), sh(i + vec2(1, 0)), u.x), mix(sh(i + vec2(0, 1)), sh(i + vec2(1, 1)), u.x), u.y);
+  }
+  vec3 lin(vec3 c) { return pow(c, vec3(2.2)); }
+  // 1 on a line of the given width where x crosses a multiple of 'period' (anti-aliased).
+  float gridLine(float x, float period, float width) {
+    float f = fract(x / period);
+    float d = min(f, 1.0 - f) * period;
+    float w = fwidth(x) * 0.75;
+    return 1.0 - smoothstep(width, width + w, d);
+  }
+`;
+
+const STREET_GLSL = /* glsl */ `
+  {
+    vec2 suv = ((vWorld.xz - streetGrid.xy) / streetGrid.z + 0.5) / streetSize;
+    vec4 sf = texture2D(tStreet, suv);
+    float dRoad = (sf.r * 255.0 - 128.0) * 0.05;
+    float dWalk = (sf.g * 255.0 - 128.0) * 0.05;
+    vec2 c2 = sf.ba * 2.0 - 1.0;
+    float th = 0.5 * atan(c2.y, c2.x);
+    vec2 along = vec2(cos(th), sin(th));
+    vec2 across = vec2(-along.y, along.x);
+    // One-hot surface weights (asphalt, pavers, concrete, alley), sharpened into a clean seam.
+    vec4 kw = smoothstep(0.3, 0.7, texture2D(tKind, suv));
+    kw /= max(kw.r + kw.g + kw.b + kw.a, 1e-3);
+    float a = dot(vWorld.xz, along);
+    float b = dot(vWorld.xz, across);
+    float wR = fwidth(dRoad) * 0.75 + 0.005;
+    float wW = fwidth(dWalk) * 0.75 + 0.005;
+    float detail = 1.0 - smoothstep(0.08, 0.3, fwidth(a));
+
+    // ---- sidewalk: concrete panels, a light curb, a shadow line where it meets the road ----
+    vec3 walk = lin(vec3(0.80, 0.785, 0.745)) * (0.96 + 0.06 * sn(vWorld.xz * 1.7));
+    float joints = max(gridLine(a, 1.5, 0.025), gridLine(dRoad, 1.6, 0.025) * step(0.5, dRoad));
+    walk = mix(walk, walk * 0.8, joints * detail);
+    float curbTop = smoothstep(-wR, wR, dRoad) * (1.0 - smoothstep(0.32 - wR, 0.32 + wR, dRoad));
+    walk = mix(walk, lin(vec3(0.88, 0.87, 0.83)), curbTop);
+    walk = mix(walk, walk * 0.75, 1.0 - smoothstep(0.0, 0.05 + wW, abs(dWalk))); // back edge
+    float inWalk = 1.0 - smoothstep(-wW, wW, dWalk);
+
+    // ---- roadway ----
+    vec3 road = lin(vec3(0.34, 0.355, 0.37));
+    road *= 0.93 + 0.1 * sn(vWorld.xz * 2.3) * detail;
+    road *= 0.9 + 0.16 * smoothstep(0.3, 0.8, sn(vWorld.xz * 0.09));
+    // Patched trenches: long rectangles of fresher, darker asphalt.
+    vec2 cellP = floor(vec2(a / 11.0, b / 3.2));
+    vec2 inCell = fract(vec2(a / 11.0, b / 3.2));
+    float patchMask = step(0.88, sh(cellP)) * step(0.15, inCell.x) * step(inCell.x, 0.85) * step(0.2, inCell.y) * step(inCell.y, 0.8);
+    road = mix(road, road * 0.78, patchMask * detail);
+    // Tar snakes: sealed cracks, squiggly dark lines in patches of older pavement.
+    float crackLine = 1.0 - smoothstep(0.0, 0.015 + fwidth(vWorld.x) * 0.02, abs(sn(vWorld.xz * 0.33) - 0.5));
+    road *= 1.0 - 0.35 * crackLine * smoothstep(0.55, 0.7, sn(vWorld.xz * 0.045 + 7.0)) * detail;
+    // Darker oily band in the middle of each lane where cars drip.
+    road *= 1.0 - 0.06 * (1.0 - smoothstep(0.0, 0.9, abs(fract((dRoad + 0.4) / 3.3) - 0.5) * 3.3)) * step(dRoad, -1.0);
+    // Pavers (Pike Place, pedestrian streets): running-bond brick.
+    vec2 brick = vec2(a / 0.24, b / 0.12);
+    brick.x += 0.5 * mod(floor(brick.y), 2.0);
+    vec2 bf = fract(brick);
+    float mortar = smoothstep(0.03, 0.09, min(bf.x, 1.0 - bf.x)) * smoothstep(0.05, 0.14, min(bf.y, 1.0 - bf.y));
+    vec3 pavers = mix(lin(vec3(0.5, 0.45, 0.4)), lin(vec3(0.56, 0.37, 0.30)) * (0.88 + 0.18 * sh(floor(brick))), mix(0.8, mortar, detail));
+    // Concrete pavement (freeways, many Seattle streets): lane-wide panels with sawn joints.
+    vec3 concretePave = lin(vec3(0.6, 0.6, 0.58)) * (0.94 + 0.08 * sn(vWorld.xz * 1.3)) * (0.94 + 0.1 * sh(floor(vec2(a / 4.5, dRoad / 3.3))));
+    concretePave = mix(concretePave, concretePave * 0.72, max(gridLine(a, 4.5, 0.025), gridLine(dRoad, 3.3, 0.025)) * detail);
+    // Alleys: lighter, more patched asphalt.
+    vec3 alley = mix(road, lin(vec3(0.46, 0.46, 0.45)), 0.4 + 0.3 * sn(vWorld.xz * 0.4));
+    road = road * kw.r + pavers * kw.g + concretePave * kw.b + alley * kw.a;
+    // Concrete gutter pan along the curb, and the curb's own shadow line.
+    // Asphalt streets and alleys only: pavers and freeway concrete run to the edge.
+    float gutterOn = kw.r + kw.a;
+    float gutter = smoothstep(-0.5 - wR, -0.5 + wR, dRoad) * gutterOn;
+    road = mix(road, lin(vec3(0.6, 0.59, 0.56)), gutter * 0.9);
+    road = mix(road, road * 0.55, (1.0 - smoothstep(0.0, 0.07 + wR, -dRoad)) * step(dRoad, 0.0));
+    // Utility covers: one round lid in some lane cells.
+    vec2 mc = vec2(a / 19.0, b / 4.0);
+    vec2 mid = floor(mc);
+    vec2 mpos = (mid + vec2(0.3 + 0.4 * sh(mid + 3.1), 0.5)) * vec2(19.0, 4.0);
+    float md = length(vec2(a, b) - mpos);
+    float lid = step(0.82, sh(mid)) * (1.0 - smoothstep(0.42, 0.42 + fwidth(a), md)) * step(dRoad, -1.2);
+    road = mix(road, mix(road * 0.6, road * 0.85, smoothstep(0.3, 0.36, md)), lid * detail);
+    float inRoad = 1.0 - smoothstep(-wR, wR, dRoad);
+
+    // Frontage: downtown sidewalks run to the building line, so pave the strip behind the walk too
+    // (but leave park and greenbelt ground green).
+    vec3 g = diffuseColor.rgb;
+    float urban = 1.0 - step(g.r * 1.15, g.g);
+    vec3 plaza = lin(vec3(0.72, 0.705, 0.67)) * (0.95 + 0.06 * sn(vWorld.xz * 0.9));
+    plaza = mix(plaza, plaza * 0.85, max(gridLine(a, 3.0, 0.03), gridLine(dWalk, 3.0, 0.03)) * detail);
+    float frontage = urban * (1.0 - smoothstep(6.0, 7.5, dWalk));
+    g = mix(g, plaza, frontage);
+
+    diffuseColor.rgb = mix(mix(g, walk, inWalk), road, inRoad);
+  }
+`;
+
+export interface StreetTextures {
+  field: THREE.DataTexture;
+  kind: THREE.DataTexture;
+  grid: THREE.Vector4;
+  size: THREE.Vector2;
+}
+
+export function terrainMaterial(gradient: THREE.Texture, street: StreetTextures) {
+  const material = new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: gradient });
+  material.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, {
+      tStreet: { value: street.field },
+      tKind: { value: street.kind },
+      streetGrid: { value: street.grid },
+      streetSize: { value: street.size },
+    });
+    shader.vertexShader = `varying vec3 vWorld;\n${shader.vertexShader}`.replace(
+      '#include <project_vertex>',
+      `#include <project_vertex>\n vWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;`,
+    );
+    shader.fragmentShader = `${STREET_HELPERS}\n${shader.fragmentShader}`.replace('#include <color_fragment>', `#include <color_fragment>\n${STREET_GLSL}`);
+  };
+  material.customProgramCacheKey = () => 'seataxi-street-v3';
+  return material;
+}

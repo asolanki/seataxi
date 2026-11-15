@@ -14,16 +14,13 @@
 import * as THREE from 'three';
 import { MeshData, X0, Z0, CELL, COLS, ROWS, smoothstep, sampleGrid, type OsmWay, type Tags, type Ring, wayRing, pointInRing, ringBounds } from './mapdata.ts';
 
-export const SIDEWALK_COLOR = new THREE.Color('#cfccc4');
-export const CURB_COLOR = new THREE.Color('#a5a29a');
-export const ASPHALT_COLOR = new THREE.Color('#5a6065');
+const ASPHALT_COLOR = new THREE.Color('#5a6065');
+const FASCIA_COLOR = new THREE.Color('#b9b4aa');
 const YELLOW = new THREE.Color('#e8b63c');
 const WHITE = new THREE.Color('#e9e6de');
 /** Seattle paints its bike lanes green along Pike/Pine, Broadway and 2nd Ave. */
 const BIKE_GREEN = new THREE.Color('#4f9a5c');
 
-const CURB_HEIGHT = 0.15;
-const ROAD_LIFT = 0.02;
 const MARK_LIFT = 0.045;
 const PROFILE_STEP = 3; // meters between cross-sections
 
@@ -40,7 +37,24 @@ const ROAD_RANK: Record<string, number> = {
 const CURBSIDE: Record<string, number> = {
   motorway: 3, trunk: 3, primary: 4.8, secondary: 4.8, tertiary: 4.8, unclassified: 4.8, residential: 4.8, living_street: 2.4,
 };
-const SIDEWALK: Record<string, number> = { motorway: 2.4, primary: 3.6, secondary: 3.4, tertiary: 3.2, residential: 3, living_street: 2.4, service: 2 };
+/** Sidewalk width per side. Alleys, pedestrian streets and freeways have none. */
+const SIDEWALK: Record<string, number> = {
+  motorway: 0, motorway_link: 0, trunk: 0, primary: 3.6, secondary: 3.4, tertiary: 3.2, unclassified: 2.8, residential: 2.8,
+  living_street: 0, pedestrian: 0, service: 0,
+};
+
+/** Street surface kinds, read by the terrain shader (src/materials.ts). Keep in sync. */
+export const enum Surface { Asphalt = 0, Pavers = 1, Concrete = 2, Alley = 3 }
+/** OSM `surface` wins (Seattle has a lot of concrete streets, and brick at the Market). */
+function surfaceOf(tags: Tags): Surface {
+  const surface = tags.surface ?? '';
+  if (/^(sett|paving_stones|bricks?|cobblestone|pebblestone)$/.test(surface)) return Surface.Pavers;
+  if (surface.startsWith('concrete')) return Surface.Concrete;
+  if (surface) return tags.highway === 'service' ? Surface.Alley : Surface.Asphalt;
+  if (tags.highway === 'pedestrian') return Surface.Pavers;
+  if (tags.highway?.startsWith('motorway')) return Surface.Concrete;
+  return tags.highway === 'service' ? Surface.Alley : Surface.Asphalt;
+}
 const SKIP_SERVICE: Record<string, true> = { driveway: true, parking_aisle: true, 'drive-through': true };
 
 export interface Road {
@@ -161,13 +175,29 @@ const SMOOTH_PASSES = 45;
  * in over a shoulder, and every road profile is re-sampled from the result, so the street
  * you see is exactly the surface the car drives on.
  */
-export function carveRoads(terrain: Float32Array, roads: Road[]): void {
+export interface StreetField {
+  /** RGBA8 per terrain cell: roadway SDF, sidewalk SDF (both 128 + m/0.05), cos 2θ, sin 2θ of the nearest street. */
+  field: Uint8Array;
+  /** One-hot RGBA8 surface of the nearest street (asphalt, pavers, concrete, alley): filtered linearly, it gives smooth seams. */
+  kind: Uint8Array;
+}
+
+const SDF_STEP = 0.05;
+const sdfByte = (d: number) => 128 + THREE.MathUtils.clamp(Math.round(d / SDF_STEP), -127, 127);
+
+export function carveRoads(terrain: Float32Array, roads: Road[]): StreetField {
   const N = terrain.length;
-  const edge = new Float32Array(N).fill(Infinity); // meters beyond the nearest street's outer edge
+  const edge = new Float32Array(N).fill(Infinity); // meters beyond the nearest street's outer (sidewalk) edge
+  const roadD = new Float32Array(N).fill(Infinity); // meters beyond the nearest roadway edge (<0: on the road)
+  const dirX = new Float32Array(N);
+  const dirZ = new Float32Array(N);
+  const kind = new Uint8Array(N);
   for (const road of roads) {
     if (road.bridge) continue;
-    const outer = road.width / 2 + road.sidewalk;
+    const half = road.width / 2;
+    const outer = half + road.sidewalk;
     const reach = outer + SHOULDER;
+    const surface = surfaceOf(road.way.tags);
     for (let i = 1; i < road.pts.length; i++) {
       const [ax, az] = road.pts[i - 1];
       const [bx, bz] = road.pts[i];
@@ -183,9 +213,15 @@ export function carveRoads(terrain: Float32Array, roads: Road[]): void {
         for (let c = c0; c <= c1; c++) {
           const x = X0 + c * CELL;
           const t = THREE.MathUtils.clamp(((x - ax) * dx + (z - az) * dz) / len2, 0, 1);
-          const d = Math.hypot(x - (ax + dx * t), z - (az + dz * t)) - outer;
+          const dist = Math.hypot(x - (ax + dx * t), z - (az + dz * t));
           const k = r * COLS + c;
-          if (d < edge[k]) edge[k] = d;
+          if (dist - outer < edge[k]) edge[k] = dist - outer;
+          if (dist - half < roadD[k]) {
+            roadD[k] = dist - half;
+            dirX[k] = dx;
+            dirZ[k] = dz;
+            kind[k] = surface;
+          }
         }
       }
     }
@@ -247,6 +283,19 @@ export function carveRoads(terrain: Float32Array, roads: Road[]): void {
 
   for (const road of roads) if (!road.bridge) road.heights = road.pts.map(([x, z]) => sampleGrid(terrain, x, z));
   solveBridges(roads, terrain);
+
+  const field = new Uint8Array(N * 4);
+  for (let k = 0; k < N; k++) {
+    // Walk SDF <= road SDF everywhere: a street with no sidewalk simply has walk == road.
+    field[k * 4] = sdfByte(roadD[k]);
+    field[k * 4 + 1] = sdfByte(edge[k]);
+    const th = Math.atan2(dirZ[k], dirX[k]);
+    field[k * 4 + 2] = Math.round((Math.cos(2 * th) * 0.5 + 0.5) * 255);
+    field[k * 4 + 3] = Math.round((Math.sin(2 * th) * 0.5 + 0.5) * 255);
+  }
+  const oneHot = new Uint8Array(N * 4);
+  for (let k = 0; k < N; k++) oneHot[k * 4 + kind[k]] = 255;
+  return { field, kind: oneHot };
 }
 
 /**
@@ -365,9 +414,9 @@ export class SegmentIndex {
   }
 }
 
-const CROSSWALK_BARS = 4;
-const CROSSWALK_BAR = 0.55;
-const CROSSWALK_GAP = 1.05;
+const CROSSWALK_LENGTH = 3;
+const CROSSWALK_BAR = 0.6;
+const CROSSWALK_PITCH = 1.2;
 
 interface Station {
   x: number;
@@ -396,41 +445,18 @@ function stations(road: Road, index: SegmentIndex): Station[] {
   });
 }
 
-/** Sidewalk + curb + roadway strip for one road, plus its markings. */
-export function buildStreetMesh(roads: Road[], surface: MeshData, markings: MeshData, decks: MeshData) {
+/**
+ * Road markings and bridge decks. The roadway, curbs and sidewalks themselves are drawn by
+ * the terrain shader from the street field, so corners and junctions come out clean.
+ */
+export function buildStreetMesh(roads: Road[], markings: MeshData, decks: MeshData) {
   const index = new SegmentIndex();
   for (const road of roads) index.add(road);
 
   for (const road of roads) {
     if (road.bridge) continue;
     const half = road.width / 2;
-    const sw = road.sidewalk;
     const st = stations(road, index);
-    const ring: { A: number; B: number; C: number; D: number; E: number; F: number }[] = [];
-
-    for (const s of st) {
-      const sidewalk = sw * s.kerb;
-      const curbH = CURB_HEIGHT * s.kerb;
-      const p = (off: number, y: number, color: THREE.Color) =>
-        surface.vert(s.x + s.nx * off, y, s.z + s.nz * off, color);
-      ring.push({
-        A: p(half + sidewalk, s.h + curbH, SIDEWALK_COLOR),
-        B: p(half, s.h + curbH, CURB_COLOR),
-        C: p(half, s.h + ROAD_LIFT, ASPHALT_COLOR),
-        D: p(-half, s.h + ROAD_LIFT, ASPHALT_COLOR),
-        E: p(-half, s.h + curbH, CURB_COLOR),
-        F: p(-half - sidewalk, s.h + curbH, SIDEWALK_COLOR),
-      });
-    }
-    for (let i = 1; i < st.length; i++) {
-      const a = ring[i - 1];
-      const b = ring[i];
-      surface.quad(a.A, b.A, b.B, a.B); // sidewalk (+n side)
-      surface.quad(a.B, b.B, b.C, a.C); // curb face
-      surface.quad(a.C, b.C, b.D, a.D); // roadway
-      surface.quad(a.D, b.D, b.E, a.E); // curb face
-      surface.quad(a.E, b.E, b.F, a.F); // sidewalk (-n side)
-    }
 
     /** Paint a strip between lateral offsets o0..o1 (+n = right of travel), skipping junctions. */
     const paint = (o0: number, o1: number, color: THREE.Color, dash?: { on: number; period: number }) => {
@@ -487,29 +513,38 @@ export function buildStreetMesh(roads: Road[], surface: MeshData, markings: Mesh
       }
     }
 
-    // Ladder crosswalk wherever the street enters a junction.
+    // Continental crosswalk where the street meets a junction, with a stop bar behind it.
     if (road.rank >= 1) {
+      const quad = (cx: number, cz: number, y: number, s: Station, halfAlong: number, o0: number, o1: number) =>
+        markings.quad(
+          markings.vert(cx + s.nx * o0 - s.dx * halfAlong, y, cz + s.nz * o0 - s.dz * halfAlong, WHITE),
+          markings.vert(cx + s.nx * o0 + s.dx * halfAlong, y, cz + s.nz * o0 + s.dz * halfAlong, WHITE),
+          markings.vert(cx + s.nx * o1 + s.dx * halfAlong, y, cz + s.nz * o1 + s.dz * halfAlong, WHITE),
+          markings.vert(cx + s.nx * o1 - s.dx * halfAlong, y, cz + s.nz * o1 - s.dz * halfAlong, WHITE),
+        );
       for (let i = 1; i < st.length; i++) {
         const prev = st[i - 1];
-        const s = st[i];
-        const enters = prev.kerb > 0.5 && s.kerb <= 0.5;
-        const leaves = prev.kerb <= 0.5 && s.kerb > 0.5;
+        const cur = st[i];
+        const enters = prev.kerb > 0.5 && cur.kerb <= 0.5;
+        const leaves = prev.kerb <= 0.5 && cur.kerb > 0.5;
         if (!enters && !leaves) continue;
-        const base = enters ? prev : s;
-        const dir = enters ? 1 : -1;
-        for (let k = 0; k < CROSSWALK_BARS; k++) {
-          const along = (k - (CROSSWALK_BARS - 1) / 2) * (CROSSWALK_BAR + CROSSWALK_GAP) * dir;
-          const y = base.h + MARK_LIFT;
-          const cx = base.x + base.dx * along;
-          const cz = base.z + base.dz * along;
-          const hw = base.h * 0 + (road.width / 2) * 1.02;
-          const w = CROSSWALK_BAR / 2;
-          markings.quad(
-            markings.vert(cx + base.nx * hw - base.dx * w, y, cz + base.nz * hw - base.dz * w, WHITE),
-            markings.vert(cx + base.nx * hw + base.dx * w, y, cz + base.nz * hw + base.dz * w, WHITE),
-            markings.vert(cx - base.nx * hw + base.dx * w, y, cz - base.nz * hw + base.dz * w, WHITE),
-            markings.vert(cx - base.nx * hw - base.dx * w, y, cz - base.nz * hw - base.dz * w, WHITE),
-          );
+        const base = enters ? prev : cur;
+        // `toward` points into the junction along the street.
+        const toward = enters ? 1 : -1;
+        const y = base.h + MARK_LIFT;
+        const bars = Math.max(2, Math.floor((road.width - 0.6) / CROSSWALK_PITCH));
+        for (let k = 0; k < bars; k++) {
+          const o = -road.width / 2 + 0.3 + (k + 0.5) * ((road.width - 0.6) / bars);
+          quad(base.x, base.z, y, base, CROSSWALK_LENGTH / 2, o - CROSSWALK_BAR / 2, o + CROSSWALK_BAR / 2);
+        }
+        // Stop bar across the approach lanes (right half on two-way streets).
+        if (road.rank >= 2 && road.width >= 6) {
+          const back = -toward * (CROSSWALK_LENGTH / 2 + 1.2);
+          const sx = base.x + base.dx * back;
+          const sz = base.z + base.dz * back;
+          // Traffic entering the junction keeps right: that's the +n side when travelling `toward`.
+          const [o0, o1] = road.oneway ? [-road.width / 2 + 0.3, road.width / 2 - 0.3] : toward > 0 ? [0.3, road.width / 2 - 0.3] : [-road.width / 2 + 0.3, -0.3];
+          quad(sx, sz, y, base, 0.22, o0, o1);
         }
       }
     }
@@ -528,10 +563,10 @@ export function buildStreetMesh(roads: Road[], surface: MeshData, markings: Mesh
       const topR = decks.vert(s.x - s.nx * half, y, s.z - s.nz * half, ASPHALT_COLOR);
       top.push([topL, topR]);
       sides.push([
-        decks.vert(s.x + s.nx * half, y, s.z + s.nz * half, SIDEWALK_COLOR),
-        decks.vert(s.x - s.nx * half, y, s.z - s.nz * half, SIDEWALK_COLOR),
-        decks.vert(s.x + s.nx * half, y - 1.3, s.z + s.nz * half, SIDEWALK_COLOR),
-        decks.vert(s.x - s.nx * half, y - 1.3, s.z - s.nz * half, SIDEWALK_COLOR),
+        decks.vert(s.x + s.nx * half, y, s.z + s.nz * half, FASCIA_COLOR),
+        decks.vert(s.x - s.nx * half, y, s.z - s.nz * half, FASCIA_COLOR),
+        decks.vert(s.x + s.nx * half, y - 1.3, s.z + s.nz * half, FASCIA_COLOR),
+        decks.vert(s.x - s.nx * half, y - 1.3, s.z - s.nz * half, FASCIA_COLOR),
       ]);
     }
     for (let i = 1; i < st.length; i++) {
@@ -555,7 +590,7 @@ const SPAN_EVERY = 34;
  * Overhead trolleybus wires: a pair of contact wires above each direction of travel,
  * held by span wires strung between poles on either sidewalk.
  */
-export function buildTrolleyWires(roads: Road[]): { segs: number[]; poles: WirePole[] } {
+export function buildTrolleyWires(roads: Road[], index: SegmentIndex): { segs: number[]; poles: WirePole[] } {
   const segs: number[] = [];
   const poles: WirePole[] = [];
   for (const road of roads) {
@@ -579,7 +614,11 @@ export function buildTrolleyWires(roads: Road[]): { segs: number[]; poles: WireP
       const reach = half + road.sidewalk * 0.45;
       const top = road.heights[i] + WIRE_HEIGHT + 0.7;
       segs.push(bx + nx * reach, top, bz + nz * reach, bx - nx * reach, top, bz - nz * reach);
-      for (const s of [1, -1]) poles.push({ x: bx + nx * reach * s, y: road.heights[i], z: bz + nz * reach * s, r: 0 });
+      for (const s of [1, -1]) {
+        const px = bx + nx * reach * s;
+        const pz = bz + nz * reach * s;
+        if (onSidewalk(index, px, pz)) poles.push({ x: px, y: road.heights[i], z: pz, r: 0 });
+      }
     }
   }
   return { segs, poles };
@@ -595,49 +634,223 @@ export const signText = (name: string) => ABBREV.reduce((s, [re, sub]) => s.repl
 
 export interface SignData { x: number; y: number; z: number; blades: { text: string; yaw: number }[] }
 
-export function placeSigns(roads: Road[], nodes: Map<number, [number, number]>, terrain: Float32Array): SignData[] {
+// ---------- street furniture ----------
+/**
+ * Posts (signs, signals, lamps, trolley poles) only ever stand on a sidewalk: clear of
+ * every roadway, but within reach of one. Anything that fails this is moved or dropped —
+ * a pole in the lane is a wall for a car at 80 mph.
+ */
+export function onSidewalk(index: SegmentIndex, x: number, z: number): boolean {
+  const c = index.clearance(x, z, -1);
+  return c > 0.6 && c < 4.5;
+}
+
+interface Junction {
+  x: number;
+  z: number;
+  /** The two highest-ranked streets meeting here, with their direction through the node. */
+  streets: { road: Road; dx: number; dz: number }[];
+}
+
+/** Nodes where two or more differently-named (or differently-ranked) streets meet. */
+function findJunctions(roads: Road[], nodes: Map<number, [number, number]>): Map<number, Junction> {
   const byNode = new Map<number, { road: Road; at: number }[]>();
   for (const road of roads) {
-    if (!road.name || road.bridge || road.rank < 1) continue;
+    if (road.bridge) continue;
     road.way.nodes.forEach((id, at) => {
       const list = byNode.get(id);
       if (list) list.push({ road, at });
       else byNode.set(id, [{ road, at }]);
     });
   }
-  const signs: SignData[] = [];
-  const placed: { x: number; z: number; key: string }[] = [];
+  const out = new Map<number, Junction>();
   for (const [id, uses] of byNode) {
-    const byName = new Map<string, { road: Road; at: number }>();
+    const distinct = new Map<string, { road: Road; at: number }>();
     for (const u of uses) {
-      const prev = byName.get(u.road.name);
-      if (!prev || u.road.rank > prev.road.rank) byName.set(u.road.name, u);
+      const key = u.road.name || `way${u.road.way.id}`;
+      const prev = distinct.get(key);
+      if (!prev || u.road.rank > prev.road.rank) distinct.set(key, u);
     }
-    if (byName.size < 2) continue;
-    const streets = [...byName.values()].sort((a, b) => b.road.rank - a.road.rank).slice(0, 2);
-    const key = streets.map((s) => s.road.name).sort().join('|');
-    const [nx, nz] = nodes.get(id)!;
-    // Divided streets meet at several nodes; one sign per corner cluster is enough.
-    if (placed.some((p) => p.key === key && Math.hypot(p.x - nx, p.z - nz) < 40)) continue;
-
-    const dirs = streets.map(({ road, at }) => {
-      const ids = road.way.nodes;
-      const a = nodes.get(ids[Math.max(0, at - 1)])!;
-      const b = nodes.get(ids[Math.min(ids.length - 1, at + 1)])!;
-      const len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
-      return [(b[0] - a[0]) / len, (b[1] - a[1]) / len] as const;
-    });
-    // Corner post: step off each centerline by the other street's half width plus a sidewalk.
-    const x = nx + dirs[0][0] * (streets[1].road.width / 2 + 2) + dirs[1][0] * (streets[0].road.width / 2 + 2);
-    const z = nz + dirs[0][1] * (streets[1].road.width / 2 + 2) + dirs[1][1] * (streets[0].road.width / 2 + 2);
-    signs.push({
-      x, y: sampleGrid(terrain, x, z), z,
-      blades: streets.map((s, i) => ({ text: signText(s.road.name), yaw: Math.atan2(dirs[i][0], dirs[i][1]) })),
-    });
-    placed.push({ x: nx, z: nz, key });
+    if (distinct.size < 2) continue;
+    const p = nodes.get(id);
+    if (!p) continue;
+    const streets = [...distinct.values()]
+      .sort((a, b) => b.road.rank - a.road.rank)
+      .slice(0, 2)
+      .map(({ road, at }) => {
+        const ids = road.way.nodes;
+        const a = nodes.get(ids[Math.max(0, at - 1)])!;
+        const b = nodes.get(ids[Math.min(ids.length - 1, at + 1)])!;
+        const len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+        return { road, dx: (b[0] - a[0]) / len, dz: (b[1] - a[1]) / len };
+      });
+    out.set(id, { x: p[0], z: p[1], streets });
   }
-  return signs;
+  return out;
 }
+
+/** The four sidewalk corners of a junction, nearest-first is not implied. */
+function corners(j: Junction, inset: number): [number, number][] {
+  const [a, b] = j.streets;
+  const offA = b.road.width / 2 + inset; // along street A, past street B's curb
+  const offB = a.road.width / 2 + inset;
+  const out: [number, number][] = [];
+  for (const sa of [1, -1]) {
+    for (const sb of [1, -1]) out.push([j.x + a.dx * offA * sa + b.dx * offB * sb, j.z + a.dz * offA * sa + b.dz * offB * sb]);
+  }
+  return out;
+}
+
+export interface Post { x: number; y: number; z: number; r: number }
+
+export interface Furniture {
+  signs: SignData[];
+  signals: Post[];
+  /** Cobra-head street lights; r points the arm out over the road. */
+  lamps: Post[];
+  hydrants: Post[];
+  bins: Post[];
+  /** Wooden utility poles on residential streets (r = crossarm heading) and the lines between them. */
+  utilityPoles: Post[];
+  utilityWires: number[];
+}
+
+const LAMP_SPACING = 32;
+const UTILITY_SPACING = 36;
+const UTILITY_HEIGHT = 9.6;
+
+export function placeFurniture(
+  roads: Road[],
+  nodes: Map<number, [number, number]>,
+  nodeTags: Map<number, Tags>,
+  terrain: Float32Array,
+  index: SegmentIndex,
+): Furniture {
+  const junctions = findJunctions(roads, nodes);
+  const near = (list: { x: number; z: number }[], x: number, z: number, r: number) => list.some((p) => Math.hypot(p.x - x, p.z - z) < r);
+
+  // Street-name signs: one post per named intersection, on the first corner that's a sidewalk.
+  const signs: SignData[] = [];
+  const signed: { x: number; z: number; key: string }[] = [];
+  for (const j of junctions.values()) {
+    if (j.streets.some((s) => !s.road.name || s.road.rank < 1)) continue;
+    const key = j.streets.map((s) => s.road.name).sort().join('|');
+    // Divided streets meet at several nodes; one sign per intersection is enough.
+    if (signed.some((p) => p.key === key && Math.hypot(p.x - j.x, p.z - j.z) < 40)) continue;
+    const spot = corners(j, 1.6).find(([x, z]) => onSidewalk(index, x, z));
+    if (!spot) continue;
+    signs.push({
+      x: spot[0], y: sampleGrid(terrain, spot[0], spot[1]), z: spot[1],
+      blades: j.streets.map((s) => ({ text: signText(s.road.name), yaw: Math.atan2(s.dx, s.dz) })),
+    });
+    signed.push({ x: j.x, z: j.z, key });
+  }
+
+  // Signals: OSM tags the intersection node itself, i.e. the middle of the road. Stand mast arms
+  // on two diagonal corners instead, arms reaching toward the center.
+  const signals: Post[] = [];
+  const signalled: { x: number; z: number }[] = [];
+  for (const [id, tags] of nodeTags) {
+    if (tags.highway !== 'traffic_signals') continue;
+    const p = nodes.get(id);
+    if (!p || near(signalled, p[0], p[1], 22)) continue;
+    const j = junctions.get(id);
+    if (!j) continue;
+    signalled.push({ x: p[0], z: p[1] });
+    const spots = corners(j, 1.0);
+    for (const pair of [[0, 3], [1, 2]]) {
+      const ok = pair.map((i) => spots[i]).filter(([x, z]) => onSidewalk(index, x, z));
+      if (!ok.length) continue;
+      for (const [x, z] of ok) signals.push({ x, y: sampleGrid(terrain, x, z), z, r: Math.atan2(-(j.z - z), j.x - x) });
+      break;
+    }
+  }
+
+  // Street lights: a cobra head every ~32 m, alternating sides, just behind the curb.
+  const lamps: Post[] = [];
+  const utilityPoles: Post[] = [];
+  const utilityWires: number[] = [];
+  for (const road of roads) {
+    if (road.bridge || road.rank < 2 || road.sidewalk === 0) continue;
+    const residential = /^(residential|unclassified)$/.test(road.way.tags.highway) && !road.trolley;
+    const poleSide = hash01Local(road.way.id) < 0.5 ? 1 : -1;
+    let travelled = 0;
+    let travelledPoles = UTILITY_SPACING / 2;
+    let side = 1;
+    let lastPole: Post | null = null;
+    for (let i = 1; i < road.pts.length; i++) {
+      const [ax, az] = road.pts[i - 1];
+      const [bx, bz] = road.pts[i];
+      const len = Math.hypot(bx - ax, bz - az) || 1;
+      const nx = -(bz - az) / len;
+      const nz = (bx - ax) / len;
+      travelled += len;
+      travelledPoles += len;
+      if (travelled >= LAMP_SPACING) {
+        travelled = 0;
+        side = -side;
+        const off = road.width / 2 + 0.7;
+        const x = bx + nx * off * side;
+        const z = bz + nz * off * side;
+        if (onSidewalk(index, x, z) && !near(lamps, x, z, 14)) lamps.push({ x, y: road.heights[i], z, r: Math.atan2(-nx * side, -nz * side) });
+      }
+      // Residential streets: wooden utility poles on one side, with lines strung pole to pole.
+      if (residential && travelledPoles >= UTILITY_SPACING) {
+        travelledPoles = 0;
+        const off = road.width / 2 + 0.9;
+        const x = bx + nx * off * poleSide;
+        const z = bz + nz * off * poleSide;
+        if (!onSidewalk(index, x, z)) {
+          lastPole = null;
+          continue;
+        }
+        const pole = { x, y: road.heights[i], z, r: Math.atan2(nx, nz) };
+        utilityPoles.push(pole);
+        if (lastPole && Math.hypot(lastPole.x - x, lastPole.z - z) < UTILITY_SPACING * 1.5) {
+          for (const [o, dy] of [[-0.85, 0], [0, 0.25], [0.85, 0], [0, -1.4]] as const) {
+            const ax2 = lastPole.x + Math.sin(lastPole.r) * o;
+            const az2 = lastPole.z + Math.cos(lastPole.r) * o;
+            utilityWires.push(ax2, lastPole.y + UTILITY_HEIGHT - 0.4 + dy, az2, x + nx * o, pole.y + UTILITY_HEIGHT - 0.4 + dy, z + nz * o);
+          }
+        }
+        lastPole = pole;
+      }
+    }
+  }
+  // OSM-mapped lights fill gaps, but only where they really stand on a sidewalk.
+  for (const [id, tags] of nodeTags) {
+    if (tags.highway !== 'street_lamp') continue;
+    const p = nodes.get(id);
+    if (!p || !onSidewalk(index, p[0], p[1]) || near(lamps, p[0], p[1], 12)) continue;
+    lamps.push({ x: p[0], y: sampleGrid(terrain, p[0], p[1]), z: p[1], r: hash01Local(id) * Math.PI * 2 });
+  }
+
+  // Corner clutter: a hydrant and a trash can at most intersections.
+  const hydrants: Post[] = [];
+  const bins: Post[] = [];
+  const done: { x: number; z: number }[] = [];
+  for (const [id, j] of junctions) {
+    if (j.streets.some((st) => st.road.rank < 2) || near(done, j.x, j.z, 30)) continue;
+    done.push({ x: j.x, z: j.z });
+    const spots = corners(j, 0.9).filter(([x, z]) => onSidewalk(index, x, z));
+    const h = hash01Local(id);
+    if (spots[0] && h < 0.7) {
+      const [a] = j.streets;
+      const x = spots[0][0] + a.dx * 2.2;
+      const z = spots[0][1] + a.dz * 2.2;
+      if (onSidewalk(index, x, z)) hydrants.push({ x, y: sampleGrid(terrain, x, z), z, r: h * 6 });
+    }
+    if (spots[1] && h > 0.25) bins.push({ x: spots[1][0], y: sampleGrid(terrain, spots[1][0], spots[1][1]), z: spots[1][1], r: h * 9 });
+  }
+  return { signs, signals, lamps, hydrants, bins, utilityPoles, utilityWires };
+}
+
+const hash01Local = (n: number) => {
+  let h = Math.imul(n ^ 0x9e3779b9, 0x85ebca6b);
+  h ^= h >>> 13;
+  h = Math.imul(h, 0xc2b2ae35);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+};
 
 /** Park polygons, used to scatter trees and paint the ground. */
 export function parkRings(ways: OsmWay[], relations: { id: number; members: { type: string; ref: number; role: string }[]; tags: Tags }[], byId: Map<number, OsmWay>, nodes: Map<number, [number, number]>): Ring[] {

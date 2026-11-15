@@ -10,13 +10,14 @@
  * Run: pnpm map:build (after pnpm map:fetch)
  */
 import { mkdir, writeFile } from 'node:fs/promises';
+import * as THREE from 'three';
 import { AREA, OUT_DIR } from './area.ts';
 import {
   buildTerrain, CELL, COLS, DEPTH, LAT0, LON0, MeshData, ROWS, SEABED, WIDTH, X0, Z0, loadOsm,
   type Ring,
 } from './lib/mapdata.ts';
-import { buildRoads, buildStreetMesh, buildTrolleyWires, carveRoads, parkRings, placeSigns, roadRoughness, SegmentIndex, type Road } from './lib/streets.ts';
-import { buildBuildings, collectFootprints, footprintRaster, placeProps, placeTrees, StreetPoints } from './lib/city.ts';
+import { buildRoads, buildStreetMesh, buildTrolleyWires, carveRoads, parkRings, placeFurniture, roadRoughness, SegmentIndex, type Road } from './lib/streets.ts';
+import { buildBuildings, collectFootprints, footprintRaster, placeTrees, StreetPoints } from './lib/city.ts';
 import { buildLandmarks, LANDMARK_BUILDING_NAMES, type PikeCorner } from './lib/landmarks.ts';
 
 const enum Ground { Urban = 0, Park = 1, Water = 2 }
@@ -103,15 +104,14 @@ async function main() {
   const parks = parkRings(osm.ways, osm.relations, byId, osm.nodes);
   const roads = buildRoads(osm.ways, osm.nodes);
   const rough = roadRoughness(roads, terrain);
-  carveRoads(terrain, roads);
+  const streetField = carveRoads(terrain, roads);
   console.log(`street surface roughness: natural ${rough} → carved ${roadRoughness(roads, terrain)}`);
   console.log(`roads: ${roads.length} ways (${roads.filter((r) => r.bridge).length} bridges), ${parks.length} parks`);
 
-  const street = new MeshData();
   const marks = new MeshData();
   const decks = new MeshData();
-  buildStreetMesh(roads, street, marks, decks);
-  console.log(`street ${(street.idx.length / 3 / 1000).toFixed(0)}k tris, markings ${(marks.idx.length / 3 / 1000).toFixed(0)}k tris`);
+  buildStreetMesh(roads, marks, decks);
+  console.log(`markings ${(marks.idx.length / 3 / 1000).toFixed(0)}k tris, decks ${(decks.idx.length / 3 / 1000).toFixed(1)}k tris`);
 
   const { outlines, parts } = collectFootprints(osm.ways, osm.relations, osm.nodes, byId);
   const skip = new Set(LANDMARK_BUILDING_NAMES);
@@ -126,17 +126,33 @@ async function main() {
     .filter((p) => p.ring.length >= 3);
 
   const pike = pikeCorner(roads, osm.nodes);
-  const landmarks = buildLandmarks(terrain, piers, pike);
-  const wires = buildTrolleyWires(roads);
+  const monorailLines = osm.ways
+    .filter((w) => w.tags.railway === 'monorail')
+    .map((w) => w.nodes.map((id) => osm.nodes.get(id)).filter((p): p is [number, number] => !!p));
+  // Columns and other landmark footings never stand in a roadway.
+  const canStand = (x: number, z: number) => streetIndex.clearance(x, z, -1) > 0.8;
+  const landmarks = buildLandmarks(terrain, piers, pike, monorailLines, canStand);
+  const wires = buildTrolleyWires(roads, streetIndex);
   console.log(`trolley wires: ${(wires.segs.length / 6 / 1000).toFixed(1)}k segments, ${wires.poles.length} poles`);
   console.log(`landmarks: ${landmarks.names.join(', ')}`);
 
   const ground = classifyGround(parks, terrain);
   const occupied = footprintRaster([...outlines, ...parts]);
   const trees = placeTrees(osm.nodes, osm.nodeTags, roads, ground, occupied, streetIndex, terrain);
-  const { signals, lamps } = placeProps(osm.nodes, osm.nodeTags, terrain);
-  const signs = placeSigns(roads, osm.nodes, terrain);
-  console.log(`trees: ${trees.length}, signals: ${signals.length}, lamps: ${lamps.length}, signs: ${signs.length}`);
+  const { signs, signals, lamps, hydrants, bins, utilityPoles, utilityWires } = placeFurniture(roads, osm.nodes, osm.nodeTags, terrain, streetIndex);
+  // Tree grates: a dark square of soil and iron under each street tree, aligned to the street.
+  const GRATE = new THREE.Color('#3f3a33');
+  for (const t of trees) {
+    if (t.g === undefined) continue;
+    const c = Math.cos(t.g) * 0.65;
+    const s2 = Math.sin(t.g) * 0.65;
+    const y = t.y + 0.04;
+    marks.quad(
+      marks.vert(t.x - s2 - c, y, t.z - c + s2, GRATE), marks.vert(t.x - s2 + c, y, t.z - c - s2, GRATE),
+      marks.vert(t.x + s2 + c, y, t.z + c - s2, GRATE), marks.vert(t.x + s2 - c, y, t.z + c + s2, GRATE),
+    );
+  }
+  console.log(`trees: ${trees.length}, signals: ${signals.length}, lamps: ${lamps.length}, signs: ${signs.length}, hydrants: ${hydrants.length}, bins: ${bins.length}, utility poles: ${utilityPoles.length}`);
 
   const chunks: Buffer[] = [];
   const buffers: Record<string, { offset: number; length: number; type: string }> = {};
@@ -150,7 +166,9 @@ async function main() {
   const clampU16 = (v: number) => Math.max(0, Math.min(65535, v));
   add('terrain', terrain);
   add('ground', ground);
-  for (const [name, m] of [['buildings', buildings.mesh], ['streets', street], ['marks', marks], ['decks', decks], ['landmarks', landmarks.mesh]] as const) {
+  add('streetField', streetField.field);
+  add('streetKind', streetField.kind);
+  for (const [name, m] of [['buildings', buildings.mesh], ['marks', marks], ['decks', decks], ['landmarks', landmarks.mesh]] as const) {
     if (m.empty) continue;
     add(`${name}.pos`, new Float32Array(m.pos));
     add(`${name}.col`, new Uint8Array(m.col));
@@ -169,7 +187,7 @@ async function main() {
     }
   }
 
-  add('wires', new Float32Array(wires.segs));
+  add('wires', new Float32Array([...wires.segs, ...utilityWires]));
 
   const meta = {
     origin: { lat: LAT0, lon: LON0 },
@@ -182,6 +200,9 @@ async function main() {
     signals,
     lamps,
     trolleyPoles: wires.poles,
+    hydrants,
+    bins,
+    utilityPoles,
     attribution: '© OpenStreetMap contributors (ODbL) · Elevation: USGS 3DEP',
   };
   await mkdir(OUT_DIR, { recursive: true });
