@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>SeaTaxi</title>
+    <style>
+      html, body { margin: 0; height: 100%; overflow: hidden; background: #8fd3f4; font-family: system-ui, sans-serif; }
+      canvas { display: block; }
+      #hud { position: fixed; inset: 0; pointer-events: none; color: #fff; text-shadow: 0 2px 0 #0008; }
+      #speed { position: absolute; right: 24px; bottom: 16px; font-size: 48px; font-weight: 800; font-variant-numeric: tabular-nums; }
+      #speed small { font-size: 18px; margin-left: 4px; }
+      #help { position: absolute; left: 16px; bottom: 16px; font-size: 14px; line-height: 1.5; opacity: 0.9; }
+    </style>
+  </head>
+  <body>
+    <div id="hud">
+      <div id="speed">0<small>mph</small></div>
+      <div id="help">W/S or ↑/↓ drive · A/D steer · Space drift · R reset<br />Gamepad: RT/LT drive · stick steer · A drift · Y reset</div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
