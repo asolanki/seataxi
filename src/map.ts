@@ -16,10 +16,8 @@ export interface MapMeta {
   trees: { x: number; y: number; z: number; s: number; t: number; r: number }[];
   signals: { x: number; y: number; z: number; r: number }[];
   lamps: { x: number; y: number; z: number; r: number }[];
-  trolleyPoles: { x: number; y: number; z: number; r: number }[];
   hydrants: { x: number; y: number; z: number; r: number }[];
   bins: { x: number; y: number; z: number; r: number }[];
-  utilityPoles: { x: number; y: number; z: number; r: number }[];
   streets: StreetNetwork;
   neighborhoods: Neighborhood[];
   attribution: string;
@@ -93,7 +91,6 @@ export function buildMap(
   const water = createWater(view<Float32Array>('terrain'), meta.terrain, sunDir, horizon);
   scene.add(water.mesh);
   scene.add(scenery(meta, gradient));
-  scene.add(trolleyWires(meta, view<Float32Array>('wires')));
   scene.add(buildSigns(meta.signs, renderer.capabilities.getMaxAnisotropy()));
   return { water, heights: view<Float32Array>('terrain'), ground: view<Uint8Array>('ground'), footprints: view<Uint8Array>('footprints') };
 }
@@ -291,32 +288,6 @@ function scenery(meta: MapMeta, gradient: THREE.Texture): THREE.Group {
     meta.bins,
     false,
   );
-  // Wooden utility poles with a crossarm (lines are in the wire buffer).
-  place(
-    mergeGeometries([
-      new THREE.CylinderGeometry(0.12, 0.17, 10.2, 7).translate(0, 5.1, 0),
-      new THREE.BoxGeometry(2.1, 0.12, 0.12).rotateY(Math.PI / 2).translate(0, 9.2, 0),
-      new THREE.BoxGeometry(0.5, 0.9, 0.5).translate(0, 7.9, 0.28),
-    ]),
-    new THREE.MeshToonMaterial({ color: '#6b5440', gradientMap: gradient }),
-    meta.utilityPoles,
-  );
-
-  return group;
-}
-
-/** Overhead trolleybus wires and their poles. */
-function trolleyWires(meta: MapMeta, segs: Float32Array): THREE.Group {
-  const group = new THREE.Group();
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(segs, 3));
-  group.add(new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color: '#2a2e30' })));
-  const poleGeo = new THREE.CylinderGeometry(0.11, 0.15, 7.2, 6).translate(0, 3.6, 0);
-  const poles = new THREE.InstancedMesh(poleGeo, new THREE.MeshLambertMaterial({ color: '#5a5f58' }), meta.trolleyPoles.length);
-  const m = new THREE.Matrix4();
-  meta.trolleyPoles.forEach((p, i) => poles.setMatrixAt(i, m.makeTranslation(p.x, p.y, p.z)));
-  poles.castShadow = true;
-  group.add(poles);
   return group;
 }
 

@@ -16,7 +16,7 @@ import {
   buildTerrain, CELL, COLS, DEPTH, LAT0, LON0, MeshData, ROWS, SEABED, WIDTH, X0, Z0, loadOsm,
   type Ring,
 } from './lib/mapdata.ts';
-import { buildRoads, buildStreetMesh, buildTrolleyWires, carveRoads, exportStreets, parkRings, placeFurniture, roadRoughness, SegmentIndex, type Road } from './lib/streets.ts';
+import { buildRoads, buildStreetMesh, carveRoads, exportStreets, parkRings, placeFurniture, roadRoughness, SegmentIndex, type Road } from './lib/streets.ts';
 import { buildBuildings, collectFootprints, footprintRaster, NEIGHBORHOODS, placeTrees, StreetPoints } from './lib/city.ts';
 import { buildLandmarks, LANDMARK_BUILDING_NAMES, type PikeCorner } from './lib/landmarks.ts';
 
@@ -132,14 +132,12 @@ async function main() {
   // Columns and other landmark footings never stand in a roadway.
   const canStand = (x: number, z: number) => streetIndex.clearance(x, z, -1) > 0.8;
   const landmarks = buildLandmarks(terrain, piers, pike, monorailLines, canStand);
-  const wires = buildTrolleyWires(roads, streetIndex);
-  console.log(`trolley wires: ${(wires.segs.length / 6 / 1000).toFixed(1)}k segments, ${wires.poles.length} poles`);
   console.log(`landmarks: ${landmarks.names.join(', ')}`);
 
   const ground = classifyGround(parks, terrain);
   const occupied = footprintRaster([...outlines, ...parts], true);
   const trees = placeTrees(osm.nodes, osm.nodeTags, roads, ground, occupied, streetIndex, terrain);
-  const { signs, signals, lamps, hydrants, bins, utilityPoles, utilityWires } = placeFurniture(roads, osm.nodes, osm.nodeTags, terrain, streetIndex);
+  const { signs, signals, lamps, hydrants, bins } = placeFurniture(roads, osm.nodes, osm.nodeTags, terrain, streetIndex);
   // Tree grates: a dark square of soil and iron under each street tree, aligned to the street.
   const GRATE = new THREE.Color('#3f3a33');
   for (const t of trees) {
@@ -152,7 +150,7 @@ async function main() {
       marks.vert(t.x + s2 + c, y, t.z + c - s2, GRATE), marks.vert(t.x + s2 - c, y, t.z + c + s2, GRATE),
     );
   }
-  console.log(`trees: ${trees.length}, signals: ${signals.length}, lamps: ${lamps.length}, signs: ${signs.length}, hydrants: ${hydrants.length}, bins: ${bins.length}, utility poles: ${utilityPoles.length}`);
+  console.log(`trees: ${trees.length}, signals: ${signals.length}, lamps: ${lamps.length}, signs: ${signs.length}, hydrants: ${hydrants.length}, bins: ${bins.length}`);
 
   const chunks: Buffer[] = [];
   const buffers: Record<string, { offset: number; length: number; type: string }> = {};
@@ -189,7 +187,6 @@ async function main() {
     }
   }
 
-  add('wires', new Float32Array([...wires.segs, ...utilityWires]));
 
   const meta = {
     origin: { lat: LAT0, lon: LON0 },
@@ -201,10 +198,8 @@ async function main() {
     trees,
     signals,
     lamps,
-    trolleyPoles: wires.poles,
     hydrants,
     bins,
-    utilityPoles,
     streets: exportStreets(roads),
     neighborhoods: NEIGHBORHOODS,
     attribution: '© OpenStreetMap contributors (ODbL) · Elevation: USGS 3DEP',
