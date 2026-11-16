@@ -9,6 +9,8 @@ import type { DriveInput } from './input';
  * Local axes: +Z forward, +Y up, +X is the driver's left.
  */
 
+/** World gravity (m/s²): stronger than Earth's so jumps land snappily. */
+export const GRAVITY = 20;
 const MASS = 1200;
 const HALF = new THREE.Vector3(0.95, 0.5, 2.15);
 const COM_DROP = 0.35;
@@ -29,7 +31,7 @@ const DAMPER = 3200;
  * (time constant MAX_SPEED / ENGINE_ACCEL ≈ 3 s): 0-60 mph in ~2 s, 100 mph after ~5 s,
  * 115 mph only after ~8 s of clean driving. Losing speed is expensive; that's the challenge.
  */
-const MAX_SPEED = 56; // m/s, about 125 mph
+export const MAX_SPEED = 56; // m/s, about 125 mph
 const ENGINE_ACCEL = 18;
 const BRAKE_ACCEL = 24;
 const REVERSE_SPEED = 12;
@@ -68,6 +70,41 @@ const SELF_RIGHT = 9000;
 const SAFE_INTERVAL = 0.5;
 const STUCK_RESET_TIME = 2;
 
+export const BRAND_TEAL = '#1fb5a8';
+const BRAKE_IDLE = new THREE.Color('#6e1d1a');
+const BRAKE_ON = new THREE.Color('#ff3b30');
+const LIDAR_SPIN = 9; // rad/s
+
+/** Roof status ring colors (robotaxi states). */
+export const STATUS_COLORS = { available: '#1fb5a8', enRoute: '#f2b33d', occupied: '#4f8cff' } as const;
+export type TaxiStatus = keyof typeof STATUS_COLORS;
+
+/** What the rest of the game (effects, audio, scoring) reads about the car each frame. */
+export interface CarTelemetry {
+  speed: number;
+  forwardSpeed: number;
+  throttle: number;
+  /** Brake pedal while rolling forward, or handbrake. */
+  braking: boolean;
+  drifting: boolean;
+  /** Sideways speed of the rear axle (m/s): 0 when gripping, ~5-20 when sliding. */
+  slipSpeed: number;
+  /** Angle between heading and travel (radians, unsigned). */
+  slipAngle: number;
+  /** Wheels touching the ground (0-4). */
+  grounded: number;
+  /** Rear tire contact patches, left then right. */
+  rear: { x: number; y: number; z: number; grounded: boolean }[];
+}
+
+/** Velocity jolts the car's own tires didn't cause, since the last takeJolts(). */
+export interface Jolts {
+  /** Largest horizontal velocity change from hitting something (m/s). */
+  impact: number;
+  /** Largest upward velocity change from landing (m/s). */
+  landing: number;
+}
+
 interface Wheel {
   mount: THREE.Vector3;
   front: boolean;
@@ -75,12 +112,16 @@ interface Wheel {
   grounded: boolean;
   spin: number;
   mesh: THREE.Object3D;
+  contact: THREE.Vector3;
 }
 
 export class Car {
   readonly mesh = new THREE.Group();
   readonly body: RAPIER.RigidBody;
   private readonly wheels: Wheel[];
+  private lidar!: THREE.Group;
+  private statusLight!: THREE.MeshBasicMaterial;
+  private brakeLights!: THREE.MeshBasicMaterial;
   private steerAngle = 0;
   private safe = { position: new THREE.Vector3(), yaw: 0 };
   private safeTimer = 0;
@@ -91,6 +132,13 @@ export class Car {
   private readonly currPos = new THREE.Vector3();
   private readonly currQuat = new THREE.Quaternion();
   private snapPose = true;
+  /** Velocity right after our own tire impulses, to spot what the world did to us next step. */
+  private readonly lastVel = new THREE.Vector3();
+  private jolts: Jolts = { impact: 0, landing: 0 };
+  readonly telemetry: CarTelemetry = {
+    speed: 0, forwardSpeed: 0, throttle: 0, braking: false, drifting: false, slipSpeed: 0, slipAngle: 0, grounded: 0,
+    rear: [{ x: 0, y: 0, z: 0, grounded: false }, { x: 0, y: 0, z: 0, grounded: false }],
+  };
 
   // Scratch values reused every step.
   private readonly q = new THREE.Quaternion();
@@ -147,6 +195,13 @@ export class Car {
     const forwardSpeed = lv.x * fwd.x + lv.y * fwd.y + lv.z * fwd.z;
     const drifting = input.handbrake && this.speed > DRIFT_MIN_SPEED;
 
+    // Anything that changed our velocity since our last impulses (minus gravity) hit us.
+    const jx = lv.x - this.lastVel.x;
+    const jz = lv.z - this.lastVel.z;
+    const jy = lv.y - this.lastVel.y + GRAVITY * dt;
+    this.jolts.impact = Math.max(this.jolts.impact, Math.hypot(jx, jz));
+    this.jolts.landing = Math.max(this.jolts.landing, jy);
+
     const steerLimit = Math.min(MAX_STEER, Math.atan((MAX_TURN_ACCEL * WHEELBASE) / Math.max(1, forwardSpeed * forwardSpeed)));
     const targetSteer = -input.steer * steerLimit;
     this.steerAngle += THREE.MathUtils.clamp(targetSteer - this.steerAngle, -STEER_RATE * dt, STEER_RATE * dt);
@@ -193,6 +248,7 @@ export class Car {
 
       n.set(hit.normal.x, hit.normal.y, hit.normal.z);
       contact.copy(origin).addScaledVector(up, -hit.timeOfImpact);
+      w.contact.copy(contact);
       wheelFwd.copy(fwd);
       if (w.front) wheelFwd.applyAxisAngle(up, this.steerAngle);
       wheelFwd.addScaledVector(n, -wheelFwd.dot(n)).normalize();
@@ -249,7 +305,37 @@ export class Car {
       body.applyTorqueImpulse(torque, true);
     }
 
+    // Telemetry for effects, audio and scoring.
+    const tel = this.telemetry;
+    const rearAxle = this.pos.clone().addScaledVector(fwd, -1.35);
+    const rv = body.velocityAtPoint(rearAxle);
+    const slipSpeed = Math.abs(rv.x * right.x + rv.y * right.y + rv.z * right.z);
+    tel.speed = this.speed;
+    tel.forwardSpeed = forwardSpeed;
+    tel.throttle = input.throttle;
+    tel.braking = (input.brake > 0 && forwardSpeed > 0.5) || (input.handbrake && this.speed > 1);
+    tel.drifting = drifting && grounded > 0;
+    tel.slipSpeed = grounded > 0 ? slipSpeed : 0;
+    tel.slipAngle = Math.atan2(slipSpeed, Math.abs(forwardSpeed));
+    tel.grounded = grounded;
+    // Wheels are ordered FL, FR, RL, RR (+x is the driver's left).
+    for (const [i, w] of [this.wheels[2], this.wheels[3]].entries()) {
+      tel.rear[i].x = w.contact.x;
+      tel.rear[i].y = w.contact.y;
+      tel.rear[i].z = w.contact.z;
+      tel.rear[i].grounded = w.grounded;
+    }
+
+    const after = body.linvel();
+    this.lastVel.set(after.x, after.y, after.z);
     this.trackSafety(dt, grounded, up);
+  }
+
+  /** Collision/landing jolts accumulated since the last call (then reset). */
+  takeJolts(): Jolts {
+    const j = this.jolts;
+    this.jolts = { impact: 0, landing: 0 };
+    return j;
   }
 
   /**
@@ -275,6 +361,12 @@ export class Car {
       w.mesh.position.set(w.mount.x, w.mount.y - drop, w.mount.z);
       w.mesh.rotation.set(w.spin, w.front ? this.steerAngle : 0, 0, 'YXZ');
     }
+    this.lidar.rotation.y = (performance.now() / 1000) * LIDAR_SPIN;
+    this.brakeLights.color.copy(this.telemetry.braking ? BRAKE_ON : BRAKE_IDLE);
+  }
+
+  setStatus(status: TaxiStatus) {
+    this.statusLight.color.set(STATUS_COLORS[status]);
   }
 
   private trackSafety(dt: number, grounded: number, up: THREE.Vector3) {
@@ -307,116 +399,122 @@ export class Car {
     this.steerAngle = 0;
     this.stuckTimer = 0;
     this.snapPose = true;
+    this.lastVel.set(0, 0, 0);
+    this.jolts = { impact: 0, landing: 0 };
     for (const w of this.wheels) w.compression = 0;
   }
 
-  /** Stylized cab: extruded side profile with wheel arches, glass cabin, roof light and checker band. */
+  /**
+   * SeaTaxi robotaxi: a white EV crossover with a glass cabin, a spinning roof lidar, fender and
+   * bumper sensors, a teal brand stripe, and light bars front and rear.
+   */
   private buildMesh(gradient: THREE.Texture): Wheel[] {
     const mat = (color: string) => new THREE.MeshToonMaterial({ color, gradientMap: gradient });
-    const add = (geo: THREE.BufferGeometry, material: THREE.Material, x = 0, y = 0, z = 0) => {
+    const add = (geo: THREE.BufferGeometry, material: THREE.Material, x = 0, y = 0, z = 0, parent: THREE.Object3D = this.mesh) => {
       const m = new THREE.Mesh(geo, material);
       m.position.set(x, y, z);
       m.castShadow = true;
-      this.mesh.add(m);
+      parent.add(m);
       return m;
     };
     /** Extrude a side profile drawn in (z, y) across the car's width, centered on x = 0. */
-    const profile = (points: [number, number][], width: number, bevel: number, build?: (s: THREE.Shape) => void) => {
+    const profile = (width: number, bevel: number, draw: (s: THREE.Shape) => void) => {
       const shape = new THREE.Shape();
-      if (build) build(shape);
-      else {
-        shape.moveTo(points[0][0], points[0][1]);
-        for (const [z, y] of points.slice(1)) shape.lineTo(z, y);
-      }
+      draw(shape);
       const depth = width - bevel * 2;
-      return new THREE.ExtrudeGeometry(shape, { depth, bevelEnabled: bevel > 0, bevelThickness: bevel, bevelSize: bevel, bevelSegments: 2, curveSegments: 10 })
+      return new THREE.ExtrudeGeometry(shape, { depth, bevelEnabled: bevel > 0, bevelThickness: bevel, bevelSize: bevel, bevelSegments: 3, curveSegments: 12 })
         .rotateY(-Math.PI / 2)
         .translate(depth / 2, 0, 0);
     };
+    const poly = (pts: [number, number][]) => (s: THREE.Shape) => {
+      s.moveTo(pts[0][0], pts[0][1]);
+      for (const [z, y] of pts.slice(1)) s.lineTo(z, y);
+      s.closePath();
+    };
 
-    const yellow = mat('#f4c12a');
-    const ARCH = 0.47;
+    const white = mat('#f7f8f8');
+    const black = mat('#1e2328');
+    const ARCH = 0.48;
     const AXLE_Y = -0.41;
+    // Body: short hood, tall beltline, crossover stance.
     add(
-      profile([], HALF.x * 2 - 0.06, 0.05, (s) => {
-        s.moveTo(-2.15, -0.45);
+      profile(HALF.x * 2 - 0.04, 0.08, (s) => {
+        s.moveTo(-2.12, -0.45);
         for (const zc of [-1.35, 1.35]) {
           s.lineTo(zc - ARCH, -0.45);
           s.absarc(zc, AXLE_Y, ARCH, Math.PI, 0, true);
           s.lineTo(zc + ARCH, -0.45);
         }
-        s.lineTo(2.1, -0.45);
-        s.lineTo(2.22, -0.28);
-        s.lineTo(2.2, 0.04);
-        s.lineTo(2.0, 0.17);
-        s.lineTo(0.95, 0.25);
-        s.lineTo(-1.45, 0.25);
-        s.lineTo(-2.05, 0.2);
-        s.lineTo(-2.2, 0.02);
+        s.lineTo(2.08, -0.45);
+        s.quadraticCurveTo(2.24, -0.42, 2.22, -0.12);
+        s.quadraticCurveTo(2.2, 0.16, 1.85, 0.27);
+        s.lineTo(1.0, 0.37);
+        s.lineTo(-1.7, 0.37);
+        s.quadraticCurveTo(-2.15, 0.33, -2.2, 0.05);
         s.lineTo(-2.2, -0.3);
         s.closePath();
       }),
-      yellow,
+      white,
     );
-    // Glass cabin with a body-colored roof and B-pillar.
-    add(profile([[0.95, 0.24], [0.4, 0.74], [-0.95, 0.76], [-1.5, 0.24]], 1.6, 0.03), mat('#26333f'));
-    add(new THREE.BoxGeometry(1.64, 0.07, 1.32), yellow, 0, 0.79, -0.28);
-    add(new THREE.BoxGeometry(1.63, 0.5, 0.12), yellow, 0, 0.5, -0.28);
+    // Black lower cladding over the arches reads as an EV crossover.
+    add(
+      profile(HALF.x * 2 + 0.01, 0.02, poly([[-2.16, -0.45], [2.12, -0.45], [2.14, -0.3], [-2.18, -0.3]])),
+      black,
+    );
+    // Glass cabin, white roof, black pillars.
+    add(profile(1.68, 0.05, poly([[1.0, 0.35], [0.3, 0.88], [-1.25, 0.9], [-1.82, 0.35]])), mat('#1b2630'));
+    add(new THREE.BoxGeometry(1.62, 0.07, 1.45), white, 0, 0.93, -0.47);
+    add(new THREE.BoxGeometry(1.7, 0.52, 0.1), white, 0, 0.62, -0.3);
 
-    const dark = mat('#2c2f33');
-    add(new THREE.BoxGeometry(1.86, 0.15, 0.16), dark, 0, -0.33, 2.17);
-    add(new THREE.BoxGeometry(1.86, 0.15, 0.16), dark, 0, -0.33, -2.17);
-    add(new THREE.BoxGeometry(0.8, 0.12, 0.05), dark, 0, -0.1, 2.215);
-    const headlight = new THREE.MeshBasicMaterial({ color: '#fff6d8' });
-    const taillight = new THREE.MeshBasicMaterial({ color: '#d8352e' });
-    for (const x of [-0.62, 0.62]) {
-      add(new THREE.BoxGeometry(0.34, 0.13, 0.05), headlight, x, 0.02, 2.2);
-      add(new THREE.BoxGeometry(0.3, 0.12, 0.05), taillight, x, 0.06, -2.2);
-      add(new THREE.BoxGeometry(0.08, 0.1, 0.16), dark, x * 1.52, 0.42, 0.62); // mirrors
+    // Roof sensor stack: base, spinning lidar with a teal status ring, white cap.
+    add(new THREE.CylinderGeometry(0.34, 0.38, 0.1, 20), black, 0, 1.01, -0.45);
+    this.lidar = new THREE.Group();
+    this.lidar.position.set(0, 1.18, -0.45);
+    this.mesh.add(this.lidar);
+    add(new THREE.CylinderGeometry(0.27, 0.29, 0.24, 20), mat('#2a3138'), 0, 0, 0, this.lidar);
+    add(new THREE.BoxGeometry(0.1, 0.12, 0.05), mat('#5f7d8c'), 0, 0.01, 0.27, this.lidar); // the spinning emitter window
+    this.statusLight = new THREE.MeshBasicMaterial({ color: STATUS_COLORS.available });
+    add(new THREE.CylinderGeometry(0.295, 0.295, 0.035, 24), this.statusLight, 0, 1.08, -0.45);
+    add(new THREE.SphereGeometry(0.22, 18, 8, 0, Math.PI * 2, 0, Math.PI / 2), white, 0, 1.3, -0.45);
+    // Fender pods, front and rear bumper sensors.
+    for (const x of [-1, 1]) {
+      add(new THREE.CylinderGeometry(0.08, 0.09, 0.16, 12), black, x * 0.96, 0.3, 1.55);
+      add(new THREE.BoxGeometry(0.06, 0.12, 0.2), black, x * 0.95, 0.42, 0.75); // mirror-cam
+      add(new THREE.BoxGeometry(0.2, 0.1, 0.06), black, x * 0.55, -0.24, 2.31);
+      add(new THREE.BoxGeometry(0.2, 0.1, 0.06), black, x * 0.6, -0.2, -2.3);
     }
+    add(new THREE.BoxGeometry(0.42, 0.14, 0.06), black, 0, -0.12, 2.31); // grille radar
 
-    // Roof light and checker band, painted on canvases.
-    const canvasTex = (w: number, h: number, draw: (ctx: CanvasRenderingContext2D) => void) => {
-      const c = document.createElement('canvas');
-      c.width = w;
-      c.height = h;
-      draw(c.getContext('2d')!);
-      const t = new THREE.CanvasTexture(c);
-      t.colorSpace = THREE.SRGBColorSpace;
-      t.anisotropy = 4;
-      return t;
-    };
-    const signTex = canvasTex(128, 48, (ctx) => {
-      ctx.fillStyle = '#fbf7ea';
-      ctx.fillRect(0, 0, 128, 48);
-      ctx.fillStyle = '#1b1b1b';
-      ctx.font = 'bold 34px Arial, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText('TAXI', 64, 26);
-    });
-    const checkerTex = canvasTex(256, 16, (ctx) => {
-      for (let i = 0; i < 32; i++) {
-        for (let r = 0; r < 2; r++) {
-          ctx.fillStyle = (i + r) % 2 ? '#1b1b1b' : '#f5f2e8';
-          ctx.fillRect(i * 8, r * 8, 8, 8);
-        }
-      }
-    });
-    checkerTex.magFilter = THREE.NearestFilter;
-    add(new THREE.BoxGeometry(0.74, 0.24, 0.3), mat('#fbf7ea'), 0, 0.95, -0.3);
-    const signMat = new THREE.MeshBasicMaterial({ map: signTex });
-    add(new THREE.PlaneGeometry(0.7, 0.22), signMat, 0, 0.95, -0.14);
-    add(new THREE.PlaneGeometry(0.7, 0.22).rotateY(Math.PI), signMat, 0, 0.95, -0.46);
-    const checker = new THREE.MeshBasicMaterial({ map: checkerTex });
-    add(new THREE.PlaneGeometry(3.2, 0.13).rotateY(Math.PI / 2), checker, HALF.x - 0.02, 0.06, 0.1);
-    add(new THREE.PlaneGeometry(3.2, 0.13).rotateY(-Math.PI / 2), checker, -HALF.x + 0.02, 0.06, 0.1);
+    // Light bars: a full-width white front strip, a red rear strip that brightens on the brakes.
+    add(new THREE.BoxGeometry(1.5, 0.07, 0.05), new THREE.MeshBasicMaterial({ color: '#f4fbff' }), 0, 0.12, 2.3);
+    this.brakeLights = new THREE.MeshBasicMaterial({ color: BRAKE_IDLE });
+    add(new THREE.BoxGeometry(1.6, 0.09, 0.05), this.brakeLights, 0, 0.14, -2.29);
 
-    const tireGeo = new THREE.CylinderGeometry(WHEEL_RADIUS, WHEEL_RADIUS, 0.3, 18).rotateZ(Math.PI / 2);
-    const hubGeo = new THREE.CylinderGeometry(WHEEL_RADIUS * 0.55, WHEEL_RADIUS * 0.55, 0.32, 10).rotateZ(Math.PI / 2);
-    const spokeGeo = new THREE.BoxGeometry(0.33, 0.07, WHEEL_RADIUS * 1.0);
-    const tire = mat('#1f2022');
-    const hub = mat('#c9ccce');
+    // Teal brand stripe and SeaTaxi wordmark on both sides.
+    const teal = new THREE.MeshBasicMaterial({ color: BRAND_TEAL });
+    for (const x of [-1, 1]) add(new THREE.BoxGeometry(0.02, 0.05, 3.7), teal, x * (HALF.x - 0.005), 0.3, -0.05);
+    const c = document.createElement('canvas');
+    c.width = 256;
+    c.height = 64;
+    const ctx = c.getContext('2d')!;
+    ctx.fillStyle = '#1fb5a8';
+    ctx.font = 'bold 40px "Helvetica Neue", Arial, sans-serif';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('SeaTaxi', 8, 34);
+    const word = new THREE.CanvasTexture(c);
+    word.colorSpace = THREE.SRGBColorSpace;
+    word.anisotropy = 4;
+    // No depth write: a decal shouldn't get its own ink outline from the post pass.
+    const wordMat = new THREE.MeshBasicMaterial({ map: word, transparent: true, depthWrite: false });
+    add(new THREE.PlaneGeometry(1.2, 0.3).rotateY(Math.PI / 2), wordMat, HALF.x + 0.006, 0.0, -0.35);
+    add(new THREE.PlaneGeometry(1.2, 0.3).rotateY(-Math.PI / 2), wordMat, -HALF.x - 0.006, 0.0, -0.35);
+
+    // Wheels: black tires, aero discs, one spoke so you can see them turn.
+    const tireGeo = new THREE.CylinderGeometry(WHEEL_RADIUS, WHEEL_RADIUS, 0.3, 20).rotateZ(Math.PI / 2);
+    const discGeo = new THREE.CylinderGeometry(WHEEL_RADIUS * 0.68, WHEEL_RADIUS * 0.68, 0.32, 18).rotateZ(Math.PI / 2);
+    const spokeGeo = new THREE.BoxGeometry(0.33, 0.06, WHEEL_RADIUS * 1.2);
+    const tire = mat('#1b1d20');
+    const disc = mat('#d9dcdd');
     return [
       [0.82, 1.35, true],
       [-0.82, 1.35, true],
@@ -424,11 +522,10 @@ export class Car {
       [-0.82, -1.35, false],
     ].map(([x, z, front]) => {
       const wheel = new THREE.Group();
-      // The spoke makes wheel spin visible.
-      wheel.add(new THREE.Mesh(tireGeo, tire), new THREE.Mesh(hubGeo, hub), new THREE.Mesh(spokeGeo, tire));
-      wheel.children.forEach((c) => (c.castShadow = true));
+      wheel.add(new THREE.Mesh(tireGeo, tire), new THREE.Mesh(discGeo, disc), new THREE.Mesh(spokeGeo, mat('#8a9094')));
+      wheel.children.forEach((ch) => (ch.castShadow = true));
       this.mesh.add(wheel);
-      return { mount: new THREE.Vector3(x as number, -0.15, z as number), front: front as boolean, compression: 0, grounded: false, spin: 0, mesh: wheel };
+      return { mount: new THREE.Vector3(x as number, -0.15, z as number), front: front as boolean, compression: 0, grounded: false, spin: 0, mesh: wheel, contact: new THREE.Vector3() };
     });
   }
 }

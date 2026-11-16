@@ -1,7 +1,7 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { ChaseCamera } from './camera';
-import { Car } from './car';
+import { Car, GRAVITY, MAX_SPEED } from './car';
 import { Input } from './input';
 import { buildMap, loadMap } from './map';
 import { toonGradient } from './materials';
@@ -55,7 +55,7 @@ const gradient = toonGradient();
 const sky = createSky(SUN_DIR, gradient);
 scene.add(sky.group);
 
-const physics = new RAPIER.World({ x: 0, y: -20, z: 0 });
+const physics = new RAPIER.World({ x: 0, y: -GRAVITY, z: 0 });
 physics.timestep = STEP;
 const world = buildMap(scene, physics, gradient, renderer, map, SUN_DIR, HORIZON);
 // One empty step registers the static map with scene queries before the car raycasts for ground.
@@ -69,6 +69,7 @@ const chase = new ChaseCamera(camera);
 const input = new Input(window);
 const post = new PostFX(renderer);
 const speedEl = document.getElementById('speed')!.firstChild as Text;
+const speedBar = document.querySelector<HTMLElement>('#speed-bar > i')!;
 const streets = new StreetLookup(map.meta.streets, map.meta.neighborhoods);
 const minimap = new Minimap(document.getElementById('minimap') as HTMLCanvasElement, map.meta.terrain, world.heights, world.ground, world.footprints, map.meta.streets);
 const streetName = document.getElementById('street-name')!;
@@ -148,6 +149,7 @@ renderer.setAnimationLoop((now) => {
   world.water.update(now / 1000);
 
   speedEl.data = String(Math.round(car.speed * MS_TO_MPH));
+  speedBar.style.width = `${Math.min(100, (car.speed / MAX_SPEED) * 100).toFixed(1)}%`;
   heading.set(0, 0, 1).applyQuaternion(car.mesh.quaternion).setY(0).normalize();
   updateStreetHud(frameDt);
   minimap.draw(car.mesh.position.x, car.mesh.position.z, heading.x, heading.z, car.speed);

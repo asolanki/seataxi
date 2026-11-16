@@ -84,7 +84,7 @@ export class Minimap {
 
     // Ring, north marker, and the car.
     ctx.lineWidth = 3 * dpr;
-    ctx.strokeStyle = 'rgba(20, 28, 36, 0.85)';
+    ctx.strokeStyle = 'rgba(16, 22, 28, 0.75)';
     ctx.beginPath();
     ctx.arc(c, c, r, 0, Math.PI * 2);
     ctx.stroke();
@@ -100,8 +100,8 @@ export class Minimap {
     ctx.textBaseline = 'middle';
     ctx.fillText('N', nx, ny + 0.5 * dpr);
 
-    ctx.fillStyle = '#f4c12a';
-    ctx.strokeStyle = '#1d2226';
+    ctx.fillStyle = '#1fb5a8';
+    ctx.strokeStyle = '#ffffff';
     ctx.lineWidth = 2 * dpr;
     ctx.beginPath();
     ctx.moveTo(c, c - 10 * dpr);
