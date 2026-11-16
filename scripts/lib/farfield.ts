@@ -49,6 +49,11 @@ const FAR_TILE = 1000;
 const GROUND_RANGE = 2700;
 const BIG_RANGE = 2700;
 const SMALL_RANGE = 1500;
+/**
+ * Far buildings farther than this past the playable map's edge are never drawn (the camera stays
+ * on the map; tiles switch on within BIG_RANGE of their bounds), so they aren't fetched either.
+ */
+export const FAR_BUILDING_REACH = BIG_RANGE + FAR_TILE;
 /** Footprints smaller than this are sheds and garages: not drawn. */
 const MIN_FOOTPRINT = 45;
 /** Below this footprint, and with no height or levels, a building is a house-tier mass. */

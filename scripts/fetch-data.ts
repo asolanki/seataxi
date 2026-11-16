@@ -13,7 +13,7 @@
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { AREA, CACHE_DIR } from './area.ts';
-import { FAR_AREA, FAR_DEM_RES } from './lib/farfield.ts';
+import { FAR_AREA, FAR_BUILDING_REACH, FAR_DEM_RES } from './lib/farfield.ts';
 import { M_PER_DEG_LAT, M_PER_DEG_LON } from './lib/mapdata.ts';
 
 const TILES = 2;
@@ -208,6 +208,9 @@ out tags geom qt;`;
     for (let i = 0; i < FAR_BUILDING_TILES; i++) {
       const s0 = south + ((north - south) * j) / FAR_BUILDING_TILES, s1 = south + ((north - south) * (j + 1)) / FAR_BUILDING_TILES;
       const w0 = west + ((east - west) * i) / FAR_BUILDING_TILES, w1 = west + ((east - west) * (i + 1)) / FAR_BUILDING_TILES;
+      // Tiles wholly beyond drawing reach of the playable map are skipped.
+      const dLat = FAR_BUILDING_REACH / M_PER_DEG_LAT, dLon = FAR_BUILDING_REACH / M_PER_DEG_LON;
+      if (s1 < AREA.south - dLat || s0 > AREA.north + dLat || w1 < AREA.west - dLon || w0 > AREA.east + dLon) continue;
       elements.push(...await fetchTile(`${j}-${i}`, s0, w0, s1, w1, 0));
     }
   }
