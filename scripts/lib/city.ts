@@ -9,10 +9,10 @@
  */
 import * as THREE from 'three';
 import {
-  CELL, COLS, hash01, MeshData, mulberry32, pointInRing, ringBounds, ROWS, sampleGrid, signedArea, WATER_DEM, X0, Z0,
-  type OsmRelation, type OsmWay, type Ring, type Tags,
+  CELL, COLS, hash01, MeshData, mulberry32, pointInRing, ringBounds, ROWS, sampleGrid, signedArea, WATER_DEM, wayRing, X0, Z0,
+  type OsmData, type OsmRelation, type OsmWay, type Ring, type Tags,
 } from './mapdata.ts';
-import { MASSINGS, type Massing } from './landmarks.ts';
+import { ARENA, LANDMARK_CLEARINGS, LANDMARK_WAYS, MASSINGS, SPHERES, type Massing } from './landmarks.ts';
 import type { Road } from './streets.ts';
 
 /** Hand-built massings by the OSM way they stand in for. */
@@ -727,8 +727,11 @@ export function buildBuildings(
   excluded: (f: Footprint) => boolean,
 ): { mesh: MeshData; total: number; estimated: number; lifted: number } {
   const mesh = new MeshData('building');
-  const solids = planSolids(outlines, parts, terrain, streetPoints, excluded);
+  // Hand-built landmarks stand in for their OSM outlines (and so all their parts).
+  const solids = planSolids(outlines, parts, terrain, streetPoints, (f) => excluded(f) || LANDMARK_WAYS.has(f.id));
   for (const s of solids) extrude(mesh, s, terrain, streets);
+  amazonSpheres(mesh, parts, terrain);
+  climatePledgeArena(mesh, parts, terrain);
   return {
     mesh,
     total: solids.length,
@@ -1143,6 +1146,130 @@ function extrudeMassing(mesh: MeshData, s: Solid, m: Massing, style: Style, terr
   cap(mesh, sections[sections.length - 1].ring, [], top, style.roof, style.seed, Facade.Roof);
 }
 
+// ---------- shaped glass landmarks ----------
+function partById(parts: Footprint[], id: number): Footprint {
+  const f = parts.find((p) => p.id === id);
+  if (!f) throw new Error(`OSM building:part ${id} not found (landmarks.ts)`);
+  return f;
+}
+
+/** Diamond-net period of the Diagrid facade; u wraps a dome in whole periods so the lattice closes. */
+const DIAGRID_CELL = 6;
+
+/**
+ * The Amazon Spheres (landmarks.ts SPHERES): intersecting glass spheres, each cut where it meets the
+ * ground, in the diamond-lattice glass facade. u runs around each sphere, v up its meridians.
+ */
+function amazonSpheres(mesh: MeshData, parts: Footprint[], terrain: Float32Array) {
+  const feet = SPHERES.domes.map((d) => partById(parts, d.part));
+  const ref = feet.reduce((s, f) => s + f.outer.reduce((t, [x, z]) => t + sampleGrid(terrain, x, z), 0) / f.outer.length, 0) / feet.length;
+  const bottom = Math.min(...feet.map((f) => lowestGround(f, terrain))) - GROUND_SINK;
+  const glass = new THREE.Color('#7f9ea3');
+  const SEG = 64;
+  const RINGS = 22;
+  SPHERES.domes.forEach((d, i) => {
+    const [cx, cz] = centroid(feet[i].outer);
+    const cy = ref + d.height - d.radius;
+    const phiMax = Math.acos(THREE.MathUtils.clamp((cy - bottom) / d.radius, -1, 1));
+    const around = DIAGRID_CELL * Math.max(1, Math.round((2 * Math.PI * d.radius) / DIAGRID_CELL));
+    const arc = d.radius * phiMax;
+    const w = facadeW(Facade.Diagrid, arc);
+    const rows: number[][] = [];
+    for (let r = 0; r <= RINGS; r++) {
+      const phi = (r / RINGS) * phiMax;
+      const row: number[] = [];
+      for (let s = 0; s <= SEG; s++) {
+        const a = (s / SEG) * Math.PI * 2;
+        row.push(mesh.vert(
+          cx + Math.sin(phi) * Math.cos(a) * d.radius, cy + Math.cos(phi) * d.radius, cz + Math.sin(phi) * Math.sin(a) * d.radius,
+          glass, (s / SEG) * around, arc - d.radius * phi, 0.21 + i * 0.17, w,
+        ));
+      }
+      rows.push(row);
+    }
+    for (let r = 1; r <= RINGS; r++) for (let s = 0; s < SEG; s++) mesh.quad(rows[r - 1][s], rows[r - 1][s + 1], rows[r][s + 1], rows[r][s]);
+  });
+}
+
+/**
+ * Climate Pledge Arena (landmarks.ts ARENA): the saddle roof over its OSM roof square, on glass
+ * curtain walls set in under the eaves.
+ */
+function climatePledgeArena(mesh: MeshData, parts: Footprint[], terrain: Float32Array) {
+  const square = partById(parts, ARENA.roofPart);
+  const fr = frameAlong(square.outer, 1, 0, 0, 1); // u east, v south
+  const ref = square.outer.reduce((s, [x, z]) => s + sampleGrid(terrain, x, z), 0) / square.outer.length;
+  const bottom = lowestGround(square, terrain) - GROUND_SINK;
+  const center = (ARENA.peak + ARENA.low) / 2;
+  const twist = ARENA.corner - ARENA.peak - ARENA.low + center;
+  // Roof height at plan fractions u, v in [-1, 1]: peaks mid-N/S edge, lows mid-E/W edge.
+  const saddle = (u: number, v: number) => ref + center + (ARENA.peak - center) * v * v + (ARENA.low - center) * u * u + twist * u * u * v * v;
+  const THICK = 1.6;
+  const N = 28;
+  const roofTop = new THREE.Color('#c4c8c3');
+  const soffit = new THREE.Color('#8e918d');
+  const fascia = new THREE.Color('#eeede8');
+  const frame = new THREE.Color('#a7b2b6');
+  const plain = facadeW(Facade.Plain, 0);
+  const top: number[][] = [];
+  const under: number[][] = [];
+  for (let i = 0; i <= N; i++) {
+    top.push([]);
+    under.push([]);
+    for (let j = 0; j <= N; j++) {
+      const u = (i / N) * 2 - 1;
+      const v = (j / N) * 2 - 1;
+      const x = fr.cx + u * fr.A;
+      const z = fr.cz + v * fr.B;
+      const y = saddle(u, v);
+      top[i].push(mesh.vert(x, y, z, roofTop, 0, 0, 0, Facade.Roof));
+      under[i].push(mesh.vert(x, y - THICK, z, soffit, 0, 0, 0, plain));
+    }
+  }
+  for (let i = 0; i < N; i++) {
+    for (let j = 0; j < N; j++) {
+      mesh.quad(top[i][j], top[i][j + 1], top[i + 1][j + 1], top[i + 1][j]);
+      mesh.quad(under[i][j], under[i + 1][j], under[i + 1][j + 1], under[i][j + 1]);
+    }
+  }
+  // The perimeter in grid steps, walked once: the roof's fascia, and the glass wall set in under it.
+  const edge: [number, number][] = [];
+  for (let k = 0; k < N; k++) edge.push([k, 0]);
+  for (let k = 0; k < N; k++) edge.push([N, k]);
+  for (let k = N; k > 0; k--) edge.push([k, N]);
+  for (let k = N; k > 0; k--) edge.push([0, k]);
+  const inner = 1 - ARENA.overhang;
+  const wallTop = Math.max(...edge.map(([i, j]) => saddle(((i / N) * 2 - 1) * inner, ((j / N) * 2 - 1) * inner))) - THICK - ref;
+  const glass = facadeW(Facade.Curtain, wallTop);
+  let along = 0;
+  for (let k = 0; k < edge.length; k++) {
+    const [i0, j0] = edge[k];
+    const [i1, j1] = edge[(k + 1) % edge.length];
+    const [ax0, az0] = [fr.cx + ((i0 / N) * 2 - 1) * fr.A, fr.cz + ((j0 / N) * 2 - 1) * fr.B];
+    const [bx0, bz0] = [fr.cx + ((i1 / N) * 2 - 1) * fr.A, fr.cz + ((j1 / N) * 2 - 1) * fr.B];
+    const ya = saddle((i0 / N) * 2 - 1, (j0 / N) * 2 - 1);
+    const yb = saddle((i1 / N) * 2 - 1, (j1 / N) * 2 - 1);
+    mesh.quad(
+      mesh.vert(ax0, ya, az0, fascia, 0, 0, 0, plain), mesh.vert(bx0, yb, bz0, fascia, 0, 0, 0, plain),
+      mesh.vert(bx0, yb - THICK, bz0, fascia, 0, 0, 0, plain), mesh.vert(ax0, ya - THICK, az0, fascia, 0, 0, 0, plain),
+    );
+    const ua = ((i0 / N) * 2 - 1) * inner;
+    const va = ((j0 / N) * 2 - 1) * inner;
+    const ub = ((i1 / N) * 2 - 1) * inner;
+    const vb = ((j1 / N) * 2 - 1) * inner;
+    const [ax, az] = [fr.cx + ua * fr.A, fr.cz + va * fr.B];
+    const [bx, bz] = [fr.cx + ub * fr.A, fr.cz + vb * fr.B];
+    const len = Math.hypot(bx - ax, bz - az);
+    const ha = saddle(ua, va) - THICK;
+    const hb = saddle(ub, vb) - THICK;
+    mesh.quad(
+      mesh.vert(ax, bottom, az, frame, along, bottom - ref, 0.43, glass), mesh.vert(bx, bottom, bz, frame, along + len, bottom - ref, 0.43, glass),
+      mesh.vert(bx, hb, bz, frame, along + len, hb - ref, 0.43, glass), mesh.vert(ax, ha, az, frame, along, ha - ref, 0.43, glass),
+    );
+    along += len;
+  }
+}
+
 const AWNING_HEIGHT = 3.4;
 const AWNING_DEPTH = 1.5;
 
@@ -1230,25 +1357,71 @@ export interface Tree { x: number; y: number; z: number; s: number; t: number; r
 
 const CONIFER = /pinus|picea|abies|pseudotsuga|thuja|tsuga|sequoia|cupressus|chamaecyparis/i;
 
+const enum Cover { None = 0, Lawn = 1, Wooded = 2, Paved = 3 }
+
+/** Open ground where no tree is scattered: plazas, fountains, sports fields, courtyards, paved areas. */
+const isPaved = (t: Tags) =>
+  (t.highway === 'pedestrian' && t.area === 'yes') ||
+  !!t['area:highway'] ||
+  t.place === 'square' ||
+  t.amenity === 'fountain' ||
+  /^(pitch|playground|track|stadium|sports_centre)$/.test(t.leisure ?? '') ||
+  t.man_made === 'courtyard' ||
+  t.natural === 'water' ||
+  (/^(paving_stones|sett|concrete|asphalt|paved|bricks)$/.test(t.surface ?? '') && (t.area === 'yes' || !!t.highway));
+const isWooded = (t: Tags) => /^(wood|scrub)$/.test(t.natural ?? '') || t.landuse === 'forest';
+const isLawn = (t: Tags) =>
+  /^(park|garden|common)$/.test(t.leisure ?? '') || /^(grass|recreation_ground|cemetery|meadow|village_green)$/.test(t.landuse ?? '');
+
+/** Per-cell ground cover from OSM areas; paved beats wooded beats lawn. */
+function coverRaster(osm: OsmData, byId: Map<number, OsmWay>): Uint8Array {
+  const cover = new Uint8Array(ROWS * COLS);
+  const fill = (ring: Ring, value: Cover) => {
+    const b = ringBounds(ring);
+    for (let r = Math.max(0, Math.ceil((b.minZ - Z0) / CELL)); r <= Math.min(ROWS - 1, Math.floor((b.maxZ - Z0) / CELL)); r++) {
+      for (let c = Math.max(0, Math.ceil((b.minX - X0) / CELL)); c <= Math.min(COLS - 1, Math.floor((b.maxX - X0) / CELL)); c++) {
+        const k = r * COLS + c;
+        if (cover[k] < value && pointInRing(X0 + c * CELL, Z0 + r * CELL, ring)) cover[k] = value;
+      }
+    }
+  };
+  for (const value of [Cover.Lawn, Cover.Wooded, Cover.Paved]) {
+    const test = value === Cover.Paved ? isPaved : value === Cover.Wooded ? isWooded : isLawn;
+    for (const w of osm.ways) {
+      if (!test(w.tags)) continue;
+      const ring = wayRing(w, osm.nodes);
+      if (ring) fill(ring, value);
+    }
+    for (const rel of osm.relations) if (test(rel.tags)) for (const ring of relationRings(rel, byId, osm.nodes, 'outer')) fill(ring, value);
+  }
+  return cover;
+}
+
+/** Lawn scatter keeps this far from any OSM-mapped tree: a park whose trees are mapped gets only those. */
+const MAPPED_TREE_CLEARANCE = 14;
+
 /**
- * Trees: OSM-mapped trees, street trees along named streets, and canopy scattered over
- * green ground (parks and steep greenbelts) — Seattle's slopes read as evergreen.
+ * Trees: OSM-mapped trees and tree rows, street trees along named streets, and canopy scattered over
+ * green ground. Woods and steep greenbelts are dense (Seattle's slopes read as evergreen), lawns get
+ * a sparse scatter, and plazas, fountains and fields stay open.
  */
 export function placeTrees(
-  nodes: Map<number, [number, number]>,
-  nodeTags: Map<number, Tags>,
+  osm: OsmData,
+  byId: Map<number, OsmWay>,
   roads: Road[],
   ground: Uint8Array,
   occupied: Uint8Array,
   streets: StreetProbe,
   terrain: Float32Array,
 ): Tree[] {
+  const { nodes, nodeTags } = osm;
   const trees: Tree[] = [];
   const rnd = mulberry32(424242);
   const blocked = (x: number, z: number) => {
     const c = Math.round((x - X0) / CELL);
     const r = Math.round((z - Z0) / CELL);
     if (c < 0 || r < 0 || c >= COLS || r >= ROWS) return true;
+    if (LANDMARK_CLEARINGS.some((k) => Math.hypot(x - k.x, z - k.z) < k.r)) return true;
     return occupied[r * COLS + c] === 1 || streets.clearance(x, z, -1) < 0.8;
   };
   const push = (x: number, z: number, seed: number, coniferBias: number, grate?: number) => {
@@ -1262,12 +1435,44 @@ export function placeTrees(
       g: grate,
     });
   };
+  const coniferBias = (tags: Tags) => (CONIFER.test(`${tags.genus ?? ''} ${tags.species ?? ''} ${tags.taxon ?? ''}`) ? 0.95 : 0.1);
 
+  // Mapped trees, and a coarse grid of where they stand (for the lawn scatter).
+  const MAP_CELL = MAPPED_TREE_CLEARANCE;
+  const mapCols = Math.ceil((COLS * CELL) / MAP_CELL) + 1;
+  const mapped = new Uint8Array(mapCols * (Math.ceil((ROWS * CELL) / MAP_CELL) + 1));
+  const markMapped = (x: number, z: number) => {
+    const c = Math.floor((x - X0) / MAP_CELL);
+    const r = Math.floor((z - Z0) / MAP_CELL);
+    if (c >= 0 && r >= 0 && c < mapCols && r * mapCols + c < mapped.length) mapped[r * mapCols + c] = 1;
+  };
+  const nearMapped = (x: number, z: number) => {
+    const c = Math.floor((x - X0) / MAP_CELL);
+    const r = Math.floor((z - Z0) / MAP_CELL);
+    for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) if (mapped[(r + dr) * mapCols + c + dc]) return true;
+    return false;
+  };
   for (const [id, [x, z]] of nodes) {
     const tags = nodeTags.get(id);
     if (tags?.natural !== 'tree') continue;
-    const species = `${tags.genus ?? ''} ${tags.species ?? ''} ${tags.taxon ?? ''}`;
-    push(x, z, id, CONIFER.test(species) ? 0.95 : 0.1);
+    push(x, z, id, coniferBias(tags));
+    markMapped(x, z);
+  }
+  // Tree rows: one tree every ~8 m along the way.
+  for (const w of osm.ways) {
+    if (w.tags.natural !== 'tree_row') continue;
+    const pts = w.nodes.map((id) => nodes.get(id)).filter((p): p is [number, number] => !!p);
+    for (let i = 1; i < pts.length; i++) {
+      const [ax, az] = pts[i - 1];
+      const [bx, bz] = pts[i];
+      const n = Math.max(1, Math.round(Math.hypot(bx - ax, bz - az) / 8));
+      for (let k = i === 1 ? 0 : 1; k <= n; k++) {
+        const x = ax + ((bx - ax) * k) / n;
+        const z = az + ((bz - az) * k) / n;
+        push(x, z, w.id * 17 + i * 101 + k, coniferBias(w.tags));
+        markMapped(x, z);
+      }
+    }
   }
 
   for (const road of roads) {
@@ -1292,12 +1497,19 @@ export function placeTrees(
     }
   }
 
+  // Scatter: dense in woods and on greenbelt slopes, sparse on lawns, none on paved or open ground.
+  const cover = coverRaster(osm, byId);
   const step = 4; // cells: one candidate per 8 m
   for (let r = 0; r < ROWS; r += step) {
     for (let c = 0; c < COLS; c += step) {
-      if (ground[r * COLS + c] !== 1 || rnd() > 0.62) continue;
+      const k = r * COLS + c;
+      const keep = cover[k] === Cover.Paved ? 0 : cover[k] === Cover.Lawn ? 0.1 : 0.62;
+      if (ground[k] !== 1 || rnd() > keep) continue;
       const x = X0 + (c + (rnd() - 0.5) * step) * CELL;
       const z = Z0 + (r + (rnd() - 0.5) * step) * CELL;
+      const at = Math.round((z - Z0) / CELL) * COLS + Math.round((x - X0) / CELL);
+      // The jittered spot must stay on the same cover (a lawn tree never lands on the plaza next to it).
+      if (cover[at] !== cover[k] || (cover[k] === Cover.Lawn && nearMapped(x, z))) continue;
       push(x, z, Math.round(x * 7 + z * 13), 0.45);
     }
   }

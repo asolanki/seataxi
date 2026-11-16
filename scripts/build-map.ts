@@ -147,7 +147,7 @@ async function main() {
 
   const ground = classifyGround(parks, terrain, lids.mask);
   const occupied = footprintRaster([...outlines, ...parts], true);
-  const trees = placeTrees(osm.nodes, osm.nodeTags, roads, ground, occupied, streetIndex, terrain);
+  const trees = placeTrees(osm, byId, roads, ground, occupied, streetIndex, terrain);
   const { signs, signals, lamps, hydrants, bins } = placeFurniture(roads, osm.nodes, osm.nodeTags, terrain, streetIndex);
   // Tree grates: a dark square of soil and iron under each street tree, aligned to the street.
   const GRATE = new THREE.Color('#3f3a33');

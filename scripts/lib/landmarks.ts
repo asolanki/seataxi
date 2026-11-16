@@ -4,7 +4,7 @@
  * Each is keyed to real coordinates so the city reads as Seattle from the road.
  */
 import * as THREE from 'three';
-import { MeshData, project, sampleGrid, type Ring, type Tags, signedArea, SEABED } from './mapdata.ts';
+import { CELL, COLS, MeshData, project, ROWS, sampleGrid, type Ring, type Tags, signedArea, SEABED, smoothstep, X0, Z0 } from './mapdata.ts';
 
 const STEEL = new THREE.Color('#dde1e4');
 const WHITE = new THREE.Color('#f2f2ee');
@@ -185,48 +185,183 @@ function greatWheel(mesh: MeshData, x: number, z: number, water: number) {
 }
 
 // ---------- Space Needle ----------
+// 184 m (605 ft) to the spire tip; the top house sits on three pairs of steel legs that pinch to a
+// "wasp waist" about a third of the way up, then flare out again under the saucer. The 100-ft level
+// banquet ring is at 30.5–36.6 m (OSM building:part), the Loupe's revolving glass floor at 152 m.
+// https://en.wikipedia.org/wiki/Space_Needle, https://www.spaceneedle.com/history
+const NEEDLE_TOP = 184;
+const NEEDLE_SAUCER = 148;
+const NEEDLE_WAIST = 61;
+const NEEDLE_FOOT_R = 17;
+const NEEDLE_WAIST_R = 4.4;
+const NEEDLE_SAUCER_R = 7.2;
+
 function spaceNeedle(mesh: MeshData, x: number, z: number, ground: number) {
-  // 184 m total: legs to 60 m, shaft to the saucer at 148 m, spire to the top.
-  const top = ground + 184;
-  const shaftTop = ground + 148;
-  const legTop = ground + 60;
+  const top = ground + NEEDLE_TOP;
+  const shaftTop = ground + NEEDLE_SAUCER;
+  // Leg profile: distance of a leg pair from the axis, and the half-gap between the pair's two
+  // members, both as functions of height. Concave down to the waist, then a slow flare.
+  const legR = (h: number) =>
+    h < NEEDLE_WAIST
+      ? NEEDLE_WAIST_R + (NEEDLE_FOOT_R - NEEDLE_WAIST_R) * Math.pow(1 - h / NEEDLE_WAIST, 1.7)
+      : NEEDLE_WAIST_R + (NEEDLE_SAUCER_R - NEEDLE_WAIST_R) * Math.pow((h - NEEDLE_WAIST) / (NEEDLE_SAUCER - NEEDLE_WAIST), 1.6);
+  const pairGap = (h: number) => (h < NEEDLE_WAIST ? 1.1 + 1.6 * (1 - h / NEEDLE_WAIST) : 1.1 + 0.5 * ((h - NEEDLE_WAIST) / (NEEDLE_SAUCER - NEEDLE_WAIST)));
+  const heights: number[] = [];
+  for (let h = 0; h < NEEDLE_SAUCER; h += h < NEEDLE_WAIST + 20 ? 5 : 9) heights.push(h);
+  heights.push(NEEDLE_SAUCER + 1);
   for (let i = 0; i < 3; i++) {
     const a = (i / 3) * Math.PI * 2 + 0.4;
-    const foot = new THREE.Vector3(x + Math.cos(a) * 16, ground + 1, z + Math.sin(a) * 16);
-    const knee = new THREE.Vector3(x + Math.cos(a) * 4.2, legTop, z + Math.sin(a) * 4.2);
-    rod(mesh, foot, knee, 1.4, STEEL, 8);
-    const sibling = (i + 1) % 3;
-    rod(
-      mesh,
-      foot,
-      new THREE.Vector3(x + Math.cos((sibling / 3) * Math.PI * 2 + 0.4) * 8, ground + 30, z + Math.sin((sibling / 3) * Math.PI * 2 + 0.4) * 8),
-      0.55,
-      STEEL,
-      6,
-    );
+    const [ox, oz] = [Math.cos(a), Math.sin(a)];
+    const [tx, tz] = [-oz, ox];
+    const member = (h: number, side: number) => {
+      const r = legR(h);
+      const g = pairGap(h) * side;
+      return new THREE.Vector3(x + ox * r + tx * g, ground + h, z + oz * r + tz * g);
+    };
+    for (const side of [1, -1]) {
+      for (let k = 1; k < heights.length; k++) rod(mesh, member(heights[k - 1], side), member(heights[k], side), k < 4 ? 0.95 : 0.75, WHITE, 8);
+    }
+    // Ladder ties between the pair, and a footing.
+    for (let k = 2; k < heights.length - 1; k += 2) rod(mesh, member(heights[k], 1), member(heights[k], -1), 0.3, WHITE, 4);
+    box(mesh, new THREE.Vector3(x + ox * NEEDLE_FOOT_R, ground + 0.4, z + oz * NEEDLE_FOOT_R), new THREE.Vector3(3.2, 1.6, 7.4), -a, new THREE.Color('#b9bcbc'));
   }
-  frustum(mesh, x, z, legTop, shaftTop, 3.6, 2.9, STEEL, 20);
-  // Saucer: flared rim, gold observation band, tapering back to the spire.
+  // Core with the elevator shafts, the 100-ft level ring, and the top house.
+  frustum(mesh, x, z, ground, shaftTop, 3.2, 3.0, new THREE.Color('#e6e8e8'), 16);
+  frustum(mesh, x, z, ground + 30.5, ground + 31.5, 7.6, 9.6, WHITE, 24);
+  frustum(mesh, x, z, ground + 31.5, ground + 35.6, 9.6, 9.6, new THREE.Color('#5d7480'), 24);
+  frustum(mesh, x, z, ground + 35.6, ground + 36.6, 9.6, 8.2, WHITE, 24);
+  // Saucer: flared rim, the glass observation band, tapering back to the spire.
   frustum(mesh, x, z, shaftTop, shaftTop + 3, 6.5, 17, STEEL, 28);
   frustum(mesh, x, z, shaftTop + 3, shaftTop + 7.5, 17, 17.6, GOLD, 28);
   frustum(mesh, x, z, shaftTop + 7.5, shaftTop + 12, 17.6, 11, STEEL, 28);
   frustum(mesh, x, z, shaftTop + 12, shaftTop + 20, 11, 3.4, STEEL, 24);
-  frustum(mesh, x, z, shaftTop + 20, top - ground + ground, 1.8, 0.15, STEEL, 10);
-  // Ground-level pavilion.
-  frustum(mesh, x, z, ground, ground + 4.5, 15, 13, new THREE.Color('#cfd6d8'), 16);
+  frustum(mesh, x, z, shaftTop + 20, top, 1.8, 0.15, STEEL, 10);
+  // The Pavilion at the base: a low, glazed ring wrapped around the legs under a white roof.
+  frustum(mesh, x, z, ground, ground + 5.2, 13.5, 13.5, new THREE.Color('#7f98a3'), 24);
+  frustum(mesh, x, z, ground + 5.2, ground + 6, 14.5, 14.2, WHITE, 24);
+}
+
+// ---------- International Fountain ----------
+// Rebuilt 1995 by WET Design: a concave bowl 220 ft (67 m) across around a stainless-steel dome
+// 27 ft (8.2 m) wide and 10 ft (3 m) tall, four "super shooters" on top. Open lawn all around.
+// https://en.wikipedia.org/wiki/International_Fountain
+const FOUNTAIN_R = 33.5;
+const FOUNTAIN_FLOOR_R = 7.5;
+const FOUNTAIN_DEPTH = 3;
+const FOUNTAIN_BLEND = 5;
+const DOME_R = 4.1;
+const DOME_H = 3;
+
+/** Bowl depth below the rim at distance r from the dome's center. */
+const bowlDepth = (r: number) =>
+  r <= FOUNTAIN_FLOOR_R ? FOUNTAIN_DEPTH : r >= FOUNTAIN_R ? 0 : FOUNTAIN_DEPTH * Math.pow(1 - (r - FOUNTAIN_FLOOR_R) / (FOUNTAIN_R - FOUNTAIN_FLOOR_R), 1.25);
+
+/** Sinks the bowl into the terrain (so the heightfield collider matches) and draws its surface and dome. */
+function internationalFountain(mesh: MeshData, terrain: Float32Array, cx: number, cz: number) {
+  let rim = 0;
+  for (let k = 0; k < 32; k++) rim += sampleGrid(terrain, cx + Math.cos((k / 32) * Math.PI * 2) * FOUNTAIN_R, cz + Math.sin((k / 32) * Math.PI * 2) * FOUNTAIN_R);
+  rim /= 32;
+  const reach = FOUNTAIN_R + FOUNTAIN_BLEND;
+  const c0 = Math.max(0, Math.floor((cx - reach - X0) / CELL));
+  const c1 = Math.min(COLS - 1, Math.ceil((cx + reach - X0) / CELL));
+  const r0 = Math.max(0, Math.floor((cz - reach - Z0) / CELL));
+  const r1 = Math.min(ROWS - 1, Math.ceil((cz + reach - Z0) / CELL));
+  for (let r = r0; r <= r1; r++) {
+    for (let c = c0; c <= c1; c++) {
+      const d = Math.hypot(X0 + c * CELL - cx, Z0 + r * CELL - cz);
+      if (d >= reach) continue;
+      const k = r * COLS + c;
+      const bowl = rim - bowlDepth(d);
+      terrain[k] = d <= FOUNTAIN_R ? bowl : THREE.MathUtils.lerp(bowl, terrain[k], smoothstep(FOUNTAIN_R, reach, d));
+    }
+  }
+  // Bowl surface: pale concrete in rings, darker and wet toward the dome; a light coping at the rim.
+  const SEG = 72;
+  const radii: number[] = [];
+  for (let r = 0; r <= FOUNTAIN_R + 1e-6; r += 1.5) radii.push(Math.min(r, FOUNTAIN_R));
+  radii.push(FOUNTAIN_R + 0.9);
+  const concrete = new THREE.Color('#d3cfc4');
+  const band = new THREE.Color('#bfbab0');
+  const wet = new THREE.Color('#7f8a8f');
+  const coping = new THREE.Color('#ebe8e0');
+  const ringColor = (i: number) => {
+    const r = radii[i];
+    if (r > FOUNTAIN_R) return coping;
+    if (r < FOUNTAIN_FLOOR_R + 1) return wet;
+    return Math.floor(r / 4.5) % 2 ? band : concrete;
+  };
+  let prev: number[] = [];
+  for (let i = 0; i < radii.length; i++) {
+    const r = radii[i];
+    const y = rim - bowlDepth(r) + (r > FOUNTAIN_R ? 0.12 : 0.06);
+    const ring: number[] = [];
+    for (let s = 0; s < SEG; s++) {
+      const a = (s / SEG) * Math.PI * 2;
+      ring.push(mesh.vert(cx + Math.cos(a) * r, y, cz + Math.sin(a) * r, ringColor(i)));
+    }
+    if (i > 0) for (let s = 0; s < SEG; s++) mesh.quad(prev[s], prev[(s + 1) % SEG], ring[(s + 1) % SEG], ring[s]);
+    prev = ring;
+  }
+  // Dome: a spherical cap; the sphere through its rim and crown.
+  const floor = rim - FOUNTAIN_DEPTH + 0.06;
+  const R = (DOME_R * DOME_R + DOME_H * DOME_H) / (2 * DOME_H);
+  mesh.append(
+    new THREE.SphereGeometry(R, 40, 10, 0, Math.PI * 2, 0, Math.acos((R - DOME_H) / R)),
+    new THREE.Matrix4().makeTranslation(cx, floor + DOME_H - R, cz),
+    new THREE.Color('#d9dee1'),
+  );
+  for (let k = 0; k < 4; k++) {
+    const a = (k / 4) * Math.PI * 2 + Math.PI / 4;
+    const nx = cx + Math.cos(a) * 1.2;
+    const nz = cz + Math.sin(a) * 1.2;
+    const ny = floor + DOME_H - R + Math.sqrt(R * R - 1.44);
+    frustum(mesh, nx, nz, ny - 0.2, ny + 0.35, 0.22, 0.16, INK, 8);
+  }
 }
 
 // ---------- monorail ----------
-/**
- * Seattle Center Monorail along its real OSM alignment. The guideway is resampled every
- * 12 m and held a constant height above the street; columns only stand where they're clear
- * of every roadway, so the beam simply spans over intersections.
- */
-function monorail(mesh: MeshData, line: [number, number][], terrain: Float32Array, canStand: (x: number, z: number) => boolean) {
-  const DECK = 9;
-  const STEP = 12;
-  const beamColor = new THREE.Color('#cfd3d4');
-  const stripe = new THREE.Color('#2f6f9f');
+// Alweg straddle-beam monorail (1962): two parallel tracks on prestressed concrete beams 70 ft
+// (21 m) long, 5 ft (1.5 m) deep and 3 ft (0.9 m) wide, carried by 68 hollow tapered columns up to
+// 30 ft (9 m) above the street, each with a Y-shaped head under both beams.
+// https://en.wikipedia.org/wiki/Seattle_Center_Monorail
+const MONORAIL_TOP = 9;
+const BEAM_W = 0.9;
+const BEAM_D = 1.5;
+const BEAM_SPAN = 21;
+const MONORAIL_CONCRETE = new THREE.Color('#d8d4ca');
+const MONORAIL_COLUMN = new THREE.Color('#c9c5bb');
+
+/** OSM splits each track at MoPOP and the stations: join ways that share an end into whole tracks. */
+function joinTracks(lines: [number, number][][]): [number, number][][] {
+  const same = (a: [number, number], b: [number, number]) => a[0] === b[0] && a[1] === b[1];
+  const open = lines.filter((l) => l.length >= 2).map((l) => l.slice());
+  const tracks: [number, number][][] = [];
+  while (open.length) {
+    let track = open.shift()!;
+    for (let grew = true; grew; ) {
+      grew = false;
+      for (let i = 0; i < open.length; i++) {
+        const l = open[i];
+        const head = track[0];
+        const tail = track[track.length - 1];
+        if (same(tail, l[0])) track = [...track, ...l.slice(1)];
+        else if (same(tail, l[l.length - 1])) track = [...track, ...l.slice(0, -1).reverse()];
+        else if (same(head, l[l.length - 1])) track = [...l.slice(0, -1), ...track];
+        else if (same(head, l[0])) track = [...l.slice(1).reverse(), ...track];
+        else continue;
+        open.splice(i, 1);
+        grew = true;
+        break;
+      }
+    }
+    tracks.push(track);
+  }
+  return tracks;
+}
+
+/** A track's beam-top profile: resampled every few meters, a constant height over the smoothed street. */
+function beamProfile(line: [number, number][], terrain: Float32Array): THREE.Vector3[] {
+  const STEP = 6;
   const pts: THREE.Vector3[] = [];
   for (let i = 1; i < line.length; i++) {
     const [ax, az] = line[i - 1];
@@ -235,36 +370,107 @@ function monorail(mesh: MeshData, line: [number, number][], terrain: Float32Arra
     for (let k = i === 1 ? 0 : 1; k <= n; k++) {
       const x = ax + ((bx - ax) * k) / n;
       const z = az + ((bz - az) * k) / n;
-      pts.push(new THREE.Vector3(x, sampleGrid(terrain, x, z) + DECK, z));
+      pts.push(new THREE.Vector3(x, sampleGrid(terrain, x, z) + MONORAIL_TOP, z));
     }
   }
-  // Smooth the deck profile so the beam glides instead of following every bump.
-  for (let pass = 0; pass < 4; pass++) for (let i = 1; i < pts.length - 1; i++) pts[i].y = (pts[i - 1].y + 2 * pts[i].y + pts[i + 1].y) / 4;
-  const segment = (a: THREE.Vector3, b: THREE.Vector3, w: number, h: number, drop: number, color: THREE.Color) => {
-    const dir = b.clone().sub(a);
-    const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), dir.clone().normalize());
-    const c = a.clone().add(b).multiplyScalar(0.5).add(new THREE.Vector3(0, -drop, 0));
-    mesh.append(new THREE.BoxGeometry(w, h, dir.length() + 0.3), new THREE.Matrix4().compose(c, q, new THREE.Vector3(1, 1, 1)), color);
-  };
-  let sinceColumn = 99;
+  // Smooth so the beam glides instead of following every bump.
+  for (let pass = 0; pass < 10; pass++) for (let i = 1; i < pts.length - 1; i++) pts[i].y = (pts[i - 1].y + 2 * pts[i].y + pts[i + 1].y) / 4;
+  return pts;
+}
+
+/** Nearest point on a polyline to p (in plan), with its distance. */
+function nearestOn(pts: THREE.Vector3[], p: THREE.Vector3): { q: THREE.Vector3; d: number } {
+  let best = { q: pts[0], d: Infinity };
   for (let i = 1; i < pts.length; i++) {
-    segment(pts[i - 1], pts[i], 3.4, 1.5, 0, beamColor);
-    segment(pts[i - 1], pts[i], 3.5, 0.5, 0.9, stripe);
-    sinceColumn += STEP;
-    const p = pts[i];
-    if (sinceColumn >= 30 && canStand(p.x, p.z)) {
-      const g = sampleGrid(terrain, p.x, p.z);
-      if (g > SEABED + 0.5) {
-        rod(mesh, new THREE.Vector3(p.x, g, p.z), new THREE.Vector3(p.x, p.y - 0.7, p.z), 0.75, beamColor, 8);
-        sinceColumn = 0;
-      }
+    const a = pts[i - 1];
+    const b = pts[i];
+    const vx = b.x - a.x;
+    const vz = b.z - a.z;
+    const t = THREE.MathUtils.clamp(((p.x - a.x) * vx + (p.z - a.z) * vz) / (vx * vx + vz * vz || 1), 0, 1);
+    const q = a.clone().lerp(b, t);
+    const d = Math.hypot(p.x - q.x, p.z - q.z);
+    if (d < best.d) best = { q, d };
+  }
+  return best;
+}
+
+/**
+ * Seattle Center Monorail along its real OSM alignment, from Westlake Center through MoPOP to the
+ * Seattle Center station. Each track is its own slender beam; columns stand every ~21 m where they're
+ * clear of every roadway (so a beam simply spans an intersection), with one Y head under both
+ * beams where the tracks run as a pair and a one-armed head where they split.
+ */
+function monorail(mesh: MeshData, lines: [number, number][][], terrain: Float32Array, canStand: (x: number, z: number) => boolean) {
+  const tracks = joinTracks(lines).map((l) => beamProfile(l, terrain)).filter((t) => t.length >= 2);
+  for (const pts of tracks) {
+    for (let i = 1; i < pts.length; i++) {
+      const a = pts[i - 1];
+      const b = pts[i];
+      const dir = b.clone().sub(a);
+      const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), dir.clone().normalize());
+      const c = a.clone().add(b).multiplyScalar(0.5).add(new THREE.Vector3(0, -BEAM_D / 2, 0));
+      mesh.append(new THREE.BoxGeometry(BEAM_W, BEAM_D, dir.length() + 0.15), new THREE.Matrix4().compose(c, q, new THREE.Vector3(1, 1, 1)), MONORAIL_CONCRETE);
     }
   }
-  // Stations: an elevated glazed hall at each end, clear of the street below.
-  for (const p of [pts[0], pts[pts.length - 1]]) {
-    const yaw = Math.atan2(pts[1].x - pts[0].x, pts[1].z - pts[0].z);
-    box(mesh, new THREE.Vector3(p.x, p.y + 2.6, p.z), new THREE.Vector3(14, 6, 28), yaw, new THREE.Color('#b9c4c8'));
-    box(mesh, new THREE.Vector3(p.x, p.y + 6.2, p.z), new THREE.Vector3(15, 1.2, 29), yaw, beamColor);
+
+  // Columns: walk the longest track; where the other track runs alongside, one column carries both.
+  const order = tracks.slice().sort((a, b) => b.length - a.length);
+  const lead = order[0];
+  const others = order.slice(1);
+  const column = (p: THREE.Vector3, heading: number) => {
+    const partner = others.map((t) => nearestOn(t, p)).find((n) => n.d > BEAM_W && n.d < 7);
+    const beams = partner ? [p, partner.q] : [p];
+    const cx = beams.reduce((s, b) => s + b.x, 0) / beams.length;
+    const cz = beams.reduce((s, b) => s + b.z, 0) / beams.length;
+    if (!canStand(cx, cz)) return false;
+    const g = sampleGrid(terrain, cx, cz);
+    if (g <= SEABED + 0.5) return false;
+    const soffit = Math.min(...beams.map((b) => b.y)) - BEAM_D;
+    const head = soffit - 0.9;
+    if (head - g < 2) return false;
+    // Tapered shaft, slimmer across the track than along it.
+    const shaft = new THREE.CylinderGeometry(0.55, 0.75, head - g, 4, 1, false);
+    shaft.rotateY(Math.PI / 4);
+    shaft.scale(1.5, 1, 1);
+    mesh.append(
+      shaft,
+      new THREE.Matrix4().compose(new THREE.Vector3(cx, (g + head) / 2, cz), new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), heading), new THREE.Vector3(1, 1, 1)),
+      MONORAIL_COLUMN,
+    );
+    // Y head: arms flare from the shaft top out under each beam, each topped with a bearing block.
+    for (const b of beams) {
+      rod(mesh, new THREE.Vector3(cx, head - 1.2, cz), new THREE.Vector3(b.x, soffit - 0.3, b.z), 0.45, MONORAIL_COLUMN, 6);
+      box(mesh, new THREE.Vector3(b.x, (soffit - 0.45 + b.y - BEAM_D) / 2, b.z), new THREE.Vector3(1.3, b.y - BEAM_D - soffit + 0.45, 1.3), heading, MONORAIL_COLUMN);
+    }
+    return true;
+  };
+  const place = (pts: THREE.Vector3[], skip: (p: THREE.Vector3) => boolean) => {
+    let since = BEAM_SPAN;
+    for (let i = 1; i < pts.length - 1; i++) {
+      since += pts[i].distanceTo(pts[i - 1]);
+      if (since < BEAM_SPAN || skip(pts[i])) continue;
+      const heading = Math.atan2(pts[i + 1].x - pts[i - 1].x, pts[i + 1].z - pts[i - 1].z);
+      if (column(pts[i], heading)) since = 0;
+    }
+  };
+  place(lead, () => false);
+  // Stretches where a track runs alone (split columns on the curves into the stations).
+  for (const t of others) place(t, (p) => nearestOn(lead, p).d < 7);
+
+  // Stations: one elevated hall over each end of the line, both tracks inside.
+  const ends = tracks.flatMap((t) => [{ p: t[0], n: t[1] }, { p: t[t.length - 1], n: t[t.length - 2] }]);
+  const done: THREE.Vector3[] = [];
+  for (const { p, n } of ends) {
+    if (done.some((d) => Math.hypot(d.x - p.x, d.z - p.z) < 20)) continue;
+    const mates = ends.filter((e) => Math.hypot(e.p.x - p.x, e.p.z - p.z) < 20);
+    const c = mates.reduce((s, e) => s.add(e.p), new THREE.Vector3()).multiplyScalar(1 / mates.length);
+    done.push(c);
+    const yaw = Math.atan2(p.x - n.x, p.z - n.z);
+    // Pulled back along the track so the hall stands over the last stretch of beam.
+    const hx = c.x - Math.sin(yaw) * 12;
+    const hz = c.z - Math.cos(yaw) * 12;
+    box(mesh, new THREE.Vector3(hx, c.y + 2.4, hz), new THREE.Vector3(13, 5.6, 28), yaw, new THREE.Color('#aebcc2'));
+    box(mesh, new THREE.Vector3(hx, c.y + 5.6, hz), new THREE.Vector3(14.5, 0.9, 30), yaw, MONORAIL_CONCRETE);
   }
 }
 
@@ -382,6 +588,63 @@ export const MASSINGS: Massing[] = [
   },
 ];
 
+// ---------- shaped glass landmarks (drawn by city.ts in the building mesh, for its facades) ----------
+/** A glass sphere standing on one of a building's OSM parts. */
+export interface Dome {
+  /** OSM building:part whose footprint center the sphere stands on. */
+  part: number;
+  radius: number;
+  /** Crown height above the building's ground; the sphere is cut off where it meets the ground. */
+  height: number;
+}
+
+/**
+ * Amazon's Spheres: three intersecting glass domes clad in pentagonal-hexecontahedron steel panels,
+ * 80–95 ft (24–29 m) tall; the largest is about 130 ft (40 m) across. OSM has a 5-storey outline and
+ * three flat glass parts (15.5, 19, 27.5 m) for the three domes.
+ */
+export const SPHERES = {
+  name: 'Amazon Spheres',
+  source: 'https://en.wikipedia.org/wiki/Amazon_Spheres, https://www.nbbj.com/work/amazon-spheres',
+  way: 868099742,
+  domes: [
+    { part: 491817111, radius: 20, height: 28 },
+    { part: 398816077, radius: 14.5, height: 24.5 },
+    { part: 491817110, radius: 12, height: 21 },
+  ] satisfies Dome[],
+};
+
+/**
+ * Climate Pledge Arena keeps the landmarked 1962 Washington State Coliseum roof (Paul Thiry): a
+ * hyperbolic-paraboloid saddle over a square plan, peaking at the north and south edges and
+ * swooping down at the east and west, over glass curtain walls. OSM's roof part (a square ~124 m
+ * a side) gives the plan; the 35 m tagged height is the peak.
+ */
+export const ARENA = {
+  name: 'Climate Pledge Arena',
+  source: 'https://en.wikipedia.org/wiki/Climate_Pledge_Arena',
+  way: 25123756,
+  roofPart: 411521517,
+  /** Roof height above ground at the N/S edge peaks, the four corners, and the E/W low points. */
+  peak: 35,
+  corner: 22,
+  low: 10,
+  /** The roof reaches past the glass walls by this fraction of the half-width. */
+  overhang: 0.07,
+};
+
+/** Fountain dome way (a 3 m stub in OSM): the International Fountain is drawn whole here. */
+const FOUNTAIN_DOME_WAY = 394955907;
+
+/** OSM buildings drawn by hand (here or by city.ts), never extruded from OSM; their parts go too. */
+export const LANDMARK_WAYS = new Set([SPHERES.way, ARENA.way, FOUNTAIN_DOME_WAY]);
+
+/** The International Fountain's dome (Wikipedia's coordinates, on OSM's dome way). */
+const [FOUNTAIN_X, FOUNTAIN_Z] = project(-122.352032, 47.622519);
+
+/** Open ground around hand-built landmarks where no tree is scattered or planted. */
+export const LANDMARK_CLEARINGS = [{ x: FOUNTAIN_X, z: FOUNTAIN_Z, r: FOUNTAIN_R + 3 }];
+
 // ---------- registry ----------
 const at = (lon: number, lat: number) => project(lon, lat);
 
@@ -423,8 +686,12 @@ export function buildLandmarks(
   pikePlaceSign(mesh, sx2, sz2, sampleGrid(terrain, pike.x, pike.z), new THREE.Vector3(pike.dx, 0, pike.dz));
   names.push('Pike Place Market sign');
 
-  for (const line of monorailLines) if (line.length >= 2) monorail(mesh, line, terrain, canStand);
+  monorail(mesh, monorailLines, terrain, canStand);
   names.push('Seattle Center Monorail');
+
+  // Sinks the bowl into the terrain (only paths cross it; nothing built so far stands there).
+  internationalFountain(mesh, terrain, FOUNTAIN_X, FOUNTAIN_Z);
+  names.push('International Fountain');
 
   piers(mesh, rings, terrain);
   names.push('waterfront piers');
