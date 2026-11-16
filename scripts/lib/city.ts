@@ -149,8 +149,18 @@ function parseMeters(v: string | undefined): number | null {
 
 function buildingHeight(f: Footprint, area: number, district: District): { top: number; base: number; estimated: boolean } {
   const t = f.tags;
-  const minHeight = parseMeters(t.min_height) ?? (t['building:min_level'] ? parseFloat(t['building:min_level']) * LEVEL : 0);
-  const tagged = parseMeters(t.height) ?? (t['building:levels'] ? parseFloat(t['building:levels']) * LEVEL + 1 : null);
+  const minLevel = parseFloat(t['building:min_level'] ?? '') || 0;
+  const levelTag = parseFloat(t['building:levels'] ?? '');
+  // building:levels counts from the ground; a part that tags fewer levels than its min_level
+  // means the levels above it (Hillclimb Court: min_level 4, levels 3).
+  const levels = levelTag > 0 ? (levelTag <= minLevel ? minLevel + levelTag : levelTag) : null;
+  const height = parseMeters(t.height);
+  // Storeys under min_level scale with the tagged height, so a crown tagged `height=129.5
+  // building:levels=41 building:min_level=40` starts at 126 m, not 40 × 3.4 = 136 m above its top.
+  const perLevel = height !== null && levels ? height / levels : LEVEL;
+  const minHeight = parseMeters(t.min_height) ?? minLevel * perLevel;
+  let tagged = height ?? (levels ? levels * LEVEL + 1 : null);
+  if (height === null && tagged !== null && tagged <= minHeight) tagged = minHeight + Math.max(1, (levels ?? 0) - minLevel) * LEVEL;
   const type = t.building ?? t['building:part'] ?? '';
   // Canopies (building=roof) are a slab overhead, not a solid block: cars drive under them.
   if (type === 'roof' || type === 'carport') {
@@ -158,7 +168,7 @@ function buildingHeight(f: Footprint, area: number, district: District): { top: 
     return { top, base: Math.max(minHeight, top - 0.6), estimated: tagged === null };
   }
   if (tagged !== null) return { top: tagged, base: minHeight, estimated: false };
-  const levels =
+  const guess =
     type === 'house' || type === 'detached' || type === 'shed' || type === 'garage' || type === 'hut' ? 2
     : type === 'apartments' || type === 'residential' || type === 'dormitory' ? 5
     : type === 'office' ? (district === 'downtown' || district === 'slu' ? 12 : 5)
@@ -168,7 +178,7 @@ function buildingHeight(f: Footprint, area: number, district: District): { top: 
     : area > 4000 ? (district === 'downtown' || district === 'slu' ? 10 : 4)
     : area > 1200 ? 3
     : 2;
-  return { top: levels * LEVEL + 1, base: minHeight, estimated: true };
+  return { top: guess * LEVEL + 1, base: minHeight, estimated: true };
 }
 
 const ROOF_DARK = new THREE.Color('#3f3c38');
@@ -241,43 +251,275 @@ export interface StreetProbe {
   clearance(x: number, z: number, way: number): number;
 }
 
+/** A stretch of street centerline under a footprint, padded by one sample each side so it crosses the walls. */
+export interface StreetRun { pts: { x: number; z: number; h: number }[]; half: number }
+
 /** Street centerline samples, bucketed so footprints can ask "does a street run under me?". */
 export class StreetPoints {
   private readonly size = 24;
-  private readonly cells = new Map<string, { x: number; z: number; h: number }[]>();
+  private readonly cells = new Map<string, { road: Road; i: number }[]>();
 
   constructor(roads: Road[]) {
-    for (const r of roads) {
-      const passage = r.way.tags.tunnel === 'building_passage' || r.way.tags.covered === 'yes';
-      if (r.bridge || (r.rank < 1 && !passage)) continue;
-      r.pts.forEach(([x, z], i) => {
+    for (const road of roads) {
+      const passage = road.way.tags.tunnel === 'building_passage' || road.way.tags.covered === 'yes';
+      if (road.bridge || (road.rank < 1 && !passage)) continue;
+      road.pts.forEach(([x, z], i) => {
         const key = `${Math.floor(x / this.size)},${Math.floor(z / this.size)}`;
         const list = this.cells.get(key);
-        const p = { x, z, h: r.heights[i] };
-        if (list) list.push(p);
-        else this.cells.set(key, [p]);
+        if (list) list.push({ road, i });
+        else this.cells.set(key, [{ road, i }]);
       });
     }
   }
 
-  /** Highest street running through the ring, or null. */
-  under(ring: Ring): number | null {
+  /** The streets running through the ring, or null. */
+  under(ring: Ring): StreetRun[] | null {
     const b = ringBounds(ring);
-    let best: number | null = null;
+    const hits = new Map<Road, number[]>();
     for (let cz = Math.floor(b.minZ / this.size); cz <= Math.floor(b.maxZ / this.size); cz++) {
       for (let cx = Math.floor(b.minX / this.size); cx <= Math.floor(b.maxX / this.size); cx++) {
-        for (const p of this.cells.get(`${cx},${cz}`) ?? []) {
-          if (p.x < b.minX || p.x > b.maxX || p.z < b.minZ || p.z > b.maxZ || !pointInRing(p.x, p.z, ring)) continue;
-          best = best === null ? p.h : Math.max(best, p.h);
+        for (const { road, i } of this.cells.get(`${cx},${cz}`) ?? []) {
+          const [x, z] = road.pts[i];
+          if (x < b.minX || x > b.maxX || z < b.minZ || z > b.maxZ || !pointInRing(x, z, ring)) continue;
+          const list = hits.get(road);
+          if (list) list.push(i);
+          else hits.set(road, [i]);
         }
       }
     }
-    return best;
+    if (!hits.size) return null;
+    const runs: StreetRun[] = [];
+    for (const [road, idx] of hits) {
+      idx.sort((a, b) => a - b);
+      let start = 0;
+      for (let k = 1; k <= idx.length; k++) {
+        if (k < idx.length && idx[k] === idx[k - 1] + 1) continue;
+        const lo = Math.max(0, idx[start] - 1);
+        const hi = Math.min(road.pts.length - 1, idx[k - 1] + 1);
+        const pts = [];
+        for (let i = lo; i <= hi; i++) pts.push({ x: road.pts[i][0], z: road.pts[i][1], h: road.heights[i] });
+        runs.push({ pts, half: road.width / 2 });
+        start = k;
+      }
+    }
+    return runs;
   }
 }
 
 /** Clear height kept under any building a street runs beneath. */
 const PASSAGE_CLEARANCE = 6;
+/** Wall within this many meters of a passage street's roadway stays open down to the street. */
+const PASSAGE_MARGIN = 1;
+/** Wall pieces along an edge, when deciding where a passage opens. */
+const PASSAGE_STEP = 1;
+/** Walls reach this far below the lowest ground under the footprint (coarse terrain LODs sag). */
+const GROUND_SINK = 1.5;
+/** Parts must cover this share of their outline, or the outline is drawn too (with the parts on it). */
+const OUTLINE_COVERAGE = 0.9;
+/** An outline drawn under its parts sits this far inside and below them, so the parts' faces win. */
+const OUTLINE_INSET = 0.25;
+/** A raised part counts as supported by a volume whose top is within this of its base. */
+const SUPPORT_TOLERANCE = 2;
+
+/** A footprint resolved to world heights, ready to extrude. */
+export interface Solid {
+  f: Footprint;
+  district: District;
+  area: number;
+  /** Ground the tags measure from: the building's mean ground, shared by all its parts. */
+  ref: number;
+  /** Top above ref. */
+  height: number;
+  /** Wall foot (where a passage opens, the wall stops at the street's clearance instead). */
+  bottom: number;
+  top: number;
+  estimated: boolean;
+  /** Raised off the ground: min_height, canopies, skybridges over a street. */
+  overhead: boolean;
+  /** Streets passing under a grounded solid, and the ceiling over them. */
+  passage: StreetRun[] | null;
+  ceiling: number;
+  /** Drawn although it has parts: inset, capped flat, no rooftop kit. */
+  underParts: boolean;
+}
+
+const centroid = (ring: Ring): [number, number] => [ring.reduce((s, p) => s + p[0], 0) / ring.length, ring.reduce((s, p) => s + p[1], 0) / ring.length];
+const insideFootprint = (x: number, z: number, f: Footprint) => pointInRing(x, z, f.outer) && !f.holes.some((h) => pointInRing(x, z, h));
+
+/** Share of the outline's area under any of its parts, sampled on a grid. */
+function partCoverage(o: Footprint, parts: Footprint[], area: number): number {
+  const b = ringBounds(o.outer);
+  const step = THREE.MathUtils.clamp(Math.sqrt(area) / 16, 0.5, 3);
+  let n = 0;
+  let hit = 0;
+  for (let z = b.minZ + step / 2; z < b.maxZ; z += step) {
+    for (let x = b.minX + step / 2; x < b.maxX; x += step) {
+      if (!insideFootprint(x, z, o)) continue;
+      n++;
+      if (parts.some((p) => insideFootprint(x, z, p))) hit++;
+    }
+  }
+  return n ? hit / n : 1;
+}
+
+/** Lowest ground under the footprint: along every wall (the visible foot) and on the grid inside. */
+function lowestGround(f: Footprint, terrain: Float32Array): number {
+  let low = Infinity;
+  for (const ring of [f.outer, ...f.holes]) {
+    for (let i = 0; i < ring.length; i++) {
+      const [ax, az] = ring[i];
+      const [bx, bz] = ring[(i + 1) % ring.length];
+      const n = Math.max(1, Math.ceil(Math.hypot(bx - ax, bz - az) / (CELL / 2)));
+      for (let k = 0; k < n; k++) low = Math.min(low, sampleGrid(terrain, ax + ((bx - ax) * k) / n, az + ((bz - az) * k) / n));
+    }
+  }
+  const b = ringBounds(f.outer);
+  for (let r = Math.max(0, Math.ceil((b.minZ - Z0) / CELL)); r <= Math.min(ROWS - 1, Math.floor((b.maxZ - Z0) / CELL)); r++) {
+    for (let c = Math.max(0, Math.ceil((b.minX - X0) / CELL)); c <= Math.min(COLS - 1, Math.floor((b.maxX - X0) / CELL)); c++) {
+      if (pointInRing(X0 + c * CELL, Z0 + r * CELL, f.outer)) low = Math.min(low, terrain[r * COLS + c]);
+    }
+  }
+  return low;
+}
+
+/**
+ * Resolve footprints to solids. Simple 3D Buildings: an outline with parts is drawn by its parts,
+ * unless they leave much of it uncovered (a cathedral mapped with only its towers as parts).
+ * Every part measures heights from its building's ground, so stacked parts meet on a hillside.
+ * Grounded solids reach down to the lowest ground under them; a raised part (min_height) stays
+ * raised only where something holds it up, the tags say it spans (bridge, layer), or a street
+ * runs under it.
+ */
+export function planSolids(
+  outlines: Footprint[],
+  parts: Footprint[],
+  terrain: Float32Array,
+  streetPoints: StreetPoints,
+  excluded: (f: Footprint) => boolean,
+): Solid[] {
+  const meanGround = (ring: Ring) => ring.reduce((s, [x, z]) => s + sampleGrid(terrain, x, z), 0) / ring.length;
+  const parentOf = new Map<Footprint, Footprint>();
+  const children = new Map<Footprint, Footprint[]>();
+  for (const p of parts) {
+    const [cx, cz] = centroid(p.outer);
+    let best: Footprint | undefined;
+    let bestArea = Infinity;
+    for (const o of outlines) {
+      const b = ringBounds(o.outer);
+      if (cx < b.minX || cx > b.maxX || cz < b.minZ || cz > b.maxZ || !pointInRing(cx, cz, o.outer)) continue;
+      const a = Math.abs(signedArea(o.outer));
+      if (a < bestArea) {
+        best = o;
+        bestArea = a;
+      }
+    }
+    if (!best) continue;
+    parentOf.set(p, best);
+    const list = children.get(best);
+    if (list) list.push(p);
+    else children.set(best, [p]);
+  }
+
+  type Draft = Omit<Solid, 'bottom' | 'top' | 'overhead' | 'passage'> & { minHeight: number; canopy: boolean; spans: boolean; streets: StreetRun[] | null };
+  const drafts: Draft[] = [];
+  const refs = new Map<Footprint, number>();
+  const draft = (f: Footprint, underParts: boolean) => {
+    const area = Math.abs(signedArea(f.outer));
+    if (area < 6) return null;
+    const district = districtAt(...centroid(f.outer));
+    const h = buildingHeight(f, area, district);
+    if (h.top < 2.2) return null;
+    const parent = parentOf.get(f);
+    const ref = refs.get(parent ?? f) ?? meanGround((parent ?? f).outer);
+    refs.set(parent ?? f, ref);
+    const streets = streetPoints.under(f.outer);
+    const ceiling = streets ? Math.max(...streets.flatMap((r) => r.pts.map((p) => p.h))) + PASSAGE_CLEARANCE : -Infinity;
+    // Too low to keep a street running under it clear.
+    if (ref + h.top <= ceiling + 0.6) return null;
+    const type = f.tags.building ?? f.tags['building:part'] ?? '';
+    const d: Draft = {
+      f, district, area, ref, height: h.top, minHeight: h.base, estimated: h.estimated, underParts, streets, ceiling,
+      canopy: type === 'roof' || type === 'carport',
+      spans: type === 'bridge' || f.tags['building:part'] === 'bridge' || parseInt(f.tags.layer ?? '0', 10) >= 1,
+    };
+    drafts.push(d);
+    return d;
+  };
+  const partDrafts = new Map<Footprint, Draft>();
+  for (const p of parts) {
+    const d = draft(p, false);
+    if (d) partDrafts.set(p, d);
+  }
+  for (const o of outlines) {
+    if (excluded(o)) continue;
+    const kids = children.get(o);
+    if (kids && partCoverage(o, kids, Math.abs(signedArea(o.outer))) >= OUTLINE_COVERAGE) continue;
+    const d = draft(o, !!kids);
+    if (!d || !kids || !d.estimated) continue;
+    // A guessed outline height never swallows the tagged parts standing on it.
+    const partTops = kids.map((k) => partDrafts.get(k)).filter((k) => k && !k.canopy).map((k) => k!.height);
+    if (partTops.length) d.height = Math.min(d.height, Math.max(...partTops));
+  }
+
+  // Bucket drafts so raised parts can look for what holds them up.
+  const size = 32;
+  const buckets = new Map<string, Draft[]>();
+  for (const d of drafts) {
+    if (d.canopy) continue;
+    const b = ringBounds(d.f.outer);
+    for (let cz = Math.floor(b.minZ / size); cz <= Math.floor(b.maxZ / size); cz++) {
+      for (let cx = Math.floor(b.minX / size); cx <= Math.floor(b.maxX / size); cx++) {
+        const key = `${cx},${cz}`;
+        const list = buckets.get(key);
+        if (list) list.push(d);
+        else buckets.set(key, [d]);
+      }
+    }
+  }
+  /** Top of the highest volume under the draft's base (centroid or any corner), or null if none. */
+  const restingOn = (d: Draft) => {
+    const base = d.ref + d.minHeight;
+    const [cx, cz] = centroid(d.f.outer);
+    // Corners pulled a little inside, so a corner on a shared wall tests the volume it belongs to.
+    const probes: [number, number][] = [[cx, cz], ...d.f.outer.map(([x, z]): [number, number] => {
+      const len = Math.hypot(cx - x, cz - z) || 1;
+      const t = Math.min(0.5, len / 2) / len;
+      return [x + (cx - x) * t, z + (cz - z) * t];
+    })];
+    let best: number | null = null;
+    for (const [x, z] of probes) {
+      for (const q of buckets.get(`${Math.floor(x / size)},${Math.floor(z / size)}`) ?? []) {
+        if (q === d || q.ref + q.minHeight >= base - 0.5 || !insideFootprint(x, z, q.f)) continue;
+        best = Math.max(best ?? -Infinity, Math.min(base, q.ref + q.height));
+      }
+    }
+    return best;
+  };
+
+  const solids: Solid[] = [];
+  for (const d of drafts) {
+    const { streets, ceiling } = d;
+    // Outlines keep their min_height as tagged, as do canopies, bridges and anything over a street.
+    // A raised part rests on whatever is under it (stacked parts whose tags leave a gap close it)
+    // and comes down to the ground when nothing is.
+    let base = d.minHeight > 0 ? d.ref + d.minHeight : null;
+    if (base !== null && !d.canopy && !d.spans && !streets && d.f.tags['building:part']) {
+      const rest = restingOn(d);
+      base = rest === null ? null : base - rest > SUPPORT_TOLERANCE ? rest : base;
+    }
+    const overhead = base !== null || (d.spans && streets !== null);
+    const top = d.ref + d.height - (d.underParts ? OUTLINE_INSET : 0);
+    // Overhead: keep any street under it clear. Grounded: down to the lowest ground under it, and
+    // where a street runs under, the walls open over it and a ceiling closes the passage.
+    const bottom = overhead ? Math.max(base ?? -Infinity, ceiling) : lowestGround(d.f, terrain) - GROUND_SINK;
+    if (top <= bottom + 0.6) continue;
+    solids.push({
+      f: d.f, district: d.district, area: d.area, ref: d.ref, height: d.height, bottom, top, estimated: d.estimated,
+      overhead, passage: overhead ? null : streets, ceiling, underParts: d.underParts,
+    });
+  }
+  return solids;
+}
 
 export function buildBuildings(
   outlines: Footprint[],
@@ -287,30 +529,15 @@ export function buildBuildings(
   streetPoints: StreetPoints,
   excluded: (f: Footprint) => boolean,
 ): { mesh: MeshData; total: number; estimated: number; lifted: number } {
-  // Simple 3D Buildings: an outline that contains parts is drawn by its parts instead.
-  const covered = new Set<Footprint>();
-  for (const p of parts) {
-    const cx = p.outer.reduce((s, q) => s + q[0], 0) / p.outer.length;
-    const cz = p.outer.reduce((s, q) => s + q[1], 0) / p.outer.length;
-    for (const o of outlines) {
-      const b = ringBounds(o.outer);
-      if (cx < b.minX || cx > b.maxX || cz < b.minZ || cz > b.maxZ) continue;
-      if (pointInRing(cx, cz, o.outer)) covered.add(o);
-    }
-  }
   const mesh = new MeshData('building');
-  let total = 0;
-  let estimated = 0;
-  let lifted = 0;
-  for (const f of [...outlines.filter((o) => !covered.has(o) && !excluded(o)), ...parts]) {
-    const solid = extrude(mesh, f, terrain, streets, streetPoints.under(f.outer));
-    if (solid) {
-      total++;
-      if (solid.estimated) estimated++;
-      if (solid.lifted) lifted++;
-    }
-  }
-  return { mesh, total, estimated, lifted };
+  const solids = planSolids(outlines, parts, terrain, streetPoints, excluded);
+  for (const s of solids) extrude(mesh, s, terrain, streets);
+  return {
+    mesh,
+    total: solids.length,
+    estimated: solids.filter((s) => s.estimated).length,
+    lifted: solids.filter((s) => s.ceiling > -Infinity).length,
+  };
 }
 
 /** Axis-aligned box in the building mesh, with plain (window-less) facade. */
@@ -334,28 +561,62 @@ function roofBox(mesh: MeshData, x: number, y: number, z: number, sx: number, sy
   mesh.quad(t[0], t[3], t[2], t[1]);
 }
 
-function extrude(mesh: MeshData, f: Footprint, terrain: Float32Array, streets: StreetProbe, streetUnder: number | null): { estimated: boolean; lifted: boolean } | null {
-  let outer = f.outer;
-  const area = Math.abs(signedArea(outer));
-  if (area < 6) return null;
-  const cx = outer.reduce((s, p) => s + p[0], 0) / outer.length;
-  const cz = outer.reduce((s, p) => s + p[1], 0) / outer.length;
-  const district = districtAt(cx, cz);
-  const { top: height, base: minHeight, estimated } = buildingHeight(f, area, district);
-  if (height < 2.2) return null;
-  const grounds = outer.map(([x, z]) => sampleGrid(terrain, x, z));
-  const groundMin = Math.min(...grounds);
-  const groundAvg = grounds.reduce((a, b) => a + b, 0) / grounds.length;
-  let bottom = minHeight > 0 ? groundAvg + minHeight : groundMin - 1.5;
-  // A street runs under this footprint (a passage, or an outline drawn over the road): keep it open.
-  const lifted = streetUnder !== null && bottom < streetUnder + PASSAGE_CLEARANCE;
-  if (lifted) bottom = streetUnder + PASSAGE_CLEARANCE;
-  const top = groundAvg + height;
-  if (top <= bottom + 0.6) return null;
+/** The ring moved inward by d meters, for a negative-area ring (miter joins, eased at sharp corners). */
+function inset(ring: Ring, d: number): Ring {
+  const n = ring.length;
+  return ring.map(([x, z], i) => {
+    const [px, pz] = ring[(i + n - 1) % n];
+    const [qx, qz] = ring[(i + 1) % n];
+    const l1 = Math.hypot(x - px, z - pz) || 1;
+    const l2 = Math.hypot(qx - x, qz - z) || 1;
+    // Inward normals of the edges into and out of this corner (see addAwnings for outward).
+    const n1x = (z - pz) / l1;
+    const n1z = -(x - px) / l1;
+    const n2x = (qz - z) / l2;
+    const n2z = -(qx - x) / l2;
+    const k = d / Math.max(0.25, 1 + n1x * n2x + n1z * n2z);
+    return [x + (n1x + n2x) * k, z + (n1z + n2z) * k];
+  });
+}
 
+/** Triangulated flat cap over the footprint at height y. */
+function cap(mesh: MeshData, outer: Ring, holes: Ring[], y: number, color: THREE.Color, seed: number, kind: number) {
+  const contour = outer.map(([x, z]) => new THREE.Vector2(x, z));
+  const holePts = holes.map((h) => h.map(([x, z]) => new THREE.Vector2(x, z)));
+  const all = [contour, ...holePts].flat();
+  const verts = all.map((p) => mesh.vert(p.x, y, p.y, color, 0, 0, seed, kind));
+  for (const [a, b, c] of THREE.ShapeUtils.triangulateShape(contour, holePts)) {
+    const [pa, pb, pc] = [all[a], all[b], all[c]];
+    const up = (pb.y - pa.y) * (pc.x - pa.x) - (pb.x - pa.x) * (pc.y - pa.y);
+    if (up >= 0) mesh.tri(verts[a], verts[b], verts[c]);
+    else mesh.tri(verts[a], verts[c], verts[b]);
+  }
+}
+
+/** Where a wall point stands over a passage street: the lintel height (street + clearance), else null. */
+function passageLintel(x: number, z: number, runs: StreetRun[]): number | null {
+  let lintel: number | null = null;
+  for (const run of runs) {
+    for (let i = 1; i < run.pts.length; i++) {
+      const a = run.pts[i - 1];
+      const b = run.pts[i];
+      const vx = b.x - a.x;
+      const vz = b.z - a.z;
+      const t = THREE.MathUtils.clamp(((x - a.x) * vx + (z - a.z) * vz) / (vx * vx + vz * vz || 1), 0, 1);
+      if (Math.hypot(x - (a.x + vx * t), z - (a.z + vz * t)) - run.half > PASSAGE_MARGIN) continue;
+      const h = a.h + (b.h - a.h) * t + PASSAGE_CLEARANCE;
+      lintel = lintel === null ? h : Math.max(lintel, h);
+    }
+  }
+  return lintel;
+}
+
+function extrude(mesh: MeshData, s: Solid, terrain: Float32Array, streets: StreetProbe) {
+  const { f, area, height, bottom, top, district } = s;
   const style = styleFor(f, height, district);
-  outer = orient(outer, true);
+  const outer = s.underParts ? inset(orient(f.outer, true), OUTLINE_INSET) : orient(f.outer, true);
   const holes = f.holes.map((h) => orient(h, false));
+  const [cx, cz] = centroid(outer);
 
   for (const ring of [outer, ...holes]) {
     let u = 0;
@@ -367,41 +628,48 @@ function extrude(mesh: MeshData, f: Footprint, terrain: Float32Array, streets: S
       // v is measured from street level at this wall, so windows line up with the sidewalk
       // even where the wall extends below grade on a hillside.
       const street = Math.min(sampleGrid(terrain, ax, az), sampleGrid(terrain, bx, bz));
-      const v0 = bottom - street;
       // w carries the wall's top in the same street-relative units as v (cornices, last floor).
       const w = facadeW(style.facade, Math.max(0, top - street));
-      const a0 = mesh.vert(ax, bottom, az, style.wall, u, v0, style.seed, w);
-      const b0 = mesh.vert(bx, bottom, bz, style.wall, u + len, v0, style.seed, w);
-      const b1 = mesh.vert(bx, top, bz, style.wall, u + len, top - street, style.seed, w);
-      const a1 = mesh.vert(ax, top, az, style.wall, u, top - street, style.seed, w);
-      mesh.quad(a0, b0, b1, a1);
+      // Over a passage the wall is cut into pieces, open below the lintel where the street passes.
+      const n = s.passage ? Math.max(1, Math.ceil(len / PASSAGE_STEP)) : 1;
+      const foot = (k: number) => (s.passage ? passageLintel(ax + ((bx - ax) * (k + 0.5)) / n, az + ((bz - az) * (k + 0.5)) / n, s.passage) ?? bottom : bottom);
+      let k0 = 0;
+      let y0 = foot(0);
+      for (let k = 1; k <= n; k++) {
+        const y = k < n ? foot(k) : NaN;
+        if (y === y0) continue;
+        const [px, pz] = [ax + ((bx - ax) * k0) / n, az + ((bz - az) * k0) / n];
+        const [qx, qz] = [ax + ((bx - ax) * k) / n, az + ((bz - az) * k) / n];
+        const [u0, u1] = [u + (len * k0) / n, u + (len * k) / n];
+        mesh.quad(
+          mesh.vert(px, y0, pz, style.wall, u0, y0 - street, style.seed, w), mesh.vert(qx, y0, qz, style.wall, u1, y0 - street, style.seed, w),
+          mesh.vert(qx, top, qz, style.wall, u1, top - street, style.seed, w), mesh.vert(px, top, pz, style.wall, u0, top - street, style.seed, w),
+        );
+        k0 = k;
+        y0 = y;
+      }
       u += len;
     }
   }
 
-  // Awnings over street-facing ground floors.
-  if (style.awning && minHeight === 0 && !lifted && height > 4.5) addAwnings(mesh, outer, f.id, style.awning, terrain, streets);
+  // The passage ceiling: the underside of the floors above the street.
+  if (s.passage) cap(mesh, outer, holes, s.ceiling, style.wall.clone().multiplyScalar(0.55), 0, facadeW(Facade.Plain, 0));
 
-  // Roof: gable when compact and small, otherwise flat with a parapet and rooftop kit.
+  // Awnings over street-facing ground floors.
+  if (style.awning && !s.overhead && !s.passage && height > 4.5) addAwnings(mesh, outer, f.id, style.awning, terrain, streets);
+
+  // Roof: gable when compact and small, otherwise flat with a parapet and rooftop kit. An outline
+  // drawn under its parts stays a plain slab: anything on it would poke through the parts.
   const b = ringBounds(outer);
   const bw = b.maxX - b.minX;
   const bd = b.maxZ - b.minZ;
   const compact = area / Math.max(1, bw * bd) > 0.78;
-  if (style.gable && compact && Math.max(bw, bd) < 22 && height < 14) {
+  if (style.gable && compact && Math.max(bw, bd) < 22 && height < 14 && !s.underParts) {
     gableRoof(mesh, b, top, Math.min(Math.min(bw, bd) * 0.3, 3.2), style.roof);
-    return { estimated, lifted };
+    return;
   }
-
-  const contour = outer.map(([x, z]) => new THREE.Vector2(x, z));
-  const holePts = holes.map((h) => h.map(([x, z]) => new THREE.Vector2(x, z)));
-  const all = [contour, ...holePts].flat();
-  const base = all.map((p) => mesh.vert(p.x, top, p.y, style.roof, 0, 0, style.seed, Facade.Roof));
-  for (const [a, bIdx, c] of THREE.ShapeUtils.triangulateShape(contour, holePts)) {
-    const [pa, pb, pc] = [all[a], all[bIdx], all[c]];
-    const up = (pb.y - pa.y) * (pc.x - pa.x) - (pb.x - pa.x) * (pc.y - pa.y);
-    if (up >= 0) mesh.tri(base[a], base[bIdx], base[c]);
-    else mesh.tri(base[a], base[c], base[bIdx]);
-  }
+  cap(mesh, outer, holes, top, style.roof, style.seed, Facade.Roof);
+  if (s.underParts) return;
 
   // Parapet: the outer wall carried past the roof line (the material is double-sided).
   const parapet = height > 45 ? 1.6 : 0.9;
@@ -439,7 +707,6 @@ function extrude(mesh: MeshData, f: Footprint, terrain: Float32Array, streets: S
       }
     }
   }
-  return { estimated, lifted };
 }
 
 function gableRoof(mesh: MeshData, b: { minX: number; minZ: number; maxX: number; maxZ: number }, top: number, rise: number, c: THREE.Color) {
