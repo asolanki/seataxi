@@ -85,6 +85,8 @@ const OVERPASS_ENDPOINTS = [
 ];
 /** The far-field building fetch is split into this many tiles per side. */
 const FAR_BUILDING_TILES = 6;
+/** A failing far-building tile is split in four, at most this many times. */
+const FAR_SPLIT_DEPTH = 2;
 
 async function overpass(query: string): Promise<string> {
   const errors: string[] = [];
@@ -126,13 +128,13 @@ async function export3dep([west, south, east, north]: [number, number, number, n
 }
 
 /** 3DEP and Overpass both fail transiently (Overpass also when busy); retry with exponential backoff. */
-async function withRetry<T>(what: string, fn: () => Promise<T>): Promise<T> {
+async function withRetry<T>(what: string, fn: () => Promise<T>, attempts = 6): Promise<T> {
   for (let attempt = 1; ; attempt++) {
     try {
       return await fn();
     } catch (err) {
-      if (attempt >= 6) throw err;
-      console.log(`${what} failed (${(err as Error).message.slice(0, 80)}); retrying ${attempt}/5`);
+      if (attempt >= attempts) throw err;
+      console.log(`${what} failed (${(err as Error).message.slice(0, 80)}); retrying ${attempt}/${attempts - 1}`);
       await new Promise((r) => setTimeout(r, 5000 * 2 ** (attempt - 1)));
     }
   }
@@ -170,23 +172,43 @@ out tags geom qt;`));
     console.log(`far-osm.json: ${(areas.length / 1e6).toFixed(1)} MB, ${JSON.parse(areas).elements.length} elements`);
   }
   // ~150k footprints: small tiles so no single Overpass request runs into its time or memory
-  // limit, each cached on its own so a failed run resumes where it stopped.
+  // limit, each cached on its own so a failed run resumes where it stopped. A tile that keeps
+  // failing is split in four. The playable map's buildings come from osm.json, so they're left out.
+  const playable = `${AREA.south},${AREA.west},${AREA.north},${AREA.east}`;
+  const fetchTile = async (name: string, s0: number, w0: number, s1: number, w1: number, depth: number): Promise<unknown[]> => {
+    const file = `far-buildings-${name}.json`;
+    const split = async () => {
+      const sm = (s0 + s1) / 2, wm = (w0 + w1) / 2;
+      const quads = [[s0, w0, sm, wm], [s0, wm, sm, w1], [sm, w0, s1, wm], [sm, wm, s1, w1]];
+      // One quadrant at a time: Overpass servers throttle parallel requests from one client.
+      const out: unknown[] = [];
+      for (const [q, [a, b, c, d]] of quads.entries()) out.push(...await fetchTile(`${name}.${q}`, a, b, c, d, depth + 1));
+      return out;
+    };
+    if (!cached(file) && cached(`far-buildings-${name}.0.json`)) return split();
+    if (!cached(file)) {
+      const query = `[out:json][timeout:180];
+(way["building"](${s0},${w0},${s1},${w1}); relation["building"](${s0},${w0},${s1},${w1});)->.all;
+(way["building"](${playable}); relation["building"](${playable});)->.near;
+(.all; - .near;);
+out tags geom qt;`;
+      const canSplit = depth < FAR_SPLIT_DEPTH;
+      try {
+        await writeFile(new URL(file, CACHE_DIR), await withRetry(`far-buildings ${name}`, () => overpass(query), canSplit ? 2 : 6));
+      } catch (err) {
+        if (!canSplit) throw err;
+        console.log(`far-buildings ${name}: splitting`);
+        return split();
+      }
+    }
+    return JSON.parse(await readFile(new URL(file, CACHE_DIR), 'utf8')).elements;
+  };
   const elements: unknown[] = [];
   for (let j = 0; j < FAR_BUILDING_TILES; j++) {
     for (let i = 0; i < FAR_BUILDING_TILES; i++) {
-      const file = `far-buildings-${j}-${i}.json`;
-      if (!cached(file)) {
-        const s0 = south + ((north - south) * j) / FAR_BUILDING_TILES, s1 = south + ((north - south) * (j + 1)) / FAR_BUILDING_TILES;
-        const w0 = west + ((east - west) * i) / FAR_BUILDING_TILES, w1 = west + ((east - west) * (i + 1)) / FAR_BUILDING_TILES;
-        const tile = await withRetry(`far-buildings ${j}-${i}`, () => overpass(`[out:json][timeout:180];
-(
-  way["building"](${s0},${w0},${s1},${w1});
-  relation["building"](${s0},${w0},${s1},${w1});
-);
-out tags geom qt;`));
-        await writeFile(new URL(file, CACHE_DIR), tile);
-      }
-      elements.push(...JSON.parse(await readFile(new URL(file, CACHE_DIR), 'utf8')).elements);
+      const s0 = south + ((north - south) * j) / FAR_BUILDING_TILES, s1 = south + ((north - south) * (j + 1)) / FAR_BUILDING_TILES;
+      const w0 = west + ((east - west) * i) / FAR_BUILDING_TILES, w1 = west + ((east - west) * (i + 1)) / FAR_BUILDING_TILES;
+      elements.push(...await fetchTile(`${j}-${i}`, s0, w0, s1, w1, 0));
     }
   }
   const text = JSON.stringify({ elements });
