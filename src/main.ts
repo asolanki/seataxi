@@ -147,6 +147,7 @@ renderer.setAnimationLoop((now) => {
   sun.position.copy(shadowFocus).addScaledVector(SUN_DIR, SUN_DISTANCE);
   sky.update(camera, now / 1000);
   world.water.update(now / 1000);
+  world.updateProps(camera.position);
 
   speedEl.data = String(Math.round(car.speed * MS_TO_MPH));
   speedBar.style.width = `${Math.min(100, (car.speed / MAX_SPEED) * 100).toFixed(1)}%`;
