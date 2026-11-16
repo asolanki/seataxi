@@ -226,6 +226,15 @@ const STREET_GLSL = /* glsl */ `
     // Frontage: downtown sidewalks run to the building line, so pave the strip behind the walk too
     // (but leave park and greenbelt ground green).
     vec3 g = diffuseColor.rgb;
+    // Park edges: the ground class is per 2 m vertex, so its interpolated colour stair-steps along
+    // the triangle grid. Re-threshold it with low-frequency noise for an organic lawn edge.
+    vec3 urbanC = lin(vec3(0.561, 0.545, 0.510));
+    vec3 greenC = lin(vec3(0.416, 0.604, 0.345));
+    float u0 = urbanC.g - urbanC.r * 1.15, u1 = greenC.g - greenC.r * 1.15;
+    float gt = clamp((g.g - g.r * 1.15 - u0) / (u1 - u0), 0.0, 1.0);
+    float ge = gt + (sn(vWorld.xz * 0.45) - 0.5) * 0.4;
+    float gw = fwidth(ge) + 0.01;
+    if (vWorld.y > 1.2) g = mix(urbanC, greenC, smoothstep(0.5 - gw, 0.5 + gw, ge));
     float urban = 1.0 - step(g.r * 1.15, g.g);
     vec3 plaza = lin(vec3(0.72, 0.705, 0.67)) * (0.95 + 0.06 * sn(vWorld.xz * 0.9));
     plaza = mix(plaza, plaza * 0.85, max(gridLine(a, 3.0, 0.03), gridLine(dWalk, 3.0, 0.03)) * detail);
