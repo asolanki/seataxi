@@ -318,6 +318,67 @@ function piers(mesh: MeshData, piers: { ring: Ring; tags: Tags }[], terrain: Flo
   void terrain;
 }
 
+// ---------- massings ----------
+/**
+ * A building whose defining shape OSM's extruded footprints can't express. city.ts lofts these
+ * sections in place of the footprint's prism, with the building's own facade and colours.
+ */
+export interface Massing {
+  name: string;
+  /** Reference for the shape and dimensions. */
+  source: string;
+  /** OSM way (outline or building:part) the massing stands in for. */
+  way: number;
+  /** Compass bearing of the frame's u axis; v points 90° left of it. */
+  bearing: number;
+  /** The building's other OSM parts are dropped (they only approximate what the massing draws). */
+  replacesParts: boolean;
+  /**
+   * Horizontal sections, bottom to top: meters above the building's ground and a box as fractions
+   * [u0, u1, v0, v1] of the footprint's oriented box (outside 0–1 overhangs it).
+   */
+  sections: { y: number; box: [number, number, number, number] }[];
+}
+
+export const MASSINGS: Massing[] = [
+  {
+    // An 11-storey, 37 m concrete pedestal that tapers toward the ground like a golf tee, under a
+    // tower twice its width (OSM: pedestal part 21 m square, tower part 42 m square, same center).
+    name: 'Rainier Tower pedestal',
+    source: 'https://en.wikipedia.org/wiki/Rainier_Tower',
+    way: 686348091,
+    bearing: 58,
+    replacesParts: false,
+    sections: [
+      { y: 0, box: [0, 1, 0, 1] },
+      { y: 24, box: [-0.2, 1.2, -0.2, 1.2] },
+      { y: 37, box: [-0.48, 1.48, -0.48, 1.48] },
+    ],
+  },
+  {
+    // OMA's stacked, shifted platforms (lobby, living room, meeting floors, book spiral, reading
+    // room) wrapped in one faceted glass skin, 11 storeys and 56.9 m tall. u runs from 4th Ave to
+    // 5th Ave (bearing 58°), v from Madison St to Spring St. OSM traces the roof-view outline, so
+    // the widest platforms reach the footprint's edges and the lower ones sit inside it.
+    name: 'Seattle Central Library',
+    source: 'https://en.wikipedia.org/wiki/Seattle_Central_Library, https://www.oma.com/projects/seattle-central-library',
+    way: 37056442,
+    bearing: 58,
+    replacesParts: true,
+    sections: [
+      { y: 0, box: [0.1, 0.92, 0.06, 0.94] },
+      { y: 8, box: [0.04, 0.96, 0.02, 0.98] },
+      { y: 15, box: [0.04, 0.96, 0.02, 0.98] },
+      { y: 21, box: [0.16, 0.86, 0.1, 0.9] },
+      { y: 26, box: [0.16, 0.86, 0.1, 0.9] },
+      { y: 30, box: [0.08, 1, 0, 1] },
+      { y: 44, box: [0.08, 1, 0, 1] },
+      { y: 48, box: [0, 0.88, 0.04, 0.96] },
+      { y: 56.9, box: [0, 0.88, 0.04, 0.96] },
+    ],
+  },
+];
+
 // ---------- registry ----------
 const at = (lon: number, lat: number) => project(lon, lat);
 

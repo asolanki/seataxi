@@ -178,7 +178,7 @@ const STREET_GLSL = /* glsl */ `
     vec2 cellP = floor(vec2(a / 11.0, b / 3.2));
     vec2 inCell = fract(vec2(a / 11.0, b / 3.2));
     float patchMask = step(0.88, sh(cellP)) * step(0.15, inCell.x) * step(inCell.x, 0.85) * step(0.2, inCell.y) * step(inCell.y, 0.8);
-    road = mix(road, road * 0.78, patchMask * detail);
+    road = mix(road, road * 0.9, patchMask * detail);
     // Tar snakes: sealed cracks, squiggly dark lines in patches of older pavement.
     float crackLine = 1.0 - smoothstep(0.0, 0.015 + fwidth(vWorld.x) * 0.02, abs(sn(vWorld.xz * 0.33) - 0.5));
     road *= 1.0 - 0.35 * crackLine * smoothstep(0.55, 0.7, sn(vWorld.xz * 0.045 + 7.0)) * detail;

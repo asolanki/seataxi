@@ -9,13 +9,18 @@
  */
 import * as THREE from 'three';
 import {
-  CELL, COLS, hash01, MeshData, mulberry32, pointInRing, ringBounds, ROWS, sampleGrid, signedArea, X0, Z0,
+  CELL, COLS, hash01, MeshData, mulberry32, pointInRing, ringBounds, ROWS, sampleGrid, signedArea, WATER_DEM, X0, Z0,
   type OsmRelation, type OsmWay, type Ring, type Tags,
 } from './mapdata.ts';
+import { MASSINGS, type Massing } from './landmarks.ts';
 import type { Road } from './streets.ts';
 
+/** Hand-built massings by the OSM way they stand in for. */
+const MASSING = new Map(MASSINGS.map((m) => [m.way, m]));
+
 // ---------- districts ----------
-type District = 'market' | 'waterfront' | 'pioneer' | 'downtown' | 'slu' | 'belltown' | 'capitol' | 'firsthill' | 'center';
+/** `pier`: anything standing over the bay, whatever neighborhood it faces. */
+type District = 'market' | 'waterfront' | 'pier' | 'pioneer' | 'downtown' | 'slu' | 'belltown' | 'capitol' | 'firsthill' | 'center';
 
 /** Rough neighborhood centers in map meters (+x east, +z south); buildings take the nearest. */
 const DISTRICT_CENTERS: { d: District; x: number; z: number; maxR?: number }[] = [
@@ -34,12 +39,15 @@ const DISTRICT_CENTERS: { d: District; x: number; z: number; maxR?: number }[] =
   { d: 'center', x: -1290, z: -900 },
 ];
 
-interface Palette { walls: string[]; brick: string[]; glass: number; awnings: string[] | null }
+/** brickShare: odds an untagged low-rise is brick (default 12% per brick colour). */
+interface Palette { walls: string[]; brick: string[]; brickShare?: number; glass: number; awnings: string[] | null }
 
 const DISTRICT_STYLE: Record<District, Palette> = {
   // Pike Place: cream and white stucco with red and green awnings.
   market: { walls: ['#ece4cf', '#e2d7bd', '#f1ede3', '#d9cdb2', '#c9cfba'], brick: ['#a5614a', '#94523e'], glass: 0.05, awnings: ['#b0302b', '#3f6e4a', '#b0302b'] },
   waterfront: { walls: ['#7d3f34', '#8f4a3a', '#6a5a4c', '#a05a44', '#c9c0ae'], brick: ['#8f4a3a'], glass: 0.15, awnings: null },
+  // Pier sheds (54–57, the Aquarium): painted timber in white, pale grey and sea green, never brick.
+  pier: { walls: ['#e8e4d8', '#d9dad3', '#c3cfc6', '#b4c3bb', '#e2dccb'], brick: ['#8f4a3a'], brickShare: 0, glass: 0.05, awnings: null },
   pioneer: { walls: ['#9c5a44', '#a9694f', '#8b4a38', '#b07a5a', '#c8b48f'], brick: ['#9c5a44', '#8b4a38', '#a9694f'], glass: 0.08, awnings: ['#2f3a40', '#5d2622', '#3f5a3a'] },
   downtown: { walls: ['#8d9aa3', '#6f8797', '#5d7b8c', '#a9b3b8', '#c4c1b8', '#4d5a66'], brick: ['#9c6650'], glass: 0.65, awnings: null },
   slu: { walls: ['#7d8f98', '#9aa8ad', '#5f7482', '#b6bcb8', '#6d7d86'], brick: ['#a0634c'], glass: 0.55, awnings: null },
@@ -50,7 +58,7 @@ const DISTRICT_STYLE: Record<District, Palette> = {
 };
 
 const DISTRICT_LABEL: Record<District, string> = {
-  market: 'Pike Place Market', waterfront: 'Waterfront', pioneer: 'Pioneer Square', downtown: 'Downtown',
+  market: 'Pike Place Market', waterfront: 'Waterfront', pier: 'Waterfront', pioneer: 'Pioneer Square', downtown: 'Downtown',
   slu: 'Denny Triangle', belltown: 'Belltown', capitol: 'Capitol Hill', firsthill: 'First Hill', center: 'Seattle Center',
 };
 
@@ -122,8 +130,9 @@ export function collectFootprints(
     if (w.nodes.length < 4 || w.nodes[0] !== w.nodes[w.nodes.length - 1]) continue;
     const ring = w.nodes.slice(0, -1).map((id) => nodes.get(id)).filter((p): p is [number, number] => !!p);
     if (ring.length < 3) continue;
-    if (w.tags['building:part']) parts.push({ outer: ring, holes: [], tags: w.tags, id: w.id });
-    else if (w.tags.building) outlines.push({ outer: ring, holes: [], tags: w.tags, id: w.id });
+    // `building:part=no` (MoPOP's outline) says it is not a part.
+    if (w.tags['building:part'] && w.tags['building:part'] !== 'no') parts.push({ outer: ring, holes: [], tags: w.tags, id: w.id });
+    else if (w.tags.building && w.tags.building !== 'no') outlines.push({ outer: ring, holes: [], tags: w.tags, id: w.id });
   }
   for (const rel of relations) {
     if (!rel.tags.building && !rel.tags['building:part']) continue;
@@ -137,7 +146,12 @@ export function collectFootprints(
 }
 
 // ---------- heights & style ----------
-const LEVEL = 3.4;
+/**
+ * Storey height for heights derived from building:levels. Tagged heights over tagged levels in the
+ * cache have a median of 3.56–3.84 m per storey for 6+ storeys; the +1 below covers the taller
+ * ground floor and the roof slab.
+ */
+const LEVEL = 3.6;
 
 function parseMeters(v: string | undefined): number | null {
   if (!v) return null;
@@ -147,7 +161,105 @@ function parseMeters(v: string | undefined): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
-function buildingHeight(f: Footprint, area: number, district: District): { top: number; base: number; estimated: boolean } {
+// ---------- roof shapes ----------
+/** Roof shapes with their own geometry; anything else (flat, many, sawtooth, ...) is a flat roof. */
+type RoofShape = 'flat' | 'gabled' | 'hipped' | 'pyramidal' | 'skillion' | 'dome' | 'round' | 'gambrel' | 'mansard';
+
+const ROOF_SHAPES: Record<string, RoofShape> = {
+  gabled: 'gabled', saltbox: 'gabled', hipped: 'hipped', 'half-hipped': 'hipped', side_hipped: 'hipped',
+  pyramidal: 'pyramidal', skillion: 'skillion', lean_to: 'skillion', dome: 'dome', onion: 'dome',
+  round: 'round', gambrel: 'gambrel', mansard: 'mansard',
+};
+
+/**
+ * Where a pitched roof runs: the ridge along (rx, rz), slopes falling across it along (nx, nz),
+ * (cx, cz) the center of the footprint's box in that frame, A and B its half-length and half-width.
+ */
+interface RoofFrame { cx: number; cz: number; rx: number; rz: number; nx: number; nz: number; A: number; B: number }
+
+interface Roof { shape: RoofShape; /** Meters from the eaves to the top. */ height: number; frame: RoofFrame }
+
+const COMPASS = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW'];
+
+/** roof:direction in degrees (0 north, 90 east), numeric or compass letters. */
+function parseBearing(v: string | undefined): number | null {
+  if (!v) return null;
+  const k = COMPASS.indexOf(v.trim().toUpperCase());
+  if (k >= 0) return k * 22.5;
+  const n = parseFloat(v);
+  return Number.isFinite(n) ? n : null;
+}
+
+/** Unit vector toward a compass bearing in map space (+x east, +z south). */
+const bearingVec = (deg: number): [number, number] => [Math.sin((deg * Math.PI) / 180), -Math.cos((deg * Math.PI) / 180)];
+
+/** The ring's box along ridge (rx, rz) and across (nx, nz). */
+function frameAlong(ring: Ring, rx: number, rz: number, nx: number, nz: number): RoofFrame {
+  let a0 = Infinity, a1 = -Infinity, b0 = Infinity, b1 = -Infinity;
+  for (const [x, z] of ring) {
+    const a = x * rx + z * rz;
+    const b = x * nx + z * nz;
+    a0 = Math.min(a0, a); a1 = Math.max(a1, a);
+    b0 = Math.min(b0, b); b1 = Math.max(b1, b);
+  }
+  const am = (a0 + a1) / 2;
+  const bm = (b0 + b1) / 2;
+  return { cx: rx * am + nx * bm, cz: rz * am + nz * bm, rx, rz, nx, nz, A: (a1 - a0) / 2, B: (b1 - b0) / 2 };
+}
+
+/** Minimum-area box around the ring, ridge along its long side. */
+function boxFrame(ring: Ring): RoofFrame {
+  let best: RoofFrame | null = null;
+  for (let i = 0; i < ring.length; i++) {
+    const [ax, az] = ring[i];
+    const [bx, bz] = ring[(i + 1) % ring.length];
+    const len = Math.hypot(bx - ax, bz - az);
+    if (len < 0.01) continue;
+    const f = frameAlong(ring, (bx - ax) / len, (bz - az) / len, -(bz - az) / len, (bx - ax) / len);
+    if (!best || f.A * f.B < best.A * best.B) best = f;
+  }
+  best ??= frameAlong(ring, 1, 0, 0, 1);
+  return best.A >= best.B ? best : frameAlong(ring, best.nx, best.nz, best.rx, best.rz);
+}
+
+/** Simple 3D Buildings: the ridge runs along the long side unless roof:orientation=across; roof:direction is the way the slope faces. */
+function roofFrame(ring: Ring, t: Tags): RoofFrame {
+  const bearing = parseBearing(t['roof:direction']);
+  if (bearing !== null) {
+    const [nx, nz] = bearingVec(bearing);
+    return frameAlong(ring, -nz, nx, nx, nz);
+  }
+  const f = boxFrame(ring);
+  return t['roof:orientation'] === 'across' ? frameAlong(ring, f.nx, f.nz, f.rx, f.rz) : f;
+}
+
+/** A roof height for a shape tagged without roof:height or roof:levels, from the span it covers. */
+function defaultRoofHeight(shape: RoofShape, f: RoofFrame): number {
+  switch (shape) {
+    case 'gabled': case 'hipped': case 'gambrel': return Math.min(f.B * 0.6, 8); // ~31° pitch
+    case 'pyramidal': return Math.min(Math.min(f.A, f.B) * 0.8, 14);
+    case 'dome': return Math.min(f.A, f.B);
+    case 'round': return f.B * 0.5;
+    case 'skillion': return Math.min(f.B * 0.25, 4);
+    case 'mansard': return Math.min(f.B * 0.5, 4);
+    default: return 0;
+  }
+}
+
+/** Small houses untagged for roof shape still get a pitched roof (most of Seattle's are). */
+const HOUSE = /^(house|detached|semidetached_house|garage|shed|hut|church|chapel|bungalow|cabin)$/;
+/** An inferred house roof rises at ~31° up to this. */
+const HOUSE_ROOF_MAX = 3.2;
+/** A pier shed's inferred gable rises at ~17° up to this. */
+const PIER_ROOF_MAX = 5;
+
+interface Heights { top: number; base: number; estimated: boolean; roof: Roof }
+
+/**
+ * Heights per Simple 3D Buildings: `height` includes the roof, `building:levels` doesn't (the roof sits
+ * on top of them). The roof is `roof:height`, else `roof:levels` storeys, else a pitch for its shape.
+ */
+function buildingHeight(f: Footprint, area: number, district: District, frame: RoofFrame): Heights {
   const t = f.tags;
   const minLevel = parseFloat(t['building:min_level'] ?? '') || 0;
   const levelTag = parseFloat(t['building:levels'] ?? '');
@@ -156,29 +268,61 @@ function buildingHeight(f: Footprint, area: number, district: District): { top: 
   const levels = levelTag > 0 ? (levelTag <= minLevel ? minLevel + levelTag : levelTag) : null;
   const height = parseMeters(t.height);
   // Storeys under min_level scale with the tagged height, so a crown tagged `height=129.5
-  // building:levels=41 building:min_level=40` starts at 126 m, not 40 × 3.4 = 136 m above its top.
+  // building:levels=41 building:min_level=40` starts at 126 m, not 40 × 3.6 = 144 m above its top.
   const perLevel = height !== null && levels ? height / levels : LEVEL;
   const minHeight = parseMeters(t.min_height) ?? minLevel * perLevel;
   let tagged = height ?? (levels ? levels * LEVEL + 1 : null);
   if (height === null && tagged !== null && tagged <= minHeight) tagged = minHeight + Math.max(1, (levels ?? 0) - minLevel) * LEVEL;
   const type = t.building ?? t['building:part'] ?? '';
-  // Canopies (building=roof) are a slab overhead, not a solid block: cars drive under them.
-  if (type === 'roof' || type === 'carport') {
-    const top = Math.max(tagged ?? 0, 6);
-    return { top, base: Math.max(minHeight, top - 0.6), estimated: tagged === null };
+  const canopy = type === 'roof' || type === 'carport';
+
+  let walls: number;
+  let estimated = false;
+  if (canopy) walls = Math.max(tagged ?? 0, 6);
+  else if (tagged !== null) walls = tagged;
+  else {
+    estimated = true;
+    const guess =
+      type === 'house' || type === 'detached' || type === 'shed' || type === 'garage' || type === 'hut' ? 2
+      : type === 'apartments' || type === 'residential' || type === 'dormitory' ? 5
+      : type === 'office' ? (district === 'downtown' || district === 'slu' ? 12 : 5)
+      : type === 'commercial' || type === 'retail' ? (area > 2500 ? 6 : 3)
+      : type === 'hotel' ? 10
+      : type === 'parking' || type === 'garage' ? 4
+      : area > 4000 ? (district === 'downtown' || district === 'slu' ? 10 : 4)
+      : area > 1200 ? 3
+      : 2;
+    walls = guess * LEVEL + 1;
   }
-  if (tagged !== null) return { top: tagged, base: minHeight, estimated: false };
-  const guess =
-    type === 'house' || type === 'detached' || type === 'shed' || type === 'garage' || type === 'hut' ? 2
-    : type === 'apartments' || type === 'residential' || type === 'dormitory' ? 5
-    : type === 'office' ? (district === 'downtown' || district === 'slu' ? 12 : 5)
-    : type === 'commercial' || type === 'retail' ? (area > 2500 ? 6 : 3)
-    : type === 'hotel' ? 10
-    : type === 'parking' || type === 'garage' ? 4
-    : area > 4000 ? (district === 'downtown' || district === 'slu' ? 10 : 4)
-    : area > 1200 ? 3
-    : 2;
-  return { top: guess * LEVEL + 1, base: minHeight, estimated: true };
+
+  const shapeTag = (t['roof:shape'] ?? '').toLowerCase();
+  let shape: RoofShape = ROOF_SHAPES[shapeTag] ?? 'flat';
+  let roofHeight: number;
+  if (!shapeTag && HOUSE.test(type) && walls - minHeight < 12 && f.holes.length === 0 && hash01(f.id) > 0.35) {
+    shape = hash01(f.id + 17) < 0.3 ? 'hipped' : 'gabled';
+    roofHeight = Math.min(frame.B * 0.6, HOUSE_ROOF_MAX);
+  } else if (!shapeTag && district === 'pier' && walls - minHeight < 20 && f.holes.length === 0) {
+    // The historic pier sheds carry long, shallow gables down the pier.
+    shape = 'gabled';
+    roofHeight = Math.min(frame.B * 0.3, PIER_ROOF_MAX);
+  } else {
+    const roofLevels = parseFloat(t['roof:levels'] ?? '');
+    roofHeight = parseMeters(t['roof:height']) ?? (roofLevels > 0 ? roofLevels * LEVEL : defaultRoofHeight(shape, frame));
+  }
+  // A pitched roof over a courtyard has no sensible single ridge: those stay flat.
+  if (f.holes.length) shape = 'flat';
+
+  let top = walls;
+  if (shape !== 'flat') {
+    // A tagged height already includes the roof; levels (and guesses) carry it on top.
+    if (height !== null || canopy) roofHeight = Math.min(roofHeight, Math.max(0, walls - minHeight - (canopy ? 0.6 : 1)));
+    else top += roofHeight;
+    if (roofHeight < 0.3) shape = 'flat';
+  }
+  const roof: Roof = { shape, height: shape === 'flat' ? 0 : roofHeight, frame };
+  // Canopies (building=roof) are a slab overhead, not a solid block: cars drive under them.
+  if (canopy) return { top, base: Math.max(minHeight, top - roof.height - 0.6), estimated: tagged === null, roof };
+  return { top, base: minHeight, estimated, roof };
 }
 
 const ROOF_DARK = new THREE.Color('#3f3c38');
@@ -195,29 +339,50 @@ export const enum Facade {
   Garage = 6, // open parking decks
 }
 
-interface Style { wall: THREE.Color; roof: THREE.Color; seed: number; facade: Facade; gable: boolean; awning: THREE.Color | null }
+interface Style { wall: THREE.Color; roof: THREE.Color; seed: number; facade: Facade; awning: THREE.Color | null }
 
 function pick<T>(list: T[], seed: number): T {
   return list[Math.floor(seed * list.length) % list.length];
 }
+
+/** An OSM colour value (#rgb, #rrggbb or a CSS name such as `light_grey`), or null. */
+function parseColour(v: string | undefined): THREE.Color | null {
+  const s = (v ?? '').split(';')[0].trim().toLowerCase().replace(/[\s_-]/g, '');
+  if (/^#([0-9a-f]{3}|[0-9a-f]{6})$/.test(s) || s in THREE.Color.NAMES) return new THREE.Color(s);
+  return null;
+}
+
+/** Wall colours for tagged building:material, sampled from Seattle examples of each (glass and brick have their own palettes). */
+const MATERIAL_WALL: Record<string, string> = {
+  concrete: '#b9b3a6', stone: '#c8bca6', sandstone: '#c8b48f', limestone: '#d6ccb5', marble: '#e4e0d6', granite: '#8e8a86',
+  metal: '#a3abb0', steel: '#a3abb0', aluminium: '#c2c7ca', wood: '#8a6a4a', timber_framing: '#8a6a4a',
+  plaster: '#e2dccb', stucco: '#e2dccb', render: '#e2dccb', pebbledash: '#cfc8b8', cement_block: '#b3ada2',
+};
+const GLASS_WALLS = ['#5f7686', '#6d8797', '#4f6676', '#7f949e', '#56707e'];
+const ROOF_MATERIAL: Record<string, string> = { glass: '#7f949e', grass: '#5d7a45', copper: '#5f8f7a', asphalt_shingle: '#4a4744' };
 
 function styleFor(f: Footprint, height: number, district: District): Style {
   const palette = DISTRICT_STYLE[district];
   const t = f.tags;
   const seed = hash01(f.id);
   const type = t.building ?? t['building:part'] ?? '';
-  const taggedColour = (t['building:colour'] ?? t.colour ?? '').split(';')[0].trim().toLowerCase();
-  const material = (t['building:material'] ?? t['building:facade:material'] ?? '').toLowerCase();
+  const tagged = parseColour(t['building:colour'] ?? t.colour);
+  // metal_plates, metal_sheet, ... read as metal.
+  const material = (t['building:material'] ?? t['building:facade:material'] ?? '').split(';')[0].trim().toLowerCase().replace(/^metal_.*/, 'metal');
 
+  // Only untagged buildings draw their material from the district's odds.
   const tower = height > 45;
-  const glassy = material.includes('glass') || (tower && seed < palette.glass + (height > 90 ? 0.25 : 0));
-  const brick = material.includes('brick') || (!glassy && !tower && seed > 1 - palette.brick.length * 0.12);
+  const glassy = material === 'glass' || material === 'mirror' || (!material && tower && seed < palette.glass + (height > 90 ? 0.25 : 0));
+  const brick = material === 'brick' || (!material && !glassy && !tower && seed > 1 - (palette.brickShare ?? palette.brick.length * 0.12));
+  // Clad low-rises (MoPOP's steel skin, sheds) and anything tagged windowless show no window grid.
+  const windowless = (!tower && (material === 'metal' || material === 'steel' || material === 'aluminium'))
+    || t.windows === 'no' || t.window === 'no' || t['building:windows'] === 'no';
 
   let wall: THREE.Color;
-  if (/^#([0-9a-f]{3}|[0-9a-f]{6})$/.test(taggedColour) || taggedColour in THREE.Color.NAMES) wall = new THREE.Color(taggedColour);
-  else if (glassy) wall = new THREE.Color(pick(['#5f7686', '#6d8797', '#4f6676', '#7f949e', '#56707e'], seed));
+  if (tagged) wall = tagged;
+  else if (glassy) wall = new THREE.Color(pick(GLASS_WALLS, seed));
   else if (brick) wall = new THREE.Color(pick(palette.brick, hash01(f.id + 3)));
-  else if (material.includes('concrete')) wall = new THREE.Color('#b9b3a6');
+  else if (material in MATERIAL_WALL) wall = new THREE.Color(MATERIAL_WALL[material]);
   else {
     wall = new THREE.Color(pick(palette.walls, seed));
     // Tall towers in a low-rise palette still read as towers: cool them toward stone.
@@ -225,19 +390,18 @@ function styleFor(f: Footprint, height: number, district: District): Style {
   }
   wall.offsetHSL((seed - 0.5) * 0.02, 0, (seed - 0.5) * 0.05);
 
-  const roofTag = (t['roof:colour'] ?? '').split(';')[0].trim().toLowerCase();
-  const roof = /^#([0-9a-f]{3}|[0-9a-f]{6})$/.test(roofTag) ? new THREE.Color(roofTag) : wall.clone().lerp(ROOF_DARK, 0.6);
+  const roofMaterial = ROOF_MATERIAL[(t['roof:material'] ?? '').toLowerCase()];
+  const roof = parseColour(t['roof:colour']) ?? (roofMaterial ? new THREE.Color(roofMaterial) : wall.clone().lerp(ROOF_DARK, 0.6));
 
   const facade =
     type === 'parking' || type === 'garage' || t.amenity === 'parking' ? Facade.Garage
+    : windowless ? Facade.Plain
     : glassy ? Facade.Curtain
     : height < 16 && palette.awnings ? Facade.Storefront
     : Facade.Punched;
 
-  const shape = (t['roof:shape'] ?? '').toLowerCase();
-  const gable = shape === 'gabled' || shape === 'hipped' || shape === 'gambrel' || (height < 12 && /house|garage|shed|detached|church/.test(type) && seed > 0.35);
   const awning = palette.awnings && facade !== Facade.Garage && height < 40 && hash01(f.id + 11) < 0.7 ? new THREE.Color(pick(palette.awnings, hash01(f.id + 5))) : null;
-  return { wall, roof, seed, facade, gable, awning };
+  return { wall, roof, seed, facade, awning };
 }
 
 // ---------- extrusion ----------
@@ -316,8 +480,15 @@ const PASSAGE_STEP = 1;
 const GROUND_SINK = 1.5;
 /** Parts must cover this share of their outline, or the outline is drawn too (with the parts on it). */
 const OUTLINE_COVERAGE = 0.9;
+/**
+ * Outline left uncovered within this many meters of a part counts as covered: an outline traced a
+ * little wider than its parts (Rainier Tower's) is not a missing wing to fill with a block.
+ */
+const PART_SLIVER = 3;
 /** An outline drawn under its parts sits this far inside and below them, so the parts' faces win. */
 const OUTLINE_INSET = 0.25;
+/** Most a building:part steps in from its footprint and up from its top (see extrude). */
+const PART_SEPARATION = 0.08;
 /** A raised part counts as supported by a volume whose top is within this of its base. */
 const SUPPORT_TOLERANCE = 2;
 
@@ -341,12 +512,23 @@ export interface Solid {
   ceiling: number;
   /** Drawn although it has parts: inset, capped flat, no rooftop kit. */
   underParts: boolean;
+  roof: Roof;
+  /** The building's tallest solid: the only one that gets a rooftop penthouse. */
+  summit: boolean;
 }
+
+const segmentDistance = (x: number, z: number, [ax, az]: [number, number], [bx, bz]: [number, number]) => {
+  const vx = bx - ax;
+  const vz = bz - az;
+  const t = THREE.MathUtils.clamp(((x - ax) * vx + (z - az) * vz) / (vx * vx + vz * vz || 1), 0, 1);
+  return Math.hypot(x - ax - vx * t, z - az - vz * t);
+};
+const nearRing = (x: number, z: number, ring: Ring, d: number) => ring.some((p, i) => segmentDistance(x, z, p, ring[(i + 1) % ring.length]) < d);
 
 const centroid = (ring: Ring): [number, number] => [ring.reduce((s, p) => s + p[0], 0) / ring.length, ring.reduce((s, p) => s + p[1], 0) / ring.length];
 const insideFootprint = (x: number, z: number, f: Footprint) => pointInRing(x, z, f.outer) && !f.holes.some((h) => pointInRing(x, z, h));
 
-/** Share of the outline's area under any of its parts, sampled on a grid. */
+/** Share of the outline's area under any of its parts (or a sliver beside one), sampled on a grid. */
 function partCoverage(o: Footprint, parts: Footprint[], area: number): number {
   const b = ringBounds(o.outer);
   const step = THREE.MathUtils.clamp(Math.sqrt(area) / 16, 0.5, 3);
@@ -356,7 +538,7 @@ function partCoverage(o: Footprint, parts: Footprint[], area: number): number {
     for (let x = b.minX + step / 2; x < b.maxX; x += step) {
       if (!insideFootprint(x, z, o)) continue;
       n++;
-      if (parts.some((p) => insideFootprint(x, z, p))) hit++;
+      if (parts.some((p) => insideFootprint(x, z, p) || nearRing(x, z, p.outer, PART_SLIVER))) hit++;
     }
   }
   return n ? hit / n : 1;
@@ -420,14 +602,19 @@ export function planSolids(
     else children.set(best, [p]);
   }
 
-  type Draft = Omit<Solid, 'bottom' | 'top' | 'overhead' | 'passage'> & { minHeight: number; canopy: boolean; spans: boolean; streets: StreetRun[] | null };
+  type Draft = Omit<Solid, 'bottom' | 'top' | 'overhead' | 'passage' | 'summit'> & { minHeight: number; canopy: boolean; spans: boolean; streets: StreetRun[] | null };
   const drafts: Draft[] = [];
   const refs = new Map<Footprint, number>();
   const draft = (f: Footprint, underParts: boolean) => {
     const area = Math.abs(signedArea(f.outer));
-    if (area < 6) return null;
-    const district = districtAt(...centroid(f.outer));
-    const h = buildingHeight(f, area, district);
+    // Slivers are dropped, except tagged parts: spires and lanterns are a meter across.
+    if (area < (f.tags['building:part'] && f.tags.height ? 0.25 : 6)) return null;
+    // Over the bay (DEM at water level under most of it) or a named pier shed: styled as a pier building.
+    const pier = meanGround(f.outer) <= WATER_DEM || /^pier \d+\b/i.test(f.tags.name ?? '');
+    const district = pier ? 'pier' : districtAt(...centroid(f.outer));
+    const h = buildingHeight(f, area, district, roofFrame(f.outer, f.tags));
+    const massing = MASSING.get(f.id);
+    if (massing) h.top = massing.sections[massing.sections.length - 1].y;
     if (h.top < 2.2) return null;
     const parent = parentOf.get(f);
     const ref = refs.get(parent ?? f) ?? meanGround((parent ?? f).outer);
@@ -441,18 +628,22 @@ export function planSolids(
       f, district, area, ref, height: h.top, minHeight: h.base, estimated: h.estimated, underParts, streets, ceiling,
       canopy: type === 'roof' || type === 'carport',
       spans: type === 'bridge' || f.tags['building:part'] === 'bridge' || parseInt(f.tags.layer ?? '0', 10) >= 1,
+      roof: underParts ? { ...h.roof, shape: 'flat', height: 0 } : h.roof,
     };
     drafts.push(d);
     return d;
   };
   const partDrafts = new Map<Footprint, Draft>();
   for (const p of parts) {
+    const parent = parentOf.get(p);
+    // A hand-built landmark or massing stands for the whole building, parts included.
+    if (parent && (excluded(parent) || MASSING.get(parent.id)?.replacesParts)) continue;
     const d = draft(p, false);
     if (d) partDrafts.set(p, d);
   }
   for (const o of outlines) {
     if (excluded(o)) continue;
-    const kids = children.get(o);
+    const kids = MASSING.get(o.id)?.replacesParts ? undefined : children.get(o);
     if (kids && partCoverage(o, kids, Math.abs(signedArea(o.outer))) >= OUTLINE_COVERAGE) continue;
     const d = draft(o, !!kids);
     if (!d || !kids || !d.estimated) continue;
@@ -515,9 +706,14 @@ export function planSolids(
     if (top <= bottom + 0.6) continue;
     solids.push({
       f: d.f, district: d.district, area: d.area, ref: d.ref, height: d.height, bottom, top, estimated: d.estimated,
-      overhead, passage: overhead ? null : streets, ceiling, underParts: d.underParts,
+      overhead, passage: overhead ? null : streets, ceiling, underParts: d.underParts, roof: d.roof, summit: true,
     });
   }
+  // Only a building's tallest solid is its summit: setbacks and podiums carry no penthouse.
+  const buildingTop = new Map<Footprint, number>();
+  const buildingOf = (s: Solid) => parentOf.get(s.f) ?? s.f;
+  for (const s of solids) buildingTop.set(buildingOf(s), Math.max(buildingTop.get(buildingOf(s)) ?? -Infinity, s.top));
+  for (const s of solids) s.summit = s.top >= buildingTop.get(buildingOf(s))! - 0.5;
   return solids;
 }
 
@@ -612,11 +808,22 @@ function passageLintel(x: number, z: number, runs: StreetRun[]): number | null {
 }
 
 function extrude(mesh: MeshData, s: Solid, terrain: Float32Array, streets: StreetProbe) {
-  const { f, area, height, bottom, top, district } = s;
+  const { f, area, height, bottom, district, roof } = s;
   const style = styleFor(f, height, district);
-  const outer = s.underParts ? inset(orient(f.outer, true), OUTLINE_INSET) : orient(f.outer, true);
+  const massing = MASSING.get(f.id);
+  if (massing) {
+    extrudeMassing(mesh, s, massing, style, terrain);
+    return;
+  }
+  // Overlapping parts often share walls and roof heights: each part steps in and up by its own few
+  // centimeters so coincident faces of differently coloured parts never fight (MoPOP's skins).
+  const separation = f.tags['building:part'] ? PART_SEPARATION * (0.25 + 0.75 * hash01(f.id + 29)) : 0;
+  const top = s.top + separation;
+  const outer = s.underParts ? inset(orient(f.outer, true), OUTLINE_INSET) : separation ? inset(orient(f.outer, true), separation) : orient(f.outer, true);
   const holes = f.holes.map((h) => orient(h, false));
   const [cx, cz] = centroid(outer);
+  // Walls stop at the eaves; a pitched roof rises from there to the top.
+  const eaves = top - roof.height;
 
   for (const ring of [outer, ...holes]) {
     let u = 0;
@@ -629,7 +836,7 @@ function extrude(mesh: MeshData, s: Solid, terrain: Float32Array, streets: Stree
       // even where the wall extends below grade on a hillside.
       const street = Math.min(sampleGrid(terrain, ax, az), sampleGrid(terrain, bx, bz));
       // w carries the wall's top in the same street-relative units as v (cornices, last floor).
-      const w = facadeW(style.facade, Math.max(0, top - street));
+      const w = facadeW(style.facade, Math.max(0, eaves - street));
       // Over a passage the wall is cut into pieces, open below the lintel where the street passes.
       const n = s.passage ? Math.max(1, Math.ceil(len / PASSAGE_STEP)) : 1;
       const foot = (k: number) => (s.passage ? passageLintel(ax + ((bx - ax) * (k + 0.5)) / n, az + ((bz - az) * (k + 0.5)) / n, s.passage) ?? bottom : bottom);
@@ -643,7 +850,7 @@ function extrude(mesh: MeshData, s: Solid, terrain: Float32Array, streets: Stree
         const [u0, u1] = [u + (len * k0) / n, u + (len * k) / n];
         mesh.quad(
           mesh.vert(px, y0, pz, style.wall, u0, y0 - street, style.seed, w), mesh.vert(qx, y0, qz, style.wall, u1, y0 - street, style.seed, w),
-          mesh.vert(qx, top, qz, style.wall, u1, top - street, style.seed, w), mesh.vert(px, top, pz, style.wall, u0, top - street, style.seed, w),
+          mesh.vert(qx, eaves, qz, style.wall, u1, eaves - street, style.seed, w), mesh.vert(px, eaves, pz, style.wall, u0, eaves - street, style.seed, w),
         );
         k0 = k;
         y0 = y;
@@ -658,16 +865,12 @@ function extrude(mesh: MeshData, s: Solid, terrain: Float32Array, streets: Stree
   // Awnings over street-facing ground floors.
   if (style.awning && !s.overhead && !s.passage && height > 4.5) addAwnings(mesh, outer, f.id, style.awning, terrain, streets);
 
-  // Roof: gable when compact and small, otherwise flat with a parapet and rooftop kit. An outline
-  // drawn under its parts stays a plain slab: anything on it would poke through the parts.
-  const b = ringBounds(outer);
-  const bw = b.maxX - b.minX;
-  const bd = b.maxZ - b.minZ;
-  const compact = area / Math.max(1, bw * bd) > 0.78;
-  if (style.gable && compact && Math.max(bw, bd) < 22 && height < 14 && !s.underParts) {
-    gableRoof(mesh, b, top, Math.min(Math.min(bw, bd) * 0.3, 3.2), style.roof);
+  if (roof.shape !== 'flat') {
+    pitchedRoof(mesh, outer, eaves, roof, style);
     return;
   }
+  // Flat roof with a parapet and rooftop kit. An outline drawn under its parts stays a plain slab:
+  // anything on it would poke through the parts.
   cap(mesh, outer, holes, top, style.roof, style.seed, Facade.Roof);
   if (s.underParts) return;
 
@@ -684,11 +887,16 @@ function extrude(mesh: MeshData, s: Solid, terrain: Float32Array, streets: Stree
     );
   }
 
-  // Rooftop kit: mechanical penthouse on towers, HVAC units on mid-size roofs.
+  // Rooftop kit: a mechanical penthouse on a tower whose height is a guess (a tagged height is
+  // already the real roofline), HVAC units on mid-size roofs. Setbacks below the summit stay bare.
+  if (!s.summit) return;
+  const b = ringBounds(outer);
+  const bw = b.maxX - b.minX;
+  const bd = b.maxZ - b.minZ;
   const rnd = mulberry32(f.id);
   const yaw = Math.atan2(outer[1][1] - outer[0][1], outer[1][0] - outer[0][0]);
   const inside = (x: number, z: number) => pointInRing(x, z, outer) && !holes.some((h) => pointInRing(x, z, h));
-  if (height > 45 && inside(cx, cz)) {
+  if (height > 45 && !f.tags.height && inside(cx, cz)) {
     const side = Math.min(bw, bd) * 0.42;
     const pent = Math.min(12, 5 + height * 0.04);
     roofBox(mesh, cx, top, cz, side, pent, side * (0.8 + rnd() * 0.4), -yaw, style.wall.clone().lerp(ROOF_DARK, 0.25));
@@ -709,28 +917,229 @@ function extrude(mesh: MeshData, s: Solid, terrain: Float32Array, streets: Stree
   }
 }
 
-function gableRoof(mesh: MeshData, b: { minX: number; minZ: number; maxX: number; maxZ: number }, top: number, rise: number, c: THREE.Color) {
-  const [x0, z0, x1, z1] = [b.minX, b.minZ, b.maxX, b.maxZ];
-  const ridgeY = top + rise;
-  if (x1 - x0 >= z1 - z0) {
-    const zm = (z0 + z1) / 2;
-    const a = mesh.vert(x0, top, z0, c); const bb = mesh.vert(x1, top, z0, c);
-    const cc = mesh.vert(x1, ridgeY, zm, c); const d = mesh.vert(x0, ridgeY, zm, c);
-    mesh.quad(a, bb, cc, d);
-    const e = mesh.vert(x0, top, z1, c); const f2 = mesh.vert(x1, top, z1, c);
-    mesh.quad(f2, e, d, cc);
-    mesh.tri(e, a, d);
-    mesh.tri(bb, f2, cc);
-  } else {
-    const xm = (x0 + x1) / 2;
-    const a = mesh.vert(x0, top, z0, c); const bb = mesh.vert(x0, top, z1, c);
-    const cc = mesh.vert(xm, ridgeY, z1, c); const d = mesh.vert(xm, ridgeY, z0, c);
-    mesh.quad(a, bb, cc, d);
-    const e = mesh.vert(x1, top, z0, c); const f2 = mesh.vert(x1, top, z1, c);
-    mesh.quad(f2, e, d, cc);
-    mesh.tri(e, a, d);
-    mesh.tri(bb, f2, cc);
+// ---------- pitched roofs ----------
+/** A roof plane: height above the eaves = k + kx·x + kz·z. */
+type Plane = [k: number, kx: number, kz: number];
+
+const planeAt = (p: Plane, x: number, z: number) => p[0] + p[1] * x + p[2] * z;
+
+/**
+ * Planes through consecutive points of a roof profile across the frame: `pts` are (meters from the
+ * frame center along the ridge 'a' or across it 'b', height). For a profile that only ever bends
+ * downward the roof is the lowest plane at every point.
+ */
+function profilePlanes(f: RoofFrame, axis: 'a' | 'b', pts: [number, number][]): Plane[] {
+  const [vx, vz] = axis === 'a' ? [f.rx, f.rz] : [f.nx, f.nz];
+  const c = f.cx * vx + f.cz * vz;
+  const planes: Plane[] = [];
+  for (let i = 1; i < pts.length; i++) {
+    const [s0, h0] = pts[i - 1];
+    const [s1, h1] = pts[i];
+    const m = (h1 - h0) / (s1 - s0);
+    planes.push([h0 - m * (c + s0), m * vx, m * vz]);
   }
+  return planes;
+}
+
+/** Mansard: the share of the half-width its steep lower slope takes. */
+const MANSARD_INSET = 0.3;
+/** Gambrel: where the steep lower slope breaks (share of half-width from the eaves) and how high (share of roof height). */
+const GAMBREL_KNEE: [number, number] = [0.4, 0.7];
+/** Facets across a barrel roof. */
+const ROUND_STEPS = 8;
+/** Rings up a dome. */
+const DOME_STEPS = 6;
+
+function roofPlanes({ shape, height: h, frame: f }: Roof): Plane[] {
+  const { A, B } = f;
+  const gable = profilePlanes(f, 'b', [[-B, 0], [0, h], [B, 0]]);
+  switch (shape) {
+    case 'gabled': return gable;
+    case 'hipped': return [...gable, ...profilePlanes(f, 'a', [[-A, 0], [-A + B, h]]), ...profilePlanes(f, 'a', [[A - B, h], [A, 0]])];
+    case 'skillion': return profilePlanes(f, 'b', [[-B, h], [B, 0]]);
+    case 'round': return profilePlanes(f, 'b', Array.from({ length: ROUND_STEPS + 1 }, (_, k): [number, number] => [-B * Math.cos((Math.PI * k) / ROUND_STEPS), h * Math.sin((Math.PI * k) / ROUND_STEPS)]));
+    case 'gambrel': {
+      const [kb, kh] = GAMBREL_KNEE;
+      return profilePlanes(f, 'b', [[-B, 0], [-B * (1 - kb), h * kh], [0, h], [B * (1 - kb), h * kh], [B, 0]]);
+    }
+    case 'mansard': {
+      const d = B * MANSARD_INSET;
+      return [
+        ...profilePlanes(f, 'b', [[-B, 0], [-B + d, h]]), ...profilePlanes(f, 'b', [[B - d, h], [B, 0]]),
+        ...profilePlanes(f, 'a', [[-A, 0], [-A + d, h]]), ...profilePlanes(f, 'a', [[A - d, h], [A, 0]]), [h, 0, 0],
+      ];
+    }
+    // Pyramids and domes over footprints a fan from the center can't cover: a four-sided pyramid.
+    default: return [...gable, ...profilePlanes(f, 'a', [[-A, 0], [0, h], [A, 0]])];
+  }
+}
+
+/** The part of the ring where plane d is ≤ 0 (Sutherland–Hodgman against one half-plane). */
+function clipBelow(ring: Ring, d: Plane): Ring {
+  const out: Ring = [];
+  for (let i = 0; i < ring.length; i++) {
+    const p = ring[i];
+    const q = ring[(i + 1) % ring.length];
+    const dp = planeAt(d, p[0], p[1]);
+    const dq = planeAt(d, q[0], q[1]);
+    if (dp <= 0) out.push(p);
+    if ((dp < 0 && dq > 0) || (dp > 0 && dq < 0)) {
+      const t = dp / (dp - dq);
+      out.push([p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t]);
+    }
+  }
+  return out;
+}
+
+/** Area centroid of a ring. */
+function areaCentroid(ring: Ring): [number, number] {
+  let a = 0, x = 0, z = 0;
+  for (let i = 0; i < ring.length; i++) {
+    const [px, pz] = ring[i];
+    const [qx, qz] = ring[(i + 1) % ring.length];
+    const c = px * qz - qx * pz;
+    a += c;
+    x += (px + qx) * c;
+    z += (pz + qz) * c;
+  }
+  return Math.abs(a) < 1e-9 ? centroid(ring) : [x / (3 * a), z / (3 * a)];
+}
+
+/**
+ * A pitched roof on walls ending at `eaves` (ring wound like the walls). Pyramids and domes rise
+ * to the footprint's center when every wall can see it; every other shape is the lowest of its
+ * planes, each plane drawn over the part of the footprint where it is lowest, with the walls
+ * carried up to the roofline at the gable ends.
+ */
+function pitchedRoof(mesh: MeshData, ring: Ring, eaves: number, roof: Roof, style: Style) {
+  const h = roof.height;
+  const roofVert = (x: number, y: number, z: number) => mesh.vert(x, y, z, style.roof, 0, 0, style.seed, Facade.Roof);
+  if (roof.shape === 'pyramidal' || roof.shape === 'dome') {
+    const [ax, az] = areaCentroid(ring);
+    const fan = ring.every((p, i) => signedArea([p, ring[(i + 1) % ring.length], [ax, az]]) < 0);
+    if (fan && roof.shape === 'pyramidal') {
+      // Own vertices per face: crisp facets.
+      for (let i = 0; i < ring.length; i++) {
+        const [px, pz] = ring[i];
+        const [qx, qz] = ring[(i + 1) % ring.length];
+        mesh.tri(roofVert(px, eaves, pz), roofVert(qx, eaves, qz), roofVert(ax, eaves + h, az));
+      }
+      return;
+    }
+    if (fan) {
+      // Shared vertices: smooth shading over the dome.
+      const rings = Array.from({ length: DOME_STEPS + 1 }, (_, k) => {
+        const t = (k / DOME_STEPS) * (Math.PI / 2);
+        const s = Math.cos(t);
+        return ring.map(([x, z]) => roofVert(ax + (x - ax) * s, eaves + h * Math.sin(t), az + (z - az) * s));
+      });
+      for (let k = 0; k < DOME_STEPS; k++) {
+        for (let i = 0; i < ring.length; i++) {
+          const j = (i + 1) % ring.length;
+          mesh.quad(rings[k][i], rings[k][j], rings[k + 1][j], rings[k + 1][i]);
+        }
+      }
+      return;
+    }
+  }
+
+  const planes = roofPlanes(roof);
+  const roofAt = (x: number, z: number) => Math.max(0, Math.min(...planes.map((p) => planeAt(p, x, z))));
+  planes.forEach((p, i) => {
+    let piece = ring;
+    for (let j = 0; j < planes.length && piece.length >= 3; j++) {
+      if (j !== i) piece = clipBelow(piece, [p[0] - planes[j][0], p[1] - planes[j][1], p[2] - planes[j][2]]);
+    }
+    piece = piece.filter((q, k) => Math.hypot(q[0] - piece[(k + 1) % piece.length][0], q[1] - piece[(k + 1) % piece.length][1]) > 1e-3);
+    if (piece.length < 3 || Math.abs(signedArea(piece)) < 0.01) return;
+    const contour = piece.map(([x, z]) => new THREE.Vector2(x, z));
+    const verts = piece.map(([x, z]) => roofVert(x, eaves + Math.max(0, planeAt(p, x, z)), z));
+    for (const [a, b, c] of THREE.ShapeUtils.triangulateShape(contour, [])) {
+      const [pa, pb, pc] = [contour[a], contour[b], contour[c]];
+      const up = (pb.y - pa.y) * (pc.x - pa.x) - (pb.x - pa.x) * (pc.y - pa.y);
+      if (up >= 0) mesh.tri(verts[a], verts[b], verts[c]);
+      else mesh.tri(verts[a], verts[c], verts[b]);
+    }
+  });
+
+  // Gable ends: each wall carried up to the roofline above it, split where the roof creases.
+  const w = facadeW(Facade.Plain, 0);
+  for (let i = 0; i < ring.length; i++) {
+    const [ax, az] = ring[i];
+    const [bx, bz] = ring[(i + 1) % ring.length];
+    const ts = [0, 1];
+    for (let m = 0; m < planes.length; m++) {
+      for (let n = m + 1; n < planes.length; n++) {
+        const da = planeAt(planes[m], ax, az) - planeAt(planes[n], ax, az);
+        const db = planeAt(planes[m], bx, bz) - planeAt(planes[n], bx, bz);
+        if (da * db < 0) ts.push(da / (da - db));
+      }
+    }
+    ts.sort((x, y) => x - y);
+    for (let k = 1; k < ts.length; k++) {
+      if (ts[k] - ts[k - 1] < 1e-6) continue;
+      const [px, pz] = [ax + (bx - ax) * ts[k - 1], az + (bz - az) * ts[k - 1]];
+      const [qx, qz] = [ax + (bx - ax) * ts[k], az + (bz - az) * ts[k]];
+      const hp = roofAt(px, pz);
+      const hq = roofAt(qx, qz);
+      if (hp < 0.02 && hq < 0.02) continue;
+      mesh.quad(
+        mesh.vert(px, eaves, pz, style.wall, 0, 0, 0, w), mesh.vert(qx, eaves, qz, style.wall, 0, 0, 0, w),
+        mesh.vert(qx, eaves + hq, qz, style.wall, 0, 0, 0, w), mesh.vert(px, eaves + hp, pz, style.wall, 0, 0, 0, w),
+      );
+    }
+  }
+}
+
+// ---------- hand-built massings ----------
+/**
+ * A landmark whose defining shape OSM can't express (see landmarks.ts): horizontal box sections in
+ * the footprint's own frame, lofted into slanted facets, with the building's facade on every face.
+ */
+function extrudeMassing(mesh: MeshData, s: Solid, m: Massing, style: Style, terrain: Float32Array) {
+  // Frame axes: u toward the massing's bearing, v toward 90° left of it, both on the footprint's box.
+  const box = boxFrame(s.f.outer);
+  const [ex, ez] = bearingVec(m.bearing);
+  const [lx, lz] = bearingVec(m.bearing - 90);
+  const alongRidge = Math.abs(ex * box.rx + ez * box.rz) >= Math.abs(ex * box.nx + ez * box.nz);
+  const [ux, uz] = alongRidge ? [box.rx, box.rz] : [box.nx, box.nz];
+  const [vx, vz] = alongRidge ? [box.nx, box.nz] : [box.rx, box.rz];
+  const su = ux * ex + uz * ez < 0 ? -1 : 1;
+  const sv = vx * lx + vz * lz < 0 ? -1 : 1;
+  const fr = frameAlong(s.f.outer, ux * su, uz * su, vx * sv, vz * sv);
+  const at = (fu: number, fv: number): [number, number] => {
+    const a = (fu * 2 - 1) * fr.A;
+    const b = (fv * 2 - 1) * fr.B;
+    return [fr.cx + fr.rx * a + fr.nx * b, fr.cz + fr.rz * a + fr.nz * b];
+  };
+  let sections = m.sections.map(({ y, box: [u0, u1, v0, v1] }) => ({ y: s.ref + y, ring: [at(u0, v0), at(u1, v0), at(u1, v1), at(u0, v1)] as Ring }));
+  // Wound like every other wall (negative area), the first section carried down to the ground.
+  if (signedArea(sections[0].ring) > 0) sections = sections.map(({ y, ring }) => ({ y, ring: ring.slice().reverse() }));
+  sections.unshift({ y: s.bottom, ring: sections[0].ring });
+  const top = sections[sections.length - 1].y;
+
+  for (let i = 0; i < 4; i++) {
+    const j = (i + 1) % 4;
+    const [ax, az] = sections[0].ring[i];
+    const [bx, bz] = sections[0].ring[j];
+    const street = Math.min(sampleGrid(terrain, ax, az), sampleGrid(terrain, bx, bz));
+    const w = facadeW(style.facade, Math.max(0, top - street));
+    // u runs along the face's foot, so mullions stay vertical as the face leans in or out.
+    const len = Math.hypot(bx - ax, bz - az) || 1;
+    const along = ([x, z]: [number, number]) => ((x - ax) * (bx - ax) + (z - az) * (bz - az)) / len;
+    for (let k = 1; k < sections.length; k++) {
+      const lo = sections[k - 1];
+      const hi = sections[k];
+      if (hi.y - lo.y < 0.01) continue;
+      mesh.quad(
+        mesh.vert(lo.ring[i][0], lo.y, lo.ring[i][1], style.wall, along(lo.ring[i]), lo.y - street, style.seed, w),
+        mesh.vert(lo.ring[j][0], lo.y, lo.ring[j][1], style.wall, along(lo.ring[j]), lo.y - street, style.seed, w),
+        mesh.vert(hi.ring[j][0], hi.y, hi.ring[j][1], style.wall, along(hi.ring[j]), hi.y - street, style.seed, w),
+        mesh.vert(hi.ring[i][0], hi.y, hi.ring[i][1], style.wall, along(hi.ring[i]), hi.y - street, style.seed, w),
+      );
+    }
+  }
+  cap(mesh, sections[sections.length - 1].ring, [], top, style.roof, style.seed, Facade.Roof);
 }
 
 const AWNING_HEIGHT = 3.4;
