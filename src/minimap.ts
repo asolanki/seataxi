@@ -7,6 +7,7 @@ import type { StreetNetwork } from './streets';
  */
 
 const MPP = 1.5; // meters per base-canvas pixel
+const MAP_OPACITY = 0.62; // full-map base layer over the live game view
 const WATER_LEVEL = 0.8;
 
 const COLORS = {
@@ -39,7 +40,7 @@ export class Minimap {
   private readonly x0: number;
   private readonly z0: number;
   private readonly full = document.getElementById('full-map') as HTMLCanvasElement;
-  private readonly dialog = document.getElementById('map-dialog') as HTMLDialogElement;
+  private readonly overlay = document.getElementById('map-overlay')!;
   private readonly button = document.getElementById('map-toggle') as HTMLButtonElement;
   private readonly shifts = new Set<string>();
   private pinned = false;
@@ -65,8 +66,7 @@ export class Minimap {
     paintStreets(this.base, grid, streets);
     this.ctx = view.getContext('2d')!;
     this.button.addEventListener('click', () => this.toggle());
-    document.getElementById('map-close')!.addEventListener('click', () => this.close());
-    this.dialog.addEventListener('cancel', (e) => { e.preventDefault(); this.close(); });
+    addEventListener('keydown', (e) => { if (e.code === 'Escape' && this.expanded) this.close(); });
     addEventListener('keydown', (e) => {
       if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
         this.shifts.add(e.code);
@@ -88,7 +88,7 @@ export class Minimap {
     });
   }
 
-  get expanded() { return this.dialog.open; }
+  get expanded() { return !this.overlay.hidden; }
 
   setNavigation(route: readonly number[], places: readonly MapPlace[], target: MapPlace | null) {
     this.route = route;
@@ -109,8 +109,7 @@ export class Minimap {
 
   private refreshVisibility() {
     const visible = this.pinned || (this.shifts.size > 0 && !this.suppressShift);
-    if (visible && !this.expanded) this.dialog.showModal();
-    else if (!visible && this.expanded) this.dialog.close();
+    this.overlay.hidden = !visible;
     this.button.setAttribute('aria-expanded', String(visible));
   }
 
@@ -154,7 +153,10 @@ export class Minimap {
     ctx.save();
     ctx.translate(ox, oy);
     ctx.scale(scale, scale);
+    // See-through: the city keeps driving underneath; route, labels and the taxi stay solid.
+    ctx.globalAlpha = MAP_OPACITY;
     ctx.drawImage(this.base, 0, 0);
+    ctx.globalAlpha = 1;
     this.navigation(ctx, scale / dpr);
     ctx.restore();
     ctx.font = `600 ${12 * dpr}px system-ui`;

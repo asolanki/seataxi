@@ -17,12 +17,11 @@
       button { font: inherit; cursor: pointer; color: var(--ink); background: #153e46; border: 1px solid #ffffff50; border-radius: 8px; padding: 9px 14px; pointer-events: auto; }
       button:focus-visible { outline: 3px solid var(--teal); outline-offset: 3px; }
       #map-toggle { position: absolute; right: 24px; top: calc(clamp(140px, 20vw, 230px) + 24px); }
-      #map-dialog { width: min(1500px, calc(100vw - 48px)); height: calc(100dvh - 64px); max-width: none; max-height: none; padding: 16px; box-sizing: border-box; color: var(--ink); background: #142c34f5; border: 1px solid #ffffff50; border-radius: 16px; }
-      #map-dialog::backdrop { background: #07131b99; }
-      #map-dialog header { display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 40px; }
-      #map-dialog h2 { margin: 0; font-size: 20px; }
-      #map-dialog p { margin: 8px 0 0; font-size: 12px; }
-      #full-map { width: 100%; height: calc(100% - 72px); }
+      /* Full map: a see-through, click-through overlay; the game keeps running underneath. */
+      #map-overlay { position: fixed; inset: 56px 24px 64px; pointer-events: none; color: var(--ink); display: flex; flex-direction: column; align-items: center; }
+      #map-overlay h2 { margin: 0 0 6px; font-size: 16px; text-shadow: 0 1px 3px #000a; }
+      #map-overlay p { margin: 6px 0 0; font-size: 12px; text-shadow: 0 1px 3px #000a; }
+      #full-map { width: 100%; flex: 1; min-height: 0; }
       #game-panel { position: absolute; left: 16px; top: 122px; width: min(280px, calc(100vw - 32px)); padding: 14px; box-sizing: border-box; font-size: 13px; }
       #game-panel h2 { font-size: 18px; margin: 0 0 8px; }
       #game-panel p { margin: 8px 0; line-height: 1.4; }
@@ -39,7 +38,7 @@
         #help { max-width: calc(100vw - 190px); font-size: 10px !important; }
         #attribution { font-size: 8px !important; }
         #drift { top: auto !important; bottom: 155px; }
-        #map-dialog { width: calc(100vw - 16px); height: calc(100dvh - 24px); padding: 10px; }
+        #map-overlay { inset: 40px 8px 48px; }
       }
       #hud { position: fixed; inset: 0; pointer-events: none; color: var(--ink); }
       /* Robotaxi HUD: dark glass panels with a teal accent. */
@@ -83,7 +82,7 @@
       </div>
       <div id="drift" class="panel"><span class="label">Drift</span><span id="drift-angle">0°</span><div id="drift-bar"><i></i></div><span id="drift-score">0</span></div>
       <canvas id="minimap"></canvas>
-      <button id="map-toggle" aria-controls="map-dialog" aria-expanded="false">Map · M / hold Shift</button>
+      <button id="map-toggle" aria-controls="map-overlay" aria-expanded="false">Map · M / hold Shift</button>
       <section id="game-panel" class="panel" aria-label="Taxi shift">
         <h2 id="fare-title">Your city. Your shift.</h2>
         <div id="shift-stats"><span id="shift-clock">3:00</span><span id="shift-earnings">$0</span></div>
@@ -98,11 +97,11 @@
       <div id="help" class="panel"><b>W/S</b> drive · <b>A/D</b> steer · <b>Space</b> drift · <b>R</b> reset<br />Gamepad: <b>RT/LT</b> drive · stick steer · <b>A</b> drift · <b>Y</b> reset</div>
       <div id="attribution"></div>
     </div>
-    <dialog id="map-dialog" aria-labelledby="map-title">
-      <header><h2 id="map-title">Seattle · North ↑</h2><button id="map-close" autofocus>Close · Esc</button></header>
+    <div id="map-overlay" hidden>
+      <h2>Seattle · North ↑</h2>
       <canvas id="full-map" aria-label="Seattle street map with your location and current route"></canvas>
-      <p>Teal: route / your taxi · Gold: destination · Driving and shift timer paused · M toggles, hold Shift to peek.</p>
-    </dialog>
+      <p>Teal: route / your taxi · Gold: destination · Live while you drive · M toggles, hold Shift to peek, Esc closes</p>
+    </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

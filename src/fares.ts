@@ -2,9 +2,9 @@ import type { CarTelemetry, Jolts } from './car';
 import { Router, type Place } from './routing';
 
 const SHIFT_SECONDS = 180;
-const STOP_RADIUS = 11;
-const STOP_SPEED = 3;
-const STOP_DWELL = 0.75;
+export const STOP_RADIUS = 10;
+const STOP_SPEED = 4.5; // m/s (~10 mph): a rolling stop counts
+const STOP_DWELL = 0.5;
 const RIDERS = ['Alex', 'Morgan', 'Sam', 'Casey', 'Robin', 'Jamie'];
 type Phase = 'idle' | 'pickup' | 'dropoff' | 'ended';
 type Event = 'start' | 'pickup' | 'dropoff' | 'warning' | 'gameover';
@@ -23,6 +23,10 @@ export class FareGame {
   route: number[] = [];
   onEvent?: (kind: Event) => void;
   private dwell = 0;
+  /** Taxi is inside the stop ring (any speed). */
+  inZone = false;
+  /** 0..1 progress of the current stop. */
+  get stopProgress() { return Math.min(1, this.dwell / STOP_DWELL); }
   private routeTimer = 0;
   private from = -1;
   private rideTime = 0;
@@ -96,9 +100,10 @@ export class FareGame {
       const from = this.router.nearest(x, z);
       if (from !== this.from) { this.from = from; this.route = this.router.route(from, this.target.node); }
     }
-    if (!this.target || !this.route.length) { this.dwell = 0; return; }
+    if (!this.target || !this.route.length) { this.dwell = 0; this.inZone = false; return; }
     const p = this.router.graph.nodes[this.target.node];
-    const arrived = Math.hypot(x - p[0], z - p[2]) <= STOP_RADIUS && Math.abs(y - p[1]) < 3 && t.speed < STOP_SPEED && t.grounded >= 2;
+    this.inZone = Math.hypot(x - p[0], z - p[2]) <= STOP_RADIUS && Math.abs(y - p[1]) < 3;
+    const arrived = this.inZone && t.speed < STOP_SPEED && t.grounded >= 2;
     this.dwell = arrived ? this.dwell + dt : 0;
     if (this.dwell < STOP_DWELL) return;
     if (this.phase === 'pickup') { this.pickup(); return; }
@@ -126,7 +131,7 @@ export class FareGame {
   }
 
   private end(message: string) {
-    this.phase = 'ended'; this.target = null; this.route = []; this.dwell = 0;
+    this.phase = 'ended'; this.target = null; this.route = []; this.dwell = 0; this.inZone = false;
     this.message = message;
     this.onEvent?.('gameover');
   }

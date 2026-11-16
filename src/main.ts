@@ -144,7 +144,8 @@ function updateFareHud(dt: number) {
   startButton.textContent = game.phase === 'ended' ? 'New shift · Enter' : 'Start shift · Enter';
   summaryEl.hidden = game.phase !== 'ended';
   summaryEl.textContent = `${game.completed} rides completed · $${game.earnings.toFixed(2)} earned`;
-  objective.textContent = game.target ? `${occupied ? 'Drop off' : 'Pickup'}: ${game.target.name} · ${Math.round(router.distance(game.route))} m. Stop in the gold ring.` : 'Explore freely, or start a three-minute shift.';
+  const stopHint = game.inZone ? (game.stopProgress > 0 ? 'Stopping…' : 'In the ring: slow down to stop.') : 'Stop in the gold ring.';
+  objective.textContent = game.target ? `${occupied ? 'Drop off' : 'Pickup'}: ${game.target.name} · ${Math.round(router.distance(game.route))} m. ${stopHint}` : 'Explore freely, or start a three-minute shift.';
   if (mapRoute !== game.route) {
     mapRoute = game.route; routePoints.length = 0;
     for (const id of game.route) { const p = map.meta.graph.nodes[id]; routePoints.push(p[0], p[2]); }
@@ -241,7 +242,7 @@ renderer.setAnimationLoop((now) => {
   const frameDt = Math.min((now - last) / 1000, STEP * MAX_STEPS_PER_FRAME);
   last = now;
   if (density !== devicePixelRatio) { density = devicePixelRatio; resize(); }
-  const paused = minimap.expanded || document.hidden;
+  const paused = document.hidden;
   const dt = paused ? 0 : frameDt;
   if (audio.muted !== (userMuted || paused)) audio.setMuted(userMuted || paused);
   accumulator += dt;
@@ -287,7 +288,7 @@ renderer.setAnimationLoop((now) => {
   updateDriftHud(dt);
   if (dt > 0) effects.update(dt, car.telemetry, effectTime);
   updateFareHud(frameDt);
-  navigation.update(car.mesh.position, game, map.meta.graph, effectTime);
+  navigation.update(car.mesh.position, camera.position, game, map.meta.graph, effectTime, dt);
   minimap.draw(car.mesh.position.x, car.mesh.position.z, heading.x, heading.z, car.speed);
   post.render(scene, camera);
 });
