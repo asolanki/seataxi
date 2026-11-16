@@ -80,15 +80,19 @@ export function roadWidth(tags: Tags): number {
   return ROAD_WIDTH[tags.highway] ?? 8;
 }
 
-export function isDrivable(tags: Tags): boolean {
+/** A street-class OSM way, whichever level it runs at. */
+export function isRoadway(tags: Tags): boolean {
   if (!(tags.highway in ROAD_WIDTH)) return false;
-  // Real tunnels are skipped; passages under buildings (Pike St under the Convention Center) stay drivable.
-  if (tags.tunnel && tags.tunnel !== 'no' && tags.tunnel !== 'building_passage') return false;
   if (tags.area === 'yes') return false;
   if (tags.status === 'proposed' || tags.highway === 'construction') return false;
   if (tags.highway === 'service' && SKIP_SERVICE[tags.service ?? '']) return false;
   return true;
 }
+
+/** Real tunnels; passages under buildings (Pike St under the Convention Center) are streets. */
+export const isTunnel = (tags: Tags) => !!tags.tunnel && tags.tunnel !== 'no' && tags.tunnel !== 'building_passage';
+
+export const isDrivable = (tags: Tags) => isRoadway(tags) && !isTunnel(tags);
 
 function resample(pts: [number, number][]): [number, number][] {
   const out: [number, number][] = [pts[0]];
@@ -131,16 +135,20 @@ function clipRuns(pts: [number, number][]): [number, number][][] {
   return runs.filter((r) => r.length >= 2);
 }
 
-const endKey = (x: number, z: number) => `${Math.round(x)},${Math.round(z)}`;
+/** A way's resampled centerline, cut into the runs that lie inside the map. */
+export function centerlineRuns(way: OsmWay, nodes: Map<number, [number, number]>): [number, number][][] {
+  const raw = way.nodes.map((id) => nodes.get(id)).filter((p): p is [number, number] => !!p);
+  return raw.length < 2 ? [] : clipRuns(resample(raw));
+}
+
+export const endKey = (x: number, z: number) => `${Math.round(x)},${Math.round(z)}`;
 
 /** Drivable OSM ways as resampled, map-clipped centerlines. Heights come later, from carveRoads. */
 export function buildRoads(ways: OsmWay[], nodes: Map<number, [number, number]>): Road[] {
   const roads: Road[] = [];
   for (const way of ways) {
     if (!isDrivable(way.tags)) continue;
-    const raw = way.nodes.map((id) => nodes.get(id)).filter((p): p is [number, number] => !!p);
-    if (raw.length < 2) continue;
-    for (const run of clipRuns(resample(raw))) {
+    for (const run of centerlineRuns(way, nodes)) {
       roads.push({
         way,
         name: way.tags.name ?? '',
@@ -182,7 +190,8 @@ export interface StreetField {
 const SDF_STEP = 0.05;
 const sdfByte = (d: number) => 128 + THREE.MathUtils.clamp(Math.round(d / SDF_STEP), -127, 127);
 
-export function carveRoads(terrain: Float32Array, roads: Road[]): StreetField {
+/** `locked` cells (freeway lids, see structures.ts) keep their height: shoulders never ramp them down. */
+export function carveRoads(terrain: Float32Array, roads: Road[], locked?: Uint8Array): StreetField {
   const N = terrain.length;
   const edge = new Float32Array(N).fill(Infinity); // meters beyond the nearest street's outer (sidewalk) edge
   const roadD = new Float32Array(N).fill(Infinity); // meters beyond the nearest roadway edge (<0: on the road)
@@ -275,11 +284,12 @@ export function carveRoads(terrain: Float32Array, roads: Road[]): StreetField {
   }
   for (const k of cells) terrain[k] = a[k];
   for (const k of shoulder) {
+    if (locked?.[k]) continue;
     if (!Number.isNaN(ext[k])) terrain[k] = THREE.MathUtils.lerp(ext[k], terrain[k], smoothstep(0, SHOULDER, edge[k]));
   }
 
   for (const road of roads) if (!road.bridge) road.heights = road.pts.map(([x, z]) => sampleGrid(terrain, x, z));
-  solveBridges(roads, terrain);
+  solveBridges(roads, terrain, street);
 
   const field = new Uint8Array(N * 4);
   for (let k = 0; k < N; k++) {
@@ -295,41 +305,142 @@ export function carveRoads(terrain: Float32Array, roads: Road[]): StreetField {
   return { field, kind: oneHot };
 }
 
+export interface Linked { pts: [number, number][] }
+
 /**
- * Bridge decks: ends that meet a ground street take the street's height; ends that only meet
- * other decks (or were clipped at the map edge) relax toward their neighbours.
+ * End heights for runs linked end to end (bridge decks, tunnel tubes). `fixed` pins an end
+ * (where a ground street meets it); an end no other run shares — a tunnel mouth, the map
+ * edge — sits on the terrain; ends shared only between runs relax toward their neighbours.
  */
-function solveBridges(roads: Road[], terrain: Float32Array) {
-  const groundEnds = new Set<string>();
-  for (const r of roads) {
-    if (r.bridge) continue;
-    groundEnds.add(endKey(r.pts[0][0], r.pts[0][1]));
-    groundEnds.add(endKey(r.pts[r.pts.length - 1][0], r.pts[r.pts.length - 1][1]));
-  }
-  const bridges = roads.filter((r) => r.bridge);
+export function solveEnds<T extends Linked>(runs: T[], terrain: Float32Array, fixed: (key: string) => number | undefined): Map<T, [number, number]> {
   const endHeight = new Map<string, number>();
   const neighbours = new Map<string, string[]>();
-  for (const br of bridges) {
-    const a = br.pts[0];
-    const z = br.pts[br.pts.length - 1];
-    const ka = endKey(a[0], a[1]);
-    const kz = endKey(z[0], z[1]);
-    for (const [k, other, p] of [[ka, kz, a], [kz, ka, z]] as const) {
+  const keys = runs.map((r) => [endKey(r.pts[0][0], r.pts[0][1]), endKey(r.pts[r.pts.length - 1][0], r.pts[r.pts.length - 1][1])] as const);
+  runs.forEach((r, i) => {
+    const [ka, kz] = keys[i];
+    for (const [k, other, p] of [[ka, kz, r.pts[0]], [kz, ka, r.pts[r.pts.length - 1]]] as const) {
       if (!neighbours.has(k)) neighbours.set(k, []);
       neighbours.get(k)!.push(other);
-      if (!endHeight.has(k)) endHeight.set(k, sampleGrid(terrain, p[0], p[1]));
+      if (!endHeight.has(k)) endHeight.set(k, fixed(k) ?? sampleGrid(terrain, p[0], p[1]));
     }
-  }
+  });
+  const free = [...neighbours].filter(([k, nbrs]) => fixed(k) === undefined && nbrs.length > 1);
   for (let iter = 0; iter < 200; iter++) {
-    for (const [k, nbrs] of neighbours) {
-      if (groundEnds.has(k)) continue;
-      endHeight.set(k, nbrs.reduce((s, m) => s + endHeight.get(m)!, 0) / nbrs.length);
+    for (const [k, nbrs] of free) endHeight.set(k, nbrs.reduce((s, m) => s + endHeight.get(m)!, 0) / nbrs.length);
+  }
+  return new Map(runs.map((r, i) => [r, [endHeight.get(keys[i][0])!, endHeight.get(keys[i][1])!]]));
+}
+
+/** Heights where ground streets end, read from the terrain as it stands. */
+function groundEnds(roads: Road[], terrain: Float32Array): Map<string, number> {
+  const ends = new Map<string, number>();
+  for (const r of roads) {
+    if (r.bridge) continue;
+    for (const [x, z] of [r.pts[0], r.pts[r.pts.length - 1]]) ends.set(endKey(x, z), sampleGrid(terrain, x, z));
+  }
+  return ends;
+}
+
+/** Ground under a deck is cut to at least this far below it, this far out past its edges. */
+const DECK_CUT = 0.3;
+const DECK_CUT_MARGIN = 1;
+/** A "bridge" whose straight deck never stands this far above the ground is really a street (OSM layer=1 on a lid). */
+const GROUNDED_BRIDGE = 2.5;
+
+/** Unit direction of a polyline at each of its points. */
+function directions(pts: [number, number][]): [number, number][] {
+  return pts.map((_, i) => {
+    const [ax, az] = pts[Math.max(0, i - 1)];
+    const [bx, bz] = pts[Math.min(pts.length - 1, i + 1)];
+    const len = Math.hypot(bx - ax, bz - az) || 1;
+    return [(bx - ax) / len, (bz - az) / len];
+  });
+}
+
+/**
+ * Run before carving: OSM bridges whose straight deck would never clear the ground under it
+ * (or would sink into it), over no other street, become ground streets — carved and painted
+ * like one. Returns how many.
+ */
+export function groundBridges(roads: Road[], terrain: Float32Array): number {
+  const ground = groundEnds(roads, terrain);
+  const index = new SegmentIndex();
+  for (const r of roads) index.add(r);
+  const bridges = roads.filter((r) => r.bridge);
+  const ends = solveEnds(bridges, terrain, (k) => ground.get(k));
+  let n = 0;
+  for (const br of bridges) {
+    const [h0, h1] = ends.get(br)!;
+    const last = br.pts.length - 1;
+    let lift = 0;
+    let over = false;
+    const dirs = directions(br.pts);
+    br.pts.forEach(([x, z], i) => {
+      lift = Math.max(lift, THREE.MathUtils.lerp(h0, h1, i / last) - sampleGrid(terrain, x, z));
+      // Clear of the streets the deck lands on, does it cross another one?
+      if (i * PROFILE_STEP > 8 && (last - i) * PROFILE_STEP > 8 && index.clearance(x, z, br.way.id, dirs[i]) < 0) over = true;
+    });
+    if (lift < GROUNDED_BRIDGE && !over) {
+      br.bridge = false;
+      n++;
     }
   }
+  return n;
+}
+
+/** Roadway under a deck to the deck's top: 16 ft (4.9 m) vertical clearance plus the fascia. */
+const OVERPASS_CLEARANCE = 4.9 + 1.3;
+/** Steepest grade a deck takes to climb over a street: as steep as a downtown Seattle avenue. */
+const OVERPASS_GRADE = 0.15;
+
+/**
+ * Bridge decks run straight between their ends (see solveEnds) and rise, eased in and out, to
+ * clear any street they cross. Ground standing up into a deck (a park lid over it, a hump the
+ * DEM kept) is cut down beneath it instead: the deck never slices terrain or turns into a wall.
+ * Street cells are left alone.
+ */
+function solveBridges(roads: Road[], terrain: Float32Array, street: Uint8Array) {
+  const ground = groundEnds(roads, terrain);
+  const index = new SegmentIndex();
+  for (const r of roads) index.add(r);
+  const bridges = roads.filter((r) => r.bridge);
+  const ends = solveEnds(bridges, terrain, (k) => ground.get(k));
   for (const br of bridges) {
-    const h0 = endHeight.get(endKey(br.pts[0][0], br.pts[0][1]))!;
-    const h1 = endHeight.get(endKey(br.pts[br.pts.length - 1][0], br.pts[br.pts.length - 1][1]))!;
-    br.heights = br.pts.map((_, i) => THREE.MathUtils.lerp(h0, h1, i / (br.pts.length - 1)));
+    const [h0, h1] = ends.get(br)!;
+    const last = br.pts.length - 1;
+    const dirs = directions(br.pts);
+    const h = br.pts.map((_, i) => THREE.MathUtils.lerp(h0, h1, i / last));
+    br.pts.forEach(([x, z], j) => {
+      if (j * PROFILE_STEP <= 8 || (last - j) * PROFILE_STEP <= 8 || index.clearance(x, z, br.way.id, dirs[j]) >= 0) return;
+      // Clear the street below, as far as a drivable grade up from both ends allows.
+      const peak = Math.min(sampleGrid(terrain, x, z) + OVERPASS_CLEARANCE, h0 + OVERPASS_GRADE * j * PROFILE_STEP, h1 + OVERPASS_GRADE * (last - j) * PROFILE_STEP);
+      for (let i = 1; i < last; i++) h[i] = Math.max(h[i], peak - OVERPASS_GRADE * Math.abs(i - j) * PROFILE_STEP);
+    });
+    br.heights = h;
+
+    const reach = br.width / 2 + DECK_CUT_MARGIN;
+    for (let i = 1; i <= last; i++) {
+      const [ax, az] = br.pts[i - 1];
+      const [bx, bz] = br.pts[i];
+      const dx = bx - ax;
+      const dz = bz - az;
+      const len2 = dx * dx + dz * dz || 1;
+      const c0 = Math.max(0, Math.floor((Math.min(ax, bx) - reach - X0) / CELL));
+      const c1 = Math.min(COLS - 1, Math.ceil((Math.max(ax, bx) + reach - X0) / CELL));
+      const r0 = Math.max(0, Math.floor((Math.min(az, bz) - reach - Z0) / CELL));
+      const r1 = Math.min(ROWS - 1, Math.ceil((Math.max(az, bz) + reach - Z0) / CELL));
+      for (let r = r0; r <= r1; r++) {
+        for (let c = c0; c <= c1; c++) {
+          const k = r * COLS + c;
+          if (street[k]) continue;
+          const x = X0 + c * CELL;
+          const z = Z0 + r * CELL;
+          const t = THREE.MathUtils.clamp(((x - ax) * dx + (z - az) * dz) / len2, 0, 1);
+          if (Math.hypot(x - (ax + dx * t), z - (az + dz * t)) > reach) continue;
+          terrain[k] = Math.min(terrain[k], THREE.MathUtils.lerp(h[i - 1], h[i], t) - DECK_CUT);
+        }
+      }
+    }
   }
 }
 
@@ -369,6 +480,9 @@ export function roadRoughness(roads: Road[], terrain: Float32Array): string {
   return `${((kinks / Math.max(1, n)) * 100).toFixed(2)}% kinked (${kinks}/${n}), worst ${worst.toFixed(2)} m (${at})`;
 }
 
+/** |cos| of the angle above which another road runs alongside rather than across. */
+const ALONGSIDE = 0.8;
+
 /** Distance from each point to the nearest other road's centerline, for junction detection. */
 export class SegmentIndex {
   private readonly cellSize = 16;
@@ -388,8 +502,11 @@ export class SegmentIndex {
     }
   }
 
-  /** How far (m) the point clears the edge of the nearest road that isn't `way` (-1: any road). */
-  clearance(x: number, z: number, way: number): number {
+  /**
+   * How far (m) the point clears the edge of the nearest road that isn't `way` (-1: any road).
+   * With `across` (a unit direction), only roads that cross it count, not ones running alongside.
+   */
+  clearance(x: number, z: number, way: number, across?: [number, number]): number {
     let best = Infinity;
     const cx = Math.floor(x / this.cellSize);
     const cz = Math.floor(z / this.cellSize);
@@ -398,6 +515,7 @@ export class SegmentIndex {
         for (const id of this.cells.get(`${cx + dx},${cz + dz}`) ?? []) {
           const s = this.segs[id];
           if (s.way === way) continue;
+          if (across && Math.abs(across[0] * (s.x2 - s.x1) + across[1] * (s.z2 - s.z1)) > ALONGSIDE * Math.hypot(s.x2 - s.x1, s.z2 - s.z1)) continue;
           const vx = s.x2 - s.x1;
           const vz = s.z2 - s.z1;
           const len2 = vx * vx + vz * vz || 1;

@@ -16,7 +16,8 @@ import {
   buildTerrain, CELL, COLS, DEPTH, LAT0, LON0, MeshData, ROWS, SEABED, WIDTH, X0, Z0, loadOsm,
   type Ring,
 } from './lib/mapdata.ts';
-import { buildRoads, buildStreetMesh, carveRoads, exportStreets, parkRings, placeFurniture, roadRoughness, SegmentIndex, type Road } from './lib/streets.ts';
+import { buildRoads, buildStreetMesh, carveRoads, exportStreets, groundBridges, parkRings, placeFurniture, roadRoughness, SegmentIndex, type Road } from './lib/streets.ts';
+import { buildPiers, buildPortals, buildTubes, raiseLids } from './lib/structures.ts';
 import { buildBuildings, collectFootprints, footprintRaster, NEIGHBORHOODS, placeTrees, StreetPoints } from './lib/city.ts';
 import { buildLandmarks, LANDMARK_BUILDING_NAMES, type PikeCorner } from './lib/landmarks.ts';
 import { buildRoutes } from './lib/routes.ts';
@@ -26,13 +27,15 @@ const enum Ground { Urban = 0, Park = 1, Water = 2 }
 /** Slopes steeper than this (rise/run) are greenbelt: Seattle's bluffs are ivy and trees, not dirt. */
 const GREENBELT_SLOPE = 0.42;
 
-function classifyGround(parks: Ring[], terrain: Float32Array): Uint8Array {
+/** `lid`: rebuilt freeway lids (structures.ts). Their edges are retaining walls, not greenbelt. */
+function classifyGround(parks: Ring[], terrain: Float32Array, lid: Uint8Array): Uint8Array {
   const cls = new Uint8Array(ROWS * COLS);
   for (let k = 0; k < cls.length; k++) if (terrain[k] <= SEABED) cls[k] = Ground.Water;
   for (let r = 1; r < ROWS - 1; r++) {
     for (let c = 1; c < COLS - 1; c++) {
       const k = r * COLS + c;
       if (cls[k] !== Ground.Urban) continue;
+      if (lid[k] || lid[k - 1] || lid[k + 1] || lid[k - COLS] || lid[k + COLS]) continue;
       const gx = (terrain[k + 1] - terrain[k - 1]) / (2 * CELL);
       const gz = (terrain[k + COLS] - terrain[k - COLS]) / (2 * CELL);
       // Low slopes by the water are seawall and riprap, not greenbelt.
@@ -103,21 +106,28 @@ async function main() {
 
   const byId = new Map(osm.ways.map((w) => [w.id, w]));
   const parks = parkRings(osm.ways, osm.relations, byId, osm.nodes);
-  const roads = buildRoads(osm.ways, osm.nodes);
+  const tubes = buildTubes(osm.ways, osm.nodes, parks);
+  const underground = new Set(tubes.map((t) => t.way));
+  const roads = buildRoads(osm.ways, osm.nodes).filter((r) => !underground.has(r.way));
+  const lids = raiseLids(terrain, tubes, roads);
+  console.log(`tunnels: ${lids.tubes.length} tubes (${lids.tubes.filter((t) => t.lid).length} lidded), ${lids.cells} lid cells, raised up to ${lids.maxRaise.toFixed(1)} m, ${lids.portals.length} mouths`);
+  const grounded = groundBridges(roads, terrain);
   const rough = roadRoughness(roads, terrain);
-  const streetField = carveRoads(terrain, roads);
+  const streetField = carveRoads(terrain, roads, lids.locked);
   console.log(`street surface roughness: natural ${rough} → carved ${roadRoughness(roads, terrain)}`);
-  console.log(`roads: ${roads.length} ways (${roads.filter((r) => r.bridge).length} bridges), ${parks.length} parks`);
+  console.log(`roads: ${roads.length} ways (${roads.filter((r) => r.bridge).length} bridges, ${grounded} OSM bridges on the ground), ${parks.length} parks`);
 
   const marks = new MeshData();
   const decks = new MeshData();
   buildStreetMesh(roads, marks, decks);
-  console.log(`markings ${(marks.idx.length / 3 / 1000).toFixed(0)}k tris, decks ${(decks.idx.length / 3 / 1000).toFixed(1)}k tris`);
+  const streetIndex = new SegmentIndex();
+  for (const r of roads) streetIndex.add(r);
+  const portalCount = buildPortals(lids.portals, terrain, decks);
+  const pierCount = buildPiers(roads, terrain, streetIndex, decks);
+  console.log(`markings ${(marks.idx.length / 3 / 1000).toFixed(0)}k tris, decks ${(decks.idx.length / 3 / 1000).toFixed(1)}k tris (${portalCount} portals, ${pierCount} bridge piers)`);
 
   const { outlines, parts } = collectFootprints(osm.ways, osm.relations, osm.nodes, byId);
   const skip = new Set(LANDMARK_BUILDING_NAMES);
-  const streetIndex = new SegmentIndex();
-  for (const r of roads) streetIndex.add(r);
   const buildings = buildBuildings(outlines, parts, terrain, streetIndex, new StreetPoints(roads), (f) => skip.has(f.tags.name ?? ''));
   console.log(`buildings: ${buildings.total} solids (${buildings.estimated} heights estimated, ${buildings.lifted} lifted over streets) from ${outlines.length} outlines + ${parts.length} parts`);
 
@@ -135,7 +145,7 @@ async function main() {
   const landmarks = buildLandmarks(terrain, piers, pike, monorailLines, canStand);
   console.log(`landmarks: ${landmarks.names.join(', ')}`);
 
-  const ground = classifyGround(parks, terrain);
+  const ground = classifyGround(parks, terrain, lids.mask);
   const occupied = footprintRaster([...outlines, ...parts], true);
   const trees = placeTrees(osm.nodes, osm.nodeTags, roads, ground, occupied, streetIndex, terrain);
   const { signs, signals, lamps, hydrants, bins } = placeFurniture(roads, osm.nodes, osm.nodeTags, terrain, streetIndex);
