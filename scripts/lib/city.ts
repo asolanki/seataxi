@@ -9,7 +9,7 @@
  */
 import * as THREE from 'three';
 import {
-  CELL, COLS, hash01, MeshData, mulberry32, pointInRing, ringBounds, ROWS, sampleGrid, signedArea, WATER_DEM, wayRing, X0, Z0,
+  CELL, COLS, hash01, MeshData, mulberry32, pointInRing, ringBounds, ROWS, sampleGrid, SEABED, signedArea, wayRing, X0, Z0,
   type OsmData, type OsmRelation, type OsmWay, type Ring, type Tags,
 } from './mapdata.ts';
 import { ARENA, LANDMARK_CLEARINGS, LANDMARK_WAYS, MASSINGS, SPHERES, type Massing } from './landmarks.ts';
@@ -610,8 +610,8 @@ export function planSolids(
     const area = Math.abs(signedArea(f.outer));
     // Slivers are dropped, except tagged parts: spires and lanterns are a meter across.
     if (area < (f.tags['building:part'] && f.tags.height ? 0.25 : 6)) return null;
-    // Over the bay (DEM at water level under most of it) or a named pier shed: styled as a pier building.
-    const pier = meanGround(f.outer) <= WATER_DEM || /^pier \d+\b/i.test(f.tags.name ?? '');
+    // Reaching out over the bay (the seabed is under part of it), or a named pier shed: a pier building.
+    const pier = lowestGround(f, terrain) <= SEABED + 0.5 || /^pier \d+\b/i.test(f.tags.name ?? '');
     const district = pier ? 'pier' : districtAt(...centroid(f.outer));
     const h = buildingHeight(f, area, district, roofFrame(f.outer, f.tags));
     const massing = MASSING.get(f.id);

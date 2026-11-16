@@ -5,6 +5,7 @@ import { buildingMaterial, flatMaterial, terrainMaterial } from './materials';
 import { buildSigns, type SignData } from './signs';
 import type { Neighborhood, StreetNetwork } from './streets';
 import { createWater, type Water } from './water';
+import { createFarField } from './farfield';
 import type { Place, RouteGraph } from './routing';
 
 /** Layout of public/map/map.json, written by scripts/build-map.ts. */
@@ -102,12 +103,23 @@ export function buildMap(
     addTrimesh(physics, view('landmarks.pos'), view('landmarks.idx'));
   }
 
+  // Low-detail land and building masses around the playable map, out to the fog.
+  const farLayer = (name: string) => ({ pos: view<Float32Array>(`${name}.pos`), col: view<Uint8Array>(`${name}.col`), idx: view<Uint32Array>(`${name}.idx`), tiles: view<Float32Array>(`${name}.tiles`) });
+  const far = meta.buffers['far.idx']
+    ? createFarField([{ layer: farLayer('far'), receiveShadow: true }, { layer: farLayer('farBuildings'), receiveShadow: false }], gradient)
+    : null;
+  if (far) scene.add(far.group);
+
   const water = createWater(view<Float32Array>('terrain'), meta.terrain, sunDir, horizon);
   scene.add(water.mesh);
   const props = scenery(meta, gradient);
   scene.add(props.group);
   scene.add(buildSigns(meta.signs, renderer.capabilities.getMaxAnisotropy()));
-  return { water, updateProps: props.update, heights: view<Float32Array>('terrain'), ground: view<Uint8Array>('ground'), footprints: view<Uint8Array>('footprints') };
+  const updateProps = (camera: THREE.Vector3) => {
+    props.update(camera);
+    far?.update(camera);
+  };
+  return { water, updateProps, heights: view<Float32Array>('terrain'), ground: view<Uint8Array>('ground'), footprints: view<Uint8Array>('footprints') };
 }
 
 function mesh(pos: Float32Array, idx: Uint32Array, material: THREE.Material, col: Uint8Array): THREE.Mesh {

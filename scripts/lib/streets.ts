@@ -947,10 +947,12 @@ const hash01Local = (n: number) => {
 /** Park polygons, used to scatter trees and paint the ground. */
 export function parkRings(ways: OsmWay[], relations: { id: number; members: { type: string; ref: number; role: string }[]; tags: Tags }[], byId: Map<number, OsmWay>, nodes: Map<number, [number, number]>): Ring[] {
   const rings: Ring[] = [];
-  const isPark = (t: Tags) =>
+  // Plaza parks (Westlake Park, Pioneer Square: also highway=pedestrian) and hard courts are paved, not lawn.
+  const paved = (t: Tags) => t.highway === 'pedestrian' || /^(asphalt|concrete|paved|paving_stones|acrylic|tartan)/.test(t.surface ?? '');
+  const isPark = (t: Tags) => !paved(t) && (
     /^(park|garden|playground|pitch|common)$/.test(t.leisure ?? '') ||
     /^(grass|recreation_ground|cemetery|forest|meadow|village_green)$/.test(t.landuse ?? '') ||
-    /^(wood|scrub)$/.test(t.natural ?? '');
+    /^(wood|scrub)$/.test(t.natural ?? ''));
   for (const w of ways) {
     if (!isPark(w.tags)) continue;
     const r = wayRing(w, nodes);

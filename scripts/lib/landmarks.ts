@@ -678,12 +678,60 @@ export interface PikeCorner {
   dz: number;
 }
 
+// ---------- Pioneer Square ----------
+// The 1909 cast-iron and glass pergola (Julian Everett): a curved trolley shelter, its glass roof
+// on slender ornamental columns about 4 m up. Plan from OSM; https://en.wikipedia.org/wiki/Pioneer_Square_pergola
+const PERGOLA_HEIGHT = 4.2;
+const PERGOLA_IRON = new THREE.Color('#2f3d35');
+const PERGOLA_GLASS = new THREE.Color('#b9c8c2');
+function pergola(mesh: MeshData, ring: Ring, terrain: Float32Array) {
+  const ground = Math.min(...ring.map(([x, z]) => sampleGrid(terrain, x, z)));
+  const top = ground + PERGOLA_HEIGHT;
+  const contour = (signedArea(ring) < 0 ? ring : ring.slice().reverse()).map(([x, z]) => new THREE.Vector2(x, z));
+  // Glass roof with an iron fascia band, seen from below and above.
+  for (const y of [top, top + 0.35]) {
+    const v = contour.map((p) => mesh.vert(p.x, y, p.y, y === top ? PERGOLA_IRON : PERGOLA_GLASS));
+    for (const [a, b, c] of THREE.ShapeUtils.triangulateShape(contour, [])) { mesh.tri(v[a], v[b], v[c]); mesh.tri(v[a], v[c], v[b]); }
+  }
+  for (let i = 0; i < contour.length; i++) {
+    const p = contour[i], q = contour[(i + 1) % contour.length];
+    const f = [mesh.vert(p.x, top, p.y, PERGOLA_IRON), mesh.vert(q.x, top, q.y, PERGOLA_IRON), mesh.vert(q.x, top + 0.35, q.y, PERGOLA_IRON), mesh.vert(p.x, top + 0.35, p.y, PERGOLA_IRON)];
+    mesh.quad(f[0], f[1], f[2], f[3]); mesh.quad(f[0], f[3], f[2], f[1]);
+    // Columns every ~2.4 m along the edge.
+    const len = p.distanceTo(q);
+    for (let d = 0; d < len; d += 2.4) {
+      const x = p.x + ((q.x - p.x) * d) / len, z = p.y + ((q.y - p.y) * d) / len;
+      rod(mesh, new THREE.Vector3(x, ground, z), new THREE.Vector3(x, top, z), 0.09, PERGOLA_IRON, 6);
+    }
+  }
+}
+
+// Tlingit totem poles (Pioneer Square's is 50 ft, 15.2 m): stacked carved figures in black, red,
+// teal and white on cedar, wings spread near the top. https://en.wikipedia.org/wiki/Pioneer_Square_totem_pole
+const TOTEM_HEIGHT = 15.2;
+const TOTEM_COLORS = ['#7a4a30', '#1d1d1f', '#b2332a', '#2f7f86', '#e8e2d4'].map((c) => new THREE.Color(c));
+function totemPole(mesh: MeshData, x: number, z: number, ground: number) {
+  const figures = 6;
+  const h = TOTEM_HEIGHT / figures;
+  for (let i = 0; i < figures; i++) {
+    const y0 = ground + i * h;
+    rod(mesh, new THREE.Vector3(x, y0, z), new THREE.Vector3(x, y0 + h, z), 0.62 - i * 0.03, TOTEM_COLORS[0], 10);
+    // Each figure: a painted brow-and-eyes band, a white muzzle and a coloured chest panel.
+    box(mesh, new THREE.Vector3(x, y0 + h * 0.66, z + 0.5), new THREE.Vector3(1.05, 0.36, 0.3), 0, TOTEM_COLORS[1 + (i % 3)]);
+    box(mesh, new THREE.Vector3(x, y0 + h * 0.42, z + 0.56), new THREE.Vector3(0.55, 0.3, 0.34), 0, TOTEM_COLORS[4]);
+    box(mesh, new THREE.Vector3(x, y0 + h * 0.15, z + 0.46), new THREE.Vector3(0.9, 0.3, 0.26), 0, TOTEM_COLORS[1 + ((i + 1) % 3)]);
+  }
+  // Thunderbird's wings near the top.
+  box(mesh, new THREE.Vector3(x, ground + TOTEM_HEIGHT - h * 0.8, z), new THREE.Vector3(4.2, 0.7, 0.3), 0, TOTEM_COLORS[3]);
+}
+
 export function buildLandmarks(
   terrain: Float32Array,
   rings: { ring: Ring; tags: Tags }[],
   pike: PikeCorner,
   monorailLines: [number, number][][],
   canStand: (x: number, z: number) => boolean,
+  pioneer: { pergola: Ring | null; totems: [number, number][] },
 ): LandmarkResult {
   const mesh = new MeshData();
   const names: string[] = [];
@@ -711,5 +759,9 @@ export function buildLandmarks(
 
   piers(mesh, rings, terrain);
   names.push('waterfront piers');
+
+  if (pioneer.pergola) { pergola(mesh, pioneer.pergola, terrain); names.push('Pioneer Square Pergola'); }
+  for (const [tx, tz] of pioneer.totems) totemPole(mesh, tx, tz, sampleGrid(terrain, tx, tz));
+  if (pioneer.totems.length) names.push(`${pioneer.totems.length} totem poles`);
   return { mesh, names };
 }

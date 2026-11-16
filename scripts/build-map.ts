@@ -11,7 +11,8 @@
  */
 import { mkdir, writeFile } from 'node:fs/promises';
 import * as THREE from 'three';
-import { AREA, OUT_DIR } from './area.ts';
+import { existsSync } from 'node:fs';
+import { AREA, CACHE_DIR, OUT_DIR } from './area.ts';
 import {
   buildTerrain, CELL, COLS, DEPTH, LAT0, LON0, MeshData, ROWS, SEABED, WIDTH, X0, Z0, loadOsm,
   type Ring,
@@ -22,6 +23,7 @@ import { buildBuildings, collectFootprints, footprintRaster, NEIGHBORHOODS, plac
 import { buildLandmarks, LANDMARK_BUILDING_NAMES, type PikeCorner } from './lib/landmarks.ts';
 import { buildRoutes } from './lib/routes.ts';
 import { buildSeawall } from './lib/waterfront.ts';
+import { buildFarField, FAR_CACHE_FILES } from './lib/farfield.ts';
 
 const enum Ground { Urban = 0, Park = 1, Water = 2 }
 
@@ -144,10 +146,19 @@ async function main() {
     .map((w) => w.nodes.map((id) => osm.nodes.get(id)).filter((p): p is [number, number] => !!p));
   // Columns and other landmark footings never stand in a roadway.
   const canStand = (x: number, z: number) => streetIndex.clearance(x, z, -1) > 0.8;
-  const landmarks = buildLandmarks(terrain, piers, pike, monorailLines, canStand);
+  const pergolaWay = osm.ways.find((w) => w.tags.name === 'Pioneer Square Pergola');
+  const pioneer = {
+    pergola: pergolaWay ? pergolaWay.nodes.slice(0, -1).map((id) => osm.nodes.get(id)).filter((p): p is [number, number] => !!p) : null,
+    totems: [...osm.nodeTags].filter(([, t]) => t.artwork_type === 'totem_pole').map(([id]) => osm.nodes.get(id)).filter((p): p is [number, number] => !!p),
+  };
+  const landmarks = buildLandmarks(terrain, piers, pike, monorailLines, canStand, pioneer);
   console.log(`landmarks: ${landmarks.names.join(', ')}`);
 
   const ground = classifyGround(parks, terrain, lids.mask);
+  // Low-detail land and building masses around the playable map, so no direction shows open sea.
+  const farReady = FAR_CACHE_FILES.every((f) => existsSync(new URL(f, CACHE_DIR)));
+  const far = farReady ? await buildFarField(terrain, ground) : null;
+  console.log(far ? far.summary : 'far field: SKIPPED, its data is not fetched (MAP_FETCH=far pnpm map:fetch)');
   const occupied = footprintRaster([...outlines, ...parts], true);
   const trees = placeTrees(osm, byId, roads, ground, occupied, streetIndex, terrain);
   const { signs, signals, lamps, hydrants, bins } = placeFurniture(roads, osm.nodes, osm.nodeTags, terrain, streetIndex);
@@ -181,6 +192,12 @@ async function main() {
   add('streetKind', streetField.kind);
   // Undilated building footprints, for the minimap.
   add('footprints', footprintRaster(outlines, false));
+  for (const [name, layer] of far ? [['far', far.ground], ['farBuildings', far.buildings]] as const : []) {
+    add(`${name}.pos`, layer.pos);
+    add(`${name}.col`, layer.col);
+    add(`${name}.idx`, layer.idx);
+    add(`${name}.tiles`, layer.tiles);
+  }
   for (const [name, m] of [['buildings', buildings.mesh], ['marks', marks], ['decks', decks], ['landmarks', landmarks.mesh]] as const) {
     if (m.empty) continue;
     add(`${name}.pos`, new Float32Array(m.pos));
