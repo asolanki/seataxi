@@ -337,6 +337,7 @@ export const enum Facade {
   Parapet = 4, // plain wall, no windows
   Plain = 5, // awnings, rooftop units
   Garage = 6, // open parking decks
+  Diagrid = 7, // glass skin behind a diamond steel net (Central Library)
 }
 
 interface Style { wall: THREE.Color; roof: THREE.Color; seed: number; facade: Facade; awning: THREE.Color | null }
@@ -1123,7 +1124,7 @@ function extrudeMassing(mesh: MeshData, s: Solid, m: Massing, style: Style, terr
     const [ax, az] = sections[0].ring[i];
     const [bx, bz] = sections[0].ring[j];
     const street = Math.min(sampleGrid(terrain, ax, az), sampleGrid(terrain, bx, bz));
-    const w = facadeW(style.facade, Math.max(0, top - street));
+    const w = facadeW(m.diagrid ? Facade.Diagrid : style.facade, Math.max(0, top - street));
     // u runs along the face's foot, so mullions stay vertical as the face leans in or out.
     const len = Math.hypot(bx - ax, bz - az) || 1;
     const along = ([x, z]: [number, number]) => ((x - ax) * (bx - ax) + (z - az) * (bz - az)) / len;

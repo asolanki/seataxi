@@ -333,6 +333,8 @@ export interface Massing {
   bearing: number;
   /** The building's other OSM parts are dropped (they only approximate what the massing draws). */
   replacesParts: boolean;
+  /** Walls drawn as glass behind a diamond steel net instead of the building's usual facade. */
+  diagrid?: boolean;
   /**
    * Horizontal sections, bottom to top: meters above the building's ground and a box as fractions
    * [u0, u1, v0, v1] of the footprint's oriented box (outside 0–1 overhangs it).
@@ -365,6 +367,7 @@ export const MASSINGS: Massing[] = [
     way: 37056442,
     bearing: 58,
     replacesParts: true,
+    diagrid: true,
     sections: [
       { y: 0, box: [0.1, 0.92, 0.06, 0.94] },
       { y: 8, box: [0.04, 0.96, 0.02, 0.98] },

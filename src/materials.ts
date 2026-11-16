@@ -50,7 +50,10 @@ const FACADE_GLSL = /* glsl */ `
     vec3 col = base;
     if (curtain) {
       // Tower glass carries a slow sky gradient so towers read as glass from far away.
+      // Pale tagged glass (white/silver towers) keeps its own colour; default glass leans blue.
+      float pale = smoothstep(0.45, 0.7, dot(base, vec3(0.299, 0.587, 0.114)));
       vec3 tower = mix(vec3(0.22, 0.32, 0.42), skyGlass, smoothstep(0.0, wallH, v) * 0.75 + 0.15 * h21(vec2(floor(u / 9.0), seed)));
+      tower = mix(tower, base * mix(0.85, 1.0, smoothstep(0.0, wallH, v)), pale * 0.6);
       float mullion = box1(f.x, 0.05, 0.95, aa.x);
       float spandrel = box1(f.y, 0.24, 1.0, aa.y);
       float glassMask = mullion * spandrel;
@@ -80,6 +83,15 @@ const FACADE_GLSL = /* glsl */ `
   } else if (kind > 3.5 && kind < 4.5) {
     // ---- parapet: plain, with a light coping on top ----
     diffuseColor.rgb = mix(base, base * 1.25, smoothstep(wallH - 0.2, wallH - 0.15, v));
+  } else if (kind > 6.5) {
+    // ---- diagrid: blue-green glass behind a light-grey diamond steel net ----
+    vec2 d = vec2(u + v, u - v) / 6.0;
+    vec2 dl = abs(fract(d) - 0.5);
+    vec2 aa = fwidth(d) * 1.5 + 0.01;
+    float net = max(1.0 - smoothstep(0.035, 0.035 + aa.x, 0.5 - dl.x), 1.0 - smoothstep(0.035, 0.035 + aa.y, 0.5 - dl.y));
+    vec3 glass = mix(vec3(0.24, 0.36, 0.40), vec3(0.52, 0.66, 0.70), clamp(v / max(wallH, 1.0), 0.0, 1.0));
+    glass *= mix(0.9, 1.08, h21(floor(d * 2.0) + seed));
+    diffuseColor.rgb = mix(glass, vec3(0.78, 0.8, 0.8), net);
   } else if (kind > 5.5) {
     // ---- parking garage: open decks between slabs ----
     vec2 g = vec2(u / 8.0, v / 3.0);
