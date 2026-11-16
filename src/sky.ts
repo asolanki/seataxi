@@ -28,6 +28,8 @@ interface Range {
   snowline: number; // fraction of local height where snow starts (>1: none)
   haze: number; // 0..1 blend toward the horizon color (distance)
   rock: THREE.Color;
+  /** Distance from the camera; nearer ridges overlap the ones behind them. */
+  radius?: number;
 }
 
 function ridgeNoise(seed: number) {
@@ -50,11 +52,18 @@ const RANGES: Range[] = [
   { from: 238, to: 336, height: ((n) => (t: number) => 3.8 * n(t))(ridgeNoise(3.1)), snowline: 0.55, haze: 0.3, rock: ROCK },
   // Cascades, low and far to the east.
   { from: 28, to: 128, height: ((n) => (t: number) => 1.9 * n(t))(ridgeNoise(7.7)), snowline: 0.68, haze: 0.42, rock: ROCK },
-  // Mount Rainier: one broad, snow-covered cone with a flattened summit.
+  // Mount Rainier: one broad cone with a flattened summit. Glaciers cover the upper ~60%;
+  // the lower slopes read blue-grey from Seattle.
   {
     from: 133, to: 163,
     height: (t) => 7.5 * Math.min(0.94, Math.pow(Math.max(0, 1 - Math.abs(t - 0.5) / 0.5), 1.35)) * (1 + 0.03 * Math.sin(t * 90)),
-    snowline: 0.26, haze: 0.18, rock: new THREE.Color('#6a7f96'),
+    snowline: 0.42, haze: 0.22, rock: new THREE.Color('#5d7088'),
+  },
+  // Forested foothills in front of Rainier and the south Cascades.
+  {
+    from: 112, to: 190, radius: RADIUS * 0.96,
+    height: ((n) => (t: number) => 0.95 * n(t))(ridgeNoise(5.3)),
+    snowline: 2, haze: 0.38, rock: new THREE.Color('#3f5a55'),
   },
   // Mount Baker, small and far north.
   { from: 351, to: 363, height: (t) => 2.2 * Math.pow(Math.max(0, 1 - Math.abs(t - 0.5) / 0.5), 1.5), snowline: 0.35, haze: 0.5, rock: ROCK },
@@ -70,6 +79,7 @@ function mountainGeometry(): THREE.BufferGeometry {
   const BASE = -40;
   for (const range of RANGES) {
     const steps = Math.max(8, Math.round((range.to - range.from) * 4));
+    const radius = range.radius ?? RADIUS;
     const rock = range.rock.clone().lerp(HAZE, range.haze);
     const foot = rock.clone().lerp(HORIZON, 0.35);
     const snow = SNOW.clone().lerp(HORIZON, range.haze * 0.5);
@@ -77,10 +87,12 @@ function mountainGeometry(): THREE.BufferGeometry {
     for (let i = 0; i <= steps; i++) {
       const t = i / steps;
       const d = bearing(range.from + (range.to - range.from) * t);
-      const top = RADIUS * Math.tan(THREE.MathUtils.degToRad(range.height(t)));
-      const snowAt = Math.min(top, BASE + (top - BASE) * range.snowline);
-      const x = d.x * RADIUS;
-      const z = d.y * RADIUS;
+      const top = radius * Math.tan(THREE.MathUtils.degToRad(range.height(t)));
+      // Ragged snow edge: glaciers reach down the gullies.
+      const snowline = range.snowline + 0.07 * Math.sin(t * 47 + range.from) + 0.04 * Math.sin(t * 131);
+      const snowAt = Math.min(top, BASE + (top - BASE) * snowline);
+      const x = d.x * radius;
+      const z = d.y * radius;
       // Column: foot, rock top / snow start (two vertices for a crisp edge), summit.
       pos.push(x, BASE, z, x, snowAt, z, x, snowAt, z, x, Math.max(top, snowAt), z);
       const hasSnow = top > snowAt + 0.5;

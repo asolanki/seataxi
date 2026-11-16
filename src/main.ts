@@ -33,7 +33,7 @@ const scene = new THREE.Scene();
 // Clear autumn afternoon: low sun from the southwest over the Sound, haze toward the horizon.
 const HORIZON = new THREE.Color('#d9e3ea');
 scene.background = HORIZON;
-scene.fog = new THREE.Fog(HORIZON, 380, 2300);
+scene.fog = new THREE.Fog(HORIZON, 480, 2500);
 const SUN_DIR = new THREE.Vector3(-0.62, 0.52, 0.58).normalize();
 
 scene.add(new THREE.HemisphereLight('#d4e3ef', '#6e6a5c', 1.3));
