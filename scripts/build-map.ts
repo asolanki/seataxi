@@ -21,6 +21,7 @@ import { buildPiers, buildPortals, buildTubes, raiseLids } from './lib/structure
 import { buildBuildings, collectFootprints, footprintRaster, NEIGHBORHOODS, placeTrees, StreetPoints } from './lib/city.ts';
 import { buildLandmarks, LANDMARK_BUILDING_NAMES, type PikeCorner } from './lib/landmarks.ts';
 import { buildRoutes } from './lib/routes.ts';
+import { buildSeawall } from './lib/waterfront.ts';
 
 const enum Ground { Urban = 0, Park = 1, Water = 2 }
 
@@ -124,17 +125,18 @@ async function main() {
   for (const r of roads) streetIndex.add(r);
   const portalCount = buildPortals(lids.portals, terrain, decks);
   const pierCount = buildPiers(roads, terrain, streetIndex, decks);
+  const piers = osm.ways
+    .filter((w) => w.tags.man_made === 'pier' || w.tags.man_made === 'breakwater')
+    .map((w) => ({ ring: w.nodes.slice(0, -1).map((id) => osm.nodes.get(id)).filter((p): p is [number, number] => !!p), tags: w.tags }))
+    .filter((p) => p.ring.length >= 3);
+  const seawall = buildSeawall(terrain, osm.ways, osm.nodes, decks, piers.map((p) => p.ring));
+  console.log(`seawall: ${seawall.toFixed(0)} m`);
   console.log(`markings ${(marks.idx.length / 3 / 1000).toFixed(0)}k tris, decks ${(decks.idx.length / 3 / 1000).toFixed(1)}k tris (${portalCount} portals, ${pierCount} bridge piers)`);
 
   const { outlines, parts } = collectFootprints(osm.ways, osm.relations, osm.nodes, byId);
   const skip = new Set(LANDMARK_BUILDING_NAMES);
   const buildings = buildBuildings(outlines, parts, terrain, streetIndex, new StreetPoints(roads), (f) => skip.has(f.tags.name ?? ''));
   console.log(`buildings: ${buildings.total} solids (${buildings.estimated} heights estimated, ${buildings.lifted} lifted over streets) from ${outlines.length} outlines + ${parts.length} parts`);
-
-  const piers = osm.ways
-    .filter((w) => w.tags.man_made === 'pier' || w.tags.man_made === 'breakwater')
-    .map((w) => ({ ring: w.nodes.slice(0, -1).map((id) => osm.nodes.get(id)).filter((p): p is [number, number] => !!p), tags: w.tags }))
-    .filter((p) => p.ring.length >= 3);
 
   const pike = pikeCorner(roads, osm.nodes);
   const monorailLines = osm.ways

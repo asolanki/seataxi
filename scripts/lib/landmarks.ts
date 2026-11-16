@@ -5,6 +5,7 @@
  */
 import * as THREE from 'three';
 import { CELL, COLS, MeshData, project, ROWS, sampleGrid, type Ring, type Tags, signedArea, SEABED, smoothstep, X0, Z0 } from './mapdata.ts';
+import { PROMENADE } from './waterfront.ts';
 
 const STEEL = new THREE.Color('#dde1e4');
 const WHITE = new THREE.Color('#f2f2ee');
@@ -149,11 +150,13 @@ function pikePlaceSign(mesh: MeshData, x: number, z: number, ground: number, fac
 }
 
 // ---------- Seattle Great Wheel ----------
-function greatWheel(mesh: MeshData, x: number, z: number, water: number) {
-  const deckY = Math.max(water, 0) + 3.2;
+function greatWheel(mesh: MeshData, x: number, z: number) {
+  const deckY = PROMENADE + 0.15;
   const hubY = deckY + 30;
   const radius = 26;
-  const yaw = 0.35;
+  // The wheel stands on the end of Pier 57 in line with the pier, overhanging the bay by ~12 m,
+  // so it reads face-on from Alaskan Way. Pier axis: perpendicular to the seawall coastline there.
+  const yaw = 0.58;
   box(mesh, new THREE.Vector3(x, deckY - 0.6, z), new THREE.Vector3(34, 1.2, 26), yaw, new THREE.Color('#8a8578'));
 
   // Rim: a thin torus standing vertical.
@@ -475,15 +478,21 @@ function monorail(mesh: MeshData, lines: [number, number][][], terrain: Float32A
 }
 
 // ---------- piers ----------
+const PILE_SPACING = 4;
 function piers(mesh: MeshData, piers: { ring: Ring; tags: Tags }[], terrain: Float32Array) {
-  const deck = new THREE.Color('#8f8577');
+  const deck = new THREE.Color('#a39b8d');
   const edge = new THREE.Color('#6e675c');
-  const DECK_Y = 2.6;
+  const pile = new THREE.Color('#4a4038');
   for (const { ring, tags } of piers) {
+    // Fixed piers meet the promenade at street level; floating docks ride just above the water.
+    const floating = tags.floating === 'yes';
+    const deckY = floating ? 1.5 : PROMENADE + 0.15;
+    const footY = floating ? 0.3 : -2;
     const closed = ring.length >= 3 && Math.abs(signedArea(ring)) > 120;
+    const edges: [number, number, number, number][] = [];
     if (closed) {
       const contour = (signedArea(ring) < 0 ? ring : ring.slice().reverse()).map(([x, z]) => new THREE.Vector2(x, z));
-      const base = contour.map((p) => mesh.vert(p.x, DECK_Y, p.y, deck));
+      const base = contour.map((p) => mesh.vert(p.x, deckY, p.y, deck));
       for (const [a, b, c] of THREE.ShapeUtils.triangulateShape(contour, [])) {
         const [pa, pb, pc] = [contour[a], contour[b], contour[c]];
         const up = (pb.y - pa.y) * (pc.x - pa.x) - (pb.x - pa.x) * (pc.y - pa.y);
@@ -493,10 +502,7 @@ function piers(mesh: MeshData, piers: { ring: Ring; tags: Tags }[], terrain: Flo
       for (let i = 0; i < contour.length; i++) {
         const p = contour[i];
         const q = contour[(i + 1) % contour.length];
-        mesh.quad(
-          mesh.vert(p.x, DECK_Y, p.y, edge), mesh.vert(q.x, DECK_Y, q.y, edge),
-          mesh.vert(q.x, -2, q.y, edge), mesh.vert(p.x, -2, p.y, edge),
-        );
+        edges.push([p.x, p.y, q.x, q.y]);
       }
     } else {
       // Open way: a deck strip along the pier's centerline.
@@ -509,19 +515,29 @@ function piers(mesh: MeshData, piers: { ring: Ring; tags: Tags }[], terrain: Flo
         const nx = (-(bz - az) / len) * half;
         const nz = ((bx - ax) / len) * half;
         mesh.quad(
-          mesh.vert(ax + nx, DECK_Y, az + nz, deck), mesh.vert(bx + nx, DECK_Y, bz + nz, deck),
-          mesh.vert(bx - nx, DECK_Y, bz - nz, deck), mesh.vert(ax - nx, DECK_Y, az - nz, deck),
+          mesh.vert(ax + nx, deckY, az + nz, deck), mesh.vert(bx + nx, deckY, bz + nz, deck),
+          mesh.vert(bx - nx, deckY, bz - nz, deck), mesh.vert(ax - nx, deckY, az - nz, deck),
         );
-        for (const s of [1, -1]) {
-          mesh.quad(
-            mesh.vert(ax + nx * s, DECK_Y, az + nz * s, edge), mesh.vert(bx + nx * s, DECK_Y, bz + nz * s, edge),
-            mesh.vert(bx + nx * s, -2, bz + nz * s, edge), mesh.vert(ax + nx * s, -2, az + nz * s, edge),
-          );
-        }
+        edges.push([ax + nx, az + nz, bx + nx, bz + nz], [bx - nx, bz - nz, ax - nx, az - nz]);
+      }
+    }
+    // Fascia under the deck edge, and timber piles along it where the edge stands over water.
+    for (const [ax, az, bx, bz] of edges) {
+      // Edges resting on the promenade have no fascia: it would poke out of the paving.
+      if (sampleGrid(terrain, (ax + bx) / 2, (az + bz) / 2) > deckY - 1) continue;
+      mesh.quad(
+        mesh.vert(ax, deckY, az, edge), mesh.vert(bx, deckY, bz, edge),
+        mesh.vert(bx, deckY - 0.7, bz, edge), mesh.vert(ax, deckY - 0.7, az, edge),
+      );
+      if (floating) continue;
+      const len = Math.hypot(bx - ax, bz - az);
+      for (let d = PILE_SPACING / 2; d < len; d += PILE_SPACING) {
+        const px = ax + ((bx - ax) * d) / len, pz = az + ((bz - az) * d) / len;
+        if (sampleGrid(terrain, px, pz) > 0.5) continue;
+        rod(mesh, new THREE.Vector3(px, footY, pz), new THREE.Vector3(px, deckY - 0.6, pz), 0.22, pile, 6);
       }
     }
   }
-  void terrain;
 }
 
 // ---------- massings ----------
@@ -677,7 +693,7 @@ export function buildLandmarks(
   names.push('Space Needle');
 
   const [wx, wz] = at(-122.342549, 47.606213);
-  greatWheel(mesh, wx, wz, -3);
+  greatWheel(mesh, wx, wz);
   names.push('Seattle Great Wheel');
 
   // The sign stands on the Market roof just across Pike Place from the foot of Pike Street.
