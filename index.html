@@ -36,6 +36,14 @@
       #street-sub { font-weight: 600; }
       #street-next { opacity: 0.85; }
       #street-next:empty { display: none; }
+      /* Drift meter: appears while sliding, then flashes the points banked. */
+      #drift { position: absolute; left: 50%; top: 60px; transform: translateX(-50%) scale(0.9); padding: 8px 16px; display: flex; align-items: center; gap: 12px; opacity: 0; transition: opacity 0.15s, transform 0.15s; }
+      #drift.on { opacity: 1; transform: translateX(-50%) scale(1); }
+      #drift .label { font-weight: 800; letter-spacing: 0.14em; color: var(--teal); }
+      #drift-angle { font: 700 20px system-ui, sans-serif; font-variant-numeric: tabular-nums; min-width: 46px; text-align: right; }
+      #drift-bar { width: 120px; height: 6px; border-radius: 3px; background: rgba(255, 255, 255, 0.15); overflow: hidden; }
+      #drift-bar > i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--teal), #f2b33d); }
+      #drift-score { font: 800 18px system-ui, sans-serif; font-variant-numeric: tabular-nums; min-width: 54px; }
     </style>
   </head>
   <body>
@@ -45,6 +53,7 @@
         <div id="street-name">&nbsp;</div>
         <div id="street-info" class="panel"><div id="street-sub"></div><div id="street-next"></div></div>
       </div>
+      <div id="drift" class="panel"><span class="label">Drift</span><span id="drift-angle">0°</span><div id="drift-bar"><i></i></div><span id="drift-score">0</span></div>
       <canvas id="minimap"></canvas>
       <div id="speedo" class="panel"><div id="speed">0<small>mph</small></div><div id="speed-bar"><i></i></div></div>
       <div id="help" class="panel"><b>W/S</b> drive · <b>A/D</b> steer · <b>Space</b> drift · <b>R</b> reset<br />Gamepad: <b>RT/LT</b> drive · stick steer · <b>A</b> drift · <b>Y</b> reset</div>

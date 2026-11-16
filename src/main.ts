@@ -8,6 +8,7 @@ import { toonGradient } from './materials';
 import { Minimap } from './minimap';
 import { PostFX } from './post';
 import { createSky } from './sky';
+import { TireEffects } from './effects';
 import { compass, StreetLookup } from './streets';
 
 const STEP = 1 / 60;
@@ -76,6 +77,41 @@ const streetName = document.getElementById('street-name')!;
 const streetSub = document.getElementById('street-sub')!;
 const streetNext = document.getElementById('street-next')!;
 const heading = new THREE.Vector3();
+const effects = new TireEffects(scene);
+
+/** Drift meter: angle while sliding, points banked = angle x speed over time. */
+const driftEl = document.getElementById('drift')!;
+const driftAngle = document.getElementById('drift-angle')!;
+const driftBar = document.querySelector<HTMLElement>('#drift-bar > i')!;
+const driftScore = document.getElementById('drift-score')!;
+const DRIFT_SHOW_AFTER = 0.25; // seconds of sliding before the meter appears
+const DRIFT_BANK_HOLD = 1.4; // seconds the banked total stays up
+let driftTime = 0;
+let driftPoints = 0;
+let bankedFor = 0;
+function updateDriftHud(dt: number) {
+  const t = car.telemetry;
+  const sliding = t.drifting || (t.grounded > 0 && t.slipSpeed > 6 && t.speed > 8);
+  if (sliding) {
+    driftTime += dt;
+    const deg = THREE.MathUtils.radToDeg(t.slipAngle);
+    driftPoints += deg * t.speed * dt * 0.1;
+    driftAngle.textContent = `${Math.round(deg)}°`;
+    driftBar.style.width = `${Math.min(100, (deg / 50) * 100).toFixed(0)}%`;
+    driftScore.textContent = String(Math.round(driftPoints));
+    driftEl.classList.toggle('on', driftTime > DRIFT_SHOW_AFTER);
+    bankedFor = 0;
+  } else if (driftTime > 0) {
+    // Slide over: keep the total up briefly, then reset.
+    bankedFor += dt;
+    driftScore.textContent = `+${Math.round(driftPoints)}`;
+    if (bankedFor > DRIFT_BANK_HOLD || driftTime <= DRIFT_SHOW_AFTER) {
+      driftEl.classList.remove('on');
+      driftTime = 0;
+      driftPoints = 0;
+    }
+  }
+}
 
 /** Street HUD: refreshed a few times a second; a new name has to persist briefly before it shows. */
 const STREET_REFRESH = 0.15;
@@ -153,6 +189,8 @@ renderer.setAnimationLoop((now) => {
   speedBar.style.width = `${Math.min(100, (car.speed / MAX_SPEED) * 100).toFixed(1)}%`;
   heading.set(0, 0, 1).applyQuaternion(car.mesh.quaternion).setY(0).normalize();
   updateStreetHud(frameDt);
+  updateDriftHud(frameDt);
+  effects.update(frameDt, car.telemetry, now / 1000);
   minimap.draw(car.mesh.position.x, car.mesh.position.z, heading.x, heading.z, car.speed);
   post.render(scene, camera);
 });
