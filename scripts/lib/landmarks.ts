@@ -725,6 +725,39 @@ function totemPole(mesh: MeshData, x: number, z: number, ground: number) {
   box(mesh, new THREE.Vector3(x, ground + TOTEM_HEIGHT - h * 0.8, z), new THREE.Vector3(4.2, 0.7, 0.3), 0, TOTEM_COLORS[3]);
 }
 
+// ---------- pools ----------
+// Reflecting pools, ponds and fountain basins on land (Cal Anderson's reservoir pool, Seattle
+// Center's ponds): OSM natural=water away from the bay. A concrete curb around dark water,
+// level with the highest ground under it so the hillside never pokes through.
+const POOL_WATER = new THREE.Color('#3d6f86');
+const POOL_CURB = new THREE.Color('#b9b4aa');
+const POOL_CURB_WIDTH = 0.45;
+const POOL_CURB_HEIGHT = 0.35;
+function pools(mesh: MeshData, rings: Ring[], terrain: Float32Array) {
+  const both = (color: THREE.Color, ...p: number[]) => {
+    const k = [0, 3, 6, 9].map((o) => mesh.vert(p[o], p[o + 1], p[o + 2], color));
+    mesh.quad(k[0], k[1], k[2], k[3]); mesh.quad(k[0], k[3], k[2], k[1]);
+  };
+  for (const ring of rings) {
+    const hs = ring.map(([x, z]) => sampleGrid(terrain, x, z));
+    const low = Math.min(...hs), high = Math.max(...hs);
+    const water = high + 0.08;
+    const top = water + POOL_CURB_HEIGHT - 0.08;
+    const contour = (signedArea(ring) < 0 ? ring : ring.slice().reverse()).map(([x, z]) => new THREE.Vector2(x, z));
+    const v = contour.map((p) => mesh.vert(p.x, water, p.y, POOL_WATER));
+    for (const [a, b, c] of THREE.ShapeUtils.triangulateShape(contour, [])) { mesh.tri(v[a], v[b], v[c]); mesh.tri(v[a], v[c], v[b]); }
+    // Curb: inner face, cap, and an outer face down to the lowest ground.
+    for (let i = 0; i < contour.length; i++) {
+      const p = contour[i], q = contour[(i + 1) % contour.length];
+      const len = p.distanceTo(q) || 1;
+      const ox = ((q.y - p.y) / len) * POOL_CURB_WIDTH, oz = (-(q.x - p.x) / len) * POOL_CURB_WIDTH;
+      both(POOL_CURB, p.x, top, p.y, q.x, top, q.y, q.x + ox, top, q.y + oz, p.x + ox, top, p.y + oz);
+      both(POOL_CURB, p.x + ox, low - 0.3, p.y + oz, q.x + ox, low - 0.3, q.y + oz, q.x + ox, top, q.y + oz, p.x + ox, top, p.y + oz);
+      both(POOL_CURB, p.x, water - 0.05, p.y, q.x, water - 0.05, q.y, q.x, top, q.y, p.x, top, p.y);
+    }
+  }
+}
+
 export function buildLandmarks(
   terrain: Float32Array,
   rings: { ring: Ring; tags: Tags }[],
@@ -732,6 +765,7 @@ export function buildLandmarks(
   monorailLines: [number, number][][],
   canStand: (x: number, z: number) => boolean,
   pioneer: { pergola: Ring | null; totems: [number, number][] },
+  poolRings: Ring[],
 ): LandmarkResult {
   const mesh = new MeshData();
   const names: string[] = [];
@@ -763,5 +797,7 @@ export function buildLandmarks(
   if (pioneer.pergola) { pergola(mesh, pioneer.pergola, terrain); names.push('Pioneer Square Pergola'); }
   for (const [tx, tz] of pioneer.totems) totemPole(mesh, tx, tz, sampleGrid(terrain, tx, tz));
   if (pioneer.totems.length) names.push(`${pioneer.totems.length} totem poles`);
+  pools(mesh, poolRings, terrain);
+  names.push(`${poolRings.length} pools`);
   return { mesh, names };
 }

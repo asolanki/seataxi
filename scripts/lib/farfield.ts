@@ -105,7 +105,7 @@ class Soup {
 type LatLon = { lat: number; lon: number };
 type OverpassElement =
   | { type: 'way'; id: number; tags?: Record<string, string>; geometry?: LatLon[] }
-  | { type: 'relation'; id: number; tags?: Record<string, string>; members: { type: string; role: string; geometry?: LatLon[] }[] };
+  | { type: 'relation'; id: number; tags?: Record<string, string>; members?: { type: string; role: string; geometry?: LatLon[] }[] };
 
 async function readOverpass(file: string): Promise<OverpassElement[]> {
   // Our own Overpass download (fetch-data.ts); its shape is fixed by the query.
@@ -121,7 +121,7 @@ function featureLines(e: OverpassElement, role?: string): [number, number][][] {
     const g = e.geometry;
     return g && g.length >= 4 && g[0].lat === g[g.length - 1].lat && g[0].lon === g[g.length - 1].lon ? [toLine(g)] : [];
   }
-  return e.members.filter((m) => m.type === 'way' && m.geometry && (!role || m.role === role || m.role === '')).map((m) => toLine(m.geometry!));
+  return (e.members ?? []).filter((m) => m.type === 'way' && m.geometry && (!role || m.role === role || m.role === '')).map((m) => toLine(m.geometry!));
 }
 
 async function loadFarDem() {

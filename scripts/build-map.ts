@@ -14,7 +14,7 @@ import * as THREE from 'three';
 import { existsSync } from 'node:fs';
 import { AREA, CACHE_DIR, OUT_DIR } from './area.ts';
 import {
-  buildTerrain, CELL, COLS, DEPTH, LAT0, LON0, MeshData, ROWS, SEABED, WIDTH, X0, Z0, loadOsm,
+  buildTerrain, CELL, COLS, DEPTH, LAT0, LON0, MeshData, ROWS, sampleGrid, SEABED, WIDTH, X0, Z0, loadOsm,
   type Ring,
 } from './lib/mapdata.ts';
 import { buildRoads, buildStreetMesh, carveRoads, exportStreets, groundBridges, parkRings, placeFurniture, roadRoughness, SegmentIndex, type Road } from './lib/streets.ts';
@@ -22,7 +22,7 @@ import { buildPiers, buildPortals, buildTubes, raiseLids } from './lib/structure
 import { buildBuildings, collectFootprints, footprintRaster, NEIGHBORHOODS, placeTrees, StreetPoints } from './lib/city.ts';
 import { buildLandmarks, LANDMARK_BUILDING_NAMES, type PikeCorner } from './lib/landmarks.ts';
 import { buildRoutes } from './lib/routes.ts';
-import { buildSeawall } from './lib/waterfront.ts';
+import { buildSeawall, PROMENADE } from './lib/waterfront.ts';
 import { buildFarField, FAR_CACHE_FILES } from './lib/farfield.ts';
 
 const enum Ground { Urban = 0, Park = 1, Water = 2 }
@@ -151,7 +151,12 @@ async function main() {
     pergola: pergolaWay ? pergolaWay.nodes.slice(0, -1).map((id) => osm.nodes.get(id)).filter((p): p is [number, number] => !!p) : null,
     totems: [...osm.nodeTags].filter(([, t]) => t.artwork_type === 'totem_pole').map(([id]) => osm.nodes.get(id)).filter((p): p is [number, number] => !!p),
   };
-  const landmarks = buildLandmarks(terrain, piers, pike, monorailLines, canStand, pioneer);
+  // OSM ponds, reflecting pools and fountain basins on land (the bay comes from the DEM).
+  const poolRings = osm.ways
+    .filter((w) => w.tags.natural === 'water' && w.nodes[0] === w.nodes[w.nodes.length - 1])
+    .map((w) => w.nodes.slice(0, -1).map((id) => osm.nodes.get(id)).filter((p): p is [number, number] => !!p))
+    .filter((r) => r.length >= 3 && Math.min(...r.map(([x, z]) => sampleGrid(terrain, x, z))) > PROMENADE - 1);
+  const landmarks = buildLandmarks(terrain, piers, pike, monorailLines, canStand, pioneer, poolRings);
   console.log(`landmarks: ${landmarks.names.join(', ')}`);
 
   const ground = classifyGround(parks, terrain, lids.mask);
