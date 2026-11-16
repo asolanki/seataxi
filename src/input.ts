@@ -18,10 +18,17 @@ export class Input {
 
   constructor(target: Window) {
     target.addEventListener('keydown', (e) => {
+      // Enter activates focused HUD buttons; Space always belongs to the handbrake.
+      if (e.target instanceof HTMLElement && (e.target.closest('input, select, textarea') || e.target.isContentEditable ||
+          (e.target.closest('button') && e.code === 'Enter'))) return;
+      if (/^(Key[WASDR]|Arrow|Space)/.test(e.code) && e.target instanceof HTMLButtonElement) e.target.blur();
       this.keys.add(e.code);
       if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
     });
-    target.addEventListener('keyup', (e) => this.keys.delete(e.code));
+    target.addEventListener('keyup', (e) => {
+      this.keys.delete(e.code);
+      if (e.code === 'Space') e.preventDefault();
+    });
     target.addEventListener('blur', () => this.keys.clear());
   }
 

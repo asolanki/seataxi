@@ -31,11 +31,22 @@ interface Grid {
   z0: number;
 }
 
+export interface MapPlace { name: string; x: number; z: number }
+
 export class Minimap {
   private readonly base: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D;
   private readonly x0: number;
   private readonly z0: number;
+  private readonly full = document.getElementById('full-map') as HTMLCanvasElement;
+  private readonly dialog = document.getElementById('map-dialog') as HTMLDialogElement;
+  private readonly button = document.getElementById('map-toggle') as HTMLButtonElement;
+  private readonly shifts = new Set<string>();
+  private pinned = false;
+  private suppressShift = false;
+  private route: readonly number[] = [];
+  private places: readonly MapPlace[] = [];
+  private target: MapPlace | null = null;
 
   constructor(
     private readonly view: HTMLCanvasElement,
@@ -53,6 +64,120 @@ export class Minimap {
     paintGround(this.base, grid, heights, ground, footprints);
     paintStreets(this.base, grid, streets);
     this.ctx = view.getContext('2d')!;
+    this.button.addEventListener('click', () => this.toggle());
+    document.getElementById('map-close')!.addEventListener('click', () => this.close());
+    this.dialog.addEventListener('cancel', (e) => { e.preventDefault(); this.close(); });
+    addEventListener('keydown', (e) => {
+      if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
+        this.shifts.add(e.code);
+        this.refreshVisibility();
+      } else if (e.code === 'KeyM' && !e.repeat) {
+        e.preventDefault();
+        this.toggle();
+      }
+    });
+    addEventListener('keyup', (e) => {
+      this.shifts.delete(e.code);
+      if (!this.shifts.size) this.suppressShift = false;
+      this.refreshVisibility();
+    });
+    addEventListener('blur', () => {
+      this.shifts.clear();
+      this.suppressShift = false;
+      this.refreshVisibility();
+    });
+  }
+
+  get expanded() { return this.dialog.open; }
+
+  setNavigation(route: readonly number[], places: readonly MapPlace[], target: MapPlace | null) {
+    this.route = route;
+    this.places = places;
+    this.target = target;
+  }
+
+  private toggle() {
+    if (this.expanded) this.close();
+    else { this.pinned = true; this.refreshVisibility(); }
+  }
+
+  private close() {
+    this.pinned = false;
+    this.suppressShift = this.shifts.size > 0;
+    this.refreshVisibility();
+  }
+
+  private refreshVisibility() {
+    const visible = this.pinned || (this.shifts.size > 0 && !this.suppressShift);
+    if (visible && !this.expanded) this.dialog.showModal();
+    else if (!visible && this.expanded) this.dialog.close();
+    this.button.setAttribute('aria-expanded', String(visible));
+  }
+
+  private navigation(ctx: CanvasRenderingContext2D, scale: number) {
+    if (this.route.length >= 4) {
+      ctx.beginPath();
+      for (let i = 0; i < this.route.length; i += 2) {
+        const x = (this.route[i] - this.x0) / MPP;
+        const z = (this.route[i + 1] - this.z0) / MPP;
+        if (i === 0) ctx.moveTo(x, z); else ctx.lineTo(x, z);
+      }
+      ctx.lineJoin = ctx.lineCap = 'round';
+      ctx.strokeStyle = '#fff';
+      ctx.lineWidth = 7 / scale;
+      ctx.stroke();
+      ctx.strokeStyle = '#087e83';
+      ctx.lineWidth = 4 / scale;
+      ctx.stroke();
+    }
+    if (this.target) {
+      ctx.beginPath();
+      ctx.arc((this.target.x - this.x0) / MPP, (this.target.z - this.z0) / MPP, 7 / scale, 0, Math.PI * 2);
+      ctx.fillStyle = '#efb43b';
+      ctx.fill();
+      ctx.lineWidth = 2 / scale;
+      ctx.strokeStyle = '#26333c';
+      ctx.stroke();
+    }
+  }
+
+  private drawFull(x: number, z: number, dx: number, dz: number) {
+    const dpr = Math.min(devicePixelRatio, 2);
+    const w = Math.max(1, Math.round(this.full.clientWidth * dpr));
+    const h = Math.max(1, Math.round(this.full.clientHeight * dpr));
+    if (this.full.width !== w || this.full.height !== h) { this.full.width = w; this.full.height = h; }
+    const ctx = this.full.getContext('2d')!;
+    const scale = Math.min((w - 40 * dpr) / this.base.width, (h - 40 * dpr) / this.base.height);
+    const ox = (w - this.base.width * scale) / 2;
+    const oy = (h - this.base.height * scale) / 2;
+    ctx.clearRect(0, 0, w, h);
+    ctx.save();
+    ctx.translate(ox, oy);
+    ctx.scale(scale, scale);
+    ctx.drawImage(this.base, 0, 0);
+    this.navigation(ctx, scale / dpr);
+    ctx.restore();
+    ctx.font = `600 ${12 * dpr}px system-ui`;
+    ctx.textBaseline = 'middle';
+    const boxes: { x: number; y: number; w: number }[] = [];
+    for (const p of this.places) {
+      const px = ox + (p.x - this.x0) / MPP * scale;
+      const py = oy + (p.z - this.z0) / MPP * scale;
+      const tw = ctx.measureText(p.name).width + 12 * dpr;
+      const tx = Math.max(0, Math.min(w - tw, px + 6 * dpr));
+      ctx.fillStyle = '#26333c';
+      ctx.beginPath(); ctx.arc(px, py, 3 * dpr, 0, Math.PI * 2); ctx.fill();
+      if (boxes.some((b) => Math.abs(b.y - py) < 20 * dpr && tx < b.x + b.w && tx + tw > b.x)) continue;
+      boxes.push({ x: tx, y: py, w: tw });
+      ctx.fillStyle = 'rgba(255,255,255,0.9)';
+      ctx.fillRect(tx, py - 9 * dpr, tw, 18 * dpr);
+      ctx.fillStyle = '#26333c'; ctx.fillText(p.name, tx + 6 * dpr, py);
+    }
+    ctx.save();
+    ctx.translate(ox + (x - this.x0) / MPP * scale, oy + (z - this.z0) / MPP * scale);
+    ctx.rotate(Math.atan2(dz, dx) + Math.PI / 2);
+    ctx.beginPath(); ctx.moveTo(0, -11 * dpr); ctx.lineTo(8 * dpr, 9 * dpr); ctx.lineTo(0, 5 * dpr); ctx.lineTo(-8 * dpr, 9 * dpr); ctx.closePath();
+    ctx.fillStyle = '#087e83'; ctx.strokeStyle = '#fff'; ctx.lineWidth = 2 * dpr; ctx.fill(); ctx.stroke(); ctx.restore();
   }
 
   /** Draw the window around (x, z), rotated so the car's heading (dx, dz) points up. */
@@ -80,6 +205,8 @@ export class Minimap {
     ctx.scale(pxPerMeter * MPP, pxPerMeter * MPP);
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(this.base, -(x - this.x0) / MPP, -(z - this.z0) / MPP);
+    ctx.translate(-(x - this.x0) / MPP, -(z - this.z0) / MPP);
+    this.navigation(ctx, pxPerMeter * MPP / dpr);
     ctx.restore();
 
     // Ring, north marker, and the car.
@@ -111,6 +238,7 @@ export class Minimap {
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
+    if (this.expanded) this.drawFull(x, z, dx, dz);
   }
 }
 

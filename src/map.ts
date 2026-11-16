@@ -5,6 +5,7 @@ import { buildingMaterial, flatMaterial, terrainMaterial } from './materials';
 import { buildSigns, type SignData } from './signs';
 import type { Neighborhood, StreetNetwork } from './streets';
 import { createWater, type Water } from './water';
+import type { Place, RouteGraph } from './routing';
 
 /** Layout of public/map/map.json, written by scripts/build-map.ts. */
 export interface MapMeta {
@@ -20,6 +21,8 @@ export interface MapMeta {
   bins: { x: number; y: number; z: number; r: number }[];
   streets: StreetNetwork;
   neighborhoods: Neighborhood[];
+  graph: RouteGraph;
+  places: Place[];
   attribution: string;
 }
 

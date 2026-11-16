@@ -10,6 +10,10 @@ import { PostFX } from './post';
 import { createSky } from './sky';
 import { TireEffects } from './effects';
 import { compass, StreetLookup } from './streets';
+import { CarAudio, type DriveSound } from './audio';
+import { FareGame } from './fares';
+import { Navigation } from './navigation';
+import { Router } from './routing';
 
 const STEP = 1 / 60;
 const MAX_STEPS_PER_FRAME = 5;
@@ -66,7 +70,7 @@ const car = new Car(physics, scene, gradient, { position: new THREE.Vector3(spaw
 document.getElementById('attribution')!.textContent = map.meta.attribution;
 
 const camera = new THREE.PerspectiveCamera(62, innerWidth / innerHeight, 0.3, 4000);
-const chase = new ChaseCamera(camera);
+const chase = new ChaseCamera(camera, physics);
 const input = new Input(window);
 const post = new PostFX(renderer);
 const speedEl = document.getElementById('speed')!.firstChild as Text;
@@ -78,6 +82,76 @@ const streetSub = document.getElementById('street-sub')!;
 const streetNext = document.getElementById('street-next')!;
 const heading = new THREE.Vector3();
 const effects = new TireEffects(scene);
+const router = new Router(map.meta.graph);
+const game = new FareGame(router, map.meta.places);
+const navigation = new Navigation(scene);
+const audio = new CarAudio();
+const sound: DriveSound = { speed: 0, throttle: 0, slipSpeed: 0, drifting: false, grounded: false };
+let userMuted = false;
+game.onEvent = (kind) => audio.chime(kind);
+const startButton = document.getElementById('start-shift') as HTMLButtonElement;
+const muteButton = document.getElementById('mute') as HTMLButtonElement;
+const startShift = () => { audio.start(); game.start(car.mesh.position.x, car.mesh.position.z); };
+startButton.addEventListener('click', startShift);
+muteButton.addEventListener('click', () => {
+  audio.start();
+  userMuted = !userMuted;
+  muteButton.textContent = userMuted ? 'Sound off' : 'Sound on';
+  muteButton.setAttribute('aria-pressed', String(userMuted));
+});
+addEventListener('pointerdown', () => audio.start());
+addEventListener('keydown', (e) => {
+  audio.start();
+  if (e.code === 'Enter' && !e.repeat && !(e.target instanceof HTMLButtonElement) &&
+      !minimap.expanded && (game.phase === 'idle' || game.phase === 'ended')) startShift();
+});
+const placePins = map.meta.places.map((p) => {
+  const [x, , z] = map.meta.graph.nodes[p.node];
+  return { name: p.name, x, z };
+});
+let mapRoute: typeof game.route | null = null;
+const routePoints: number[] = [];
+let hudTimer = 0;
+const fareTitle = document.getElementById('fare-title')!;
+const objective = document.getElementById('fare-objective')!;
+const clockEl = document.getElementById('shift-clock')!;
+const earningsEl = document.getElementById('shift-earnings')!;
+const comfortWrap = document.getElementById('comfort-wrap')!;
+const comfortEl = document.getElementById('comfort') as HTMLProgressElement;
+const comfortValue = document.getElementById('comfort-value')!;
+const messageEl = document.getElementById('rider-message')!;
+const receiptEl = document.getElementById('receipt')!;
+const summaryEl = document.getElementById('run-summary')!;
+const statusText = document.getElementById('status-text')!;
+function updateFareHud(dt: number) {
+  hudTimer -= dt;
+  if (hudTimer > 0) return;
+  hudTimer = 0.1;
+  const active = game.phase === 'pickup' || game.phase === 'dropoff';
+  const occupied = game.phase === 'dropoff';
+  car.setStatus(occupied ? 'occupied' : active ? 'enRoute' : 'available');
+  statusText.textContent = `SeaTaxi · ${occupied ? 'Rider aboard' : active ? 'En route' : 'Available'}`;
+  fareTitle.textContent = occupied ? `${game.rider} · On board` : active ? `Pick up ${game.rider}` : game.phase === 'ended' ? 'Shift complete' : 'Your city. Your shift.';
+  const remaining = Math.ceil(game.timeLeft);
+  clockEl.textContent = `${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, '0')}`;
+  earningsEl.textContent = `$${game.earnings.toFixed(2)}`;
+  comfortWrap.hidden = !occupied;
+  comfortEl.value = game.comfort;
+  comfortValue.textContent = `${Math.round(game.comfort)}%`;
+  messageEl.textContent = game.message;
+  receiptEl.textContent = game.lastReceipt;
+  startButton.hidden = active;
+  startButton.textContent = game.phase === 'ended' ? 'New shift · Enter' : 'Start shift · Enter';
+  summaryEl.hidden = game.phase !== 'ended';
+  summaryEl.textContent = `${game.completed} rides completed · $${game.earnings.toFixed(2)} earned`;
+  objective.textContent = game.target ? `${occupied ? 'Drop off' : 'Pickup'}: ${game.target.name} · ${Math.round(router.distance(game.route))} m. Stop in the gold ring.` : 'Explore freely, or start a three-minute shift.';
+  if (mapRoute !== game.route) {
+    mapRoute = game.route; routePoints.length = 0;
+    for (const id of game.route) { const p = map.meta.graph.nodes[id]; routePoints.push(p[0], p[2]); }
+  }
+  const pin = game.target ? placePins[map.meta.places.indexOf(game.target)] : null;
+  minimap.setNavigation(routePoints, placePins, pin);
+}
 
 /** Drift meter: angle while sliding, points banked = angle x speed over time. */
 const driftEl = document.getElementById('drift')!;
@@ -91,7 +165,7 @@ let driftPoints = 0;
 let bankedFor = 0;
 function updateDriftHud(dt: number) {
   const t = car.telemetry;
-  const sliding = t.drifting || (t.grounded > 0 && t.slipSpeed > 6 && t.speed > 8);
+  const sliding = t.grounded > 0 && t.speed > 8 && (t.drifting || t.slipSpeed > 6);
   if (sliding) {
     driftTime += dt;
     const deg = THREE.MathUtils.radToDeg(t.slipAngle);
@@ -142,12 +216,17 @@ function updateStreetHud(dt: number) {
   streetNext.textContent = next ? `Next: ${next}` : '';
 }
 
-addEventListener('resize', () => {
-  camera.aspect = innerWidth / innerHeight;
+function resize() {
+  const width = Math.max(1, innerWidth), height = Math.max(1, innerHeight);
+  camera.aspect = width / height;
   camera.updateProjectionMatrix();
-  renderer.setSize(innerWidth, innerHeight);
-  post.setSize(innerWidth, innerHeight);
-});
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+  renderer.setSize(width, height);
+  post.setSize(width, height);
+}
+addEventListener('resize', resize);
+// Moving between displays can change density without changing CSS viewport dimensions.
+let density = devicePixelRatio;
 
 /** Dev-only free camera for captures: the game keeps simulating underneath. */
 let freeCam: { pos: THREE.Vector3; target: THREE.Vector3 } | null = null;
@@ -157,21 +236,37 @@ function setFreeCam(pos: [number, number, number] | null, target: [number, numbe
 
 let last = performance.now();
 let accumulator = 0;
+let effectTime = 0;
 renderer.setAnimationLoop((now) => {
   const frameDt = Math.min((now - last) / 1000, STEP * MAX_STEPS_PER_FRAME);
   last = now;
-  accumulator += frameDt;
+  if (density !== devicePixelRatio) { density = devicePixelRatio; resize(); }
+  const paused = minimap.expanded || document.hidden;
+  const dt = paused ? 0 : frameDt;
+  if (audio.muted !== (userMuted || paused)) audio.setMuted(userMuted || paused);
+  accumulator += dt;
   while (accumulator >= STEP) {
-    car.step(STEP, input.read());
+    const drive = input.read();
+    if (drive.reset) game.resetPenalty();
+    car.step(STEP, drive);
     physics.step();
     accumulator -= STEP;
   }
   car.sync(accumulator / STEP);
+  const t = car.telemetry;
+  const jolts = car.takeJolts();
+  const p = car.mesh.position;
+  game.update(dt, p.x, p.y, p.z, t, jolts, streets.roadAt(p.x, p.z, heading.x, heading.z, 0) < 0);
+  sound.speed = t.speed; sound.throttle = t.throttle; sound.slipSpeed = t.slipSpeed;
+  sound.drifting = t.drifting; sound.grounded = t.grounded > 0;
+  audio.update(dt, sound);
+  if (!paused && (jolts.impact > 1 || jolts.landing > 4)) audio.impact(Math.max(jolts.impact, jolts.landing * 0.4) / 15);
+  effectTime += dt;
   if (freeCam) {
     camera.position.copy(freeCam.pos);
     camera.lookAt(freeCam.target);
   } else {
-    chase.update(frameDt, car);
+    chase.update(dt, car);
   }
 
   // Keep the shadow frustum centered on what the camera is looking at.
@@ -189,10 +284,12 @@ renderer.setAnimationLoop((now) => {
   speedBar.style.width = `${Math.min(100, (car.speed / MAX_SPEED) * 100).toFixed(1)}%`;
   heading.set(0, 0, 1).applyQuaternion(car.mesh.quaternion).setY(0).normalize();
   updateStreetHud(frameDt);
-  updateDriftHud(frameDt);
-  effects.update(frameDt, car.telemetry, now / 1000);
+  updateDriftHud(dt);
+  if (dt > 0) effects.update(dt, car.telemetry, effectTime);
+  updateFareHud(frameDt);
+  navigation.update(car.mesh.position, game, map.meta.graph, effectTime);
   minimap.draw(car.mesh.position.x, car.mesh.position.z, heading.x, heading.z, car.speed);
   post.render(scene, camera);
 });
 
-if (import.meta.env.DEV) Object.assign(window, { __game: { car, physics, scene, camera, renderer, setFreeCam } });
+if (import.meta.env.DEV) Object.assign(window, { __game: { car, physics, scene, camera, renderer, game, router, minimap, audio, setFreeCam } });

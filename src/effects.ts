@@ -28,7 +28,8 @@ class SkidMarks {
   private readonly pos: THREE.BufferAttribute;
   private readonly info: THREE.BufferAttribute;
   private next = 0;
-  private readonly last: (THREE.Vector3 | null)[] = [null, null];
+  private readonly last = [new THREE.Vector3(), new THREE.Vector3()];
+  private readonly active = [false, false];
   private readonly material: THREE.ShaderMaterial;
 
   constructor() {
@@ -81,44 +82,31 @@ class SkidMarks {
   update(t: CarTelemetry, now: number) {
     this.material.uniforms.now.value = now;
     const strength = slideAmount(t);
-    t.rear.forEach((w, i) => {
-      if (!w.grounded || strength <= 0.05) {
-        this.last[i] = null;
-        return;
-      }
-      const p = new THREE.Vector3(w.x, w.y + SKID_LIFT, w.z);
+    for (let i = 0; i < t.rear.length; i++) {
+      const w = t.rear[i];
+      if (!w.grounded || strength <= 0.05) { this.active[i] = false; continue; }
       const prev = this.last[i];
-      if (!prev) {
-        this.last[i] = p;
-        return;
+      const y = w.y + SKID_LIFT;
+      if (!this.active[i]) {
+        prev.set(w.x, y, w.z); this.active[i] = true; continue;
       }
-      const dx = p.x - prev.x;
-      const dz = p.z - prev.z;
+      const dx = w.x - prev.x, dz = w.z - prev.z;
       const len = Math.hypot(dx, dz);
-      if (len < SKID_MIN_STEP) return;
-      if (len > 4) {
-        // Teleported or respawned: start a new mark rather than streak across the map.
-        this.last[i] = p;
-        return;
-      }
-      const nx = (-dz / len) * (SKID_WIDTH / 2);
-      const nz = (dx / len) * (SKID_WIDTH / 2);
+      if (len < SKID_MIN_STEP) continue;
+      if (len > 4) { prev.set(w.x, y, w.z); continue; }
+      const nx = (-dz / len) * SKID_WIDTH / 2, nz = (dx / len) * SKID_WIDTH / 2;
       const s = this.next;
-      this.next = (this.next + 1) % SKID_SEGMENTS;
-      const verts = [
-        [prev.x + nx, prev.y, prev.z + nz],
-        [prev.x - nx, prev.y, prev.z - nz],
-        [p.x - nx, p.y, p.z - nz],
-        [p.x + nx, p.y, p.z + nz],
-      ];
-      verts.forEach((v, k) => {
-        this.pos.setXYZ(s * 4 + k, v[0], v[1], v[2]);
-        this.info.setXY(s * 4 + k, now, strength);
-      });
-      this.pos.needsUpdate = true;
-      this.info.needsUpdate = true;
-      this.last[i] = p;
-    });
+      this.next = (s + 1) % SKID_SEGMENTS;
+      this.pos.setXYZ(s * 4, prev.x + nx, prev.y, prev.z + nz);
+      this.pos.setXYZ(s * 4 + 1, prev.x - nx, prev.y, prev.z - nz);
+      this.pos.setXYZ(s * 4 + 2, w.x - nx, y, w.z - nz);
+      this.pos.setXYZ(s * 4 + 3, w.x + nx, y, w.z + nz);
+      for (let k = 0; k < 4; k++) this.info.setXY(s * 4 + k, now, strength);
+      this.pos.addUpdateRange(s * 12, 12);
+      this.info.addUpdateRange(s * 8, 8);
+      this.pos.needsUpdate = this.info.needsUpdate = true;
+      prev.set(w.x, y, w.z);
+    }
   }
 }
 
@@ -194,10 +182,10 @@ class Smoke {
     this.carry += strength > 0.25 ? strength * 70 * dt : 0;
     while (this.carry >= 1) {
       this.carry -= 1;
-      const w = t.rear[this.next % 2];
-      if (!w.grounded) continue;
       const i = this.next;
-      this.next = (this.next + 1) % SMOKE_PARTICLES;
+      this.next = (i + 1) % SMOKE_PARTICLES;
+      const w = t.rear[i % 2];
+      if (!w.grounded) continue;
       this.offset.setXYZ(i, w.x + (Math.random() - 0.5) * 0.3, w.y + 0.25, w.z + (Math.random() - 0.5) * 0.3);
       this.vel.set([(Math.random() - 0.5) * 1.6, 0.9 + Math.random() * 0.9, (Math.random() - 0.5) * 1.6], i * 3);
       this.age[i] = 0;
@@ -207,7 +195,7 @@ class Smoke {
         this.data.setXY(i, 0, 0);
         continue;
       }
-      this.age[i] += dt;
+      this.age[i] = Math.min(SMOKE_LIFE, this.age[i] + dt);
       const life = this.age[i] / SMOKE_LIFE;
       this.offset.setXYZ(
         i,

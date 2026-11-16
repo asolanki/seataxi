@@ -19,6 +19,7 @@ import {
 import { buildRoads, buildStreetMesh, carveRoads, exportStreets, parkRings, placeFurniture, roadRoughness, SegmentIndex, type Road } from './lib/streets.ts';
 import { buildBuildings, collectFootprints, footprintRaster, NEIGHBORHOODS, placeTrees, StreetPoints } from './lib/city.ts';
 import { buildLandmarks, LANDMARK_BUILDING_NAMES, type PikeCorner } from './lib/landmarks.ts';
+import { buildRoutes } from './lib/routes.ts';
 
 const enum Ground { Urban = 0, Park = 1, Water = 2 }
 
@@ -188,12 +189,15 @@ async function main() {
   }
 
 
+  const spawn = spawnPoint(roads, pike);
+  const routes = buildRoutes(roads, osm, spawn);
   const meta = {
     origin: { lat: LAT0, lon: LON0 },
     area: AREA,
     terrain: { cols: COLS, rows: ROWS, cell: CELL, x0: X0, z0: Z0 },
     buffers,
-    spawn: spawnPoint(roads, pike),
+    spawn,
+    ...routes,
     signs,
     trees,
     signals,
