@@ -1,7 +1,7 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { buildingMaterial, flatMaterial, terrainMaterial } from './materials';
+import { buildingMaterial, flatMaterial, NIGHT, terrainMaterial } from './materials';
 import { buildSigns, type SignData } from './signs';
 import type { Neighborhood, StreetNetwork } from './streets';
 import { createWater, type Water } from './water';
@@ -31,6 +31,8 @@ export interface MapRuntime {
   water: Water;
   /** Hide small props far from the camera; call once per frame. */
   updateProps(camera: THREE.Vector3): void;
+  /** 0 = day, 1 = night: lit windows and street lamps. */
+  setNight(n: number): void;
   /** Terrain-grid rasters, shared with the minimap. */
   heights: Float32Array;
   ground: Uint8Array;
@@ -39,6 +41,8 @@ export interface MapRuntime {
 
 const CHUNK = 128; // terrain cells per render chunk side
 const GROUND_COLORS = [new THREE.Color('#8f8b82'), new THREE.Color('#6a9a58'), new THREE.Color('#5f6f62')]; // urban, green, seabed
+const LAMP_GLOW = new THREE.Color('#ffc978'); // sodium-ish warm white
+const LAMP_GLOW_INTENSITY = 1.6;
 
 export async function loadMap(): Promise<{ meta: MapMeta; bin: ArrayBuffer }> {
   const meta = (await fetch('/map/map.json').then((r) => r.json())) as MapMeta;
@@ -119,7 +123,11 @@ export function buildMap(
     props.update(camera);
     far?.update(camera);
   };
-  return { water, updateProps, heights: view<Float32Array>('terrain'), ground: view<Uint8Array>('ground'), footprints: view<Uint8Array>('footprints') };
+  const setNight = (n: number) => {
+    NIGHT.value = n;
+    props.setNight(n);
+  };
+  return { water, updateProps, setNight, heights: view<Float32Array>('terrain'), ground: view<Uint8Array>('ground'), footprints: view<Uint8Array>('footprints') };
 }
 
 function mesh(pos: Float32Array, idx: Uint32Array, material: THREE.Material, col: Uint8Array): THREE.Mesh {
@@ -311,7 +319,7 @@ function tiledMeshes(
  * Trees, signals, lights and corner props, instanced per map tile: tiles outside the view (or
  * the shadow frustum) are culled, and tiles beyond PROP_RANGE are switched off entirely.
  */
-function scenery(meta: MapMeta, gradient: THREE.Texture): { group: THREE.Group; update(camera: THREE.Vector3): void } {
+function scenery(meta: MapMeta, gradient: THREE.Texture): { group: THREE.Group; update(camera: THREE.Vector3): void; setNight(n: number): void } {
   const group = new THREE.Group();
   const tiles: { mesh: THREE.InstancedMesh; x: number; z: number }[] = [];
   const up = new THREE.Vector3(0, 1, 0);
@@ -406,17 +414,18 @@ function scenery(meta: MapMeta, gradient: THREE.Texture): { group: THREE.Group; 
   ]);
   const posts = (list: { x: number; y: number; z: number; r: number }[]) => list.map((p) => ({ x: p.x, z: p.z, matrix: at(p.x, p.y, p.z, p.r) }));
   instance(signal, new THREE.MeshToonMaterial({ color: '#3f4a43', gradientMap: gradient }), posts(meta.signals), true);
-  // Cobra-head street light: tall pole, arm out over the road (+z), flat luminaire.
+  // Cobra-head street light: tall pole, arm out over the road (+z), flat luminaire that glows at night.
   instance(
     mergeGeometries([
       new THREE.CylinderGeometry(0.09, 0.14, 8.6, 6).translate(0, 4.3, 0),
       new THREE.CylinderGeometry(0.05, 0.05, 2.0, 5).rotateX(Math.PI / 2 - 0.12).translate(0, 8.75, 0.95),
-      new THREE.BoxGeometry(0.42, 0.16, 0.85).translate(0, 8.82, 2.05),
     ]),
     new THREE.MeshToonMaterial({ color: '#7d8580', gradientMap: gradient }),
     posts(meta.lamps),
     true,
   );
+  const luminaire = new THREE.MeshToonMaterial({ color: '#7d8580', emissive: LAMP_GLOW, emissiveIntensity: 0, gradientMap: gradient });
+  instance(new THREE.BoxGeometry(0.42, 0.16, 0.85).translate(0, 8.82, 2.05), luminaire, posts(meta.lamps), false);
   // Seattle hydrants are yellow; city trash cans are dark green.
   instance(
     mergeGeometries([
@@ -442,6 +451,9 @@ function scenery(meta: MapMeta, gradient: THREE.Texture): { group: THREE.Group; 
     group,
     update(camera) {
       for (const t of tiles) t.mesh.visible = Math.hypot(t.x - camera.x, t.z - camera.z) < PROP_RANGE;
+    },
+    setNight(n) {
+      luminaire.emissiveIntensity = n * LAMP_GLOW_INTENSITY;
     },
   };
 }

@@ -1,0 +1,279 @@
+/**
+ * SeaTaxi's world. SeaTaxi is sold as fully autonomous; it is actually you, a contractor paid per
+ * edge case to train the model that will replace you. Riders don't know (or pretend not to).
+ *
+ * A shift happens at one time slot (Monday commute, Saturday tourists, Friday night on Capitol
+ * Hill, Sunday game night). The slot decides who requests rides, from where, to where, and who is
+ * out on the sidewalks; dispatch chatters at you the whole time.
+ */
+
+export type SlotId = 'mon' | 'sat' | 'fri' | 'sun';
+
+export interface Slot {
+  id: SlotId;
+  /** Day shown on the status clock. */
+  day: string;
+  /** Minutes after midnight when the shift starts; the clock runs a game minute per real second. */
+  start: number;
+  headline: string;
+  /** 0..1: blue-hour lighting and the night crowd. */
+  night: number;
+  /** Street life kept around the taxi (see StreetLife). */
+  crowd: { pedestrians: number; scooters: number; cyclists: number; robots: number };
+  ticker: string[];
+}
+
+export const SLOTS: Slot[] = [
+  {
+    id: 'mon', day: 'MON', start: 8 * 60 + 41, night: 0,
+    headline: 'Monday, 8:41 AM. Return-to-office day. Mercer is a parking lot and Link is single-tracking.',
+    crowd: { pedestrians: 90, scooters: 14, cyclists: 10, robots: 8 },
+    ticker: [
+      'Mercer Mess: 47 minutes from I-5 to Westlake Ave. Walking: 9.',
+      'Badge-swipe deadline at Day 1: 9:00 AM. Badge-swipe deadline at your dignity: passed.',
+      'Link light rail is single-tracking between Capitol Hill and Westlake. Again.',
+      'Return-to-office compliance: 94%. Traffic on Denny: also 94%.',
+      'Empty SeaTaxis circling South Lake Union to avoid parking fees: 1,214. That is efficiency.',
+    ],
+  },
+  {
+    id: 'sat', day: 'SAT', start: 13 * 60 + 15, night: 0,
+    headline: 'Saturday, 1:15 PM. A cruise ship just docked at Pier 66. Four thousand people want the first Starbucks.',
+    crowd: { pedestrians: 110, scooters: 12, cyclists: 8, robots: 4 },
+    ticker: [
+      'Cruise passengers at Pier 66: 4,000. Pike Place fish thrown per hour: 11. Demand exceeds fish.',
+      'The Gum Wall has been re-gummed. The city calls it "civic participation."',
+      'The line at the first Starbucks is longer than the line at the Space Needle. Both are a line.',
+      'Rain detected: 100% chance of it continuing. Tourists detected: 100% surprised.',
+    ],
+  },
+  {
+    id: 'fri', day: 'FRI', start: 23 * 60 + 48, night: 1,
+    headline: 'Friday, 11:48 PM. Pike/Pine is wall-to-wall. Neumos lets out at 1:30. Dick\'s closes at 2.',
+    crowd: { pedestrians: 130, scooters: 18, cyclists: 4, robots: 2 },
+    ticker: [
+      'Last northbound Link train: 12:57 AM. After that it\'s you or the 49.',
+      'Pike/Pine crowd density: high. Model confidence in "person": 97%. In "person holding a slice": 61%.',
+      'Dick\'s Drive-In Broadway line: 31 people. Estimated deluxe wait: worth it.',
+      'Reminder: cleaning fees are charged to the vehicle. The vehicle is you.',
+    ],
+  },
+  {
+    id: 'sun', day: 'SUN', start: 18 * 60 + 50, night: 0.9,
+    headline: 'Sunday, 6:50 PM. Kraken game at Climate Pledge. Surge pricing is "a demand-responsive experience."',
+    crowd: { pedestrians: 100, scooters: 10, cyclists: 6, robots: 4 },
+    ticker: [
+      'Kraken game letting out: surge ×2.3 around Climate Pledge Arena.',
+      'Seattle Center parking: $45. SeaTaxi: also $45, but with a robot. Allegedly.',
+      'The monorail is on time. The monorail is always on time. Be like the monorail.',
+      'Ferry update: the 7:05 to Bainbridge is now the 7:50 to Bainbridge.',
+    ],
+  },
+];
+
+/** Dispatch's standing announcements, mixed in with each slot's own. */
+export const DISPATCH = [
+  'Reminder: SeaTaxi is 100% autonomous. Please do not acknowledge the driver.',
+  'New Terms of Service: by entering the vehicle, riders consent to becoming training data.',
+  'Tip suggestions updated: 25% · 30% · "I value human labor" (45%).',
+  'Lidar cleaning fee deducted: $3.50. Seagulls.',
+  'Fleet update 4.2.0: improved recognition of scooters lying down.',
+  'Remote assistance queue: 412 vehicles. Estimated wait: you.',
+  'Reminder: bathroom breaks count as disengagements.',
+  'Your edge cases this week are worth $41,000 to SeaTaxi. Your share: $41.',
+  'SeaTaxi\'s carbon offset is a tree in Ballard. One tree. It\'s a nice tree.',
+  'A robotaxi from San Francisco was spotted on Pine. Do not make eye contact.',
+  'City Council approves a robotaxi-only lane on 3rd Ave. Buses relocated to "the future."',
+  'The Seattle Freeze is not a weather condition. Riders will not talk to you. Several will rate you.',
+  'Sidewalk delivery robot union drive: 3 for, 0 against, 41 stuck on a curb.',
+  'Wellness reminder: hydrate. Water is $6 at Pike Place.',
+];
+
+/** How a rider reacts: tips, comfort, and whether the training team is riding along. */
+export interface Temperament {
+  /** Fraction of each logged bounty the rider adds as a tip. */
+  tipShare: number;
+  /** Scales how much rough driving costs comfort. */
+  comfortLoss: number;
+  /** What each logged edge case does to comfort (thrill-seekers love them). */
+  stuntComfort: number;
+  /** Scales the comfort tip at drop-off. */
+  comfortTip: number;
+  /** Multiplies bounties while they're aboard. */
+  bountyBoost: number;
+  /** Multiplies the speed bonus (somebody has a ferry to catch). */
+  urgency: number;
+}
+
+const COMMUTER: Temperament = { tipShare: 0.1, comfortLoss: 1, stuntComfort: -4, comfortTip: 1, bountyBoost: 1, urgency: 1 };
+const THRILL: Temperament = { tipShare: 0.6, comfortLoss: 0.3, stuntComfort: 12, comfortTip: 0.5, bountyBoost: 1, urgency: 1 };
+const INSIDER: Temperament = { tipShare: 0.25, comfortLoss: 0.6, stuntComfort: 4, comfortTip: 0.8, bountyBoost: 2, urgency: 1 };
+const NERVOUS: Temperament = { tipShare: 0, comfortLoss: 2, stuntComfort: -10, comfortTip: 2, bountyBoost: 1, urgency: 1 };
+
+/**
+ * A kind of ride request. `from`/`to` are place names from the map (unknown ones are ignored);
+ * `{place}` in a line is the destination.
+ */
+export interface Scenario {
+  label: string;
+  slots: SlotId[];
+  weight: number;
+  from: string[];
+  to: string[];
+  temperament: Temperament;
+  hello: string[];
+  cheer: string[];
+  crash: string[];
+  /** Said on arrival. */
+  thanks: string[];
+}
+
+const HOODS = ['Capitol Hill Station', 'Cal Anderson Park', 'Elliott Bay Book Company', 'Westlake Center', 'Occidental Square', 'Seattle Central College'];
+const DOWNTOWN = ['Westlake Center', 'Pacific Place', 'Westlake Park', 'Seattle Art Museum', 'Benaroya Hall', 'City Hall', 'Smith Tower'];
+const SIGHTS = ['Pike Place Market', 'Space Needle', 'Gum Wall', 'Starbucks Reserve Roastery', 'Seattle Aquarium', 'Seattle Great Wheel', 'MoPOP'];
+
+export const SCENARIOS: Scenario[] = [
+  {
+    label: 'Amazon PM, RTO day', slots: ['mon'], weight: 3,
+    from: HOODS, to: ['Amazon Day 1', 'Amazon Spheres'], temperament: COMMUTER,
+    hello: ['{place}. If I don\'t badge in by 9, my manager gets a Slack about it.', '{place}. Five days a week now. For "collaboration."', '{place}, please. It\'s always Day 1. It has been Day 1 for nine years.'],
+    cheer: ['Please don\'t log that under my employee ID.', 'Is that… allowed?', 'I\'m writing a six-pager about this.'],
+    crash: ['That was not a parking assist.', 'My cold brew is now a lap.'],
+    thanks: ['Great. Now I\'m early for the all-hands about efficiency.'],
+  },
+  {
+    label: 'Laid-off engineer, returning a laptop', slots: ['mon', 'sat'], weight: 1.5,
+    from: HOODS, to: ['Amazon Spheres', 'Amazon Day 1'], temperament: { ...THRILL, tipShare: 0.3, stuntComfort: 6 },
+    hello: ['{place}. Returning my laptop. They said I could keep the lanyard.', '{place}. I trained the model that drives this car, you know. Funny how that works.'],
+    cheer: ['Do another one. I have nothing but time now.', 'Honestly? Liberating.', 'Put that in the training set. Name it after me.'],
+    crash: ['Add it to the severance.'],
+    thanks: ['Tell the model I said hi. It knows what it did.'],
+  },
+  {
+    label: 'Night-shift nurse', slots: ['mon', 'fri', 'sun'], weight: 1.5,
+    from: ['Harborview'], to: HOODS, temperament: { ...NERVOUS, comfortTip: 2.4 },
+    hello: ['{place}. Twelve-hour shift. Please drive like I\'m the patient.', 'Just {place}. I\'ve seen what scooters do at 2 AM.'],
+    cheer: ['I\'m going to be treating you later.', 'I have stitched people up for less than that.'],
+    crash: ['I\'m checking your pupils when we stop.'],
+    thanks: ['Thank you. You\'re the only one who stopped at a yellow tonight.'],
+  },
+  {
+    label: 'Ferry commuter, late', slots: ['mon', 'sun'], weight: 1.5,
+    from: [...DOWNTOWN, 'Amazon Spheres'], to: ['Colman Dock'], temperament: { ...COMMUTER, stuntComfort: 3, comfortLoss: 0.5, urgency: 2 },
+    hello: ['Colman Dock. The boat to Bainbridge leaves without me in eight minutes.', '{place}, fast. If I miss this ferry I live on Bainbridge time.'],
+    cheer: ['YES. Faster than the water taxi!', 'Do that again by the water.'],
+    crash: ['Still faster than the 99 tunnel.'],
+    thanks: ['Made it! Wait, is that the boat leaving?'],
+  },
+  {
+    label: 'Link rider, bus-bridge refugee', slots: ['mon', 'fri'], weight: 1.2,
+    from: ['Capitol Hill Station', 'Westlake Center'], to: ['Westlake Center', 'Capitol Hill Station', 'Occidental Square'], temperament: COMMUTER,
+    hello: ['{place}. Link is single-tracking again and the shuttle bus has a 40-minute "headway."', 'Train\'s down between Capitol Hill and Westlake. {place}. Please.'],
+    cheer: ['This is faster than light rail. Don\'t tell Sound Transit.'],
+    crash: ['Even the bus bridge never did that.'],
+    thanks: ['See you tomorrow. It\'ll be down tomorrow too.'],
+  },
+  {
+    label: 'AI founder', slots: ['mon', 'sat', 'sun'], weight: 1.2,
+    from: ['Pacific Place', 'Amazon Spheres', 'Starbucks Reserve Roastery', 'Westlake Center'], to: ['Convention Center Summit', 'Convention Center Arch', 'Starbucks Reserve Roastery'], temperament: INSIDER,
+    hello: ['{place}. I\'m pitching an AI startup that\'s basically you, but with a subscription.', '{place}. Quick question: how much for your edge cases? Like, all of them.'],
+    cheer: ['That\'s a Series A edge case.', 'Labeled. Long tail, baby.', 'Can I license that maneuver?'],
+    crash: ['Collision data is still data. Technically.'],
+    thanks: ['I\'ll put you on the waitlist for our product. It replaces you.'],
+  },
+  {
+    label: 'Cruise-ship tourists', slots: ['sat'], weight: 3,
+    from: ['Pier 66 Cruise Terminal', 'Pike Place Market', 'Seattle Aquarium'], to: SIGHTS, temperament: { ...NERVOUS, comfortLoss: 1.4, stuntComfort: -6, comfortTip: 1.5 },
+    hello: ['{place}! Is that where they throw the fish?', 'We have four hours in port. {place}, then the first Starbucks, then the ship.', '{place}. Is it always this… moist?'],
+    cheer: ['Is this part of the tour?!', 'Harold, film this!'],
+    crash: ['Harold, did you get that?'],
+    thanks: ['Lovely! The robot was so polite. Does it take Canadian?'],
+  },
+  {
+    label: 'Influencer, live', slots: ['sat', 'sun'], weight: 1.5,
+    from: SIGHTS, to: SIGHTS, temperament: THRILL,
+    hello: ['{place}. Go fast, I\'m live. Say hi to 212 people.', '{place}! Drift for the content. I\'ll tag you. Well, the car.'],
+    cheer: ['That\'s the thumbnail.', 'Chat is going insane.', 'Okay, that\'s going viral in Bellevue.'],
+    crash: ['Clip it. Clip it. Clip it.'],
+    thanks: ['Collab? My manager will email your manager. Do you have a manager? Does the car?'],
+  },
+  {
+    label: 'Going to a show', slots: ['fri'], weight: 3,
+    from: [...HOODS, 'Pike Place Market', 'Westlake Park'], to: ['Neumos', 'The Showbox'], temperament: { ...THRILL, tipShare: 0.4, stuntComfort: 8, comfortLoss: 0.5 },
+    hello: ['{place}. Doors at 9, I\'m already late, the opener is my roommate.', '{place}! I\'ve seen this band four times. They\'re from Tacoma.'],
+    cheer: ['That was more punk than the show will be.', 'Mosh pit energy. Respect.'],
+    crash: ['That\'s the merch table I\'m buying you.'],
+    thanks: ['You should come in! Oh. Right. You\'re working. Are you working?'],
+  },
+  {
+    label: 'Pike/Pine bar crawl', slots: ['fri'], weight: 3,
+    from: ["Linda's Tavern", 'Neumos', 'Cal Anderson Park', 'Elliott Bay Book Company', 'The Showbox'], to: ["Dick's Drive-In", 'Capitol Hill Station'],
+    temperament: { ...THRILL, tipShare: 0.5, comfortLoss: 0.4, stuntComfort: 10, comfortTip: 0.4 },
+    hello: ['{place}. Deluxe. Fries. Shake. Go go go before it closes.', '{place}. I am extremely fine. My friend is not.', '{place}. Does the robot have an aux cord?'],
+    cheer: ['WOOOOO', 'Do it again, we didn\'t film it!', 'You\'re the best robot I\'ve ever met.'],
+    crash: ['…I\'m gonna need the window down.'],
+    thanks: ['I love you, robot. Five stars. Six stars. Where are my keys.'],
+  },
+  {
+    label: 'Kraken fan', slots: ['sun'], weight: 3,
+    from: [...DOWNTOWN, 'Capitol Hill Station', 'Pike Place Market'], to: ['Climate Pledge Arena'], temperament: { ...THRILL, tipShare: 0.35, urgency: 1.5 },
+    hello: ['Climate Pledge. Puck drops in 10. Release the Kraken!', '{place}. The arena has a living wall and a $19 beer. Let\'s go.'],
+    cheer: ['RELEASE THE KRAKEN!', 'That hit was cleaner than our power play.'],
+    crash: ['Two minutes for boarding!'],
+    thanks: ['If we win, I\'m tipping. If we lose, I\'m also tipping. I\'m a Seattle fan.'],
+  },
+  {
+    label: 'Symphony subscriber', slots: ['sun', 'sat'], weight: 1,
+    from: DOWNTOWN, to: ['Benaroya Hall'], temperament: NERVOUS,
+    hello: ['Benaroya Hall, and if you could keep it andante.', '{place}. Mahler tonight. Long one. Please don\'t add percussion.'],
+    cheer: ['That was… fortissimo.'],
+    crash: ['Sforzando. Unwelcome.'],
+    thanks: ['Bravo. Restrained. Mostly.'],
+  },
+  {
+    label: 'Seattle lifer', slots: ['sat', 'sun', 'fri'], weight: 1,
+    from: ['Capitol Hill Station', 'Elliott Bay Book Company', 'Occidental Square', 'Pike Place Market'], to: ['KEXP', 'MoPOP', 'Elliott Bay Book Company'], temperament: COMMUTER,
+    hello: ['{place}. I lived here before the Spheres. BEFORE the Spheres.', '{place}. You know this used to be all record stores?'],
+    cheer: ['Okay, that was very 1994.', 'That\'s the most Seattle thing since the WTO.'],
+    crash: ['Grunge.'],
+    thanks: ['Keep it weird. Well, keep it.'],
+  },
+  {
+    label: 'City Council member', slots: ['mon'], weight: 1,
+    from: ['City Hall'], to: ['Convention Center Summit', 'Amazon Spheres', 'Westlake Center'], temperament: INSIDER,
+    hello: ['{place}. I\'m presenting our new transit vision. Robotaxis are the transit.', '{place}. Ribbon-cutting for a bike lane we just removed.'],
+    cheer: ['I\'ll be referring that to committee.', 'Let\'s get that on the agenda.'],
+    crash: ['Let\'s form a task force about that.'],
+    thanks: ['Expect a strongly worded resolution. In your favor. Probably.'],
+  },
+  {
+    label: 'First robotaxi ride', slots: ['mon', 'sat', 'sun'], weight: 1,
+    from: [...DOWNTOWN, 'Pike Place Market'], to: SIGHTS, temperament: NERVOUS,
+    hello: ['Is this the self-driving one? {place}, please. Gently.', '{place}. My mom said these are safe.'],
+    cheer: ['WHY ARE WE SIDEWAYS', 'I would like to speak to the algorithm.', 'Please. Please. Please.'],
+    crash: ['I want my mom.', 'Is the car okay? Am I okay?'],
+    thanks: ['That was… fine? Is it always like that?'],
+  },
+];
+
+/** Share of the fare (fare + speed bonus) that reaches the driver; tips and bounties are kept in full. */
+export const DRIVER_CUT = 0.32;
+/** Ratings below this get you "retrained." */
+export const RETRAIN_RATING = 4.6;
+
+/** SeaTaxi's autonomy, persisted across shifts: every logged edge case moves it toward 100%. */
+const AUTONOMY_KEY = 'seataxi.autonomy';
+const AUTONOMY_START = 61.3;
+const AUTONOMY_PER_DOLLAR = 0.004; // percentage points per bounty dollar
+
+export function loadAutonomy(): number {
+  const v = Number(localStorage.getItem(AUTONOMY_KEY));
+  return Number.isFinite(v) && v > 0 ? v : AUTONOMY_START;
+}
+
+export function saveAutonomy(bounties: number): { before: number; after: number } {
+  const before = loadAutonomy();
+  const after = Math.min(99.99, before + bounties * AUTONOMY_PER_DOLLAR);
+  localStorage.setItem(AUTONOMY_KEY, after.toFixed(4));
+  return { before, after };
+}

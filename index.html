@@ -34,13 +34,20 @@
       #rider-message { color: #d1ece9; min-height: 36px; }
       #game-actions { display: flex; gap: 8px; margin-top: 12px; }
       #game-actions button { flex: 1; }
-      #run-summary { padding-top: 8px; border-top: 1px solid #ffffff30; }
+      #run-summary { padding-top: 8px; border-top: 1px solid #ffffff30; white-space: pre-line; line-height: 1.45; }
+      /* Dispatch radio: one announcement at a time, bottom center. */
+      #ticker { position: absolute; left: 50%; bottom: 26px; transform: translateX(-50%); width: max-content; max-width: calc(100vw - 820px); padding: 6px 14px; font-size: 13px; line-height: 1.35; text-align: center; }
+      @media (max-width: 1150px) { #ticker { bottom: 104px; max-width: calc(100vw - 200px); } }
+      #ticker b { color: var(--teal); letter-spacing: 0.12em; font-size: 11px; margin-right: 6px; }
+      #ticker.fresh { animation: ticker 0.6s ease-out; }
+      @keyframes ticker { from { opacity: 0; transform: translateX(-50%) translateY(6px); } to { opacity: 1; transform: translateX(-50%); } }
       [hidden] { display: none !important; }
       @media (max-width: 760px) {
         #status { top: auto !important; bottom: 115px; font-size: 10px !important; }
         #game-panel { top: 120px; width: 220px; padding: 10px; }
         #help { max-width: calc(100vw - 190px); font-size: 10px !important; }
         #attribution { font-size: 8px !important; }
+        #ticker { display: none; }
         #stunt { top: auto !important; bottom: 155px; }
         #bounty-feed { top: auto !important; bottom: 205px; }
         #map-overlay { inset: 40px 8px 48px; }
@@ -108,6 +115,7 @@
       </section>
       <div id="speedo" class="panel"><div id="speed">0<small>mph</small></div><div id="speed-bar"><i></i></div></div>
       <div id="help" class="panel"><b>W/S</b> drive · <b>A/D</b> steer · <b>Space</b> drift · <b>R</b> reset<br />Mouse: <b>drag</b> look around · <b>wheel</b> zoom · <b>double-click</b> recenter<br />Gamepad: <b>RT/LT</b> drive · stick steer · <b>A</b> drift · <b>Y</b> reset</div>
+      <div id="ticker" class="panel" aria-live="polite"><b>DISPATCH</b><span id="ticker-text"></span></div>
       <div id="attribution"></div>
     </div>
     <div id="map-overlay" hidden>

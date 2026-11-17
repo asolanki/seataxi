@@ -1,4 +1,5 @@
 import type { CarTelemetry, Jolts } from './car';
+import { DRIVER_CUT, saveAutonomy, SCENARIOS, SLOTS, type Scenario, type Slot } from './lore';
 import { Router, type Place } from './routing';
 import type { Stunt } from './stunts';
 
@@ -6,7 +7,7 @@ const SHIFT_SECONDS = 180;
 export const STOP_RADIUS = 10;
 const STOP_SPEED = 4.5; // m/s (~10 mph): a rolling stop counts
 const STOP_DWELL = 0.5;
-const RIDERS = ['Alex', 'Morgan', 'Sam', 'Casey', 'Robin', 'Jamie', 'Priya', 'Theo', 'June', 'Marco'];
+const RIDERS = ['Alex', 'Morgan', 'Sam', 'Casey', 'Robin', 'Jamie', 'Priya', 'Theo', 'June', 'Marco', 'Dana', 'Kai', 'Noor', 'Eli'];
 type Phase = 'idle' | 'pickup' | 'dropoff' | 'ended';
 type Event = 'start' | 'pickup' | 'dropoff' | 'warning' | 'gameover';
 
@@ -17,63 +18,27 @@ const SPEED_BONUS = 8;
 const COMFORT_TIP = 0.6; // of the fare, at 100% comfort
 /** A cheer replaces the last remark once it has been up this long (s of its cooldown left). */
 const CHEER_GAP = 2;
-
-/**
- * Who's in the back. Riders pay the fare and tip; how they feel about edge cases varies.
- * `tipShare`: fraction of each logged bounty the rider adds as a tip. `comfortLoss` scales how
- * much rough driving costs comfort; `stuntComfort` is what each logged edge case does to it
- * (thrill-seekers love them); `comfortTip` scales the comfort tip at drop-off.
- * `bountyBoost` multiplies bounties while they're aboard (the training team rides along).
- */
-interface Persona {
-  label: string;
-  weight: number;
-  tipShare: number;
-  comfortLoss: number;
-  stuntComfort: number;
-  comfortTip: number;
-  bountyBoost: number;
-  hello: string[];
-  cheer: string[];
-  crash: string[];
-}
-const PERSONAS: Persona[] = [
-  {
-    label: 'Commuter', weight: 0.35, tipShare: 0.1, comfortLoss: 1, stuntComfort: -4, comfortTip: 1, bountyBoost: 1,
-    hello: ['{place}, please. My coffee has no lid.', '{place}. I have a standup in nine minutes.', 'Just {place}. No podcast, no small talk.'],
-    cheer: ['Please log that quietly.', 'Is that… allowed?', 'I am filling out the feedback form right now.'],
-    crash: ['That was not a parking assist.', 'My coffee is now a lap.'],
-  },
-  {
-    label: 'Thrill-seeker', weight: 0.25, tipShare: 0.6, comfortLoss: 0.3, stuntComfort: 12, comfortTip: 0.5, bountyBoost: 1,
-    hello: ['{place}, and do NOT drive like a robot.', 'Take me to {place}. The long way. The loud way.', '{place}! I paid for the beta. Show me the beta.'],
-    cheer: ['AGAIN!', 'That is going in the group chat.', 'Five stars. Six if you jump something.', 'This is better than the Great Wheel.'],
-    crash: ['Ow. Worth it.', 'Okay, the wall won that one.'],
-  },
-  {
-    label: 'Fleet ML engineer', weight: 0.2, tipShare: 0.25, comfortLoss: 0.6, stuntComfort: 4, comfortTip: 0.8, bountyBoost: 2,
-    hello: ['{place}. I\'m on the training team: show me something the model hasn\'t seen.', 'Heading to {place}. Pretend I\'m not labeling this.'],
-    cheer: ['Oh, that\'s a gorgeous edge case.', 'Labeled. Long tail, baby.', 'The loss curve just flinched.', 'Nobody in South Lake Union has this one.'],
-    crash: ['…and that\'s a disengagement. I have to file that.', 'Collision data is still data. Technically.'],
-  },
-  {
-    label: 'First-time rider', weight: 0.2, tipShare: 0, comfortLoss: 2, stuntComfort: -10, comfortTip: 2, bountyBoost: 1,
-    hello: ['Is this the self-driving one? {place}, please. Gently.', '{place}. My mom said these are safe.'],
-    cheer: ['WHY ARE WE SIDEWAYS', 'I would like to speak to the algorithm.', 'Please. Please. Please.'],
-    crash: ['I want my mom.', 'Is the car okay? Am I okay?'],
-  },
-];
+/** Dispatch offers one of the nearest few pickups, not always the nearest. */
+const DISPATCH_CHOICES = 5;
+const MIN_RIDE = 150; // m
+const LOCAL_RIDE = 2000; // m: rides this long or shorter are preferred
+/** Edge cases on one ride that make a thrill-seeking rider's day; a clean ride gets them to 3 stars. */
+const STUNTS_FOR_FIVE_STARS = 4;
+const THRILL_COMFORT_SHARE = 0.55;
 
 /** Pure shift state; only the caller advances time, so map/background pauses are exact. */
 export class FareGame {
   phase: Phase = 'idle';
+  slot: Slot = SLOTS[0];
   timeLeft = SHIFT_SECONDS;
+  /** Seconds of shift played; the status clock runs a game minute per second. */
+  elapsed = 0;
   earnings = 0;
   completed = 0;
   comfort = 100;
   target: Place | null = null;
   rider = '';
-  persona: Persona = PERSONAS[0];
+  scenario: Scenario = SCENARIOS[0];
   message = 'Free drive, or start a three-minute shift.';
   lastReceipt = '';
   route: number[] = [];
@@ -81,69 +46,98 @@ export class FareGame {
   fares = 0;
   tips = 0;
   bounties = 0;
+  /** What SeaTaxi kept of the fares. */
+  kept = 0;
   edgeCases = 0;
   bestStreak = 1;
+  ratings: number[] = [];
+  autonomy: { before: number; after: number } | null = null;
   onEvent?: (kind: Event) => void;
-  private dwell = 0;
   /** Taxi is inside the stop ring (any speed). */
   inZone = false;
-  /** 0..1 progress of the current stop. */
-  get stopProgress() { return Math.min(1, this.dwell / STOP_DWELL); }
+  private dwell = 0;
   private routeTimer = 0;
   private from = -1;
   private rideTime = 0;
   private rideDistance = 0;
   private rideBase = 0;
   private rideTips = 0;
+  private rideStunts = 0;
   private chatCooldown = 0;
   private warned = false;
   private lastPlace: Place | null = null;
+  private readonly byName: Map<string, Place>;
 
-  constructor(private readonly router: Router, private readonly places: Place[], private readonly random = Math.random) {}
+  constructor(private readonly router: Router, private readonly places: Place[], private readonly random = Math.random) {
+    this.byName = new Map(places.map((p) => [p.name, p]));
+  }
 
-  start(x: number, z: number) {
-    this.timeLeft = SHIFT_SECONDS; this.earnings = this.completed = 0; this.comfort = 100;
-    this.fares = this.tips = this.bounties = this.edgeCases = 0; this.bestStreak = 1;
-    this.lastReceipt = ''; this.lastPlace = null; this.warned = false; this.chatCooldown = 0;
+  /** 0..1 progress of the current stop. */
+  get stopProgress() { return Math.min(1, this.dwell / STOP_DWELL); }
+
+  /** Driver rating this shift (riders' average), or null before the first drop-off. */
+  get rating(): number | null {
+    return this.ratings.length ? this.ratings.reduce((s, r) => s + r, 0) / this.ratings.length : null;
+  }
+
+  /** The status clock: the slot's start time plus a game minute per second played. */
+  get clock(): string {
+    const minutes = Math.floor(this.slot.start + this.elapsed) % (24 * 60);
+    const h = Math.floor(minutes / 60), m = minutes % 60;
+    return `${this.slot.day} ${((h + 11) % 12) + 1}:${String(m).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`;
+  }
+
+  /** Start a shift in `slot` (a random different one if omitted). */
+  start(x: number, z: number, slot?: Slot) {
+    this.slot = slot ?? this.pick(SLOTS.filter((s) => s !== this.slot));
+    this.timeLeft = SHIFT_SECONDS; this.elapsed = 0; this.earnings = this.completed = 0; this.comfort = 100;
+    this.fares = this.tips = this.bounties = this.kept = this.edgeCases = 0; this.bestStreak = 1; this.ratings = [];
+    this.autonomy = null; this.lastReceipt = ''; this.lastPlace = null; this.warned = false; this.chatCooldown = 0;
     this.dispatch(x, z);
     if (this.phase !== 'ended') this.onEvent?.('start');
   }
 
-  /** The running meter while a rider is aboard: fare, what's left of the speed bonus, tips so far. */
+  /** What the rider is paying right now: fare, what's left of the speed bonus, tips so far. */
   get meter(): number {
     if (this.phase !== 'dropoff') return 0;
     return this.rideBase + this.speedBonus() + this.rideTips + this.comfortTip();
   }
 
   private speedBonus() {
-    return Math.max(0, 1 - this.rideTime / (this.rideDistance / 12 + 25)) * SPEED_BONUS;
+    return Math.max(0, 1 - this.rideTime / (this.rideDistance / 12 + 25)) * SPEED_BONUS * this.scenario.temperament.urgency;
   }
 
   private comfortTip() {
-    return this.rideBase * COMFORT_TIP * (this.comfort / 100) * this.persona.comfortTip;
+    return this.rideBase * COMFORT_TIP * (this.comfort / 100) * this.scenario.temperament.comfortTip;
   }
 
   private pick<T>(list: T[]): T {
     return list[Math.floor(this.random() * list.length) % list.length];
   }
 
+  private say(lines: string[]) {
+    this.message = `${this.rider}: “${this.pick(lines).replace('{place}', this.target?.name ?? 'there')}”`;
+  }
+
   /**
    * An edge case was logged. The training team pays the bounty straight into earnings (doubled
-   * with an ML engineer aboard); the rider may tip on top, paid with the fare. Returns the bounty.
+   * with an insider aboard); the rider may tip on top, paid with the fare. Returns the bounty.
    */
   logStunt(stunt: Stunt): number {
     if (this.phase !== 'pickup' && this.phase !== 'dropoff') return 0;
     const aboard = this.phase === 'dropoff';
-    const bounty = Math.round(stunt.amount * (aboard ? this.persona.bountyBoost : 1) * 100) / 100;
+    const mood = this.scenario.temperament;
+    const bounty = Math.round(stunt.amount * (aboard ? mood.bountyBoost : 1) * 100) / 100;
     this.earnings = Math.round((this.earnings + bounty) * 100) / 100;
     this.bounties += bounty;
     this.edgeCases++;
     this.bestStreak = Math.max(this.bestStreak, stunt.multiplier);
     if (aboard) {
-      this.rideTips += bounty * this.persona.tipShare;
-      this.comfort = Math.max(0, Math.min(100, this.comfort + this.persona.stuntComfort));
+      this.rideStunts++;
+      this.rideTips += bounty * mood.tipShare;
+      this.comfort = Math.max(0, Math.min(100, this.comfort + mood.stuntComfort));
       // A logged edge case is worth talking about even right after a rough-driving remark.
-      if (this.chatCooldown < CHEER_GAP) { this.message = `${this.rider}: “${this.pick(this.persona.cheer)}”`; this.chatCooldown = 4; }
+      if (this.chatCooldown < CHEER_GAP) { this.say(this.scenario.cheer); this.chatCooldown = 4; }
     }
     return bounty;
   }
@@ -151,64 +145,90 @@ export class FareGame {
   /** A collision ended a streak. */
   disengaged(streak: number) {
     if (this.phase !== 'pickup' && this.phase !== 'dropoff') return;
-    this.message = this.phase === 'dropoff' && this.persona.tipShare >= 0.5
+    this.message = this.phase === 'dropoff' && this.scenario.temperament.stuntComfort > 0
       ? `${this.rider}: “Booo. You had a ×${streak} going.”`
-      : `Disengagement report filed. ×${streak} streak lost.`;
+      : `Disengagement report filed. ×${streak} streak lost. A remote supervisor has been notified, then laid off.`;
     this.chatCooldown = 4;
+  }
+
+  /** Routes from `from` to each candidate place, nearest first. */
+  private ranked(from: number, candidates: Place[]) {
+    return candidates.map((place) => {
+      const path = this.router.route(from, place.node);
+      return { place, path, distance: path.length ? this.router.distance(path) : Infinity };
+    }).filter((c) => Number.isFinite(c.distance)).sort((a, b) => a.distance - b.distance);
   }
 
   private dispatch(x: number, z: number) {
     const from = this.router.nearest(x, z);
-    const choices = this.places.filter((p) => p !== this.lastPlace).map((place) => {
-      const path = this.router.route(from, place.node);
-      return { place, path, distance: path.length ? this.router.distance(path) : Infinity };
-    }).filter((c) => Number.isFinite(c.distance)).sort((a, b) => a.distance - b.distance);
-    const next = choices[0];
-    if (!next) { this.end('No reachable pickup from here. Return to a city street and restart.'); return; }
+    // Who wants a ride right now, from where: the slot's scenarios at their pickup places.
+    const scenarios = SCENARIOS.filter((s) => s.slots.includes(this.slot.id));
+    const starts = new Set(scenarios.flatMap((s) => s.from).map((n) => this.byName.get(n)).filter((p): p is Place => !!p && p !== this.lastPlace));
+    const reachable = this.ranked(from, [...starts]).slice(0, DISPATCH_CHOICES);
+    const all = reachable.flatMap((r) => scenarios.filter((s) => s.from.includes(r.place.name)).map((s) => ({ ...r, scenario: s })));
+    // Somebody new each time when anybody else is around.
+    const fresh = all.filter((o) => o.scenario !== this.scenario);
+    const offers = fresh.length ? fresh : all;
+    if (!offers.length) { this.end('No reachable pickup from here. Return to a city street and restart.'); return; }
+    let roll = this.random() * offers.reduce((s, o) => s + o.scenario.weight, 0);
+    const next = offers.find((o) => (roll -= o.scenario.weight) < 0) ?? offers[0];
     this.phase = 'pickup'; this.target = next.place; this.route = next.path; this.from = from;
     this.routeTimer = this.dwell = 0;
-    this.rider = this.pick(RIDERS);
-    let roll = this.random();
-    this.persona = PERSONAS.find((p) => (roll -= p.weight) < 0) ?? PERSONAS[0];
-    this.message = `${this.rider} (${this.persona.label}) is waiting at ${next.place.name}.`;
+    this.scenario = next.scenario;
+    this.rider = this.pick(RIDERS.filter((n) => n !== this.rider));
+    this.message = `Dispatch: ${this.rider} (${this.scenario.label.toLowerCase()}) at ${next.place.name}.`;
   }
 
   private pickup() {
     const pickup = this.target!;
-    const candidates = this.places.filter((p) => p.node !== pickup.node).map((place) => {
-      const path = this.router.route(pickup.node, place.node);
-      return { place, path, distance: path.length ? this.router.distance(path) : Infinity };
-    }).filter((c) => Number.isFinite(c.distance) && c.distance > 150);
-    const nearby = candidates.filter((c) => c.distance < 2000);
-    const pool = nearby.length ? nearby : candidates;
+    const wanted = this.scenario.to.map((n) => this.byName.get(n)).filter((p): p is Place => !!p && p !== pickup);
+    const usable = (list: Place[]) => this.ranked(pickup.node, list).filter((c) => c.distance > MIN_RIDE);
+    let pool = usable(wanted);
+    if (!pool.length) {
+      const any = usable(this.places.filter((p) => p !== pickup));
+      pool = any.filter((c) => c.distance < LOCAL_RIDE);
+      if (!pool.length) pool = any;
+    }
     if (!pool.length) { this.end('No reachable destination. Dispatch is unavailable.'); return; }
-    const next = pool[Math.floor(this.random() * pool.length) % pool.length];
+    const next = this.pick(pool);
     this.phase = 'dropoff'; this.target = next.place; this.route = next.path;
-    this.from = pickup.node; this.routeTimer = this.dwell = this.rideTime = 0;
+    this.from = pickup.node; this.routeTimer = this.dwell = this.rideTime = this.rideStunts = 0;
     this.rideDistance = next.distance; this.comfort = 100;
     this.rideBase = FLAG_DROP + next.distance * PER_METER; this.rideTips = 0;
-    this.message = `${this.rider}: “${this.pick(this.persona.hello).replace('{place}', next.place.name)}”`;
+    this.say(this.scenario.hello);
     this.chatCooldown = 4;
     this.onEvent?.('pickup');
+  }
+
+  /** Stars for this ride: thrill-seekers rate the show, everyone else the comfort. */
+  private stars(): number {
+    const comfort = this.comfort / 100;
+    const score = this.scenario.temperament.stuntComfort > 0
+      ? THRILL_COMFORT_SHARE * comfort + (1 - THRILL_COMFORT_SHARE) * Math.min(1, this.rideStunts / STUNTS_FOR_FIVE_STARS)
+      : comfort;
+    return Math.max(1, Math.min(5, Math.round(1 + 4 * score)));
   }
 
   update(dt: number, x: number, y: number, z: number, t: CarTelemetry, jolts: Jolts, offRoad: boolean) {
     if ((this.phase !== 'pickup' && this.phase !== 'dropoff') || dt <= 0) return;
     this.timeLeft = Math.max(0, this.timeLeft - dt);
+    this.elapsed += dt;
     // Expiry wins over arrival: a late delivery never earns money or rescues an expired run.
-    if (this.timeLeft === 0) { this.end('Shift complete. Dispatch has logged off.'); return; }
+    if (this.timeLeft === 0) { this.end('Shift complete. Dispatch has logged off. Please remain available.'); return; }
     if (!this.warned && this.timeLeft <= 20) { this.warned = true; this.onEvent?.('warning'); }
     this.chatCooldown = Math.max(0, this.chatCooldown - dt);
     if (this.phase === 'dropoff') {
       this.rideTime += dt;
-      const loss = this.persona.comfortLoss;
-      const impact = (Math.max(0, jolts.impact - 1.5) * 2.5 + Math.max(0, jolts.landing - 5) * 0.8) * Math.max(1, loss);
+      const mood = this.scenario.temperament;
+      const impact = (Math.max(0, jolts.impact - 1.5) * 2.5 + Math.max(0, jolts.landing - 5) * 0.8) * Math.max(1, mood.comfortLoss);
       const rough = ((t.braking && t.speed > 9 ? 4 : 0) + (t.slipSpeed > 5 ? 2.5 : 0) +
-        (t.grounded === 0 ? 5 : 0) + (offRoad && t.speed > 3 ? 5 : 0)) * loss;
+        (t.grounded === 0 ? 5 : 0) + (offRoad && t.speed > 3 ? 5 : 0)) * mood.comfortLoss;
       this.comfort = Math.max(0, Math.min(100, this.comfort + (rough ? -rough : 1.2) * dt - impact));
       if (!this.chatCooldown && (rough > 2 || impact > 3)) {
-        const remark = impact > 3 ? this.pick(this.persona.crash) : this.persona.stuntComfort > 0 ? this.pick(this.persona.cheer) : t.grounded === 0 ? 'Is the flight upgrade included?' : offRoad ? 'I think this is the sidewalk.' : t.slipSpeed > 5 ? 'The scenic route has a lot of sideways.' : 'My coffee just reached the front seat.';
-        this.message = `${this.rider}: “${remark}”`; this.chatCooldown = 5;
+        if (impact > 3) this.say(this.scenario.crash);
+        else if (mood.stuntComfort > 0) this.say(this.scenario.cheer);
+        else this.say([t.grounded === 0 ? 'Is the flight upgrade included?' : offRoad ? 'I think this is the sidewalk.' : t.slipSpeed > 5 ? 'The scenic route has a lot of sideways.' : 'My coffee just reached the front seat.']);
+        this.chatCooldown = 5;
       }
     }
     this.routeTimer -= dt;
@@ -224,20 +244,33 @@ export class FareGame {
     this.dwell = arrived ? this.dwell + dt : 0;
     if (this.dwell < STOP_DWELL) return;
     if (this.phase === 'pickup') { this.pickup(); return; }
-    const fare = this.rideBase;
-    const speedBonus = this.speedBonus();
+    this.dropoff(x, z);
+  }
+
+  /** Rider pays the meter; SeaTaxi keeps most of the fare; tips reach the driver in full. */
+  private dropoff(x: number, z: number) {
+    const fare = this.rideBase + this.speedBonus();
     const tips = this.rideTips + this.comfortTip();
-    const paid = Math.round((fare + speedBonus + tips) * 100) / 100;
-    const timeBonus = Math.round(15 + speedBonus * 2);
-    this.earnings = Math.round((this.earnings + paid) * 100) / 100;
-    this.fares += fare + speedBonus;
+    const paid = fare + tips;
+    const yours = fare * DRIVER_CUT + tips;
+    const stars = this.stars();
+    const timeBonus = Math.round(15 + this.speedBonus() * 2);
+    this.earnings = Math.round((this.earnings + yours) * 100) / 100;
+    this.fares += fare * DRIVER_CUT;
+    this.kept += fare - fare * DRIVER_CUT;
     this.tips += tips;
+    this.ratings.push(stars);
     this.completed++;
     this.timeLeft += timeBonus;
-    this.lastReceipt = `$${paid.toFixed(2)} · fare $${fare.toFixed(2)} + speed $${speedBonus.toFixed(2)} + tips $${tips.toFixed(2)} · +${timeBonus}s`;
+    this.lastReceipt = `Rider paid $${paid.toFixed(2)} · SeaTaxi kept $${(fare - fare * DRIVER_CUT).toFixed(2)} · you $${yours.toFixed(2)} · ${'★'.repeat(stars)}${'☆'.repeat(5 - stars)} · +${timeBonus}s`;
+    this.say(this.scenario.thanks);
+    this.chatCooldown = 4;
     this.lastPlace = this.target;
     this.onEvent?.('dropoff');
+    const thanks = this.message;
     this.dispatch(x, z);
+    // Keep the rider's parting line up a moment; the dispatch note follows in the HUD.
+    if (this.phase === 'pickup') this.message = `${thanks} ${this.message}`;
   }
 
   resetPenalty() {
@@ -245,11 +278,12 @@ export class FareGame {
     this.timeLeft = Math.max(0, this.timeLeft - 5);
     if (this.phase === 'dropoff') this.comfort = Math.max(0, this.comfort - 15);
     this.dwell = 0; this.from = -1; this.routeTimer = 0;
-    this.message = 'Recovery used: −5 seconds. Your rider noticed.';
-    if (!this.timeLeft) this.end('Shift complete. Dispatch has logged off.');
+    this.message = 'Recovery used: −5 seconds. The rider was told the car "re-planned."';
+    if (!this.timeLeft) this.end('Shift complete. Dispatch has logged off. Please remain available.');
   }
 
   private end(message: string) {
+    if (this.phase === 'pickup' || this.phase === 'dropoff') this.autonomy = saveAutonomy(this.bounties);
     this.phase = 'ended'; this.target = null; this.route = []; this.dwell = 0; this.inZone = false;
     this.message = message;
     this.onEvent?.('gameover');

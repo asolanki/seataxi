@@ -133,7 +133,16 @@ function cloud(rnd: () => number, gradient: THREE.Texture, material: THREE.Mater
 export interface Sky {
   group: THREE.Group;
   update(camera: THREE.Camera, time: number): void;
+  /** 0 = day, 1 = night (blue hour in between). */
+  setNight(n: number): void;
 }
+
+const DAY = { top: new THREE.Color('#5f93c4'), mid: new THREE.Color('#9fc0dc'), horizon: HORIZON.clone(), sun: new THREE.Color('#fff1d6') };
+const NIGHT_SKY = { top: new THREE.Color('#060b1f'), mid: new THREE.Color('#14213f'), horizon: new THREE.Color('#3a3961'), sun: new THREE.Color('#5d6a8e') };
+const NIGHT_MOUNTAINS = new THREE.Color('#3f4868');
+const NIGHT_CLOUD = new THREE.Color('#4a5270');
+const NIGHT_CLOUD_EMISSIVE = new THREE.Color('#151a2c');
+const DAY_CLOUD_EMISSIVE = new THREE.Color('#6d7a88');
 
 export function createSky(sunDir: THREE.Vector3, gradient: THREE.Texture): Sky {
   const group = new THREE.Group();
@@ -145,11 +154,11 @@ export function createSky(sunDir: THREE.Vector3, gradient: THREE.Texture): Sky {
       depthWrite: false,
       fog: false,
       uniforms: {
-        top: { value: new THREE.Color('#5f93c4') },
-        mid: { value: new THREE.Color('#9fc0dc') },
-        horizon: { value: HORIZON },
+        top: { value: DAY.top.clone() },
+        mid: { value: DAY.mid.clone() },
+        horizon: { value: DAY.horizon.clone() },
         sunDir: { value: sunDir },
-        sunColor: { value: new THREE.Color('#fff1d6') },
+        sunColor: { value: DAY.sun.clone() },
       },
       vertexShader: /* glsl */ `
         varying vec3 vDir;
@@ -198,7 +207,18 @@ export function createSky(sunDir: THREE.Vector3, gradient: THREE.Texture): Sky {
   }
   group.add(clouds);
 
+  const u = (dome.material as THREE.ShaderMaterial).uniforms;
+  const mountainMat = mountains.material as THREE.MeshBasicMaterial;
   return {
+    setNight(n) {
+      u.top.value.lerpColors(DAY.top, NIGHT_SKY.top, n);
+      u.mid.value.lerpColors(DAY.mid, NIGHT_SKY.mid, n);
+      u.horizon.value.lerpColors(DAY.horizon, NIGHT_SKY.horizon, n);
+      u.sunColor.value.lerpColors(DAY.sun, NIGHT_SKY.sun, n);
+      mountainMat.color.lerpColors(new THREE.Color('#ffffff'), NIGHT_MOUNTAINS, n);
+      cloudMat.color.lerpColors(new THREE.Color('#ffffff'), NIGHT_CLOUD, n);
+      cloudMat.emissive.lerpColors(DAY_CLOUD_EMISSIVE, NIGHT_CLOUD_EMISSIVE, n);
+    },
     group,
     update(camera, time) {
       group.position.set(camera.position.x, 0, camera.position.z);

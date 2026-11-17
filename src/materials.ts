@@ -13,6 +13,9 @@ export function flatMaterial(gradient: THREE.Texture, opts: THREE.MeshToonMateri
   return new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: gradient, ...opts });
 }
 
+/** 0 = day, 1 = night: lights windows (building shader) and street lamps. Shared by reference. */
+export const NIGHT = { value: 0 };
+
 /**
  * Facade shader. Per-vertex aFacade = (u, v, seed, w) where u/v are meters along the wall
  * and above street level, and w packs the facade kind (low 3 bits) and the wall height.
@@ -28,6 +31,7 @@ const FACADE_GLSL = /* glsl */ `
   vec3 skyGlass = vec3(0.50, 0.62, 0.72);
   vec3 darkGlass = vec3(0.13, 0.17, 0.21);
   float vTop = wallH;
+  float glow = 0.0; // lit window share at night
 
   if (kind > 0.5 && kind < 3.5) {
     // ---- windowed walls: punched (1), curtain (2), storefront (3) ----
@@ -57,11 +61,13 @@ const FACADE_GLSL = /* glsl */ `
       float mullion = box1(f.x, 0.05, 0.95, aa.x);
       float spandrel = box1(f.y, 0.24, 1.0, aa.y);
       float glassMask = mullion * spandrel;
+      glow = glassMask * step(0.6, h21(id * 1.7 + seed * 5.0)) * upper * detail;
       vec3 detailed = mix(base * 1.08, mix(tower, glass, 0.35), glassMask);
       col = mix(mix(base, tower, 0.82), detailed, detail);
       col = mix(base, col, upper);
     } else {
       float win = box1(f.x, 0.27, 0.73, aa.x) * box1(f.y, 0.24, 0.88, aa.y);
+      glow = win * step(0.5, h21(id * 1.3 + seed * 9.0)) * upper * detail;
       float sill = box1(f.x, 0.22, 0.78, aa.x) * box1(f.y, 0.16, 0.24, aa.y);
       vec3 detailed = mix(base, glass, win);
       detailed = mix(detailed, base * 1.28, sill);
@@ -78,6 +84,7 @@ const FACADE_GLSL = /* glsl */ `
     float shop = box1(v, 0.55, gf - 0.75, fwidth(v) + 0.02) * box1(gfx, 0.06, 0.94, fwidth(u / 2.6) + 0.02);
     float shopsOn = kind > 2.5 ? 1.0 : (curtain ? 0.9 : 0.55);
     col = mix(col, mix(darkGlass, vec3(0.32, 0.36, 0.38), 0.35), shop * shopsOn);
+    glow = max(glow, shop * shopsOn * 0.8);
 
     diffuseColor.rgb = col;
   } else if (kind > 3.5 && kind < 4.5) {
@@ -103,10 +110,14 @@ const FACADE_GLSL = /* glsl */ `
 
   // Grime toward the sidewalk keeps walls grounded.
   if (kind > 0.5 && kind < 4.5) diffuseColor.rgb *= mix(0.84, 1.0, smoothstep(0.0, 5.0, v));
+  // Night: some windows (and the shopfronts) are lit, warm.
+  totalEmissiveRadiance += vec3(1.0, 0.74, 0.4) * glow * night * WINDOW_GLOW;
 `;
 
 const FACADE_HELPERS = /* glsl */ `
   varying vec4 vFacade;
+  uniform float night;
+  const float WINDOW_GLOW = 0.75;
   float h21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
   // Anti-aliased 1D box: 1 inside [a, b].
   float box1(float x, float a, float b, float w) { return smoothstep(a - w, a + w, x) * (1.0 - smoothstep(b - w, b + w, x)); }
@@ -116,6 +127,7 @@ export function buildingMaterial(gradient: THREE.Texture) {
   // Double-sided so parapets, awnings and rooftop units read from every angle.
   const material = new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: gradient, side: THREE.DoubleSide });
   material.onBeforeCompile = (shader) => {
+    shader.uniforms.night = NIGHT;
     shader.vertexShader = `attribute vec4 aFacade;\nvarying vec4 vFacade;\n${shader.vertexShader}`.replace(
       '#include <begin_vertex>',
       `#include <begin_vertex>
@@ -123,7 +135,7 @@ export function buildingMaterial(gradient: THREE.Texture) {
     );
     shader.fragmentShader = `${FACADE_HELPERS}\n${shader.fragmentShader}`.replace('#include <color_fragment>', `#include <color_fragment>\n${FACADE_GLSL}`);
   };
-  material.customProgramCacheKey = () => 'seataxi-facade-v3';
+  material.customProgramCacheKey = () => 'seataxi-facade-v4';
   return material;
 }
 

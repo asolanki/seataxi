@@ -14,6 +14,7 @@ import { CarAudio, type DriveSound } from './audio';
 import { FareGame } from './fares';
 import { Navigation } from './navigation';
 import { Router } from './routing';
+import { DISPATCH, loadAutonomy, RETRAIN_RATING } from './lore';
 import { StuntTracker, STREAK_WINDOW } from './stunts';
 import { Surroundings } from './surroundings';
 
@@ -38,7 +39,8 @@ scene.background = HORIZON;
 scene.fog = new THREE.Fog(HORIZON, 480, 2500);
 const SUN_DIR = new THREE.Vector3(-0.62, 0.52, 0.58).normalize();
 
-scene.add(new THREE.HemisphereLight('#d4e3ef', '#6e6a5c', 1.3));
+const hemi = new THREE.HemisphereLight('#d4e3ef', '#6e6a5c', 1.3);
+scene.add(hemi);
 const sun = new THREE.DirectionalLight('#ffe7c4', 2.3);
 sun.castShadow = true;
 sun.shadow.mapSize.set(2048, 2048);
@@ -117,7 +119,13 @@ stunts.onLost = (streak, voided) => {
 };
 const startButton = document.getElementById('start-shift') as HTMLButtonElement;
 const muteButton = document.getElementById('mute') as HTMLButtonElement;
-const startShift = () => { audio.start(); stunts.reset(); game.start(car.mesh.position.x, car.mesh.position.z); };
+const startShift = () => {
+  audio.start();
+  stunts.reset();
+  game.start(car.mesh.position.x, car.mesh.position.z);
+  setTimeOfDay(game.slot.night);
+  ticker.restart(game.slot.headline);
+};
 startButton.addEventListener('click', startShift);
 muteButton.addEventListener('click', () => {
   audio.start();
@@ -160,13 +168,15 @@ function updateFareHud(dt: number) {
   const active = game.phase === 'pickup' || game.phase === 'dropoff';
   const occupied = game.phase === 'dropoff';
   car.setStatus(occupied ? 'occupied' : active ? 'enRoute' : 'available');
-  statusText.textContent = `SeaTaxi · ${occupied ? 'Rider aboard' : active ? 'En route' : 'Available'}`;
-  fareTitle.textContent = occupied ? `${game.rider} · ${game.persona.label}` : active ? `Pick up ${game.rider}` : game.phase === 'ended' ? 'Shift complete' : 'Your city. Your shift.';
+  const status = occupied ? 'Rider aboard' : active ? 'En route' : 'Available';
+  statusText.textContent = active || game.phase === 'ended' ? `${game.clock} · ${status}` : `SeaTaxi · ${status}`;
+  fareTitle.textContent = occupied ? `${game.rider} · ${game.scenario.label}` : active ? `Pick up ${game.rider}` : game.phase === 'ended' ? 'Shift complete' : 'Your city. Your shift.';
   const remaining = Math.ceil(game.timeLeft);
   clockEl.textContent = `${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, '0')}`;
   meterWrap.hidden = !occupied;
   meterValue.textContent = `$${game.meter.toFixed(2)}`;
-  dataLine.textContent = `Training data: ${game.edgeCases} edge case${game.edgeCases === 1 ? '' : 's'} · $${game.bounties.toFixed(2)}${game.bestStreak > 1 ? ` · best ×${game.bestStreak}` : ''}`;
+  const rating = game.rating;
+  dataLine.textContent = `Training data: ${game.edgeCases} edge case${game.edgeCases === 1 ? '' : 's'} · $${game.bounties.toFixed(2)}${game.bestStreak > 1 ? ` · best ×${game.bestStreak}` : ''}${rating ? ` · rating ${rating.toFixed(2)}★` : ''}`;
   comfortWrap.hidden = !occupied;
   comfortEl.value = game.comfort;
   comfortValue.textContent = `${Math.round(game.comfort)}%`;
@@ -175,7 +185,7 @@ function updateFareHud(dt: number) {
   startButton.hidden = active;
   startButton.textContent = game.phase === 'ended' ? 'New shift · Enter' : 'Start shift · Enter';
   summaryEl.hidden = game.phase !== 'ended';
-  summaryEl.textContent = `${game.completed} rides · fares $${game.fares.toFixed(2)} · tips $${game.tips.toFixed(2)} · training data $${game.bounties.toFixed(2)} (${game.edgeCases} edge cases, best streak ×${game.bestStreak}) · total $${game.earnings.toFixed(2)}`;
+  summaryEl.textContent = summary();
   const stopHint = game.inZone ? (game.stopProgress > 0 ? 'Stopping…' : 'In the ring: slow down to stop.') : 'Stop in the gold ring.';
   objective.textContent = game.target ? `${occupied ? 'Drop off' : 'Pickup'}: ${game.target.name} · ${Math.round(router.distance(game.route))} m. ${stopHint}` : LORE;
   if (mapRoute !== game.route) {
@@ -184,6 +194,61 @@ function updateFareHud(dt: number) {
   }
   const pin = game.target ? placePins[map.meta.places.indexOf(game.target)] : null;
   minimap.setNavigation(routePoints, placePins, pin);
+}
+
+function summary() {
+  const rating = game.rating;
+  const autonomy = game.autonomy;
+  return [
+    `${game.completed} ride${game.completed === 1 ? '' : 's'} · your cut $${game.fares.toFixed(2)} · tips $${game.tips.toFixed(2)} · training data $${game.bounties.toFixed(2)} (${game.edgeCases} edge cases, best streak ×${game.bestStreak})`,
+    `Total $${game.earnings.toFixed(2)}. SeaTaxi kept $${game.kept.toFixed(2)}.${rating ? ` Rating ${rating.toFixed(2)}★${rating < RETRAIN_RATING ? ': retraining scheduled.' : '.'}` : ''}`,
+    autonomy ? `SeaTaxi autonomy: ${autonomy.after.toFixed(2)}% (+${(autonomy.after - autonomy.before).toFixed(2)} from your data). At 100% your contract ends. Thank you for your service.` : '',
+  ].filter(Boolean).join('\n');
+}
+
+/** Dispatch radio: the shift's headline, then announcements every few seconds. */
+const TICKER_SECONDS = 11;
+const tickerText = document.getElementById('ticker-text')!;
+const ticker = {
+  timer: 0,
+  queue: [] as string[],
+  restart(first: string) {
+    this.queue = [first];
+    this.timer = 0;
+  },
+  next(): string {
+    if (this.queue.length) return this.queue.shift()!;
+    const pool = [...DISPATCH];
+    if (game.phase === 'pickup' || game.phase === 'dropoff') pool.push(...game.slot.ticker, ...game.slot.ticker);
+    const rating = game.rating;
+    if (rating && rating < RETRAIN_RATING) pool.push(`Your rating is ${rating.toFixed(2)}. Below ${RETRAIN_RATING} you will be "retrained." Retraining is a webinar.`);
+    pool.push(`SeaTaxi autonomy: ${loadAutonomy().toFixed(2)}%. Every edge case you log brings it closer to 100%. Keep up the great work.`);
+    return pool[Math.floor(Math.random() * pool.length)];
+  },
+  update(dt: number) {
+    this.timer -= dt;
+    if (this.timer > 0) return;
+    this.timer = TICKER_SECONDS;
+    tickerText.textContent = this.next();
+    tickerText.parentElement!.classList.remove('fresh');
+    void tickerText.parentElement!.offsetWidth; // restart the fade-in
+    tickerText.parentElement!.classList.add('fresh');
+  },
+};
+
+/** 0 = day, 1 = night: lights, sky, haze, water reflections, lit windows and street lamps. */
+const DAY_LIGHT = { sky: new THREE.Color('#d4e3ef'), ground: new THREE.Color('#6e6a5c'), hemi: 1.3, sun: new THREE.Color('#ffe7c4'), sunI: 2.3, horizon: HORIZON.clone() };
+const NIGHT_LIGHT = { sky: new THREE.Color('#4c5a88'), ground: new THREE.Color('#22222c'), hemi: 0.6, sun: new THREE.Color('#93a6dc'), sunI: 0.55, horizon: new THREE.Color('#1d2440') };
+function setTimeOfDay(n: number) {
+  hemi.color.lerpColors(DAY_LIGHT.sky, NIGHT_LIGHT.sky, n);
+  hemi.groundColor.lerpColors(DAY_LIGHT.ground, NIGHT_LIGHT.ground, n);
+  hemi.intensity = THREE.MathUtils.lerp(DAY_LIGHT.hemi, NIGHT_LIGHT.hemi, n);
+  sun.color.lerpColors(DAY_LIGHT.sun, NIGHT_LIGHT.sun, n);
+  sun.intensity = THREE.MathUtils.lerp(DAY_LIGHT.sunI, NIGHT_LIGHT.sunI, n);
+  // Background, fog and the water's sky reflection all share this color.
+  HORIZON.lerpColors(DAY_LIGHT.horizon, NIGHT_LIGHT.horizon, n);
+  sky.setNight(n);
+  world.setNight(n);
 }
 
 /** The shift total counts up toward what's been earned, like a taxi meter. */
@@ -313,9 +378,10 @@ renderer.setAnimationLoop((now) => {
   tickEarnings(frameDt);
   if (dt > 0) effects.update(dt, car.telemetry, effectTime);
   updateFareHud(frameDt);
+  ticker.update(frameDt);
   navigation.update(car.mesh.position, camera.position, game, map.meta.graph, effectTime, dt);
   minimap.draw(car.mesh.position.x, car.mesh.position.z, heading.x, heading.z, car.speed);
   post.render(scene, camera);
 });
 
-if (import.meta.env.DEV) Object.assign(window, { __game: { car, physics, scene, camera, renderer, game, router, minimap, audio, stunts, streets, surroundings, setFreeCam } });
+if (import.meta.env.DEV) Object.assign(window, { __game: { car, physics, scene, camera, renderer, game, router, minimap, audio, stunts, streets, surroundings, world, map, gradient, setFreeCam } });
