@@ -22,6 +22,7 @@ import { MonorailTrains } from './monorail';
 import { Ferries } from './ferries';
 import { FREE_DRIVE_WEATHER, SHIFT_WEATHER, Weather } from './weather';
 import { StreetLife } from './streetlife';
+import { Traffic } from './traffic';
 import { AdaptiveResolution, Profiler } from './perf';
 import { Menu, type Quality, type Settings } from './menu';
 
@@ -112,7 +113,12 @@ const ferries = new Ferries(scene, gradient);
 const streetLife = new StreetLife(scene, map.meta.streets, world.heights, map.meta.terrain, gradient);
 /** Free drive (no shift): an ordinary weekday afternoon. */
 streetLife.setMix({ pedestrians: 130, scooters: 14, cyclists: 12, robots: 6, night: 0 });
+const traffic = new Traffic(scene, physics, map.meta.streets, world.heights, map.meta.terrain, map.meta.signals, gradient);
+/** Traffic near misses pay like prop near misses; offset ids so they never share a prop's cooldown. */
+const TRAFFIC_ID_OFFSET = 1e7;
 const carVelocity = new THREE.Vector3();
+/** The taxi as street life and traffic see it; updated in place every frame. */
+const carState = { position: car.mesh.position, velocity: carVelocity, heading };
 const audio = new CarAudio();
 const sound: DriveSound = { speed: 0, slipSpeed: 0, drifting: false, grounded: false, torque: 0, rain: 0, wet: 0 };
 let userMuted = false;
@@ -156,6 +162,7 @@ const startShift = () => {
   setTimeOfDay(game.slot.night);
   ticker.restart(game.slot.headline);
   streetLife.setMix({ ...game.slot.crowd, night: game.slot.night });
+  traffic.setMix({ ...game.slot.traffic, night: game.slot.night });
   weather.set(SHIFT_WEATHER[game.slot.id] ?? FREE_DRIVE_WEATHER);
 };
 startButton.addEventListener('click', startShift);
@@ -298,6 +305,7 @@ function setTimeOfDay(n: number) {
   headlights.intensity = n * HEADLIGHT_INTENSITY;
   monorailTrains.setNight(n);
   ferries.setNight(n);
+  traffic.setNight(n);
   applyLight();
 }
 
@@ -469,7 +477,11 @@ renderer.setAnimationLoop((now) => {
   profiler.section('streetLife');
   if (dt > 0) {
     const v = car.body.linvel();
-    streetLife.update(dt, { position: car.mesh.position, velocity: carVelocity.set(v.x, v.y, v.z), heading }, effectTime);
+    carVelocity.set(v.x, v.y, v.z);
+    streetLife.update(dt, carState, effectTime);
+    profiler.section('traffic');
+    traffic.update(dt, carState, effectTime);
+    if (traffic.takeHonks() > 0) audio.honk();
   }
   profiler.section('weather');
   weather.update(dt, camera, carVelocity);
@@ -478,6 +490,7 @@ renderer.setAnimationLoop((now) => {
   if (dt > 0 && !freeCam) {
     const around = surroundings.sense(car);
     around.people = streetLife.nearMisses;
+    for (const m of traffic.nearMisses) around.grazes.push({ id: m.id + TRAFFIC_ID_OFFSET, label: m.label });
     stunts.update(dt, t, jolts, around);
   }
   profiler.section('hud');
@@ -504,4 +517,4 @@ renderer.setAnimationLoop((now) => {
   }
 });
 
-if (import.meta.env.DEV) Object.assign(window, { __game: { car, physics, scene, camera, renderer, post, sun, game, router, minimap, audio, stunts, streets, surroundings, world, map, gradient, streetLife, profiler, resolution, setFreeCam } });
+if (import.meta.env.DEV) Object.assign(window, { __game: { car, physics, scene, camera, renderer, post, sun, game, router, minimap, audio, stunts, streets, surroundings, world, map, gradient, streetLife, traffic, weather, profiler, resolution, setFreeCam } });

@@ -20,6 +20,8 @@ export interface Slot {
   night: number;
   /** Street life kept around the taxi (see StreetLife). */
   crowd: { pedestrians: number; scooters: number; cyclists: number; robots: number };
+  /** Vehicles kept around the taxi (see Traffic): who's on the road at this hour. */
+  traffic: { sedan: number; delivery: number; wayfare: number; subaru: number; shuttle: number; bus: number; gig: number };
   ticker: string[];
 }
 
@@ -28,6 +30,8 @@ export const SLOTS: Slot[] = [
     id: 'mon', day: 'MON', start: 8 * 60 + 41, night: 0,
     headline: 'Monday, 8:41 AM. Return-to-office day. Mercer is a parking lot and Link is single-tracking.',
     crowd: { pedestrians: 90, scooters: 14, cyclists: 10, robots: 8 },
+    // Monday commute: tech shuttles, buses, and delivery vans double-parked on every block.
+    traffic: { sedan: 45, delivery: 14, wayfare: 6, subaru: 8, shuttle: 6, bus: 5, gig: 5 },
     ticker: [
       'Mercer Mess: 47 minutes from I-5 to Westlake Ave. Walking: 9.',
       'Badge-swipe deadline at Day 1: 9:00 AM. Badge-swipe deadline at your dignity: passed.',
@@ -40,6 +44,8 @@ export const SLOTS: Slot[] = [
     id: 'sat', day: 'SAT', start: 13 * 60 + 15, night: 0,
     headline: 'Saturday, 1:15 PM. A cruise ship just docked at Pier 66. Four thousand people want the first Starbucks.',
     crowd: { pedestrians: 110, scooters: 12, cyclists: 8, robots: 4 },
+    // Saturday tourists: Subarus in from the suburbs, rival robotaxis giving demo rides.
+    traffic: { sedan: 32, delivery: 6, wayfare: 10, subaru: 14, shuttle: 0, bus: 3, gig: 8 },
     ticker: [
       'Cruise passengers at Pier 66: 4,000. Pike Place fish thrown per hour: 11. Demand exceeds fish.',
       'The Gum Wall has been re-gummed. The city calls it "civic participation."',
@@ -51,6 +57,8 @@ export const SLOTS: Slot[] = [
     id: 'fri', day: 'FRI', start: 23 * 60 + 48, night: 1,
     headline: 'Friday, 11:48 PM. Pike/Pine is wall-to-wall. Neumos lets out at 1:30. Dick\'s closes at 2.',
     crowd: { pedestrians: 130, scooters: 18, cyclists: 4, robots: 2 },
+    // Friday night: gig drivers everywhere, stuck robotaxis, no shuttles.
+    traffic: { sedan: 22, delivery: 2, wayfare: 10, subaru: 4, shuttle: 0, bus: 2, gig: 18 },
     ticker: [
       'Last northbound Link train: 12:57 AM. After that it\'s you or the 49.',
       'Pike/Pine crowd density: high. Model confidence in "person": 97%. In "person holding a slice": 61%.',
@@ -62,6 +70,8 @@ export const SLOTS: Slot[] = [
     id: 'sun', day: 'SUN', start: 18 * 60 + 50, night: 0.9,
     headline: 'Sunday, 6:50 PM. Kraken game at Climate Pledge. Surge pricing is "a demand-responsive experience."',
     crowd: { pedestrians: 100, scooters: 10, cyclists: 6, robots: 4 },
+    // Sunday game night: everyone driving to Climate Pledge at once.
+    traffic: { sedan: 45, delivery: 2, wayfare: 6, subaru: 12, shuttle: 0, bus: 4, gig: 12 },
     ticker: [
       'Kraken game letting out: surge ×2.3 around Climate Pledge Arena.',
       'Seattle Center parking: $45. SeaTaxi: also $45, but with a robot. Allegedly.',

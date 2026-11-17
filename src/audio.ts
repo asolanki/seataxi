@@ -96,6 +96,9 @@ const SQUEAL_ATTACK = 0.05;
 const SQUEAL_RELEASE = 0.025;
 
 const IMPACT_MIN_INTERVAL = 0.125; // ~8 per second max
+const HONK_HZ = 392; // G4, with a B♭4 partner
+const HONK_GAIN = 0.06;
+const HONK_MIN_INTERVAL = 1.2; // s: a block of angry drivers still reads as a few horns
 const IMPACT_NOISE_GAIN = 0.7;
 const IMPACT_THUMP_GAIN = 0.9;
 const IMPACT_CUTOFF_MIN = 400;
@@ -129,6 +132,7 @@ export class CarAudio {
   private squealFilter!: BiquadFilterNode;
   private squealGain!: GainNode;
   private lastImpact = -Infinity;
+  private lastHonk = -Infinity;
   private isMuted = false;
   private volume = 1;
 
@@ -317,6 +321,25 @@ export class CarAudio {
     const hz = BOUNTY_HZ * 2 ** (BOUNTY_STEPS[Math.min(BOUNTY_STEPS.length - 1, multiplier - 1)] / 12);
     this.bell(hz, t, 0.22);
     this.bell(hz * 1.5, t + 0.06, 0.3);
+  }
+
+  /** Somebody honked at the taxi: a two-tone car horn, through a lowpass so it sounds a block away. */
+  honk(): void {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const t = ctx.currentTime + 0.01;
+    if (t - this.lastHonk < HONK_MIN_INTERVAL) return;
+    this.lastHonk = t;
+    const dur = 0.28 + Math.random() * 0.35;
+    const env = this.gain(0, this.bus);
+    env.gain.setValueAtTime(0, t);
+    env.gain.linearRampToValueAtTime(HONK_GAIN, t + 0.015);
+    env.gain.setTargetAtTime(0, t + dur, 0.03);
+    const lp = this.filter('lowpass', 1800, 0.7, env);
+    const a = this.osc('square', HONK_HZ, lp, t);
+    const b = this.osc('square', HONK_HZ * 1.19, lp, t); // a minor third: the classic two-tone horn
+    this.disposeAt(a, t + dur + 0.3, []);
+    this.disposeAt(b, t + dur + 0.3, [lp, env]);
   }
 
   setMuted(muted: boolean): void {
