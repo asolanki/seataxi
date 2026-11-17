@@ -401,9 +401,10 @@ function nearestOn(pts: THREE.Vector3[], p: THREE.Vector3): { q: THREE.Vector3; 
  * Seattle Center Monorail along its real OSM alignment, from Westlake Center through MoPOP to the
  * Seattle Center station. Each track is its own slender beam; columns stand every ~21 m where they're
  * clear of every roadway (so a beam simply spans an intersection), with one Y head under both
- * beams where the tracks run as a pair and a one-armed head where they split.
+ * beams where the tracks run as a pair and a one-armed head where they split. Returns the beam
+ * tops, one polyline per track, for the trains that run on them.
  */
-function monorail(mesh: MeshData, lines: [number, number][][], terrain: Float32Array, canStand: (x: number, z: number) => boolean) {
+function monorail(mesh: MeshData, lines: [number, number][][], terrain: Float32Array, canStand: (x: number, z: number) => boolean): THREE.Vector3[][] {
   const tracks = joinTracks(lines).map((l) => beamProfile(l, terrain)).filter((t) => t.length >= 2);
   for (const pts of tracks) {
     for (let i = 1; i < pts.length; i++) {
@@ -475,6 +476,7 @@ function monorail(mesh: MeshData, lines: [number, number][][], terrain: Float32A
     box(mesh, new THREE.Vector3(hx, c.y + 2.4, hz), new THREE.Vector3(13, 5.6, 28), yaw, new THREE.Color('#aebcc2'));
     box(mesh, new THREE.Vector3(hx, c.y + 5.6, hz), new THREE.Vector3(14.5, 0.9, 30), yaw, MONORAIL_CONCRETE);
   }
+  return tracks;
 }
 
 // ---------- piers ----------
@@ -664,7 +666,12 @@ export const LANDMARK_CLEARINGS = [{ x: FOUNTAIN_X, z: FOUNTAIN_Z, r: FOUNTAIN_R
 // ---------- registry ----------
 const at = (lon: number, lat: number) => project(lon, lat);
 
-export interface LandmarkResult { mesh: MeshData; names: string[] }
+export interface LandmarkResult {
+  mesh: MeshData;
+  names: string[];
+  /** Monorail beam tops (x, y, z per point), one polyline per track, for the animated trains. */
+  monorail: number[][];
+}
 
 /** Everything that must not be auto-extruded from OSM because we build it by hand. */
 export const LANDMARK_BUILDING_NAMES = ['Space Needle'];
@@ -784,7 +791,7 @@ export function buildLandmarks(
   pikePlaceSign(mesh, sx2, sz2, sampleGrid(terrain, pike.x, pike.z), new THREE.Vector3(pike.dx, 0, pike.dz));
   names.push('Pike Place Market sign');
 
-  monorail(mesh, monorailLines, terrain, canStand);
+  const tracks = monorail(mesh, monorailLines, terrain, canStand);
   names.push('Seattle Center Monorail');
 
   // Sinks the bowl into the terrain (only paths cross it; nothing built so far stands there).
@@ -799,5 +806,6 @@ export function buildLandmarks(
   if (pioneer.totems.length) names.push(`${pioneer.totems.length} totem poles`);
   pools(mesh, poolRings, terrain);
   names.push(`${poolRings.length} pools`);
-  return { mesh, names };
+  const round = (v: number) => Math.round(v * 100) / 100;
+  return { mesh, names, monorail: tracks.map((t) => t.flatMap((p) => [round(p.x), round(p.y), round(p.z)])) };
 }

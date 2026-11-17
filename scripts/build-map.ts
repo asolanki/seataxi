@@ -240,6 +240,7 @@ async function main() {
     bins,
     streets: exportStreets(roads),
     neighborhoods: NEIGHBORHOODS,
+    monorail: landmarks.monorail,
     attribution: '© OpenStreetMap contributors (ODbL) · Elevation: USGS 3DEP',
   };
   await mkdir(OUT_DIR, { recursive: true });

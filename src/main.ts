@@ -17,6 +17,7 @@ import { Router } from './routing';
 import { DISPATCH, loadAutonomy, RETRAIN_RATING } from './lore';
 import { StuntTracker, STREAK_WINDOW } from './stunts';
 import { Surroundings } from './surroundings';
+import { MonorailTrains } from './monorail';
 
 const STEP = 1 / 60;
 const MAX_STEPS_PER_FRAME = 5;
@@ -95,6 +96,7 @@ const effects = new TireEffects(scene);
 const router = new Router(map.meta.graph);
 const game = new FareGame(router, map.meta.places);
 const navigation = new Navigation(scene);
+const monorailTrains = new MonorailTrains(scene, map.meta.monorail ?? [], gradient);
 const audio = new CarAudio();
 const sound: DriveSound = { speed: 0, slipSpeed: 0, drifting: false, grounded: false, torque: 0 };
 let userMuted = false;
@@ -256,6 +258,7 @@ function setTimeOfDay(n: number) {
   sky.setNight(n);
   world.setNight(n);
   headlights.intensity = n * HEADLIGHT_INTENSITY;
+  monorailTrains.setNight(n);
 }
 
 /** The shift total counts up toward what's been earned, like a taxi meter. */
@@ -374,6 +377,7 @@ renderer.setAnimationLoop((now) => {
   sun.position.copy(shadowFocus).addScaledVector(SUN_DIR, SUN_DISTANCE);
   sky.update(camera, now / 1000);
   world.water.update(now / 1000);
+  monorailTrains.update(dt);
   world.updateProps(camera.position);
 
   speedEl.data = String(Math.round(car.speed * MS_TO_MPH));

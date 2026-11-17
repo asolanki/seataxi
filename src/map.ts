@@ -24,6 +24,8 @@ export interface MapMeta {
   neighborhoods: Neighborhood[];
   graph: RouteGraph;
   places: Place[];
+  /** Monorail beam tops (x, y, z per point), one polyline per track. */
+  monorail: number[][];
   attribution: string;
 }
 
