@@ -27,16 +27,25 @@ const SPRING = 32000;
 const DAMPER = 3200;
 
 /**
- * Engine pull fades linearly to zero at MAX_SPEED, so speed approaches it exponentially
- * (time constant MAX_SPEED / ENGINE_ACCEL ≈ 3 s): 0-60 mph in ~2 s, 100 mph after ~5 s,
- * 115 mph only after ~8 s of clean driving. Losing speed is expensive; that's the challenge.
+ * Single-speed EV drivetrain. Full motor torque from a standstill up to BASE_SPEED (an instant,
+ * flat shove: 0-30 mph in ~0.8 s), then constant power: pull falls off as 1/speed and aero drag
+ * closes it out at MAX_SPEED (measured on Alaskan Way: 0-60 mph 1.9 s, 0-100 mph 6.2 s). Lifting
+ * off regenerates: a firm, steady slow-down like one-pedal driving that blends into a hold.
  */
 export const MAX_SPEED = 56; // m/s, about 125 mph
-const ENGINE_ACCEL = 18;
+const LAUNCH_ACCEL = 19; // m/s² at full torque
+const BASE_SPEED = 14; // m/s (~31 mph): the motor runs out of torque and into its power limit here
+const POWER_ACCEL = LAUNCH_ACCEL * BASE_SPEED; // accel × speed (m²/s³) along the power limit
+/** Aero drag coefficient (1/m) that exactly balances full power at MAX_SPEED. */
+const AERO = POWER_ACCEL / MAX_SPEED ** 3;
+const REGEN_DECEL = 2.6; // m/s² lift-off regen
+const REGEN_FADE_SPEED = 5; // regen eases out below this, where the hold takes over
 const BRAKE_ACCEL = 24;
 const REVERSE_SPEED = 12;
-const ROLLING_DRAG = 0.12; // fraction of forward speed lost per second when coasting
+const REVERSE_ACCEL = 11;
 const HOLD_SPEED = 2; // below this with no input, the car holds still (no rolling downhill)
+/** How loud regen sounds relative to full drive torque (it is a gentler load on the motor). */
+const REGEN_TORQUE = 0.45;
 
 // Rear grips harder than front so the car straightens out on its own unless drifting.
 const GRIP_FRONT = 1.8;
@@ -95,6 +104,8 @@ export interface CarTelemetry {
   grounded: number;
   /** Rear tire contact patches, left then right. */
   rear: { x: number; y: number; z: number; grounded: boolean }[];
+  /** Motor load, -1..1: drive torque positive, regen and blended braking negative. */
+  torque: number;
 }
 
 /** Velocity jolts the car's own tires didn't cause, since the last takeJolts(). */
@@ -136,7 +147,7 @@ export class Car {
   private readonly lastVel = new THREE.Vector3();
   private jolts: Jolts = { impact: 0, landing: 0 };
   readonly telemetry: CarTelemetry = {
-    speed: 0, forwardSpeed: 0, throttle: 0, braking: false, drifting: false, slipSpeed: 0, slipAngle: 0, grounded: 0,
+    speed: 0, forwardSpeed: 0, throttle: 0, braking: false, drifting: false, slipSpeed: 0, slipAngle: 0, grounded: 0, torque: 0,
     rear: [{ x: 0, y: 0, z: 0, grounded: false }, { x: 0, y: 0, z: 0, grounded: false }],
   };
 
@@ -207,14 +218,25 @@ export class Car {
     this.steerAngle += THREE.MathUtils.clamp(targetSteer - this.steerAngle, -STEER_RATE * dt, STEER_RATE * dt);
 
     let driveForce = 0;
+    let torque = 0;
     if (input.throttle > 0) {
-      const headroom = Math.max(0, 1 - this.speed / MAX_SPEED);
-      driveForce += MASS * ENGINE_ACCEL * input.throttle * headroom;
+      const pull = Math.min(LAUNCH_ACCEL, POWER_ACCEL / Math.max(this.speed, 0.1));
+      driveForce += MASS * pull * input.throttle;
+      torque = (pull / LAUNCH_ACCEL) * input.throttle;
     }
     if (input.brake > 0) {
-      if (forwardSpeed > 0.5) driveForce -= MASS * BRAKE_ACCEL * input.brake;
-      else if (forwardSpeed > -REVERSE_SPEED) driveForce -= MASS * ENGINE_ACCEL * 0.6 * input.brake;
+      if (forwardSpeed > 0.5) {
+        driveForce -= MASS * BRAKE_ACCEL * input.brake;
+        torque = -input.brake; // blended braking: the motor regenerates as hard as it can
+      } else if (forwardSpeed > -REVERSE_SPEED) {
+        driveForce -= MASS * REVERSE_ACCEL * input.brake;
+        torque = 0.6 * input.brake;
+      }
     }
+    if (input.throttle === 0 && input.brake === 0 && this.speed > HOLD_SPEED) {
+      torque = -REGEN_TORQUE * Math.min(1, this.speed / REGEN_FADE_SPEED);
+    }
+    driveForce -= MASS * AERO * forwardSpeed * Math.abs(forwardSpeed);
 
     const com = this.pos.clone().addScaledVector(up, -COM_DROP);
     const wheelFwd = new THREE.Vector3();
@@ -267,9 +289,10 @@ export class Car {
 
       let longitudinal = (driveForce / 4) * dt;
       if (input.throttle === 0 && input.brake === 0) {
+        // Lift-off regen: steady deceleration, easing out into the standstill hold.
         longitudinal -= Math.abs(wheelSpeed) < HOLD_SPEED
           ? THREE.MathUtils.clamp(wheelSpeed * quarterMass, -maxLateral, maxLateral)
-          : wheelSpeed * quarterMass * ROLLING_DRAG * dt;
+          : Math.sign(wheelSpeed) * quarterMass * REGEN_DECEL * Math.min(1, Math.abs(wheelSpeed) / REGEN_FADE_SPEED) * dt;
       }
       if (input.handbrake && !drifting && !w.front) longitudinal -= THREE.MathUtils.clamp(wheelSpeed * quarterMass, -maxLateral, maxLateral);
 
@@ -318,6 +341,7 @@ export class Car {
     tel.slipSpeed = grounded > 0 ? slipSpeed : 0;
     tel.slipAngle = Math.atan2(slipSpeed, Math.abs(forwardSpeed));
     tel.grounded = grounded;
+    tel.torque = torque;
     // Wheels are ordered FL, FR, RL, RR (+x is the driver's left).
     for (const [i, w] of [this.wheels[2], this.wheels[3]].entries()) {
       tel.rear[i].x = w.contact.x;

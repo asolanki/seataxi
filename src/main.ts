@@ -86,7 +86,7 @@ const router = new Router(map.meta.graph);
 const game = new FareGame(router, map.meta.places);
 const navigation = new Navigation(scene);
 const audio = new CarAudio();
-const sound: DriveSound = { speed: 0, throttle: 0, slipSpeed: 0, drifting: false, grounded: false };
+const sound: DriveSound = { speed: 0, slipSpeed: 0, drifting: false, grounded: false, torque: 0 };
 let userMuted = false;
 game.onEvent = (kind) => audio.chime(kind);
 const startButton = document.getElementById('start-shift') as HTMLButtonElement;
@@ -258,7 +258,7 @@ renderer.setAnimationLoop((now) => {
   const jolts = car.takeJolts();
   const p = car.mesh.position;
   game.update(dt, p.x, p.y, p.z, t, jolts, streets.roadAt(p.x, p.z, heading.x, heading.z, 0) < 0);
-  sound.speed = t.speed; sound.throttle = t.throttle; sound.slipSpeed = t.slipSpeed;
+  sound.speed = t.speed; sound.slipSpeed = t.slipSpeed; sound.torque = t.torque;
   sound.drifting = t.drifting; sound.grounded = t.grounded > 0;
   audio.update(dt, sound);
   if (!paused && (jolts.impact > 1 || jolts.landing > 4)) audio.impact(Math.max(jolts.impact, jolts.landing * 0.4) / 15);
