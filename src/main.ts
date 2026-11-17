@@ -18,6 +18,7 @@ import { DISPATCH, loadAutonomy, RETRAIN_RATING } from './lore';
 import { StuntTracker, STREAK_WINDOW } from './stunts';
 import { Surroundings } from './surroundings';
 import { MonorailTrains } from './monorail';
+import { Ferries } from './ferries';
 import { StreetLife } from './streetlife';
 import { AdaptiveResolution, Profiler } from './perf';
 import { Menu, type Quality, type Settings } from './menu';
@@ -102,6 +103,7 @@ const router = new Router(map.meta.graph);
 const game = new FareGame(router, map.meta.places);
 const navigation = new Navigation(scene);
 const monorailTrains = new MonorailTrains(scene, map.meta.monorail ?? [], gradient);
+const ferries = new Ferries(scene, gradient);
 const streetLife = new StreetLife(scene, map.meta.streets, world.heights, map.meta.terrain, gradient);
 /** Free drive (no shift): an ordinary weekday afternoon. */
 streetLife.setMix({ pedestrians: 130, scooters: 14, cyclists: 12, robots: 6, night: 0 });
@@ -276,6 +278,7 @@ function setTimeOfDay(n: number) {
   world.setNight(n);
   headlights.intensity = n * HEADLIGHT_INTENSITY;
   monorailTrains.setNight(n);
+  ferries.setNight(n);
 }
 
 /** The shift total counts up toward what's been earned, like a taxi meter. */
@@ -413,6 +416,7 @@ renderer.setAnimationLoop((now) => {
   sky.update(camera, now / 1000);
   world.water.update(now / 1000);
   monorailTrains.update(dt);
+  ferries.update(dt);
   world.updateProps(camera.position);
 
   profiler.section('hud');

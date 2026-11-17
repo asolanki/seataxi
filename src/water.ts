@@ -6,6 +6,8 @@ import * as THREE from 'three';
  */
 
 export const WATER_LEVEL = 0.8;
+/** The flat bay floor the map build lays under Elliott Bay (scripts/lib/mapdata.ts SEABED). */
+const SEABED_FLOOR = -3;
 
 export interface Water {
   mesh: THREE.Mesh;
@@ -68,7 +70,11 @@ export function createWater(
         vec2 uv = (vWorld.xz - bounds.xy) / bounds.zw;
         float inside = step(0.0, uv.x) * step(uv.x, 1.0) * step(0.0, uv.y) * step(uv.y, 1.0);
         float ground = texture2D(tHeight, clamp(uv, 0.0, 1.0)).r;
-        float depth = mix(40.0, level - ground, inside);
+        // The map's bay floor is a flat stand-in (the DEM has no bathymetry): wherever the ground
+        // sits on it, the water is open Elliott Bay and reads deep, exactly like beyond the grid,
+        // so the grid edge leaves no seam. Only real shore slopes get the shallow tint.
+        float openBay = 1.0 - smoothstep(${SEABED_FLOOR.toFixed(1)} + 0.2, ${SEABED_FLOOR.toFixed(1)} + 1.2, ground);
+        float depth = mix(40.0, mix(level - ground, 40.0, openBay), inside);
 
         // Wave normal from two scrolling noise layers.
         vec2 p = vWorld.xz * 0.03;
