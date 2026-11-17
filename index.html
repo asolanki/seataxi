@@ -28,6 +28,18 @@
       #menu label { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 10px; font-weight: 600; }
       #menu select, #menu input { flex: 0 0 60%; font: inherit; }
       #resume { width: 100%; }
+      /* Touch controls (phones/tablets): steering pad bottom-left, pedals bottom-right. */
+      #touch { position: fixed; inset: auto 0 0 0; height: 0; pointer-events: none; z-index: 3; }
+      #touch-steer, #touch button { pointer-events: auto; touch-action: none; user-select: none; -webkit-user-select: none; }
+      #touch-steer { position: fixed; left: 16px; bottom: 20px; width: min(42vw, 260px); height: 72px; border-radius: 36px; display: flex; align-items: center; justify-content: center; }
+      #touch-steer i { width: 60px; height: 60px; border-radius: 50%; background: var(--teal); opacity: 0.85; transition: transform 0.12s; }
+      #touch-steer.on i { transition: none; }
+      #touch-pedals { position: fixed; right: 16px; bottom: 20px; display: grid; grid-template-columns: auto auto; gap: 10px; }
+      #touch button { min-width: 74px; min-height: 64px; font-size: 15px; font-weight: 700; }
+      #touch button.gas { grid-row: span 2; min-height: 138px; background: #1f6b5e; }
+      #touch button.on { background: var(--teal); color: #08201d; }
+      body.touch #help { display: none; }
+      body.touch #speedo { bottom: auto; top: calc(clamp(140px, 20vw, 230px) + 112px); }
       /* Full map: a see-through, click-through overlay; the game keeps running underneath. */
       #map-overlay { position: fixed; inset: 56px 24px 64px; pointer-events: none; color: var(--ink); display: flex; flex-direction: column; align-items: center; }
       #map-overlay h2 { margin: 0 0 6px; font-size: 16px; text-shadow: 0 1px 3px #000a; }
@@ -52,6 +64,16 @@
       #ticker.fresh { animation: ticker 0.6s ease-out; }
       @keyframes ticker { from { opacity: 0; transform: translateX(-50%) translateY(6px); } to { opacity: 1; transform: translateX(-50%); } }
       [hidden] { display: none !important; }
+      /* Phone landscape: compact the shift panel so the road stays visible. */
+      @media (max-height: 500px) {
+        #game-panel { top: 64px; width: 230px; padding: 8px 10px; font-size: 11px; }
+        #game-panel h2 { font-size: 14px; margin-bottom: 4px; }
+        #game-panel p { margin: 4px 0; }
+        #fare-objective, #data-line, #ticker { display: none; }
+        #shift-stats { font-size: 15px; }
+        #game-actions button { padding: 6px 8px; }
+        #help { display: none; }
+      }
       @media (max-width: 760px) {
         #status { top: auto !important; bottom: 115px; font-size: 10px !important; }
         #game-panel { top: 120px; width: 220px; padding: 10px; }
@@ -130,6 +152,14 @@
       <div id="help" class="panel"><b>W/S</b> drive · <b>A/D</b> steer · <b>Space</b> drift · <b>R</b> reset<br />Mouse: <b>drag</b> look around · <b>wheel</b> zoom · <b>double-click</b> recenter<br />Gamepad: <b>RT/LT</b> drive · stick steer · <b>A</b> drift · <b>Y</b> reset</div>
       <div id="ticker" class="panel" aria-live="polite"><b>DISPATCH</b><span id="ticker-text"></span></div>
       <div id="attribution"></div>
+    </div>
+    <div id="touch" hidden>
+      <div id="touch-steer" class="panel" aria-label="Steer: drag left or right"><i></i></div>
+      <div id="touch-pedals">
+        <button data-code="Space">Drift</button>
+        <button data-code="KeyW" class="gas">Go</button>
+        <button data-code="KeyS">Brake</button>
+      </div>
     </div>
     <div id="map-overlay" hidden>
       <h2>Seattle · North ↑</h2>
