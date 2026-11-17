@@ -304,7 +304,7 @@ function updateStuntHud() {
   stuntEl.classList.toggle('on', !!active || streakAlive);
   if (!active && !streakAlive) return;
   stuntLabel.textContent = active ? stunts.label(active.kind) : 'Streak';
-  stuntValue.textContent = active ? `$${(active.value * stunts.multiplier).toFixed(2)}` : '';
+  stuntValue.textContent = active ? `$${(active.value * stunts.multiplier * game.bountyRate).toFixed(2)}` : '';
   stuntStreak.textContent = `×${stunts.multiplier}`;
   streakBar.style.width = `${streakAlive ? Math.max(0, 1 - stunts.sinceLast / STREAK_WINDOW) * 100 : active ? 100 : 0}%`;
 }
