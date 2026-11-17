@@ -1,5 +1,5 @@
 import type { CarTelemetry, Jolts } from './car';
-import { bountyRate, DRIVER_CUT, loadAutonomy, saveAutonomy, SCENARIOS, SLOTS, type Scenario, type Slot } from './lore';
+import { bountyRate, COMFORT_ROUTING_FEE, DRIVER_CUT, loadAutonomy, saveAutonomy, SCENARIOS, SLOTS, type Scenario, type Slot } from './lore';
 import { Router, type Place } from './routing';
 import type { Stunt } from './stunts';
 
@@ -285,18 +285,21 @@ export class FareGame {
   private dropoff(x: number, z: number) {
     const fare = this.rideBase + this.speedBonus();
     const tips = this.rideTips + this.comfortTip();
-    const paid = fare + tips;
+    // Comfort Routing™: the rider pays to see less of the city; the route is the same one.
+    const comfortFee = this.scenario.comfortRouting ? COMFORT_ROUTING_FEE : 0;
+    const paid = fare + tips + comfortFee;
     const yours = fare * DRIVER_CUT + tips;
     const stars = this.stars();
     const timeBonus = Math.round(15 + this.speedBonus() * 2);
     this.earnings = Math.round((this.earnings + yours) * 100) / 100;
     this.fares += fare * DRIVER_CUT;
-    this.kept += fare - fare * DRIVER_CUT;
+    this.kept += fare - fare * DRIVER_CUT + comfortFee;
     this.tips += tips;
     this.ratings.push(stars);
     this.completed++;
     this.timeLeft += timeBonus;
-    this.lastReceipt = `Rider paid $${paid.toFixed(2)} · SeaTaxi kept $${(fare - fare * DRIVER_CUT).toFixed(2)} · you $${yours.toFixed(2)} · ${'★'.repeat(stars)}${'☆'.repeat(5 - stars)} · +${timeBonus}s`;
+    const comfortLine = comfortFee ? ` · Comfort Routing™ $${comfortFee.toFixed(2)} (route unchanged)` : '';
+    this.lastReceipt = `Rider paid $${paid.toFixed(2)} · SeaTaxi kept $${(fare - fare * DRIVER_CUT + comfortFee).toFixed(2)}${comfortLine} · you $${yours.toFixed(2)} · ${'★'.repeat(stars)}${'☆'.repeat(5 - stars)} · +${timeBonus}s`;
     this.say(this.scenario.thanks);
     this.chatCooldown = 4;
     this.lastPlace = this.target;

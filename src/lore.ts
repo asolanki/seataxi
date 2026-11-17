@@ -38,6 +38,8 @@ export const SLOTS: Slot[] = [
       'Link light rail is single-tracking between Capitol Hill and Westlake. Again.',
       'Return-to-office compliance: 94%. Traffic on Denny: also 94%.',
       'Empty SeaTaxis circling South Lake Union to avoid parking fees: 1,214. That is efficiency.',
+      'Return-to-office day: 40,000 commuters walk past people who never had an office to return to.',
+      'Sweep crews start at 6 AM so the commute looks clean by 8. The people are not removed, only rescheduled.',
     ],
   },
   {
@@ -51,6 +53,8 @@ export const SLOTS: Slot[] = [
       'The Gum Wall has been re-gummed. The city calls it "civic participation."',
       'The line at the first Starbucks is longer than the line at the Space Needle. Both are a line.',
       'Rain detected: 100% chance of it continuing. Tourists detected: 100% surprised.',
+      'Cruise passengers are advised the Seattle experience is curated. The curation is done with pressure washers.',
+      'The Gum Wall gets 400 photos an hour. The line outside the day shelter on 2nd gets none.',
     ],
   },
   {
@@ -64,6 +68,8 @@ export const SLOTS: Slot[] = [
       'Pike/Pine crowd density: high. Model confidence in "person": 97%. In "person holding a slice": 61%.',
       'Dick\'s Drive-In Broadway line: 31 people. Estimated deluxe wait: worth it.',
       'Reminder: cleaning fees are charged to the vehicle. The vehicle is you.',
+      '1:12 AM. An outreach van is idling on 3rd & Pine. It is the only vehicle downtown not optimizing anything.',
+      'Outreach workers have used nine naloxone kits since midnight. The bars close at 2. The crisis does not.',
     ],
   },
   {
@@ -77,6 +83,8 @@ export const SLOTS: Slot[] = [
       'Seattle Center parking: $45. SeaTaxi: also $45, but with a robot. Allegedly.',
       'The monorail is on time. The monorail is always on time. Be like the monorail.',
       'Ferry update: the 7:05 to Bainbridge is now the 7:50 to Bainbridge.',
+      'Climate Pledge Arena: 17,100 heated seats. Under I-5: no seats, not heated.',
+      'Forecast: 38°F and rain. Severe-weather shelters open when it is "severe," as defined by a committee that meets indoors.',
     ],
   },
 ];
@@ -97,7 +105,36 @@ export const DISPATCH = [
   'The Seattle Freeze is not a weather condition. Riders will not talk to you. Several will rate you.',
   'Sidewalk delivery robot union drive: 3 for, 0 against, 41 stuck on a curb.',
   'Wellness reminder: hydrate. Water is $6 at Pike Place.',
+  // The housing crisis, as the system sees it.
+  'King County counted 18,365 people without a home this year. The empty luxury units downtown were not asked.',
+  'A tent costs $79. The lidar on your roof costs $12,000. Only one of them is insured.',
+  'Reminder: the naloxone in the glovebox is a safety feature, not an edge case. Do not log it.',
+  'Model update: people living outside are now classified out-of-distribution. The car will not see them. Riders already didn\'t.',
+  'Comfort Routing™ is now available: $4.99 to see less of the city you live in.',
+  'Overdose deaths are down this year. Analysts credit naloxone, outreach workers, and how many have already died.',
+  'Public Health installed naloxone vending machines downtown. The naloxone is free. The housing has a waitlist.',
+  'Fentanyl is mostly smoked now, not injected. The city responded by removing benches.',
+  'The new spikes under the Cherry St overpass won a design award. The jury did not sleep there.',
+  'A tech company pledged $2 billion for housing. The press release was housed immediately.',
+  'A former SeaTaxi safety driver is living in his car on Dexter. He kept a 4.9 rating.',
+  'Reminder: you are one missed rent payment from being out-of-distribution yourself. Drive safe.',
+  'The camp under I-5 has a mutual-aid fridge and a shared phone charger. City Hall has a task force.',
+  'Rent for a one-bedroom on Capitol Hill: $2,300. Your shift earnings: see receipt. Do the math somewhere private.',
 ];
+
+/** Read on dispatch when a sweep moves an encampment between shifts. `{site}` and `{n}` are filled in. */
+export const SWEEP_NOTICES = [
+  'Sweep complete at {site}: {n} tents relocated one block. Housing units created: 0.',
+  '{site} encampment relocated one block. The Mayor\'s office reports the problem solved.',
+  'Notice posted at {site}: residents have 72 hours to move their homes to a different sidewalk.',
+  'Sweep at {site}: {n} tents, two sleeping bags and a birth certificate thrown out. The sidewalk is clean.',
+];
+
+/** Feed line when the taxi passes an encampment: the training set doesn't want them. */
+export const OUT_OF_DISTRIBUTION = 'Out of distribution · not logged';
+
+/** Premium riders pay to avoid "visual discomfort." The route doesn't change; the fee does. */
+export const COMFORT_ROUTING_FEE = 4.99;
 
 /** How a rider reacts: tips, comfort, and whether the training team is riding along. */
 export interface Temperament {
@@ -136,6 +173,8 @@ export interface Scenario {
   crash: string[];
   /** Said on arrival. */
   thanks: string[];
+  /** Buys Comfort Routing™: a fee on the receipt for a route that doesn't change. */
+  comfortRouting?: boolean;
 }
 
 const HOODS = ['Capitol Hill Station', 'Cal Anderson Park', 'Elliott Bay Book Company', 'Westlake Center', 'Occidental Square', 'Seattle Central College'];
@@ -144,7 +183,7 @@ const SIGHTS = ['Pike Place Market', 'Space Needle', 'Gum Wall', 'Starbucks Rese
 
 export const SCENARIOS: Scenario[] = [
   {
-    label: 'Amazon PM, RTO day', slots: ['mon'], weight: 3,
+    label: 'Amazon PM, RTO day', slots: ['mon'], weight: 3, comfortRouting: true,
     from: HOODS, to: ['Amazon Day 1', 'Amazon Spheres'], temperament: COMMUTER,
     hello: ['{place}. If I don\'t badge in by 9, my manager gets a Slack about it.', '{place}. Five days a week now. For "collaboration."', '{place}, please. It\'s always Day 1. It has been Day 1 for nine years.'],
     cheer: ['Please don\'t log that under my employee ID.', 'Is that… allowed?', 'I\'m writing a six-pager about this.'],
@@ -184,7 +223,7 @@ export const SCENARIOS: Scenario[] = [
     thanks: ['See you tomorrow. It\'ll be down tomorrow too.'],
   },
   {
-    label: 'AI founder', slots: ['mon', 'sat', 'sun'], weight: 1.2,
+    label: 'AI founder', slots: ['mon', 'sat', 'sun'], weight: 1.2, comfortRouting: true,
     from: ['Pacific Place', 'Amazon Spheres', 'Starbucks Reserve Roastery', 'Westlake Center'], to: ['Convention Center Summit', 'Convention Center Arch', 'Starbucks Reserve Roastery'], temperament: INSIDER,
     hello: ['{place}. I\'m pitching an AI startup that\'s basically you, but with a subscription.', '{place}. Quick question: how much for your edge cases? Like, all of them.'],
     cheer: ['That\'s a Series A edge case.', 'Labeled. Long tail, baby.', 'Can I license that maneuver?'],
@@ -192,7 +231,7 @@ export const SCENARIOS: Scenario[] = [
     thanks: ['I\'ll put you on the waitlist for our product. It replaces you.'],
   },
   {
-    label: 'Cruise-ship tourists', slots: ['sat'], weight: 3,
+    label: 'Cruise-ship tourists', slots: ['sat'], weight: 3, comfortRouting: true,
     from: ['Pier 66 Cruise Terminal', 'Pike Place Market', 'Seattle Aquarium'], to: SIGHTS, temperament: { ...NERVOUS, comfortLoss: 1.4, stuntComfort: -6, comfortTip: 1.5 },
     hello: ['{place}! Is that where they throw the fish?', 'We have four hours in port. {place}, then the first Starbucks, then the ship.', '{place}. Is it always this… moist?'],
     cheer: ['Is this part of the tour?!', 'Harold, film this!'],
@@ -249,7 +288,7 @@ export const SCENARIOS: Scenario[] = [
     thanks: ['Keep it weird. Well, keep it.'],
   },
   {
-    label: 'City Council member', slots: ['mon'], weight: 1,
+    label: 'City Council member', slots: ['mon'], weight: 1, comfortRouting: true,
     from: ['City Hall'], to: ['Convention Center Summit', 'Amazon Spheres', 'Westlake Center'], temperament: INSIDER,
     hello: ['{place}. I\'m presenting our new transit vision. Robotaxis are the transit.', '{place}. Ribbon-cutting for a bike lane we just removed.'],
     cheer: ['I\'ll be referring that to committee.', 'Let\'s get that on the agenda.'],

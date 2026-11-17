@@ -15,7 +15,7 @@ import { CarAudio, type DriveSound } from './audio';
 import { FareGame } from './fares';
 import { Navigation } from './navigation';
 import { Router } from './routing';
-import { DISPATCH, loadAutonomy, RETRAIN_RATING } from './lore';
+import { DISPATCH, loadAutonomy, OUT_OF_DISTRIBUTION, RETRAIN_RATING, SWEEP_NOTICES } from './lore';
 import { StuntTracker, STREAK_WINDOW } from './stunts';
 import { Surroundings } from './surroundings';
 import { MonorailTrains } from './monorail';
@@ -23,6 +23,7 @@ import { Ferries } from './ferries';
 import { FREE_DRIVE_WEATHER, SHIFT_WEATHER, Weather } from './weather';
 import { StreetLife } from './streetlife';
 import { Traffic } from './traffic';
+import { Encampments } from './encampments';
 import { AdaptiveResolution, Profiler } from './perf';
 import { Menu, type Quality, type Settings } from './menu';
 
@@ -116,6 +117,12 @@ streetLife.setMix({ pedestrians: 130, scooters: 14, cyclists: 12, robots: 6, nig
 const traffic = new Traffic(scene, physics, map.meta.streets, world.heights, map.meta.terrain, map.meta.signals, gradient);
 /** Traffic near misses pay like prop near misses; offset ids so they never share a prop's cooldown. */
 const TRAFFIC_ID_OFFSET = 1e7;
+const encampments = new Encampments(scene, physics, map.meta.streets, world.heights, world.footprints, map.meta.terrain, gradient);
+/** The feed notes a camp the taxi passes at most this often (s), per camp. */
+const OOD_REPEAT = 30;
+const oodShownAt = new Map<number, number>();
+/** Every shift the city sweeps a site or two; dispatch reads one notice after the headline. */
+const SWEEPS_PER_SHIFT = 2;
 const carVelocity = new THREE.Vector3();
 /** The taxi as street life and traffic see it; updated in place every frame. */
 const carState = { position: car.mesh.position, velocity: carVelocity, heading };
@@ -161,6 +168,10 @@ const startShift = () => {
   game.start(car.mesh.position.x, car.mesh.position.z);
   setTimeOfDay(game.slot.night);
   ticker.restart(game.slot.headline);
+  const swept = encampments.sweep(SWEEPS_PER_SHIFT);
+  const sweptTents = 6 + Math.floor(Math.random() * 12);
+  const notice = SWEEP_NOTICES[Math.floor(Math.random() * SWEEP_NOTICES.length)];
+  if (swept.length) ticker.queue.push(notice.replace('{site}', swept[0]).replace('{n}', String(sweptTents)));
   streetLife.setMix({ ...game.slot.crowd, night: game.slot.night });
   traffic.setMix({ ...game.slot.traffic, night: game.slot.night });
   weather.set(SHIFT_WEATHER[game.slot.id] ?? FREE_DRIVE_WEATHER);
@@ -495,6 +506,14 @@ renderer.setAnimationLoop((now) => {
     for (const m of traffic.nearMisses) around.grazes.push({ id: m.id + TRAFFIC_ID_OFFSET, label: m.label });
     stunts.update(dt, t, jolts, around);
   }
+  // People living outside: the car sees them, the training set is told not to.
+  if (dt > 0 && !freeCam && car.speed > 4) {
+    const camp = encampments.near(car.mesh.position.x, car.mesh.position.z);
+    if (camp >= 0 && effectTime - (oodShownAt.get(camp) ?? -Infinity) > OOD_REPEAT) {
+      oodShownAt.set(camp, effectTime);
+      feedLine(OUT_OF_DISTRIBUTION, true);
+    }
+  }
   profiler.section('hud');
   updateStuntHud();
   tickEarnings(frameDt);
@@ -519,4 +538,4 @@ renderer.setAnimationLoop((now) => {
   }
 });
 
-if (import.meta.env.DEV) Object.assign(window, { __game: { car, physics, scene, camera, renderer, post, sun, game, router, minimap, audio, stunts, streets, surroundings, world, map, gradient, streetLife, traffic, weather, profiler, resolution, setFreeCam } });
+if (import.meta.env.DEV) Object.assign(window, { __game: { car, physics, scene, camera, renderer, post, sun, game, router, minimap, audio, stunts, streets, surroundings, world, map, gradient, streetLife, traffic, weather, encampments, profiler, resolution, setFreeCam } });
