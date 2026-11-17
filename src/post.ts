@@ -13,8 +13,12 @@ export class PostFX {
 
   constructor(private readonly renderer: THREE.WebGLRenderer) {
     const size = renderer.getDrawingBufferSize(new THREE.Vector2());
+    // 8-bit sRGB storage: half the bandwidth of half-float through MSAA, resolve and the
+    // composite, with no banding (sRGB spends its precision on the darks). Highlights clip at 1,
+    // which the grade below would flatten anyway.
     this.target = new THREE.WebGLRenderTarget(size.x, size.y, {
-      type: THREE.HalfFloatType,
+      type: THREE.UnsignedByteType,
+      colorSpace: THREE.SRGBColorSpace,
       samples: 4,
       depthTexture: new THREE.DepthTexture(size.x, size.y),
     });

@@ -156,3 +156,45 @@ export class Profiler {
     ].join('\n');
   }
 }
+
+/** GPU time per frame the governor aims under (ms): 120 Hz leaves 8.3 ms; the rest is headroom. */
+const GPU_BUDGET = 6;
+/** Below this the resolution steps back up. */
+const GPU_COMFORT = 4.2;
+/** Without GPU timers, frames slower than this (ms) count as over budget. */
+const FRAME_BUDGET = 8.9;
+const SCALE_MIN = 0.6;
+const SCALE_STEP = 0.05;
+/** Seconds between changes: each one reallocates the canvas and the post target. */
+const SETTLE = 1;
+
+/**
+ * Dynamic resolution: trades pixels for frame rate when the GPU is the bottleneck, so a big
+ * window or a heavy view keeps 120 fps instead of dropping frames. Reads the profiler once
+ * per window; `scale` multiplies the renderer's pixel ratio.
+ */
+export class AdaptiveResolution {
+  scale = 1;
+  private settle = 0;
+  private seen: PerfStats | null = null;
+
+  constructor(private readonly profiler: Profiler, private readonly apply: (scale: number) => void) {}
+
+  update(dt: number) {
+    this.settle -= dt;
+    const s = this.profiler.stats;
+    if (s === this.seen || this.settle > 0 || !s.fps) return;
+    this.seen = s;
+    const timed = s.gpu !== null;
+    const over = timed ? s.gpu! > GPU_BUDGET : s.frame > FRAME_BUDGET && s.cpu < 4;
+    const under = timed ? s.gpu! < GPU_COMFORT : s.frame < 8.5;
+    let next = this.scale;
+    if (over) next = Math.max(SCALE_MIN, this.scale - SCALE_STEP * (timed && s.gpu! > GPU_BUDGET * 1.3 ? 2 : 1));
+    else if (under) next = Math.min(1, this.scale + SCALE_STEP);
+    next = Math.round(next / SCALE_STEP) * SCALE_STEP;
+    if (next === this.scale) return;
+    this.scale = next;
+    this.settle = SETTLE;
+    this.apply(next);
+  }
+}

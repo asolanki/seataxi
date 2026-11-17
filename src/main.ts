@@ -19,7 +19,7 @@ import { StuntTracker, STREAK_WINDOW } from './stunts';
 import { Surroundings } from './surroundings';
 import { MonorailTrains } from './monorail';
 import { StreetLife } from './streetlife';
-import { Profiler } from './perf';
+import { AdaptiveResolution, Profiler } from './perf';
 
 const STEP = 1 / 60;
 const MAX_STEPS_PER_FRAME = 5;
@@ -29,7 +29,9 @@ const [, map] = await Promise.all([RAPIER.init(), loadMap()]);
 
 const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
 // Post-processing is per-pixel; 1.5x keeps Retina crisp without quadrupling the fill cost.
-renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+// `resolution.scale` (perf.ts) lowers it further whenever the GPU can't hold 120 fps.
+const MAX_PIXEL_RATIO = 1.5;
+renderer.setPixelRatio(Math.min(devicePixelRatio, MAX_PIXEL_RATIO));
 renderer.setSize(innerWidth, innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
@@ -326,7 +328,7 @@ function resize() {
   const width = Math.max(1, innerWidth), height = Math.max(1, innerHeight);
   camera.aspect = width / height;
   camera.updateProjectionMatrix();
-  renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+  renderer.setPixelRatio(Math.min(devicePixelRatio, MAX_PIXEL_RATIO) * resolution.scale);
   renderer.setSize(width, height);
   post.setSize(width, height);
 }
@@ -341,6 +343,7 @@ function setFreeCam(pos: [number, number, number] | null, target: [number, numbe
 }
 
 const profiler = new Profiler(renderer);
+const resolution = new AdaptiveResolution(profiler, resize);
 let last = performance.now();
 let accumulator = 0;
 let effectTime = 0;
@@ -349,6 +352,7 @@ renderer.setAnimationLoop((now) => {
   const frameDt = Math.min((now - last) / 1000, STEP * MAX_STEPS_PER_FRAME);
   last = now;
   if (density !== devicePixelRatio) { density = devicePixelRatio; resize(); }
+  resolution.update(frameDt);
   const paused = document.hidden;
   const dt = paused ? 0 : frameDt;
   if (audio.muted !== (userMuted || paused)) audio.setMuted(userMuted || paused);
@@ -428,4 +432,4 @@ renderer.setAnimationLoop((now) => {
   profiler.endFrame();
 });
 
-if (import.meta.env.DEV) Object.assign(window, { __game: { car, physics, scene, camera, renderer, post, sun, game, router, minimap, audio, stunts, streets, surroundings, world, map, gradient, streetLife, profiler, setFreeCam } });
+if (import.meta.env.DEV) Object.assign(window, { __game: { car, physics, scene, camera, renderer, post, sun, game, router, minimap, audio, stunts, streets, surroundings, world, map, gradient, streetLife, profiler, resolution, setFreeCam } });
