@@ -26,7 +26,10 @@
       #game-panel { position: absolute; left: 16px; top: 122px; width: min(280px, calc(100vw - 32px)); padding: 14px; box-sizing: border-box; font-size: 13px; }
       #game-panel h2 { font-size: 18px; margin: 0 0 8px; }
       #game-panel p { margin: 8px 0; line-height: 1.4; }
-      #shift-stats { display: flex; gap: 18px; font-size: 19px; font-weight: 750; font-variant-numeric: tabular-nums; }
+      #shift-stats { display: flex; align-items: baseline; gap: 14px; font-size: 19px; font-weight: 750; font-variant-numeric: tabular-nums; }
+      #meter { margin-left: auto; font-size: 13px; font-weight: 700; color: #f2b33d; }
+      #meter b { font-size: 19px; }
+      #data-line { font-size: 12px; color: #9fd8d1; }
       #comfort { width: 100%; accent-color: var(--teal); }
       #rider-message { color: #d1ece9; min-height: 36px; }
       #game-actions { display: flex; gap: 8px; margin-top: 12px; }
@@ -38,7 +41,8 @@
         #game-panel { top: 120px; width: 220px; padding: 10px; }
         #help { max-width: calc(100vw - 190px); font-size: 10px !important; }
         #attribution { font-size: 8px !important; }
-        #drift { top: auto !important; bottom: 155px; }
+        #stunt { top: auto !important; bottom: 155px; }
+        #bounty-feed { top: auto !important; bottom: 205px; }
         #map-overlay { inset: 40px 8px 48px; }
       }
       #hud { position: fixed; inset: 0; pointer-events: none; color: var(--ink); }
@@ -64,14 +68,20 @@
       #street-sub { font-weight: 600; }
       #street-next { opacity: 0.85; }
       #street-next:empty { display: none; }
-      /* Drift meter: appears while sliding, then flashes the points banked. */
-      #drift { position: absolute; left: 50%; top: 60px; transform: translateX(-50%) scale(0.9); padding: 8px 16px; display: flex; align-items: center; gap: 12px; opacity: 0; transition: opacity 0.15s, transform 0.15s; }
-      #drift.on { opacity: 1; transform: translateX(-50%) scale(1); }
-      #drift .label { font-weight: 800; letter-spacing: 0.14em; color: var(--teal); }
-      #drift-angle { font: 700 20px system-ui, sans-serif; font-variant-numeric: tabular-nums; min-width: 46px; text-align: right; }
-      #drift-bar { width: 120px; height: 6px; border-radius: 3px; background: rgba(255, 255, 255, 0.15); overflow: hidden; }
-      #drift-bar > i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--teal), #f2b33d); }
-      #drift-score { font: 800 18px system-ui, sans-serif; font-variant-numeric: tabular-nums; min-width: 54px; }
+      /* Edge-case chip: the stunt accruing now, its bounty so far, and the streak multiplier. */
+      #stunt { position: absolute; left: 50%; top: 60px; transform: translateX(-50%) scale(0.9); padding: 8px 16px; display: flex; align-items: center; gap: 12px; opacity: 0; transition: opacity 0.15s, transform 0.15s; white-space: nowrap; }
+      #stunt.on { opacity: 1; transform: translateX(-50%) scale(1); }
+      #stunt-label { font-weight: 800; letter-spacing: 0.1em; text-transform: uppercase; color: var(--teal); }
+      #stunt-value { font: 800 20px system-ui, sans-serif; font-variant-numeric: tabular-nums; min-width: 64px; text-align: right; }
+      #stunt-streak { font: 900 18px system-ui, sans-serif; color: #f2b33d; min-width: 30px; }
+      #streak-bar { width: 70px; height: 5px; border-radius: 3px; background: rgba(255, 255, 255, 0.15); overflow: hidden; }
+      #streak-bar > i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--teal), #f2b33d); }
+      /* Bounty feed: each logged edge case floats up and fades. */
+      #bounty-feed { position: absolute; left: 50%; top: 112px; transform: translateX(-50%); margin: 0; padding: 0; list-style: none; text-align: center; }
+      #bounty-feed li { font: 800 16px system-ui, sans-serif; letter-spacing: 0.02em; color: #fff; text-shadow: 0 2px 6px #000c, 0 0 1px #000; animation: bounty 2.2s ease-out forwards; }
+      #bounty-feed li b { color: #f2b33d; }
+      #bounty-feed li.lost { color: #ff8a80; }
+      @keyframes bounty { 0% { opacity: 0; transform: translateY(8px) scale(0.92); } 10% { opacity: 1; transform: none; } 75% { opacity: 1; } 100% { opacity: 0; transform: translateY(-18px); } }
     </style>
   </head>
   <body>
@@ -81,13 +91,15 @@
         <div id="street-name">&nbsp;</div>
         <div id="street-info" class="panel"><div id="street-sub"></div><div id="street-next"></div></div>
       </div>
-      <div id="drift" class="panel"><span class="label">Drift</span><span id="drift-angle">0°</span><div id="drift-bar"><i></i></div><span id="drift-score">0</span></div>
+      <div id="stunt" class="panel"><span id="stunt-label">Drift</span><span id="stunt-value">$0.00</span><span id="stunt-streak">×1</span><div id="streak-bar"><i></i></div></div>
+      <ol id="bounty-feed" aria-live="polite"></ol>
       <canvas id="minimap"></canvas>
       <button id="map-toggle" aria-controls="map-overlay" aria-expanded="false">Map · M / hold Shift</button>
       <section id="game-panel" class="panel" aria-label="Taxi shift">
         <h2 id="fare-title">Your city. Your shift.</h2>
-        <div id="shift-stats"><span id="shift-clock">3:00</span><span id="shift-earnings">$0</span></div>
-        <p id="fare-objective">Pick up riders at real Seattle landmarks. Speed earns fares; smooth driving earns tips.</p>
+        <div id="shift-stats"><span id="shift-clock">3:00</span><span id="shift-earnings">$0</span><span id="meter" hidden>meter <b id="meter-value">$0.00</b></span></div>
+        <p id="fare-objective">SeaTaxi's autopilot is in beta. Riders pay fares and tips; the training team pays a bounty for every edge case you log: drifts, air, close shaves, the oncoming lane. Chain them for a streak. Crashing ends it.</p>
+        <p id="data-line">Training data: 0 edge cases · $0.00</p>
         <div id="comfort-wrap" hidden><label for="comfort">Rider comfort <span id="comfort-value">100%</span></label><progress id="comfort" max="100" value="100"></progress></div>
         <p id="rider-message" aria-live="polite">Free drive, or start a three-minute shift.</p>
         <p id="receipt"></p>

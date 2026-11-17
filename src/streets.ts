@@ -18,6 +18,12 @@ export interface Neighborhood {
 
 const CELL = 24;
 const COMPASS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+/** |cos| between heading and street below which the car is crossing or turning, not driving along it. */
+const LANE_ALIGN = 0.7;
+/** Two-way streets this narrow have no center line (and no lanes to be on the wrong side of). */
+const CENTERLINE_MIN_WIDTH = 6.5;
+/** Meters left of the center line before it counts as the oncoming lane. */
+const ONCOMING_OFFSET = 0.6;
 
 /** Display label for a road with no name tag. */
 function fallbackName(highway: string): string {
@@ -67,6 +73,34 @@ export class StreetLookup {
    * running the way we're heading (dx, dz).
    */
   roadAt(x: number, z: number, dx: number, dz: number, slack = 3): number {
+    const seg = this.segmentAt(x, z, dx, dz, slack);
+    return seg < 0 ? -1 : this.segRoad[seg];
+  }
+
+  /**
+   * Where the car is relative to traffic (US rules: keep right). Off the road surface: offRoad.
+   * Heading against a one-way: wrongWay. Left of a two-way street's center line: oncoming.
+   * Crossing or turning (heading more than ~45° off the street) counts as ok.
+   */
+  laneAt(x: number, z: number, dx: number, dz: number): 'ok' | 'oncoming' | 'wrongWay' | 'offRoad' {
+    const seg = this.segmentAt(x, z, dx, dz, 0);
+    if (seg < 0) return 'offRoad';
+    const road = this.net.roads[this.segRoad[seg]];
+    const o = seg * 4;
+    const [x1, z1, x2, z2] = [this.segs[o], this.segs[o + 1], this.segs[o + 2], this.segs[o + 3]];
+    const vx = x2 - x1, vz = z2 - z1;
+    const len = Math.hypot(vx, vz) || 1;
+    const along = (vx * dx + vz * dz) / len;
+    if (Math.abs(along) < LANE_ALIGN) return 'ok';
+    if (road.o) return along < 0 ? 'wrongWay' : 'ok';
+    if (road.w < CENTERLINE_MIN_WIDTH) return 'ok';
+    const t = Math.max(0, Math.min(1, ((x - x1) * vx + (z - z1) * vz) / (len * len)));
+    // Right of travel in map space (+x east, +z south) is (-dz, dx); taken along the street.
+    const side = ((x - (x1 + vx * t)) * -vz + (z - (z1 + vz * t)) * vx) / len * Math.sign(along);
+    return side < -ONCOMING_OFFSET ? 'oncoming' : 'ok';
+  }
+
+  private segmentAt(x: number, z: number, dx: number, dz: number, slack: number): number {
     let best = -1;
     let bestScore = Infinity;
     for (const id of this.grid.get(this.key(Math.floor(x / CELL), Math.floor(z / CELL))) ?? []) {
@@ -83,7 +117,7 @@ export class StreetLookup {
       const score = Math.max(beyond, 0) + misaligned * 8 - road.k * 0.2;
       if (score < bestScore) {
         bestScore = score;
-        best = this.segRoad[id];
+        best = id;
       }
     }
     return best;

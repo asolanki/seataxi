@@ -14,6 +14,8 @@ import { CarAudio, type DriveSound } from './audio';
 import { FareGame } from './fares';
 import { Navigation } from './navigation';
 import { Router } from './routing';
+import { StuntTracker, STREAK_WINDOW } from './stunts';
+import { Surroundings } from './surroundings';
 
 const STEP = 1 / 60;
 const MAX_STEPS_PER_FRAME = 5;
@@ -89,9 +91,33 @@ const audio = new CarAudio();
 const sound: DriveSound = { speed: 0, slipSpeed: 0, drifting: false, grounded: false, torque: 0 };
 let userMuted = false;
 game.onEvent = (kind) => audio.chime(kind);
+const stunts = new StuntTracker();
+const surroundings = new Surroundings(map.meta, physics, streets);
+const feed = document.getElementById('bounty-feed')!;
+const FEED_MAX = 4;
+function feedLine(html: string, lost = false) {
+  const li = document.createElement('li');
+  li.innerHTML = html;
+  li.classList.toggle('lost', lost);
+  li.addEventListener('animationend', () => li.remove());
+  feed.prepend(li);
+  while (feed.children.length > FEED_MAX) feed.lastElementChild!.remove();
+}
+stunts.onBank = (s) => {
+  const paid = game.logStunt(s);
+  const streak = s.multiplier > 1 ? ` ×${s.multiplier}` : '';
+  feedLine(`${s.label}${paid ? ` <b>+$${paid.toFixed(2)}</b>` : ''}${streak}`);
+  audio.bounty(s.multiplier);
+};
+stunts.onLost = (streak, voided) => {
+  if (streak > 1) game.disengaged(streak);
+  const lost = [streak > 1 ? `×${streak} streak lost` : '', voided ? `${stunts.label(voided).toLowerCase()} voided` : ''].filter(Boolean).join(', ');
+  feedLine(`Disengagement · ${lost}`, true);
+  audio.chime('disengage');
+};
 const startButton = document.getElementById('start-shift') as HTMLButtonElement;
 const muteButton = document.getElementById('mute') as HTMLButtonElement;
-const startShift = () => { audio.start(); game.start(car.mesh.position.x, car.mesh.position.z); };
+const startShift = () => { audio.start(); stunts.reset(); game.start(car.mesh.position.x, car.mesh.position.z); };
 startButton.addEventListener('click', startShift);
 muteButton.addEventListener('click', () => {
   audio.start();
@@ -116,6 +142,10 @@ const fareTitle = document.getElementById('fare-title')!;
 const objective = document.getElementById('fare-objective')!;
 const clockEl = document.getElementById('shift-clock')!;
 const earningsEl = document.getElementById('shift-earnings')!;
+const meterWrap = document.getElementById('meter')!;
+const meterValue = document.getElementById('meter-value')!;
+const dataLine = document.getElementById('data-line')!;
+const LORE = objective.textContent!;
 const comfortWrap = document.getElementById('comfort-wrap')!;
 const comfortEl = document.getElementById('comfort') as HTMLProgressElement;
 const comfortValue = document.getElementById('comfort-value')!;
@@ -131,10 +161,12 @@ function updateFareHud(dt: number) {
   const occupied = game.phase === 'dropoff';
   car.setStatus(occupied ? 'occupied' : active ? 'enRoute' : 'available');
   statusText.textContent = `SeaTaxi · ${occupied ? 'Rider aboard' : active ? 'En route' : 'Available'}`;
-  fareTitle.textContent = occupied ? `${game.rider} · On board` : active ? `Pick up ${game.rider}` : game.phase === 'ended' ? 'Shift complete' : 'Your city. Your shift.';
+  fareTitle.textContent = occupied ? `${game.rider} · ${game.persona.label}` : active ? `Pick up ${game.rider}` : game.phase === 'ended' ? 'Shift complete' : 'Your city. Your shift.';
   const remaining = Math.ceil(game.timeLeft);
   clockEl.textContent = `${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, '0')}`;
-  earningsEl.textContent = `$${game.earnings.toFixed(2)}`;
+  meterWrap.hidden = !occupied;
+  meterValue.textContent = `$${game.meter.toFixed(2)}`;
+  dataLine.textContent = `Training data: ${game.edgeCases} edge case${game.edgeCases === 1 ? '' : 's'} · $${game.bounties.toFixed(2)}${game.bestStreak > 1 ? ` · best ×${game.bestStreak}` : ''}`;
   comfortWrap.hidden = !occupied;
   comfortEl.value = game.comfort;
   comfortValue.textContent = `${Math.round(game.comfort)}%`;
@@ -143,9 +175,9 @@ function updateFareHud(dt: number) {
   startButton.hidden = active;
   startButton.textContent = game.phase === 'ended' ? 'New shift · Enter' : 'Start shift · Enter';
   summaryEl.hidden = game.phase !== 'ended';
-  summaryEl.textContent = `${game.completed} rides completed · $${game.earnings.toFixed(2)} earned`;
+  summaryEl.textContent = `${game.completed} rides · fares $${game.fares.toFixed(2)} · tips $${game.tips.toFixed(2)} · training data $${game.bounties.toFixed(2)} (${game.edgeCases} edge cases, best streak ×${game.bestStreak}) · total $${game.earnings.toFixed(2)}`;
   const stopHint = game.inZone ? (game.stopProgress > 0 ? 'Stopping…' : 'In the ring: slow down to stop.') : 'Stop in the gold ring.';
-  objective.textContent = game.target ? `${occupied ? 'Drop off' : 'Pickup'}: ${game.target.name} · ${Math.round(router.distance(game.route))} m. ${stopHint}` : 'Explore freely, or start a three-minute shift.';
+  objective.textContent = game.target ? `${occupied ? 'Drop off' : 'Pickup'}: ${game.target.name} · ${Math.round(router.distance(game.route))} m. ${stopHint}` : LORE;
   if (mapRoute !== game.route) {
     mapRoute = game.route; routePoints.length = 0;
     for (const id of game.route) { const p = map.meta.graph.nodes[id]; routePoints.push(p[0], p[2]); }
@@ -154,38 +186,29 @@ function updateFareHud(dt: number) {
   minimap.setNavigation(routePoints, placePins, pin);
 }
 
-/** Drift meter: angle while sliding, points banked = angle x speed over time. */
-const driftEl = document.getElementById('drift')!;
-const driftAngle = document.getElementById('drift-angle')!;
-const driftBar = document.querySelector<HTMLElement>('#drift-bar > i')!;
-const driftScore = document.getElementById('drift-score')!;
-const DRIFT_SHOW_AFTER = 0.25; // seconds of sliding before the meter appears
-const DRIFT_BANK_HOLD = 1.4; // seconds the banked total stays up
-let driftTime = 0;
-let driftPoints = 0;
-let bankedFor = 0;
-function updateDriftHud(dt: number) {
-  const t = car.telemetry;
-  const sliding = t.grounded > 0 && t.speed > 8 && (t.drifting || t.slipSpeed > 6);
-  if (sliding) {
-    driftTime += dt;
-    const deg = THREE.MathUtils.radToDeg(t.slipAngle);
-    driftPoints += deg * t.speed * dt * 0.1;
-    driftAngle.textContent = `${Math.round(deg)}°`;
-    driftBar.style.width = `${Math.min(100, (deg / 50) * 100).toFixed(0)}%`;
-    driftScore.textContent = String(Math.round(driftPoints));
-    driftEl.classList.toggle('on', driftTime > DRIFT_SHOW_AFTER);
-    bankedFor = 0;
-  } else if (driftTime > 0) {
-    // Slide over: keep the total up briefly, then reset.
-    bankedFor += dt;
-    driftScore.textContent = `+${Math.round(driftPoints)}`;
-    if (bankedFor > DRIFT_BANK_HOLD || driftTime <= DRIFT_SHOW_AFTER) {
-      driftEl.classList.remove('on');
-      driftTime = 0;
-      driftPoints = 0;
-    }
-  }
+/** The shift total counts up toward what's been earned, like a taxi meter. */
+let shownEarnings = 0;
+function tickEarnings(dt: number) {
+  const target = game.earnings;
+  shownEarnings = Math.abs(target - shownEarnings) < 0.01 ? target : shownEarnings + (target - shownEarnings) * (1 - Math.exp(-6 * dt));
+  earningsEl.textContent = `$${shownEarnings.toFixed(2)}`;
+}
+
+/** Edge-case chip: the stunt accruing now (bounty so far × the streak it would log at) and the streak. */
+const stuntEl = document.getElementById('stunt')!;
+const stuntLabel = document.getElementById('stunt-label')!;
+const stuntValue = document.getElementById('stunt-value')!;
+const stuntStreak = document.getElementById('stunt-streak')!;
+const streakBar = document.querySelector<HTMLElement>('#streak-bar > i')!;
+function updateStuntHud() {
+  const active = stunts.active;
+  const streakAlive = stunts.multiplier > 1 && stunts.sinceLast < STREAK_WINDOW;
+  stuntEl.classList.toggle('on', !!active || streakAlive);
+  if (!active && !streakAlive) return;
+  stuntLabel.textContent = active ? stunts.label(active.kind) : 'Streak';
+  stuntValue.textContent = active ? `$${(active.value * stunts.multiplier).toFixed(2)}` : '';
+  stuntStreak.textContent = `×${stunts.multiplier}`;
+  streakBar.style.width = `${streakAlive ? Math.max(0, 1 - stunts.sinceLast / STREAK_WINDOW) * 100 : active ? 100 : 0}%`;
 }
 
 /** Street HUD: refreshed a few times a second; a new name has to persist briefly before it shows. */
@@ -285,7 +308,9 @@ renderer.setAnimationLoop((now) => {
   speedBar.style.width = `${Math.min(100, (car.speed / MAX_SPEED) * 100).toFixed(1)}%`;
   heading.set(0, 0, 1).applyQuaternion(car.mesh.quaternion).setY(0).normalize();
   updateStreetHud(frameDt);
-  updateDriftHud(dt);
+  if (dt > 0 && !freeCam) stunts.update(dt, t, jolts, surroundings.sense(car));
+  updateStuntHud();
+  tickEarnings(frameDt);
   if (dt > 0) effects.update(dt, car.telemetry, effectTime);
   updateFareHud(frameDt);
   navigation.update(car.mesh.position, camera.position, game, map.meta.graph, effectTime, dt);
@@ -293,4 +318,4 @@ renderer.setAnimationLoop((now) => {
   post.render(scene, camera);
 });
 
-if (import.meta.env.DEV) Object.assign(window, { __game: { car, physics, scene, camera, renderer, game, router, minimap, audio, setFreeCam } });
+if (import.meta.env.DEV) Object.assign(window, { __game: { car, physics, scene, camera, renderer, game, router, minimap, audio, stunts, streets, surroundings, setFreeCam } });

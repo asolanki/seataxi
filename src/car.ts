@@ -12,7 +12,8 @@ import type { DriveInput } from './input';
 /** World gravity (m/s²): stronger than Earth's so jumps land snappily. */
 export const GRAVITY = 20;
 const MASS = 1200;
-const HALF = new THREE.Vector3(0.95, 0.5, 2.15);
+/** Collision box half extents (m): x across, y up, z along. */
+export const HALF = new THREE.Vector3(0.95, 0.5, 2.15);
 const COM_DROP = 0.35;
 /** Principal inertia of a solid box with HALF extents. */
 const INERTIA = new THREE.Vector3(

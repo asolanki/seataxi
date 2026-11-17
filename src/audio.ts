@@ -24,7 +24,11 @@ export interface DriveSound {
   torque: number;
 }
 
-type ChimeKind = 'pickup' | 'dropoff' | 'tick' | 'gameover' | 'start' | 'warning';
+type ChimeKind = 'pickup' | 'dropoff' | 'tick' | 'gameover' | 'start' | 'warning' | 'disengage';
+
+/** Bounty blips climb a major pentatonic with the streak multiplier (×1 … ×5). */
+const BOUNTY_STEPS = [0, 2, 4, 7, 9];
+const BOUNTY_HZ = 880; // A5
 
 const MASTER_GAIN = 0.6;
 const MUTE_TIME = 0.08; // setTargetAtTime time constant for mute/unmute
@@ -288,12 +292,25 @@ export class CarAudio {
         this.bell(1046.5, t + 0.38, 0.6); // C6
         break;
       }
+      case 'disengage':
+        this.beep('sawtooth', 196, t, 0.16, 0.45);
+        this.beep('sawtooth', 147, t + 0.14, 0.3, 0.45);
+        break;
       case 'gameover':
         this.bell(523.25, t, 0.5); // C5
         this.bell(415.3, t + 0.22, 0.5); // Ab4
         this.bell(329.63, t + 0.44, 1.0); // E4
         break;
     }
+  }
+
+  /** An edge case was logged: a bright two-note blip, higher the longer the streak. */
+  bounty(multiplier: number): void {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime + 0.005;
+    const hz = BOUNTY_HZ * 2 ** (BOUNTY_STEPS[Math.min(BOUNTY_STEPS.length - 1, multiplier - 1)] / 12);
+    this.bell(hz, t, 0.22);
+    this.bell(hz * 1.5, t + 0.06, 0.3);
   }
 
   setMuted(muted: boolean): void {
