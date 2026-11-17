@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { STOP_RADIUS, type FareGame } from './fares';
+import { STOP_RADIUS, type FareGame, type Offer, type Tier } from './fares';
 import type { RouteGraph } from './routing';
 
 /** Distance along the route the guide arrow aims at, measured from the car's nearest point on it. */
@@ -13,6 +13,14 @@ const ARM_DOWN = Math.PI - 0.15;
 const ARROW_TURN_RATE = 9;
 const WALK_SECONDS = 0.7;
 const STOP_RING_RADIUS = STOP_RADIUS;
+/** Crazy Taxi's code: the ring's color is how far the ride goes. */
+export const TIER_COLORS: Record<Tier, string> = { short: '#ff6b5b', medium: '#ffd23f', long: '#4cd964' };
+/** Markers for riders waiting elsewhere (one per possible offer). */
+const MARKERS = 4;
+/** Under this many seconds of patience a waiting rider's ring blinks. */
+const IMPATIENT = 15;
+
+interface Marker { group: THREE.Group; ring: THREE.Mesh<THREE.TorusGeometry, THREE.MeshBasicMaterial>; beam: THREE.Mesh<THREE.CylinderGeometry, THREE.MeshBasicMaterial>; rider: THREE.Group }
 
 function chevron(): THREE.BufferGeometry {
   const s = new THREE.Shape();
@@ -66,6 +74,9 @@ export class Navigation {
   private arrowShown = false;
   private lastPhase = '';
   private lastTarget: unknown = null;
+  private readonly markers: Marker[] = [];
+  /** One neighbour per graph node, to face a waiting rider along their street (built on first use). */
+  private neighbour: Int32Array | null = null;
 
   constructor(scene: THREE.Scene) {
     const gold = new THREE.MeshBasicMaterial({ color: '#f2b33d', transparent: true, opacity: 0.85, depthWrite: false });
@@ -96,6 +107,22 @@ export class Navigation {
     this.walker.getObjectByName('arm')!.rotation.z = ARM_DOWN;
 
     scene.add(this.beacon, this.waiting, this.walker, this.arrow);
+    for (let i = 0; i < MARKERS; i++) {
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(STOP_RING_RADIUS, 0.18, 6, 48), new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false }));
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.y = 0.15;
+      const beam = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.5, 0.5, 40, 10, 1, true),
+        new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.22, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide }),
+      );
+      beam.position.y = 20;
+      const waiting = rider('#7d8fa3');
+      const group = new THREE.Group();
+      group.add(ring, beam, waiting);
+      group.visible = false;
+      scene.add(group);
+      this.markers.push({ group, ring, beam, rider: waiting });
+    }
     this.beacon.visible = this.waiting.visible = this.walker.visible = this.arrow.visible = false;
   }
 
@@ -115,6 +142,7 @@ export class Navigation {
 
     this.beacon.visible = target !== null;
     this.waiting.visible = target !== null && game.phase === 'pickup';
+    this.updateMarkers(car, game, graph, time);
     if (!target) { this.arrow.visible = false; this.arrowShown = false; return; }
     const p = graph.nodes[target.node];
     this.beacon.position.set(p[0], p[1], p[2]);
@@ -122,7 +150,9 @@ export class Navigation {
     const progress = game.stopProgress;
     this.fill.visible = progress > 0;
     this.fill.scale.setScalar(Math.max(0.01, progress));
-    this.ring.material.color.set(game.inZone ? '#1fb5a8' : '#f2b33d');
+    // Pickup rings show how far the ride goes; the destination ring is gold.
+    const tierColor = game.phase === 'pickup' && game.focused ? TIER_COLORS[game.focused.tier] : '#f2b33d';
+    this.ring.material.color.set(game.inZone ? '#1fb5a8' : tierColor);
 
     // The waiting rider faces the street and waves once the taxi is close.
     this.waiting.lookAt(p[0], this.waiting.position.y, p[2]);
@@ -164,6 +194,46 @@ export class Navigation {
     this.walker.position.lerpVectors(this.walkFrom, this.walkTo, t);
     this.walker.position.y += Math.abs(Math.sin(time * 14)) * 0.12;
     this.walker.lookAt(this.walkTo.x, this.walker.position.y, this.walkTo.z);
+  }
+
+  /** Rings, beams and waiting riders for everyone else who wants a ride (dimmed while one is aboard). */
+  private updateMarkers(car: THREE.Vector3, game: FareGame, graph: RouteGraph, time: number) {
+    const aboard = game.phase === 'dropoff';
+    const show = game.phase === 'pickup' || aboard;
+    let next = 0;
+    this.markers.forEach((m, i) => {
+      while (next < game.offers.length && game.offers[next] === game.focused) next++;
+      const o: Offer | undefined = game.offers[next++];
+      m.group.visible = !!o && show;
+      if (!o || !show) return;
+      const p = graph.nodes[o.place.node];
+      m.group.position.set(p[0], p[1], p[2]);
+      const color = TIER_COLORS[o.tier];
+      m.ring.material.color.set(color);
+      m.beam.material.color.set(color);
+      const blink = o.patience < IMPATIENT ? 0.5 + 0.5 * Math.sin(time * 10) : 1;
+      m.ring.material.opacity = (aboard ? 0.3 : 0.75) * blink;
+      m.beam.material.opacity = (aboard ? 0.08 : 0.22) * blink;
+      // The rider stands on the curb beside the stop, facing the street, waving when you're close.
+      const n = this.neighbourOf(o.place.node, graph);
+      const q = graph.nodes[n];
+      let dx = q[0] - p[0], dz = q[2] - p[2];
+      const len = Math.hypot(dx, dz) || 1;
+      dx /= len; dz /= len;
+      m.rider.position.set(-dz * CURB_OFFSET, 0.15, dx * CURB_OFFSET);
+      m.rider.lookAt(p[0], p[1] + 0.15, p[2]);
+      const near = Math.hypot(car.x - p[0], car.z - p[2]);
+      m.rider.getObjectByName('arm')!.rotation.z = !aboard && near < 80 ? 0.45 + Math.sin(time * 9 + i) * 0.45 : ARM_DOWN;
+    });
+  }
+
+  private neighbourOf(node: number, graph: RouteGraph): number {
+    if (!this.neighbour) {
+      this.neighbour = new Int32Array(graph.nodes.length).fill(-1);
+      for (const [a, b] of graph.edges) { if (this.neighbour[a] < 0) this.neighbour[a] = b; if (this.neighbour[b] < 0) this.neighbour[b] = a; }
+    }
+    const n = this.neighbour[node];
+    return n < 0 ? node : n;
   }
 
   private updateArrow(car: THREE.Vector3, camera: THREE.Vector3, game: FareGame, graph: RouteGraph, end: number[], near: number, dt: number, time: number) {

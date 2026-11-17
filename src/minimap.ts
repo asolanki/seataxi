@@ -48,6 +48,7 @@ export class Minimap {
   private route: readonly number[] = [];
   private places: readonly MapPlace[] = [];
   private target: MapPlace | null = null;
+  private offers: readonly { x: number; z: number; color: string }[] = [];
 
   constructor(
     private readonly view: HTMLCanvasElement,
@@ -96,6 +97,11 @@ export class Minimap {
     this.target = target;
   }
 
+  /** Waiting riders: a dot each, in their ride-length color (positions are read every frame). */
+  setOffers(offers: readonly { x: number; z: number; color: string }[]) {
+    this.offers = offers;
+  }
+
   private toggle() {
     if (this.expanded) this.close();
     else { this.pinned = true; this.refreshVisibility(); }
@@ -127,6 +133,15 @@ export class Minimap {
       ctx.stroke();
       ctx.strokeStyle = '#087e83';
       ctx.lineWidth = 4 / scale;
+      ctx.stroke();
+    }
+    for (const o of this.offers) {
+      ctx.beginPath();
+      ctx.arc((o.x - this.x0) / MPP, (o.z - this.z0) / MPP, 5.5 / scale, 0, Math.PI * 2);
+      ctx.fillStyle = o.color;
+      ctx.fill();
+      ctx.lineWidth = 1.6 / scale;
+      ctx.strokeStyle = '#26333c';
       ctx.stroke();
     }
     if (this.target) {

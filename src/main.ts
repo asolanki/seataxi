@@ -13,7 +13,7 @@ import { TireEffects } from './effects';
 import { compass, StreetLookup } from './streets';
 import { CarAudio, type DriveSound } from './audio';
 import { FareGame } from './fares';
-import { Navigation } from './navigation';
+import { Navigation, TIER_COLORS } from './navigation';
 import { Router } from './routing';
 import { DISPATCH, loadAutonomy, OUT_OF_DISTRIBUTION, RETRAIN_RATING, SWEEP_NOTICES } from './lore';
 import { StuntTracker, STREAK_WINDOW } from './stunts';
@@ -190,6 +190,7 @@ addEventListener('keydown', (e) => {
   audio.start();
   if (e.code === 'Enter' && !e.repeat && !(e.target instanceof HTMLButtonElement) && !menu.open &&
       !minimap.expanded && (game.phase === 'idle' || game.phase === 'ended')) startShift();
+  if (e.code === 'Tab' && game.phase === 'pickup' && !menu.open) { e.preventDefault(); if (!e.repeat) game.cycleFocus(); }
 });
 const placePins = map.meta.places.map((p) => {
   const [x, , z] = map.meta.graph.nodes[p.node];
@@ -251,7 +252,7 @@ function updateFareHud(dt: number) {
   startButton.textContent = game.phase === 'ended' ? 'New shift · Enter' : 'Start shift · Enter';
   summaryEl.hidden = game.phase !== 'ended';
   summaryEl.textContent = summary();
-  const stopHint = game.inZone ? (game.stopProgress > 0 ? 'Stopping…' : 'In the ring: slow down to stop.') : 'Stop in the gold ring.';
+  const stopHint = game.inZone ? (game.stopProgress > 0 ? 'Stopping…' : 'In the ring: slow down to stop.') : occupied ? 'Stop in the gold ring.' : 'Stop in any ring.';
   objective.textContent = game.target ? `${occupied ? 'Drop off' : 'Pickup'}: ${game.target.name} · ${Math.round(router.distance(game.route))} m. ${stopHint}` : LORE;
   if (mapRoute !== game.route) {
     mapRoute = game.route; routePoints.length = 0;
@@ -259,6 +260,43 @@ function updateFareHud(dt: number) {
   }
   const pin = game.target ? placePins[map.meta.places.indexOf(game.target)] : null;
   minimap.setNavigation(routePoints, placePins, pin);
+  updateOffers();
+}
+
+/** The waiting riders: a row each (ride-length color, portrait, fare, patience), Tab cycles the focus. */
+const offersEl = document.getElementById('offers')!;
+let offersKey = '';
+const offerDots: { x: number; z: number; color: string }[] = [];
+function updateOffers() {
+  const key = game.offers.map((o) => o.id).join(',');
+  if (key !== offersKey) {
+    offersKey = key;
+    offersEl.replaceChildren(...game.offers.map((o) => {
+      const li = document.createElement('li');
+      li.style.setProperty('--tier', TIER_COLORS[o.tier]);
+      const face = document.createElement('canvas');
+      face.width = face.height = 56;
+      drawPortrait(face, o.seed, o.scenario.profile.look);
+      const text = document.createElement('div');
+      text.innerHTML = `<b>${o.rider}</b> <span>${o.scenario.label}</span><br><em>$${o.fare.toFixed(0)} · ${(o.rideDistance / 1000).toFixed(1)} km ride</em>`;
+      const patience = document.createElement('i');
+      li.append(face, text, patience);
+      return li;
+    }));
+    offerDots.length = 0;
+    for (const o of game.offers) {
+      const [x, , z] = map.meta.graph.nodes[o.place.node];
+      offerDots.push({ x, z, color: TIER_COLORS[o.tier] });
+    }
+    minimap.setOffers(offerDots);
+  }
+  offersEl.hidden = game.phase !== 'pickup' || !game.offers.length;
+  game.offers.forEach((o, i) => {
+    const li = offersEl.children[i] as HTMLElement | undefined;
+    if (!li) return;
+    li.classList.toggle('focus', o === game.focused);
+    (li.lastElementChild as HTMLElement).style.width = `${(o.patience / o.maxPatience) * 100}%`;
+  });
 }
 
 function summary() {

@@ -14,6 +14,29 @@ const RIDERS = [
 type Phase = 'idle' | 'pickup' | 'dropoff' | 'ended';
 type Event = 'start' | 'pickup' | 'dropoff' | 'warning' | 'gameover';
 
+/** How long a ride is, shown by the color of its stop ring and its row in the HUD. */
+export type Tier = 'short' | 'medium' | 'long';
+
+/** A rider waiting for a pickup: who, where to, and what it pays. */
+export interface Offer {
+  id: number;
+  place: Place;
+  dest: Place;
+  /** Route length (m) from pickup to destination. */
+  rideDistance: number;
+  /** Estimated fare before tips and the speed bonus. */
+  fare: number;
+  tier: Tier;
+  scenario: Scenario;
+  rider: string;
+  age: number;
+  bio: string;
+  seed: number;
+  /** Seconds left before they give up. */
+  patience: number;
+  maxPatience: number;
+}
+
 /** Fare = flag drop + distance on the quoted route; the speed bonus decays as the ride runs long. */
 const FLAG_DROP = 5;
 const PER_METER = 0.012;
@@ -21,8 +44,16 @@ const SPEED_BONUS = 8;
 const COMFORT_TIP = 0.6; // of the fare, at 100% comfort
 /** A cheer replaces the last remark once it has been up this long (s of its cooldown left). */
 const CHEER_GAP = 2;
-/** Dispatch offers one of the nearest few pickups, not always the nearest. */
-const DISPATCH_CHOICES = 5;
+/** New offers come from the nearest few pickup places, not always the nearest. */
+const DISPATCH_CHOICES = 6;
+/** Riders waiting at once (Crazy Taxi: pick the fare you want). */
+const OFFER_COUNT = 3;
+/** Seconds a rider waits before giving up, [min, max]. */
+const OFFER_PATIENCE: [number, number] = [55, 90];
+/** Ride length tiers (m): the stop ring's color tells you which before you commit. */
+const SHORT_RIDE = 800;
+const LONG_RIDE = 1600;
+const CANCEL_LINES = ['took the 49. It was late.', 'is walking. In the rain.', 'booked a rival robotaxi. It is stuck on Pine.', 'gave up and bought a scooter.'];
 const MIN_RIDE = 150; // m
 const LOCAL_RIDE = 2000; // m: rides this long or shorter are preferred
 /** Edge cases on one ride that make a thrill-seeking rider's day; a clean ride gets them to 3 stars. */
@@ -58,6 +89,10 @@ export class FareGame {
   message = 'Free drive, or start a three-minute shift.';
   lastReceipt = '';
   route: number[] = [];
+  /** Riders waiting right now. During pickup, `target` and the rider card follow the focused one. */
+  offers: Offer[] = [];
+  /** The offer the route and arrow lead to (null aboard or idle). */
+  focused: Offer | null = null;
   /** Shift totals for the summary. */
   fares = 0;
   tips = 0;
@@ -88,6 +123,9 @@ export class FareGame {
   private chatCooldown = 0;
   private warned = false;
   private lastPlace: Place | null = null;
+  private nextOfferId = 1;
+  /** The player chose the focus (Tab); otherwise it follows the nearest offer. */
+  private manualFocus = false;
   private readonly byName: Map<string, Place>;
 
   constructor(private readonly router: Router, private readonly places: Place[], private readonly random = Math.random) {
@@ -115,9 +153,18 @@ export class FareGame {
     this.timeLeft = SHIFT_SECONDS; this.elapsed = 0; this.earnings = this.completed = 0; this.comfort = 100;
     this.fares = this.tips = this.bounties = this.kept = this.edgeCases = this.incidents = this.incidentData = 0; this.bestStreak = 1; this.ratings = [];
     this.autonomy = null; this.lastReceipt = ''; this.lastPlace = null; this.warned = false; this.chatCooldown = 0;
+    this.offers = []; this.focused = null; this.manualFocus = false;
     this.bountyRate = bountyRate(loadAutonomy());
     this.dispatch(x, z);
     if (this.phase !== 'ended') this.onEvent?.('start');
+  }
+
+  /** Lead the route to the next waiting rider instead of the nearest one (Tab). */
+  cycleFocus() {
+    if (this.phase !== 'pickup' || this.offers.length < 2) return;
+    const i = this.focused ? this.offers.indexOf(this.focused) : -1;
+    this.manualFocus = true;
+    this.setFocus(this.offers[(i + 1) % this.offers.length]);
   }
 
   /** What the rider is paying right now: fare, what's left of the speed bonus, tips so far. */
@@ -205,46 +252,94 @@ export class FareGame {
     }).filter((c) => Number.isFinite(c.distance)).sort((a, b) => a.distance - b.distance);
   }
 
-  private dispatch(x: number, z: number) {
-    const from = this.router.nearest(x, z);
-    // Who wants a ride right now, from where: the slot's scenarios at their pickup places.
-    const scenarios = SCENARIOS.filter((s) => s.slots.includes(this.slot.id));
-    const starts = new Set(scenarios.flatMap((s) => s.from).map((n) => this.byName.get(n)).filter((p): p is Place => !!p && p !== this.lastPlace));
-    const reachable = this.ranked(from, [...starts]).slice(0, DISPATCH_CHOICES);
-    const all = reachable.flatMap((r) => scenarios.filter((s) => s.from.includes(r.place.name)).map((s) => ({ ...r, scenario: s })));
-    // Somebody new each time when anybody else is around.
-    const fresh = all.filter((o) => o.scenario !== this.scenario);
-    const offers = fresh.length ? fresh : all;
-    if (!offers.length) { this.end('No reachable pickup from here. Return to a city street and restart.'); return; }
-    let roll = this.random() * offers.reduce((s, o) => s + o.scenario.weight, 0);
-    const next = offers.find((o) => (roll -= o.scenario.weight) < 0) ?? offers[0];
-    this.phase = 'pickup'; this.target = next.place; this.route = next.path; this.from = from;
-    this.routeTimer = this.dwell = 0;
-    this.scenario = next.scenario;
-    this.rider = this.pick(RIDERS.filter((n) => n !== this.rider));
-    const [youngest, oldest] = this.scenario.profile.age;
-    this.riderAge = youngest + Math.floor(this.random() * (oldest - youngest + 1));
-    this.riderBio = this.pick(this.scenario.profile.bios);
-    this.riderSeed = Math.floor(this.random() * 2 ** 31);
-    this.message = `Dispatch: ${this.rider} (${this.scenario.label.toLowerCase()}) at ${next.place.name}.`;
-  }
-
-  private pickup() {
-    const pickup = this.target!;
-    const wanted = this.scenario.to.map((n) => this.byName.get(n)).filter((p): p is Place => !!p && p !== pickup);
-    const usable = (list: Place[]) => this.ranked(pickup.node, list).filter((c) => c.distance > MIN_RIDE);
+  /** Somewhere this kind of rider wants to go from `from`, with the route length; null if nowhere is reachable. */
+  private destinationFor(from: Place, scenario: Scenario) {
+    const wanted = scenario.to.map((n) => this.byName.get(n)).filter((p): p is Place => !!p && p !== from);
+    const usable = (list: Place[]) => this.ranked(from.node, list).filter((c) => c.distance > MIN_RIDE);
     let pool = usable(wanted);
     if (!pool.length) {
-      const any = usable(this.places.filter((p) => p !== pickup));
+      const any = usable(this.places.filter((p) => p !== from));
       pool = any.filter((c) => c.distance < LOCAL_RIDE);
       if (!pool.length) pool = any;
     }
-    if (!pool.length) { this.end('No reachable destination. Dispatch is unavailable.'); return; }
-    const next = this.pick(pool);
-    this.phase = 'dropoff'; this.target = next.place; this.route = next.path;
-    this.from = pickup.node; this.routeTimer = this.dwell = this.rideTime = this.rideStunts = this.rideIncidents = 0;
-    this.rideDistance = next.distance; this.comfort = 100;
-    this.rideBase = FLAG_DROP + next.distance * PER_METER; this.rideTips = 0;
+    return pool.length ? this.pick(pool) : null;
+  }
+
+  /** Top up the waiting riders to OFFER_COUNT, at pickup places near `from`. */
+  private fillOffers(from: number) {
+    if (this.offers.length >= OFFER_COUNT) return;
+    const scenarios = SCENARIOS.filter((s) => s.slots.includes(this.slot.id));
+    const starts = new Set(scenarios.flatMap((s) => s.from).map((n) => this.byName.get(n)).filter((p): p is Place => !!p && p !== this.lastPlace));
+    const reachable = this.ranked(from, [...starts]);
+    while (this.offers.length < OFFER_COUNT) {
+      const taken = new Set(this.offers.map((o) => o.place));
+      const near = reachable.filter((r) => !taken.has(r.place)).slice(0, DISPATCH_CHOICES);
+      if (!near.length) return;
+      const at = this.pick(near).place;
+      // Somebody different from who's already waiting, when the place allows it.
+      const here = scenarios.filter((s) => s.from.includes(at.name));
+      const fresh = here.filter((s) => !this.offers.some((o) => o.scenario === s));
+      const pool = fresh.length ? fresh : here;
+      let roll = this.random() * pool.reduce((s, sc) => s + sc.weight, 0);
+      const scenario = pool.find((s) => (roll -= s.weight) < 0) ?? pool[0];
+      const ride = this.destinationFor(at, scenario);
+      if (!ride) { reachable.splice(reachable.findIndex((r) => r.place === at), 1); continue; }
+      const names = new Set([this.rider, ...this.offers.map((o) => o.rider)]);
+      const [youngest, oldest] = scenario.profile.age;
+      const patience = OFFER_PATIENCE[0] + this.random() * (OFFER_PATIENCE[1] - OFFER_PATIENCE[0]);
+      this.offers.push({
+        id: this.nextOfferId++, place: at, dest: ride.place, rideDistance: ride.distance,
+        fare: FLAG_DROP + ride.distance * PER_METER,
+        tier: ride.distance < SHORT_RIDE ? 'short' : ride.distance < LONG_RIDE ? 'medium' : 'long',
+        scenario, rider: this.pick(RIDERS.filter((n) => !names.has(n))),
+        age: youngest + Math.floor(this.random() * (oldest - youngest + 1)),
+        bio: this.pick(scenario.profile.bios), seed: Math.floor(this.random() * 2 ** 31),
+        patience, maxPatience: patience,
+      });
+    }
+  }
+
+  /** Lead the route (and the rider card) to `offer`. */
+  private setFocus(offer: Offer) {
+    if (offer !== this.focused) this.dwell = 0;
+    this.focused = offer;
+    this.target = offer.place;
+    this.route = this.from >= 0 ? this.router.route(this.from, offer.place.node) : [];
+    this.scenario = offer.scenario;
+    this.rider = offer.rider; this.riderAge = offer.age; this.riderBio = offer.bio; this.riderSeed = offer.seed;
+  }
+
+  /** Focus the nearest waiting rider by road, unless the player picked one. */
+  private refocus() {
+    if (this.manualFocus && this.focused && this.offers.includes(this.focused)) { this.setFocus(this.focused); return; }
+    this.manualFocus = false;
+    const nearest = this.ranked(this.from, this.offers.map((o) => o.place))[0];
+    const offer = nearest ? this.offers.find((o) => o.place === nearest.place) : this.offers[0];
+    if (offer) this.setFocus(offer);
+  }
+
+  private dispatch(x: number, z: number) {
+    this.from = this.router.nearest(x, z);
+    this.fillOffers(this.from);
+    if (!this.offers.length) { this.end('No reachable pickup from here. Return to a city street and restart.'); return; }
+    this.phase = 'pickup';
+    this.routeTimer = this.dwell = 0;
+    this.manualFocus = false;
+    this.refocus();
+    this.message = `Dispatch: ${this.offers.length} riders waiting. Stop in any ring. Tab picks which one the route leads to.`;
+  }
+
+  private pickup(offer: Offer) {
+    this.offers.splice(this.offers.indexOf(offer), 1);
+    this.focused = null;
+    this.scenario = offer.scenario;
+    this.rider = offer.rider; this.riderAge = offer.age; this.riderBio = offer.bio; this.riderSeed = offer.seed;
+    this.phase = 'dropoff'; this.target = offer.dest; this.route = this.router.route(offer.place.node, offer.dest.node);
+    this.from = offer.place.node; this.routeTimer = this.dwell = this.rideTime = this.rideStunts = this.rideIncidents = 0;
+    this.rideDistance = offer.rideDistance; this.comfort = 100;
+    this.rideBase = FLAG_DROP + offer.rideDistance * PER_METER; this.rideTips = 0;
+    // Someone else starts waiting while you drive this one.
+    this.fillOffers(offer.place.node);
     this.say(this.scenario.hello);
     this.chatCooldown = 4;
     this.onEvent?.('pickup');
@@ -281,20 +376,43 @@ export class FareGame {
         this.chatCooldown = 5;
       }
     }
+    // Waiting riders give up; someone else takes their place.
+    for (let i = this.offers.length - 1; i >= 0; i--) {
+      const o = this.offers[i];
+      if ((o.patience -= dt) > 0) continue;
+      this.offers.splice(i, 1);
+      if (o === this.focused) { this.focused = null; this.manualFocus = false; this.routeTimer = 0; }
+      if (!this.chatCooldown) this.message = `${o.rider} cancelled: ${this.pick(CANCEL_LINES)}`;
+      this.fillOffers(this.from >= 0 ? this.from : this.router.nearest(x, z));
+    }
     this.routeTimer -= dt;
-    if (this.routeTimer <= 0 && this.target) {
+    if (this.routeTimer <= 0) {
       this.routeTimer = 0.8;
       const from = this.router.nearest(x, z);
-      if (from !== this.from) { this.from = from; this.route = this.router.route(from, this.target.node); }
+      const moved = from !== this.from;
+      this.from = from;
+      if (this.phase === 'pickup') this.refocus();
+      else if (moved && this.target) this.route = this.router.route(from, this.target.node);
+    }
+    if (this.phase === 'pickup') {
+      // Any waiting rider can be picked up, not just the one the route leads to.
+      let at: Offer | null = null;
+      for (const o of this.offers) {
+        const p = this.router.graph.nodes[o.place.node];
+        if (Math.hypot(x - p[0], z - p[2]) <= STOP_RADIUS && Math.abs(y - p[1]) < 3) { at = o; break; }
+      }
+      this.inZone = at !== null;
+      if (at && at !== this.focused) this.setFocus(at);
+      this.dwell = at && t.speed < STOP_SPEED && t.grounded >= 2 ? this.dwell + dt : 0;
+      if (at && this.dwell >= STOP_DWELL) this.pickup(at);
+      return;
     }
     if (!this.target || !this.route.length) { this.dwell = 0; this.inZone = false; return; }
     const p = this.router.graph.nodes[this.target.node];
     this.inZone = Math.hypot(x - p[0], z - p[2]) <= STOP_RADIUS && Math.abs(y - p[1]) < 3;
     const arrived = this.inZone && t.speed < STOP_SPEED && t.grounded >= 2;
     this.dwell = arrived ? this.dwell + dt : 0;
-    if (this.dwell < STOP_DWELL) return;
-    if (this.phase === 'pickup') { this.pickup(); return; }
-    this.dropoff(x, z);
+    if (this.dwell >= STOP_DWELL) this.dropoff(x, z);
   }
 
   /** Rider pays the meter; SeaTaxi keeps most of the fare; tips reach the driver in full. */
@@ -338,6 +456,7 @@ export class FareGame {
   private end(message: string) {
     if (this.phase === 'pickup' || this.phase === 'dropoff') this.autonomy = saveAutonomy(this.bounties);
     this.phase = 'ended'; this.target = null; this.route = []; this.dwell = 0; this.inZone = false;
+    this.offers = []; this.focused = null;
     this.message = message;
     this.onEvent?.('gameover');
   }
