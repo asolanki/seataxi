@@ -1,20 +1,28 @@
 /**
- * Turns data/cache/{osm.json,dem-*.tif} into the game's map: public/map/map.json + map.bin.
+ * Turns data/cache/{osm.json,dem-*.tif} into the game's map: public/map/{map.json,map.bin}
+ * plus gzip siblings for the wire and a deferred public/map/far.bin for the surroundings.
  *
  * Layers, in build order: terrain (3DEP, blurred) → roads (OSM, smoothed, carved
  * into the terrain) → street strips (roadway + curbs + sidewalks + markings) →
  * buildings (styled by district, window grids in the shader) → parks → landmarks
  * → trees and props.
  *
+ * Geometry is split into 300 m tiles and stored as 16-bit quantized positions with per-tile
+ * offsets (the runtime dequantizes to Float32), colours stay Uint8, indices Uint16 per tile.
+ * Rasters are bit-packed; positions and the street field are stored planar so gzip can exploit
+ * each channel's own continuity. The far field lives in far.bin and is fetched after the first
+ * frame, so the core download is what gates the first drive.
+ *
  * Coordinates: meters, origin at the AREA center, +x east, +z south, +y up (NAVD88).
  * Run: pnpm map:build (after pnpm map:fetch)
  */
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { gzipSync } from 'node:zlib';
 import * as THREE from 'three';
 import { existsSync } from 'node:fs';
-import { AREA, CACHE_DIR, OUT_DIR } from './area.ts';
+import { CACHE_DIR, OUT_DIR } from './area.ts';
 import {
-  buildTerrain, CELL, COLS, DEPTH, LAT0, LON0, MeshData, ROWS, sampleGrid, SEABED, WIDTH, X0, Z0, loadOsm,
+  buildTerrain, CELL, COLS, DEPTH, MeshData, ROWS, sampleGrid, SEABED, WIDTH, X0, Z0, loadOsm,
   type Ring,
 } from './lib/mapdata.ts';
 import { buildRoads, buildStreetMesh, carveRoads, exportStreets, groundBridges, parkRings, placeFurniture, roadRoughness, SegmentIndex, type Road } from './lib/streets.ts';
@@ -101,6 +109,190 @@ function spawnPoint(roads: Road[], pike: PikeCorner) {
   return { x: best[0], z: best[1], yaw: Math.atan2(pike.x - best[0], pike.z - best[1]) };
 }
 
+interface Section {
+  offset: number;
+  length: number;
+  type: string;
+}
+
+/** Collects named typed-array sections into one binary, 4-byte aligned. */
+class BinWriter {
+  readonly sections: Record<string, Section> = {};
+  private readonly chunks: Buffer[] = [];
+  private offset = 0;
+
+  add(name: string, array: Float32Array | Int32Array | Int16Array | Uint32Array | Uint16Array | Uint8Array): Section {
+    const bytes = Buffer.from(array.buffer, array.byteOffset, array.byteLength);
+    const pad = (4 - (bytes.length % 4)) % 4;
+    const section = { offset: this.offset, length: array.length, type: array.constructor.name };
+    this.sections[name] = section;
+    this.chunks.push(bytes, Buffer.alloc(pad));
+    this.offset += bytes.length + pad;
+    return section;
+  }
+
+  buffer(): Buffer {
+    return Buffer.concat(this.chunks);
+  }
+}
+
+/** Pack 0/1 or 0..3 cell rasters at 1 or 2 bits per cell. */
+function packBits(values: Uint8Array, bits: 1 | 2): Uint8Array {
+  if (bits === 1) {
+    const out = new Uint8Array(Math.ceil(values.length / 8));
+    for (let i = 0; i < values.length; i++) out[i >> 3] |= (values[i] & 1) << (i & 7);
+    return out;
+  }
+  const out = new Uint8Array(Math.ceil(values.length / 4));
+  for (let i = 0; i < values.length; i++) out[i >> 2] |= (values[i] & 3) << ((i & 3) * 2);
+  return out;
+}
+
+interface TileRecord {
+  v: number;
+  n: number;
+  i: number;
+  c: number;
+  min: number[];
+  scale: number[];
+}
+
+interface PackedLayer {
+  pos: Int16Array;
+  col: Uint8Array;
+  attr?: Uint16Array;
+  idx: Uint16Array | Uint32Array;
+  tiles: TileRecord[];
+}
+
+const TILE = 300;
+const tileKey = (x: number, z: number) => `${Math.floor(x / TILE)},${Math.floor(z / TILE)}`;
+const clampI16 = (v: number) => Math.max(-32768, Math.min(32767, v));
+const clampU16 = (v: number) => Math.max(0, Math.min(65535, v));
+
+/**
+ * Split one mesh into 300 m tiles (same rule the runtime used) and quantize each tile's
+ * vertices to millimetre-scale Int16 with its own offset and scale. The result is planar:
+ * every tile's x values, then y, then z, so each tile views one plane by vertex index.
+ */
+function packLayer(m: MeshData, facade: boolean): PackedLayer {
+  const { pos, col, attr, idx } = m;
+  const byTile = new Map<string, number[]>();
+  for (let t = 0; t < idx.length; t += 3) {
+    const a = idx[t] * 3;
+    const b = idx[t + 1] * 3;
+    const c = idx[t + 2] * 3;
+    const key = tileKey((pos[a] + pos[b] + pos[c]) / 3, (pos[a + 2] + pos[b + 2] + pos[c + 2]) / 3);
+    const list = byTile.get(key);
+    if (list) list.push(t);
+    else byTile.set(key, [t]);
+  }
+
+  const maxVerts = pos.length / 3;
+  const remap = new Int32Array(maxVerts).fill(-1);
+  // First pass: per-tile vertex lists and the exact total. Tiles duplicate vertices on their
+  // seams, so the tiled vertex count is larger than the source mesh's.
+  const groups: { tris: number[]; used: number[] }[] = [];
+  let total = 0;
+  for (const tris of byTile.values()) {
+    const used: number[] = [];
+    for (const t of tris) {
+      for (let k = 0; k < 3; k++) {
+        const v = idx[t + k];
+        if (remap[v] < 0) remap[v] = used.push(v) - 1;
+      }
+    }
+    for (const v of used) remap[v] = -1;
+    groups.push({ tris, used });
+    total += used.length;
+  }
+
+  const xs = new Int16Array(total);
+  const ys = new Int16Array(total);
+  const zs = new Int16Array(total);
+  const cols = new Uint8Array(total * 3);
+  const attrs = facade ? new Uint16Array(total * 4) : null;
+  const indices = new Uint32Array(idx.length);
+  const tiles: TileRecord[] = [];
+  let vbase = 0;
+  let ibase = 0;
+  let fits = true;
+
+  for (const { tris, used } of groups) {
+    const n = used.length;
+    // Inverse map for this tile's indices, then reset so the map is empty for the next tile.
+    used.forEach((v, i) => (remap[v] = i));
+    tris.forEach((t, i) => {
+      for (let k = 0; k < 3; k++) indices[ibase + i * 3 + k] = remap[idx[t + k]];
+    });
+    if (n > 65535) fits = false;
+    let minX = Infinity, minY = Infinity, minZ = Infinity;
+    let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+    for (const v of used) {
+      const x = pos[v * 3], y = pos[v * 3 + 1], z = pos[v * 3 + 2];
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+      if (z < minZ) minZ = z;
+      if (z > maxZ) maxZ = z;
+    }
+    const scale = [maxX - minX, maxY - minY, maxZ - minZ].map((extent) => (extent > 0 ? extent / 65535 : 1));
+    const origin = [minX, minY, minZ];
+    used.forEach((v, i) => {
+      const x = pos[v * 3], y = pos[v * 3 + 1], z = pos[v * 3 + 2];
+      xs[vbase + i] = clampI16(Math.round((x - origin[0]) / scale[0]) - 32768);
+      ys[vbase + i] = clampI16(Math.round((y - origin[1]) / scale[1]) - 32768);
+      zs[vbase + i] = clampI16(Math.round((z - origin[2]) / scale[2]) - 32768);
+      cols[(vbase + i) * 3] = col[v * 3];
+      cols[(vbase + i) * 3 + 1] = col[v * 3 + 1];
+      cols[(vbase + i) * 3 + 2] = col[v * 3 + 2];
+      if (attrs) {
+        // Same facade packing the old build wrote: u, v in 0.1 m (v biased by +100 m), seed
+        // in 0.001, kind verbatim. The window shader reads all four as unnormalized Uint16.
+        attrs[(vbase + i) * 4] = clampU16(Math.round(Math.abs(attr[v * 4]) * 10));
+        attrs[(vbase + i) * 4 + 1] = clampU16(Math.round((attr[v * 4 + 1] + 100) * 10));
+        attrs[(vbase + i) * 4 + 2] = clampU16(Math.round(attr[v * 4 + 2] * 1000));
+        attrs[(vbase + i) * 4 + 3] = attr[v * 4 + 3];
+      }
+    });
+    tiles.push({ v: vbase, n, i: ibase, c: tris.length * 3, min: origin, scale });
+    vbase += n;
+    ibase += tris.length * 3;
+    for (const v of used) remap[v] = -1;
+  }
+
+  const posOut = new Int16Array(vbase * 3);
+  posOut.set(xs.subarray(0, vbase), 0);
+  posOut.set(ys.subarray(0, vbase), vbase);
+  posOut.set(zs.subarray(0, vbase), vbase * 2);
+  return {
+    pos: posOut,
+    col: cols.slice(0, vbase * 3),
+    attr: attrs ? attrs.slice(0, vbase * 4) : undefined,
+    idx: fits ? Uint16Array.from(indices.subarray(0, ibase)) : indices.slice(0, ibase),
+    tiles,
+  };
+}
+
+/** Quantize a whole far-field layer to Int16 with one city-scale offset and scale. */
+function quantizeGlobal(pos: Float32Array): { data: Int16Array; min: number[]; scale: number[] } {
+  const min = [Infinity, Infinity, Infinity];
+  const max = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < pos.length; i += 3) {
+    for (let k = 0; k < 3; k++) {
+      if (pos[i + k] < min[k]) min[k] = pos[i + k];
+      if (pos[i + k] > max[k]) max[k] = pos[i + k];
+    }
+  }
+  const scale = min.map((lo, k) => (max[k] > lo ? (max[k] - lo) / 65535 : 1));
+  const data = new Int16Array(pos.length);
+  for (let i = 0; i < pos.length; i += 3) {
+    for (let k = 0; k < 3; k++) data[i + k] = clampI16(Math.round((pos[i + k] - min[k]) / scale[k]) - 32768);
+  }
+  return { data, min, scale };
+}
+
 async function main() {
   const t0 = performance.now();
   const osm = await loadOsm();
@@ -181,55 +373,105 @@ async function main() {
   }
   console.log(`trees: ${trees.length}, signals: ${signals.length}, lamps: ${lamps.length}, signs: ${signs.length}, hydrants: ${hydrants.length}, bins: ${bins.length}`);
 
-  const chunks: Buffer[] = [];
-  const buffers: Record<string, { offset: number; length: number; type: string }> = {};
-  let offset = 0;
-  const add = (name: string, arr: Float32Array | Uint32Array | Uint16Array | Uint8Array) => {
-    const bytes = Buffer.from(arr.buffer, arr.byteOffset, arr.byteLength);
-    buffers[name] = { offset, length: arr.length, type: arr.constructor.name };
-    chunks.push(bytes, Buffer.alloc((4 - (bytes.length % 4)) % 4));
-    offset += bytes.length + ((4 - (bytes.length % 4)) % 4);
-  };
-  const clampU16 = (v: number) => Math.max(0, Math.min(65535, v));
-  add('terrain', terrain);
-  add('ground', ground);
-  add('streetField', streetField.field);
-  add('streetKind', streetField.kind);
-  // Undilated building footprints, for the minimap.
-  add('footprints', footprintRaster(outlines, false));
-  for (const [name, layer] of far ? [['far', far.ground], ['farBuildings', far.buildings]] as const : []) {
-    add(`${name}.pos`, layer.pos);
-    add(`${name}.col`, layer.col);
-    add(`${name}.idx`, layer.idx);
-    add(`${name}.tiles`, layer.tiles);
+  // ---------- output: pack core geometry, defer the far field, write gzip siblings ----------
+  const core = new BinWriter();
+  // Terrain heights: 16-bit deltas around the elevation minimum, decoded back to Float32 in the page.
+  let y0 = Infinity;
+  let y1 = -Infinity;
+  for (const h of terrain) {
+    if (h < y0) y0 = h;
+    if (h > y1) y1 = h;
   }
-  for (const [name, m] of [['buildings', buildings.mesh], ['marks', marks], ['decks', decks], ['landmarks', landmarks.mesh]] as const) {
-    if (m.empty) continue;
-    add(`${name}.pos`, new Float32Array(m.pos));
-    add(`${name}.col`, new Uint8Array(m.col));
-    add(`${name}.idx`, new Uint32Array(m.idx));
-    // Facade attributes: u, v in 0.1 m, seed in 0.001, kind — only buildings need them.
-    if (name === 'buildings') {
-      const attr = new Uint16Array(m.attr.length);
-      for (let i = 0; i < m.attr.length; i += 4) {
-        attr[i] = Math.min(65535, Math.round(Math.abs(m.attr[i]) * 10));
-        // v can be negative (walls running below grade on hillsides): stored with a +100 m bias.
-        attr[i + 1] = clampU16(Math.round((m.attr[i + 1] + 100) * 10));
-        attr[i + 2] = Math.round(m.attr[i + 2] * 1000);
-        attr[i + 3] = m.attr[i + 3];
-      }
-      add(`${name}.attr`, attr);
-    }
+  const yScale = y1 > y0 ? (y1 - y0) / 65535 : 1;
+  const heights = new Uint16Array(terrain.length);
+  for (let i = 0; i < terrain.length; i++) heights[i] = Math.round((terrain[i] - y0) / yScale);
+  const terrainDeltas = new Uint16Array(terrain.length);
+  let previous = 0;
+  for (let i = 0; i < heights.length; i++) {
+    const height = heights[i];
+    terrainDeltas[i] = (height - previous) & 0xffff;
+    previous = height;
+  }
+  core.add('terrain', terrainDeltas);
+  core.add('ground', packBits(ground, 2));
+  // Street field: planar distance, distance, cos 2θ, sin 2θ. Each channel compresses far better
+  // beside its own rows than interleaved with three unrelated channels.
+  const N = terrain.length;
+  const field = new Uint8Array(N * 4);
+  for (let i = 0; i < N; i++) {
+    const k = i * 4;
+    field[i] = streetField.field[k];
+    field[N + i] = streetField.field[k + 1];
+    field[2 * N + i] = streetField.field[k + 2];
+    field[3 * N + i] = streetField.field[k + 3];
+  }
+  core.add('streetField', field);
+  // One-hot surface kinds carry only the active channel: store the index at 2 bits per cell.
+  const kinds = new Uint8Array(N);
+  for (let i = 0; i < N; i++) {
+    const k = i * 4;
+    kinds[i] = streetField.kind[k] ? 0 : streetField.kind[k + 1] ? 1 : streetField.kind[k + 2] ? 2 : 3;
+  }
+  core.add('streetKind', packBits(kinds, 2));
+  // Undilated building footprints, for the minimap: one bit per cell.
+  core.add('footprints', packBits(footprintRaster(outlines, false), 1));
+  // ---------- deferred far field: own file, fetched after the first frame ----------
+  const farBin = new BinWriter();
+  const farLayers: Record<string, unknown>[] = [];
+  for (const [name, layer, receiveShadow] of far
+    ? ([['far', far.ground, true], ['farBuildings', far.buildings, false]] as const)
+    : []) {
+    const quantized = quantizeGlobal(layer.pos);
+    farLayers.push({
+      pos: farBin.add(`${name}.pos`, quantized.data),
+      col: farBin.add(`${name}.col`, layer.col),
+      idx: farBin.add(`${name}.idx`, layer.idx),
+      tiles: farBin.add(`${name}.tiles`, layer.tiles),
+      min: quantized.min,
+      scale: quantized.scale,
+      receiveShadow,
+    });
+  }
+  const layers: Record<string, unknown> = {};
+  for (const [name, mesh] of [['buildings', buildings.mesh], ['marks', marks], ['decks', decks], ['landmarks', landmarks.mesh]] as const) {
+    if (mesh.empty) continue;
+    const packed = packLayer(mesh, name === 'buildings');
+    layers[name] = {
+      pos: core.add(`${name}.pos`, packed.pos),
+      col: core.add(`${name}.col`, packed.col),
+      ...(packed.attr ? { attr: core.add(`${name}.attr`, packed.attr) } : {}),
+      idx: core.add(`${name}.idx`, packed.idx),
+      tiles: packed.tiles,
+    };
   }
 
 
   const spawn = spawnPoint(roads, pike);
   const routes = buildRoutes(roads, osm, spawn);
+  // Three decimals on graph heights and tree sizes is finer than anything procedural uses, and
+  // whole-centimetre coordinates stop JSON.stringify from writing 16 digits per road node.
+  const round = (v: number, places: number) => Math.round(v * places) / places;
+  for (const node of routes.graph.nodes) {
+    node[0] = round(node[0], 100);
+    node[1] = round(node[1], 100);
+    node[2] = round(node[2], 100);
+  }
+  for (const tree of trees) {
+    tree.x = round(tree.x, 100);
+    tree.y = round(tree.y, 100);
+    tree.z = round(tree.z, 100);
+    tree.s = round(tree.s, 1000);
+    tree.r = round(tree.r, 1000);
+  }
+  const coreBytes = core.buffer();
+  const farBytes = farBin.buffer();
   const meta = {
-    origin: { lat: LAT0, lon: LON0 },
-    area: AREA,
-    terrain: { cols: COLS, rows: ROWS, cell: CELL, x0: X0, z0: Z0 },
-    buffers,
+    terrain: { cols: COLS, rows: ROWS, cell: CELL, x0: X0, z0: Z0, y0, yScale },
+    bytes: coreBytes.length,
+    // Raster sections only; tiled mesh sections are described by `layers`.
+    buffers: Object.fromEntries(Object.entries(core.sections).filter(([name]) => !name.includes('.'))),
+    layers,
+    far: farLayers.length ? farLayers : null,
     spawn,
     ...routes,
     signs,
@@ -243,12 +485,41 @@ async function main() {
     monorail: landmarks.monorail,
     attribution: '© OpenStreetMap contributors (ODbL) · Elevation: USGS 3DEP',
   };
+
+  const json = Buffer.from(JSON.stringify(meta));
+  const coreGz = gzipSync(coreBytes, { level: 9 });
+  const jsonGz = gzipSync(json, { level: 9 });
+  const farGz = gzipSync(farBytes, { level: 9 });
   await mkdir(OUT_DIR, { recursive: true });
-  await writeFile(new URL('map.bin', OUT_DIR), Buffer.concat(chunks));
-  await writeFile(new URL('map.json', OUT_DIR), JSON.stringify(meta));
-  const sizes = Object.entries(buffers).map(([k, b]) => `${k.split('.')[0]}:${((b.length * (b.type === 'Float32Array' ? 4 : b.type === 'Uint16Array' ? 2 : 1)) / 1e6).toFixed(1)}`).join(' ');
-  console.log(`sizes ${sizes}`);
-  console.log(`wrote map.bin ${(offset / 1e6).toFixed(1)} MB, map.json ${((JSON.stringify(meta).length) / 1e6).toFixed(2)} MB in ${((performance.now() - t0) / 1000).toFixed(1)}s`);
+  await writeFile(new URL('map.bin', OUT_DIR), coreBytes);
+  await writeFile(new URL('map.bin.gz', OUT_DIR), coreGz);
+  await writeFile(new URL('map.json', OUT_DIR), json);
+  await writeFile(new URL('map.json.gz', OUT_DIR), jsonGz);
+  if (farLayers.length) {
+    await writeFile(new URL('far.bin', OUT_DIR), farBytes);
+    await writeFile(new URL('far.bin.gz', OUT_DIR), farGz);
+  } else {
+    await rm(new URL('far.bin', OUT_DIR), { force: true });
+    await rm(new URL('far.bin.gz', OUT_DIR), { force: true });
+  }
+
+  const mb = (n: number) => (n / 1e6).toFixed(2);
+  const sectionMb = (section: Section) => {
+    const bytes = section.type === 'Uint16Array' || section.type === 'Int16Array' ? 2 : section.type === 'Uint8Array' ? 1 : 4;
+    return (section.length * bytes) / 1e6;
+  };
+  const layerSizes = Object.values(layers).map((layer) => {
+    const l = layer as { pos: Section; col: Section; attr?: Section; idx: Section };
+    return (
+      sectionMb(l.pos) + sectionMb(l.col) + (l.attr ? sectionMb(l.attr) : 0) + sectionMb(l.idx)
+    ).toFixed(1);
+  });
+  console.log(`sizes core ${Object.entries(core.sections).map(([name, section]) => `${name}:${sectionMb(section).toFixed(2)}`).join(' ')}`);
+  console.log(`sizes layers ${layerSizes.join(' ')}${farLayers.length ? ' (far deferred)' : ''}`);
+  console.log(
+    `wrote map.bin ${mb(coreBytes.length)} MB raw / ${mb(coreGz.length)} MB gzip; map.json ${mb(json.length)} / ${mb(jsonGz.length)} gzip; ` +
+      `far.bin ${mb(farBytes.length)} / ${mb(farGz.length)} gzip; first drive ${mb(coreGz.length + jsonGz.length)} MB gzip in ${((performance.now() - t0) / 1000).toFixed(1)}s`,
+  );
 }
 
 await main();

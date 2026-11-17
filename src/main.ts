@@ -4,6 +4,7 @@ import { ChaseCamera } from './camera';
 import { Car, GRAVITY, MAX_SPEED } from './car';
 import { Input } from './input';
 import { buildMap, loadMap } from './map';
+import { showLoading } from './loading';
 import { toonGradient } from './materials';
 import { Minimap } from './minimap';
 import { PostFX } from './post';
@@ -27,7 +28,8 @@ const STEP = 1 / 60;
 const MAX_STEPS_PER_FRAME = 5;
 const MS_TO_MPH = 2.23694;
 
-const [, map] = await Promise.all([RAPIER.init(), loadMap()]);
+const loading = showLoading();
+const [, map] = await Promise.all([RAPIER.init(), loadMap(loading.progress)]);
 
 const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
 // Post-processing is per-pixel; 1.5x keeps Retina crisp without quadrupling the fill cost.
@@ -358,6 +360,8 @@ const profiler = new Profiler(renderer);
 const resolution = new AdaptiveResolution(profiler, resize);
 let last = performance.now();
 let accumulator = 0;
+/** The first frame has been drawn: the loading screen is gone and the far field streams in. */
+let started = false;
 let effectTime = 0;
 
 /** Pixel-ratio scale per graphics preset; Auto lets AdaptiveResolution decide. */
@@ -453,6 +457,11 @@ renderer.setAnimationLoop((now) => {
   post.render(scene, camera);
   profiler.gpuEnd();
   profiler.endFrame();
+  if (!started) {
+    started = true;
+    loading.done();
+    void world.loadFarField();
+  }
 });
 
 if (import.meta.env.DEV) Object.assign(window, { __game: { car, physics, scene, camera, renderer, post, sun, game, router, minimap, audio, stunts, streets, surroundings, world, map, gradient, streetLife, profiler, resolution, setFreeCam } });

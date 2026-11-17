@@ -5,14 +5,68 @@ import { buildingMaterial, flatMaterial, NIGHT, terrainMaterial } from './materi
 import { buildSigns, type SignData } from './signs';
 import type { Neighborhood, StreetNetwork } from './streets';
 import { createWater, type Water } from './water';
-import { createFarField } from './farfield';
+import { createFarField, type FarLayer } from './farfield';
 import type { Place, RouteGraph } from './routing';
+
+/** One typed-array slice inside map.bin (or far.bin for far layers). */
+export interface BufferView {
+  offset: number;
+  length: number;
+  type: 'Int16Array' | 'Uint16Array' | 'Uint8Array' | 'Uint32Array' | 'Float32Array';
+}
+
+/** One 300 m map tile: vertex/index slices plus the tile-local dequantization frame. */
+export interface TileMeta {
+  /** First vertex in the layer's position/color/attribute arrays. */
+  v: number;
+  /** Vertex count. */
+  n: number;
+  /** First index in the layer's index array. */
+  i: number;
+  /** Index count. */
+  c: number;
+  /** Dequantization, per axis: coordinate = (stored + 32768) * scale + min. */
+  min: [number, number, number];
+  scale: [number, number, number];
+}
+
+/** One tiled, quantized core mesh layer: positions in mm-precision per-tile Int16. */
+export interface MeshLayerMeta {
+  /** Planar Int16: every tile's x values, then y, then z (tile `v` indexes all three planes). */
+  pos: BufferView;
+  col: BufferView;
+  /** Facade attributes (u, v, seed, kind), buildings only. */
+  attr?: BufferView;
+  idx: BufferView;
+  tiles: TileMeta[];
+}
+
+/** A deferred far-field layer: positions quantized over the whole (city-scale) layer. */
+export interface FarLayerMeta {
+  pos: BufferView;
+  col: BufferView;
+  idx: BufferView;
+  /** Per tile: index start, index count, bounds min xyz, bounds max xyz, draw distance. */
+  tiles: BufferView;
+  min: [number, number, number];
+  scale: [number, number, number];
+  receiveShadow: boolean;
+}
+
+export type LayerName = 'buildings' | 'marks' | 'decks' | 'landmarks';
 
 /** Layout of public/map/map.json, written by scripts/build-map.ts. */
 export interface MapMeta {
-  origin: { lat: number; lon: number };
-  terrain: { cols: number; rows: number; cell: number; x0: number; z0: number };
-  buffers: Record<string, { offset: number; length: number; type: 'Float32Array' | 'Uint32Array' | 'Uint16Array' | 'Uint8Array' }>;
+  /** Heights are `y0 + u16 * yScale` on a cols x rows grid at `cell` m. */
+  terrain: { cols: number; rows: number; cell: number; x0: number; z0: number; y0: number; yScale: number };
+  /** Raw byte size of map.bin, so the loading screen can show real progress even when the host
+   * serves the .gz file with Content-Encoding and the browser decodes it before we see it. */
+  bytes: number;
+  /** Packed rasters: terrain height deltas, ground class, street field, street kind, footprints. */
+  buffers: Record<string, BufferView>;
+  layers: Partial<Record<LayerName, MeshLayerMeta>>;
+  /** Present when the build had far-field data; fetched after the first frame. */
+  far: FarLayerMeta[] | null;
   spawn: { x: number; z: number; yaw: number };
   signs: SignData[];
   trees: { x: number; y: number; z: number; s: number; t: number; r: number }[];
@@ -29,6 +83,37 @@ export interface MapMeta {
   attribution: string;
 }
 
+/** A core mesh tile decoded into the arrays three.js and Rapier want. */
+export interface MeshTile {
+  pos: Float32Array;
+  col: Uint8Array;
+  attr?: Uint16Array;
+  idx: Uint16Array | Uint32Array;
+}
+
+/** The decoded core map, ready to hand to the GPU and Rapier. */
+export interface MapData {
+  heights: Float32Array;
+  ground: Uint8Array;
+  footprints: Uint8Array;
+  /** RGBA8 street SDF + direction, interleaved for the terrain shader. */
+  field: Uint8Array;
+  /** RGBA8 one-hot surface kinds, interleaved for the terrain shader. */
+  kind: Uint8Array;
+  layers: Partial<Record<LayerName, MeshTile[]>>;
+}
+
+/** What `loadMap` hands to `buildMap`, plus the load milestone for the boot-time budget. */
+export interface MapPayload {
+  meta: MapMeta;
+  data: MapData;
+  /** performance.now() when the map had finished downloading and decoding. */
+  loadedAt: number;
+}
+
+/** Progress callback: bytes (or maps) loaded, total if known (0 = unknown), and a status label. */
+export type LoadReport = (loaded: number, total: number, label: string) => void;
+
 export interface MapRuntime {
   water: Water;
   /** Hide small props far from the camera; call once per frame. */
@@ -39,6 +124,11 @@ export interface MapRuntime {
   heights: Float32Array;
   ground: Uint8Array;
   footprints: Uint8Array;
+  /**
+   * Fetch and add the far-field land and building masses. Call once, after the first frame:
+   * the download and the per-layer normal passes are spread over frames so driving is not stalled.
+   */
+  loadFarField(): Promise<void>;
 }
 
 const CHUNK = 128; // terrain cells per render chunk side
@@ -46,10 +136,219 @@ const GROUND_COLORS = [new THREE.Color('#8f8b82'), new THREE.Color('#6a9a58'), n
 const LAMP_GLOW = new THREE.Color('#ffc978'); // sodium-ish warm white
 const LAMP_GLOW_INTENSITY = 1.6;
 
-export async function loadMap(): Promise<{ meta: MapMeta; bin: ArrayBuffer }> {
-  const meta = (await fetch('/map/map.json').then((r) => r.json())) as MapMeta;
-  const bin = await fetch('/map/map.bin').then((r) => r.arrayBuffer());
-  return { meta, bin };
+/** Yield to the next animation frame so deferred work lands between frames, not inside one. */
+async function nextFrame(): Promise<void> {
+  await new Promise<void>((resolve) => {
+    // Background tabs throttle requestAnimationFrame to nothing; the timer keeps the deferred
+    // far-field load moving (while the first callback to arrive wins).
+    const timer = setTimeout(resolve, 100);
+    requestAnimationFrame(() => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+}
+
+/**
+ * Download and decode the playable map. The JSON index and the packed geometry stream in
+ * parallel; the core geometry is inflated in-page, dequantized, and returned ready for
+ * `buildMap`. The far field is not part of this call — see `MapRuntime.loadFarField`.
+ */
+export async function loadMap(report?: LoadReport): Promise<MapPayload> {
+  // The index is small and arrives first; it carries the decoded size of the geometry file, which
+  // is what the progress bar counts when the host sets Content-Encoding and the browser inflates
+  // the .gz before handing it to us.
+  let decodedBytes = 0;
+  let lastLoaded = 0;
+  let lastTotal = 0;
+  const tracked: LoadReport = (loaded, total, label) => {
+    lastLoaded = loaded;
+    lastTotal = total;
+    report?.(loaded, total, label);
+  };
+  const metaPromise = fetchJson('/map/map.json.gz', '/map/map.json').then((meta) => {
+    decodedBytes = meta.bytes;
+    return meta;
+  });
+  const binPromise = fetchPacked('/map/map.bin.gz', '/map/map.bin', tracked, 'Downloading Seattle', () => decodedBytes);
+  const [meta, bin] = await Promise.all([metaPromise, binPromise]);
+  report?.(lastLoaded, lastTotal, 'Unpacking the map');
+  const data = decodeMap(meta, bin);
+  report?.(lastLoaded, lastTotal, 'Warming up the lidar');
+  return { meta, data, loadedAt: performance.now() };
+}
+
+/** Read a response body, reporting byte progress as chunks arrive. */
+async function readBody(res: Response, report?: LoadReport, label = '', decodedTotal?: () => number): Promise<ArrayBuffer> {
+  const encodedTotal = Number(res.headers.get('content-length')) || 0;
+  // With Content-Encoding set, the reader yields inflated bytes while Content-Length describes
+  // the compressed file; count against the decoded size from the index instead.
+  const inflated = !!res.headers.get('content-encoding');
+  if (!res.body) return res.arrayBuffer();
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let loaded = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value) {
+      chunks.push(value);
+      loaded += value.byteLength;
+      if (inflated) {
+        // The reader yields inflated bytes; scale the fraction onto the compressed Content-Length
+        // so the screen reports wire megabytes (and the same numbers whatever the host does).
+        const decoded = decodedTotal?.() ?? 0;
+        if (decoded > 0 && encodedTotal > 0) report?.(Math.round((loaded / decoded) * encodedTotal), encodedTotal, label);
+      } else {
+        report?.(loaded, encodedTotal, label);
+      }
+    }
+  }
+  const out = new Uint8Array(loaded);
+  let at = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, at);
+    at += chunk.byteLength;
+  }
+  return out.buffer;
+}
+
+/**
+ * Fetch a gzip file and inflate it in the page, so the wire size does not depend on whether the
+ * host compresses `.bin` files. If the host already applied Content-Encoding the browser has
+ * decoded the body and the bytes are returned as they are; browsers without DecompressionStream
+ * fall back to the uncompressed sibling file.
+ */
+async function fetchPacked(gzPath: string, plainPath: string, report?: LoadReport, label = '', decodedTotal?: () => number): Promise<ArrayBuffer> {
+  if (typeof DecompressionStream !== 'undefined') {
+    try {
+      const res = await fetch(gzPath);
+      if (res.ok) {
+        const raw = await readBody(res, report, label, decodedTotal);
+        if (res.headers.get('content-encoding')) return raw;
+        return new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+      }
+    } catch {
+      // Fall through to the plain file: an older browser or a deploy that skipped the .gz.
+    }
+  }
+  const res = await fetch(plainPath);
+  if (!res.ok) throw new Error(`SeaTaxi: ${plainPath} returned ${res.status}`);
+  return readBody(res, report, label);
+}
+
+async function fetchJson(gzPath: string, plainPath: string): Promise<MapMeta> {
+  const bytes = await fetchPacked(gzPath, plainPath);
+  return JSON.parse(new TextDecoder().decode(bytes)) as MapMeta;
+}
+
+/** Typed-array view of one packed buffer (sections are 4-byte aligned by the build). */
+function viewOf<T extends Int16Array | Uint16Array | Uint8Array | Uint32Array | Float32Array>(bin: ArrayBuffer, b: BufferView): T {
+  switch (b.type) {
+    case 'Int16Array': return new Int16Array(bin, b.offset, b.length) as T;
+    case 'Uint16Array': return new Uint16Array(bin, b.offset, b.length) as T;
+    case 'Uint32Array': return new Uint32Array(bin, b.offset, b.length) as T;
+    case 'Float32Array': return new Float32Array(bin, b.offset, b.length) as T;
+    default: return new Uint8Array(bin, b.offset, b.length) as T;
+  }
+}
+
+/** Expand four 2-bit cells per byte. */
+function unpack2(packed: Uint8Array, n: number): Uint8Array {
+  const out = new Uint8Array(n);
+  for (let i = 0; i < n; i++) out[i] = (packed[i >> 2] >> ((i & 3) * 2)) & 3;
+  return out;
+}
+
+/** Expand eight 1-bit cells per byte. */
+function unpack1(packed: Uint8Array, n: number): Uint8Array {
+  const out = new Uint8Array(n);
+  for (let i = 0; i < n; i++) out[i] = (packed[i >> 3] >> (i & 7)) & 1;
+  return out;
+}
+
+/** Undo the row-major Uint16 delta encoding and scale the heights in one pass. */
+function decodeHeights(meta: MapMeta, bin: ArrayBuffer): Float32Array {
+  const q = viewOf<Uint16Array>(bin, meta.buffers.terrain);
+  const { y0, yScale } = meta.terrain;
+  const heights = new Float32Array(q.length);
+  let prev = 0;
+  for (let i = 0; i < q.length; i++) {
+    prev = (prev + q[i]) & 0xffff;
+    heights[i] = y0 + prev * yScale;
+  }
+  return heights;
+}
+
+/** Decode one tiled layer into the per-tile geometry arrays the renderer and Rapier use. */
+function decodeLayer(bin: ArrayBuffer, layer: MeshLayerMeta): MeshTile[] {
+  // Positions are stored planar across the whole layer: tile `v` indexes each plane.
+  const q = viewOf<Int16Array>(bin, layer.pos);
+  const col = viewOf<Uint8Array>(bin, layer.col);
+  const attr = layer.attr ? viewOf<Uint16Array>(bin, layer.attr) : undefined;
+  const idx = layer.idx.type === 'Uint32Array' ? viewOf<Uint32Array>(bin, layer.idx) : viewOf<Uint16Array>(bin, layer.idx);
+  const total = layer.tiles.reduce((sum, t) => sum + t.n, 0);
+  return layer.tiles.map((t) => {
+    const pos = new Float32Array(t.n * 3);
+    const [mx, my, mz] = t.min;
+    const [sx, sy, sz] = t.scale;
+    for (let i = 0; i < t.n; i++) {
+      pos[i * 3] = (q[t.v + i] + 32768) * sx + mx;
+      pos[i * 3 + 1] = (q[total + t.v + i] + 32768) * sy + my;
+      pos[i * 3 + 2] = (q[2 * total + t.v + i] + 32768) * sz + mz;
+    }
+    return {
+      pos,
+      col: col.subarray(t.v * 3, (t.v + t.n) * 3),
+      attr: attr?.subarray(t.v * 4, (t.v + t.n) * 4),
+      idx: (idx as Uint16Array | Uint32Array).subarray(t.i, t.i + t.c),
+    };
+  });
+}
+
+/** Decode a deferred far-field layer (positions quantized once over the whole layer). */
+function decodeFarLayer(bin: ArrayBuffer, layer: FarLayerMeta): FarLayer {
+  const q = viewOf<Int16Array>(bin, layer.pos);
+  const pos = new Float32Array(q.length);
+  const [mx, my, mz] = layer.min;
+  const [sx, sy, sz] = layer.scale;
+  for (let i = 0; i < q.length; i += 3) {
+    pos[i] = (q[i] + 32768) * sx + mx;
+    pos[i + 1] = (q[i + 1] + 32768) * sy + my;
+    pos[i + 2] = (q[i + 2] + 32768) * sz + mz;
+  }
+  return {
+    pos,
+    col: viewOf<Uint8Array>(bin, layer.col),
+    idx: viewOf<Uint32Array>(bin, layer.idx),
+    tiles: viewOf<Float32Array>(bin, layer.tiles),
+  };
+}
+
+/** Expand the packed rasters and tiled core layers into the shapes the game code uses. */
+function decodeMap(meta: MapMeta, bin: ArrayBuffer): MapData {
+  const n = meta.terrain.cols * meta.terrain.rows;
+  const ground = unpack2(viewOf<Uint8Array>(bin, meta.buffers.ground), n);
+  const footprints = unpack1(viewOf<Uint8Array>(bin, meta.buffers.footprints), n);
+  // One-hot street kinds (2 bits per cell) become the RGBA8 texture the terrain shader expects.
+  const packedKind = viewOf<Uint8Array>(bin, meta.buffers.streetKind);
+  const kind = new Uint8Array(n * 4);
+  for (let i = 0; i < n; i++) kind[i * 4 + ((packedKind[i >> 2] >> ((i & 3) * 2)) & 3)] = 255;
+  // The street field is planar on disk; interleave for the sampler.
+  const planar = viewOf<Uint8Array>(bin, meta.buffers.streetField);
+  const field = new Uint8Array(n * 4);
+  for (let i = 0; i < n; i++) {
+    field[i * 4] = planar[i];
+    field[i * 4 + 1] = planar[n + i];
+    field[i * 4 + 2] = planar[2 * n + i];
+    field[i * 4 + 3] = planar[3 * n + i];
+  }
+  const layers: MapData['layers'] = {};
+  for (const name of ['buildings', 'marks', 'decks', 'landmarks'] as const) {
+    const layer = meta.layers[name];
+    if (layer) layers[name] = decodeLayer(bin, layer);
+  }
+  return { heights: decodeHeights(meta, bin), ground, footprints, field, kind, layers };
 }
 
 export function buildMap(
@@ -57,88 +356,88 @@ export function buildMap(
   physics: RAPIER.World,
   gradient: THREE.Texture,
   renderer: THREE.WebGLRenderer,
-  { meta, bin }: { meta: MapMeta; bin: ArrayBuffer },
+  { meta, data }: MapPayload,
   sunDir: THREE.Vector3,
   horizon: THREE.Color,
 ): MapRuntime {
-  const view = <T extends Float32Array | Uint32Array | Uint16Array | Uint8Array>(name: string): T => {
-    const b = meta.buffers[name];
-    const Ctor = { Float32Array, Uint32Array, Uint16Array, Uint8Array }[b.type];
-    return new Ctor(bin, b.offset, b.length) as T;
-  };
-
   const { cols, rows, cell, x0, z0 } = meta.terrain;
-  const field = new THREE.DataTexture(view<Uint8Array>('streetField'), cols, rows, THREE.RGBAFormat);
+  const field = new THREE.DataTexture(data.field, cols, rows, THREE.RGBAFormat);
   field.magFilter = field.minFilter = THREE.LinearFilter;
   field.needsUpdate = true;
-  const kind = new THREE.DataTexture(view<Uint8Array>('streetKind'), cols, rows, THREE.RGBAFormat);
+  const kind = new THREE.DataTexture(data.kind, cols, rows, THREE.RGBAFormat);
   kind.magFilter = kind.minFilter = THREE.LinearFilter;
   kind.needsUpdate = true;
   const ground = terrainMaterial(gradient, { field, kind, grid: new THREE.Vector4(x0, z0, cell, 0), size: new THREE.Vector2(cols, rows) });
-  buildTerrain(scene, physics, ground, meta, view<Float32Array>('terrain'), view<Uint8Array>('ground'));
+  buildTerrain(scene, physics, ground, meta, data.heights, data.ground);
 
-  // Buildings and markings are split into map tiles so both the main and the shadow pass can
-  // frustum-cull them; as single city-sized meshes they were drawn in full twice a frame.
-  for (const tile of tiledMeshes(view('buildings.pos'), view('buildings.idx'), buildingMaterial(gradient), [
-    { name: 'color', array: view<Uint8Array>('buildings.col'), size: 3, normalized: true },
-    { name: 'aFacade', array: view<Uint16Array>('buildings.attr'), size: 4, normalized: false },
-  ])) {
-    tile.castShadow = tile.receiveShadow = true;
-    scene.add(tile);
-  }
-  addTrimesh(physics, view('buildings.pos'), view('buildings.idx'));
+  // Buildings and markings were split into 300 m tiles at build time so both the main and the
+  // shadow pass can frustum-cull them. The tiles are already dequantized; the same fixed body
+  // carries every static trimesh (one collider per tile, exactly the same triangles).
+  const staticBody = physics.createRigidBody(RAPIER.RigidBodyDesc.fixed());
+  const addLayer = (name: LayerName, material: THREE.Material, castShadow: boolean, collide: boolean) => {
+    for (const tile of data.layers[name] ?? []) {
+      const object = new THREE.Mesh(tileGeometry(tile), material);
+      object.castShadow = castShadow;
+      object.receiveShadow = true;
+      scene.add(object);
+      if (collide) addTrimesh(staticBody, physics, tile.pos, tile.idx);
+    }
+  };
+  addLayer('buildings', buildingMaterial(gradient), true, true);
+  addLayer('marks', flatMaterial(gradient, { side: THREE.DoubleSide }), false, false);
+  addLayer('decks', flatMaterial(gradient, { side: THREE.DoubleSide }), true, true);
+  addLayer('landmarks', flatMaterial(gradient), true, true);
 
-  for (const tile of tiledMeshes(view('marks.pos'), view('marks.idx'), flatMaterial(gradient, { side: THREE.DoubleSide }), [
-    { name: 'color', array: view<Uint8Array>('marks.col'), size: 3, normalized: true },
-  ])) {
-    tile.receiveShadow = true;
-    scene.add(tile);
-  }
-
-  if (meta.buffers['decks.idx']) {
-    const decks = mesh(view('decks.pos'), view('decks.idx'), flatMaterial(gradient, { side: THREE.DoubleSide }), view<Uint8Array>('decks.col'));
-    decks.castShadow = decks.receiveShadow = true;
-    scene.add(decks);
-    addTrimesh(physics, view('decks.pos'), view('decks.idx'));
-  }
-
-  if (meta.buffers['landmarks.idx']) {
-    const landmarks = mesh(view('landmarks.pos'), view('landmarks.idx'), flatMaterial(gradient), view<Uint8Array>('landmarks.col'));
-    landmarks.castShadow = landmarks.receiveShadow = true;
-    scene.add(landmarks);
-    addTrimesh(physics, view('landmarks.pos'), view('landmarks.idx'));
-  }
-
-  // Low-detail land and building masses around the playable map, out to the fog.
-  const farLayer = (name: string) => ({ pos: view<Float32Array>(`${name}.pos`), col: view<Uint8Array>(`${name}.col`), idx: view<Uint32Array>(`${name}.idx`), tiles: view<Float32Array>(`${name}.tiles`) });
-  const far = meta.buffers['far.idx']
-    ? createFarField([{ layer: farLayer('far'), receiveShadow: true }, { layer: farLayer('farBuildings'), receiveShadow: false }], gradient)
-    : null;
-  if (far) scene.add(far.group);
-
-  const water = createWater(view<Float32Array>('terrain'), meta.terrain, sunDir, horizon);
+  const water = createWater(data.heights, meta.terrain, sunDir, horizon);
   scene.add(water.mesh);
   const props = scenery(meta, gradient);
   scene.add(props.group);
   scene.add(buildSigns(meta.signs, renderer.capabilities.getMaxAnisotropy()));
+
+  // Low-detail land and building masses around the playable map arrive after the first frame.
+  const far: { group: THREE.Group; update(camera: THREE.Vector3): void }[] = [];
+  let farLoad: Promise<void> | null = null;
+  const loadFarField = () => {
+    if (!meta.far) return Promise.resolve();
+    farLoad ??= (async () => {
+      try {
+        const bin = await fetchPacked('/map/far.bin.gz', '/map/far.bin');
+        for (const layerMeta of meta.far!) {
+          // One layer per frame: each normal pass covers every vertex of that layer.
+          await nextFrame();
+          const layer = decodeFarLayer(bin, layerMeta);
+          await nextFrame();
+          const part = createFarField([{ layer, receiveShadow: layerMeta.receiveShadow }], gradient);
+          scene.add(part.group);
+          far.push(part);
+        }
+      } catch (error) {
+        console.warn('SeaTaxi: far field failed to load', error);
+      }
+    })();
+    return farLoad;
+  };
   const updateProps = (camera: THREE.Vector3) => {
     props.update(camera);
-    far?.update(camera);
+    for (const part of far) part.update(camera);
   };
   const setNight = (n: number) => {
     NIGHT.value = n;
     props.setNight(n);
   };
-  return { water, updateProps, setNight, heights: view<Float32Array>('terrain'), ground: view<Uint8Array>('ground'), footprints: view<Uint8Array>('footprints') };
+  return { water, updateProps, setNight, heights: data.heights, ground: data.ground, footprints: data.footprints, loadFarField };
 }
 
-function mesh(pos: Float32Array, idx: Uint32Array, material: THREE.Material, col: Uint8Array): THREE.Mesh {
+/** Build one tile's geometry from decoded arrays; the attributes are views into the map buffer. */
+function tileGeometry(tile: MeshTile): THREE.BufferGeometry {
   const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  geo.setAttribute('color', new THREE.BufferAttribute(col, 3, true));
-  geo.setIndex(new THREE.BufferAttribute(idx, 1));
+  geo.setAttribute('position', new THREE.BufferAttribute(tile.pos, 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(tile.col, 3, true));
+  if (tile.attr) geo.setAttribute('aFacade', new THREE.BufferAttribute(tile.attr, 4));
+  geo.setIndex(new THREE.BufferAttribute(tile.idx, 1));
   geo.computeVertexNormals();
-  return new THREE.Mesh(geo, material);
+  geo.computeBoundingSphere();
+  return geo;
 }
 
 /** Terrain LOD: full 2 m grid up close, every 2nd vertex past the first distance, every 4th past the second. */
@@ -265,57 +564,6 @@ const TILE = 300;
 const PROP_RANGE = 950;
 
 const tileKey = (x: number, z: number) => `${Math.floor(x / TILE)},${Math.floor(z / TILE)}`;
-
-/**
- * Split one big indexed mesh into per-tile meshes (by triangle centroid), carrying the given
- * vertex attributes along.
- */
-function tiledMeshes(
-  pos: Float32Array,
-  idx: Uint32Array,
-  material: THREE.Material,
-  attrs: { name: string; array: Uint8Array | Uint16Array | Float32Array; size: number; normalized: boolean }[],
-): THREE.Mesh[] {
-  const byTile = new Map<string, number[]>();
-  for (let t = 0; t < idx.length; t += 3) {
-    const a = idx[t] * 3;
-    const b = idx[t + 1] * 3;
-    const c = idx[t + 2] * 3;
-    const key = tileKey((pos[a] + pos[b] + pos[c]) / 3, (pos[a + 2] + pos[b + 2] + pos[c + 2]) / 3);
-    const list = byTile.get(key);
-    if (list) list.push(t);
-    else byTile.set(key, [t]);
-  }
-  const remap = new Int32Array(pos.length / 3).fill(-1);
-  const meshes: THREE.Mesh[] = [];
-  for (const tris of byTile.values()) {
-    const used: number[] = [];
-    const tileIdx = new Uint32Array(tris.length * 3);
-    tris.forEach((t, i) => {
-      for (let k = 0; k < 3; k++) {
-        const v = idx[t + k];
-        if (remap[v] < 0) remap[v] = used.push(v) - 1;
-        tileIdx[i * 3 + k] = remap[v];
-      }
-    });
-    const geo = new THREE.BufferGeometry();
-    const tilePos = new Float32Array(used.length * 3);
-    used.forEach((v, i) => tilePos.set(pos.subarray(v * 3, v * 3 + 3), i * 3));
-    geo.setAttribute('position', new THREE.BufferAttribute(tilePos, 3));
-    for (const { name, array, size, normalized } of attrs) {
-      const Ctor = array.constructor as new (n: number) => typeof array;
-      const out = new Ctor(used.length * size);
-      used.forEach((v, i) => out.set(array.subarray(v * size, v * size + size), i * size));
-      geo.setAttribute(name, new THREE.BufferAttribute(out, size, normalized));
-    }
-    geo.setIndex(new THREE.BufferAttribute(tileIdx, 1));
-    geo.computeVertexNormals();
-    geo.computeBoundingSphere();
-    meshes.push(new THREE.Mesh(geo, material));
-    for (const v of used) remap[v] = -1;
-  }
-  return meshes;
-}
 
 /**
  * Trees, signals, lights and corner props, instanced per map tile: tiles outside the view (or
@@ -460,8 +708,9 @@ function scenery(meta: MapMeta, gradient: THREE.Texture): { group: THREE.Group; 
   };
 }
 
-function addTrimesh(physics: RAPIER.World, pos: Float32Array, idx: Uint32Array) {
+function addTrimesh(body: RAPIER.RigidBody, physics: RAPIER.World, pos: Float32Array, idx: Uint16Array | Uint32Array) {
   if (idx.length === 0) return;
-  const body = physics.createRigidBody(RAPIER.RigidBodyDesc.fixed());
-  physics.createCollider(RAPIER.ColliderDesc.trimesh(pos, idx, RAPIER.TriMeshFlags.FIX_INTERNAL_EDGES).setFriction(0.5), body);
+  // Rapier takes Uint32 indices; tiles store Uint16 to halve the download.
+  const indices = idx instanceof Uint32Array ? idx : Uint32Array.from(idx);
+  physics.createCollider(RAPIER.ColliderDesc.trimesh(pos, indices, RAPIER.TriMeshFlags.FIX_INTERNAL_EDGES).setFriction(0.5), body);
 }
