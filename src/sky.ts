@@ -135,6 +135,11 @@ export interface Sky {
   update(camera: THREE.Camera, time: number): void;
   /** 0 = day, 1 = night (blue hour in between). */
   setNight(n: number): void;
+  /**
+   * 0 = clear, 1 = flat Seattle overcast: greys the dome to silver, puts out the sun disc and
+   * hazes the mountains (Rainier mostly gone), and flattens the cumulus into bright grey puffs.
+   */
+  setOvercast(n: number): void;
 }
 
 const DAY = { top: new THREE.Color('#5f93c4'), mid: new THREE.Color('#9fc0dc'), horizon: HORIZON.clone(), sun: new THREE.Color('#fff1d6') };
@@ -143,6 +148,17 @@ const NIGHT_MOUNTAINS = new THREE.Color('#3f4868');
 const NIGHT_CLOUD = new THREE.Color('#4a5270');
 const NIGHT_CLOUD_EMISSIVE = new THREE.Color('#151a2c');
 const DAY_CLOUD_EMISSIVE = new THREE.Color('#6d7a88');
+const WHITE = new THREE.Color('#ffffff');
+
+/** Overcast deck: lighter at the horizon, a shade darker overhead, like a low ceiling. */
+const OVERCAST_DAY = {
+  top: new THREE.Color('#8e979e'), mid: new THREE.Color('#99a2a9'), horizon: new THREE.Color('#a7afb5'),
+  sun: new THREE.Color('#c3c9ce'), cloud: new THREE.Color('#e3e8ec'), emissive: new THREE.Color('#b3bcc4'),
+};
+const OVERCAST_NIGHT = {
+  top: new THREE.Color('#22272e'), mid: new THREE.Color('#2a3037'), horizon: new THREE.Color('#333a42'),
+  sun: new THREE.Color('#3a4148'), cloud: new THREE.Color('#4b535c'), emissive: new THREE.Color('#2c333a'),
+};
 
 export function createSky(sunDir: THREE.Vector3, gradient: THREE.Texture): Sky {
   const group = new THREE.Group();
@@ -184,7 +200,8 @@ export function createSky(sunDir: THREE.Vector3, gradient: THREE.Texture): Sky {
   dome.frustumCulled = false;
   group.add(dome);
 
-  const mountains = new THREE.Mesh(mountainGeometry(), new THREE.MeshBasicMaterial({ vertexColors: true, fog: false, side: THREE.DoubleSide }));
+  // Alpha-faded rather than tinted when overcast: the ridge dissolves into the grey dome.
+  const mountains = new THREE.Mesh(mountainGeometry(), new THREE.MeshBasicMaterial({ vertexColors: true, fog: false, side: THREE.DoubleSide, transparent: true, depthWrite: false }));
   mountains.renderOrder = -9;
   mountains.frustumCulled = false;
   group.add(mountains);
@@ -209,15 +226,33 @@ export function createSky(sunDir: THREE.Vector3, gradient: THREE.Texture): Sky {
 
   const u = (dome.material as THREE.ShaderMaterial).uniforms;
   const mountainMat = mountains.material as THREE.MeshBasicMaterial;
+  let night = 0;
+  let overcast = 0;
+  // Overcast colours depend on the hour: a flat white ceiling by day, a dark lid at night.
+  const grey = new THREE.Color();
+  const greyAt = (day: THREE.Color, dark: THREE.Color) => grey.copy(day).lerp(dark, night);
+  function apply() {
+    u.top.value.lerpColors(DAY.top, NIGHT_SKY.top, night).lerp(greyAt(OVERCAST_DAY.top, OVERCAST_NIGHT.top), overcast);
+    u.mid.value.lerpColors(DAY.mid, NIGHT_SKY.mid, night).lerp(greyAt(OVERCAST_DAY.mid, OVERCAST_NIGHT.mid), overcast);
+    u.horizon.value.lerpColors(DAY.horizon, NIGHT_SKY.horizon, night).lerp(greyAt(OVERCAST_DAY.horizon, OVERCAST_NIGHT.horizon), overcast);
+    // The sun disc and its glow go out behind the deck.
+    u.sunColor.value.lerpColors(DAY.sun, NIGHT_SKY.sun, night).lerp(greyAt(OVERCAST_DAY.sun, OVERCAST_NIGHT.sun), overcast).multiplyScalar(1 - 0.85 * overcast);
+    // Rainier and the Olympics fade into the haze: mostly gone at full overcast.
+    mountainMat.color.lerpColors(WHITE, NIGHT_MOUNTAINS, night);
+    mountainMat.opacity = 1 - 0.88 * overcast;
+    // Cumulus flatten into bright grey puffs lit from everywhere at once.
+    cloudMat.color.lerpColors(WHITE, NIGHT_CLOUD, night).lerp(greyAt(OVERCAST_DAY.cloud, OVERCAST_NIGHT.cloud), overcast);
+    cloudMat.emissive.lerpColors(DAY_CLOUD_EMISSIVE, NIGHT_CLOUD_EMISSIVE, night).lerp(greyAt(OVERCAST_DAY.emissive, OVERCAST_NIGHT.emissive), overcast);
+  }
+  apply();
   return {
     setNight(n) {
-      u.top.value.lerpColors(DAY.top, NIGHT_SKY.top, n);
-      u.mid.value.lerpColors(DAY.mid, NIGHT_SKY.mid, n);
-      u.horizon.value.lerpColors(DAY.horizon, NIGHT_SKY.horizon, n);
-      u.sunColor.value.lerpColors(DAY.sun, NIGHT_SKY.sun, n);
-      mountainMat.color.lerpColors(new THREE.Color('#ffffff'), NIGHT_MOUNTAINS, n);
-      cloudMat.color.lerpColors(new THREE.Color('#ffffff'), NIGHT_CLOUD, n);
-      cloudMat.emissive.lerpColors(DAY_CLOUD_EMISSIVE, NIGHT_CLOUD_EMISSIVE, n);
+      night = n;
+      apply();
+    },
+    setOvercast(n) {
+      overcast = n;
+      apply();
     },
     group,
     update(camera, time) {

@@ -17,6 +17,15 @@ export function flatMaterial(gradient: THREE.Texture, opts: THREE.MeshToonMateri
 export const NIGHT = { value: 0 };
 
 /**
+ * 0..1 street wetness, written by `Weather` (rain now, drying slowly afterwards). Darkens
+ * pavement, adds a grazing-angle sky sheen and puddles in the ground shader. Shared by reference.
+ */
+export const WET = { value: 0 };
+
+/** Sky colour the wet ground reflects (fake, no reflection pass). `Weather` greys it for overcast. */
+export const WET_SKY = { value: new THREE.Color('#c8d4de') };
+
+/**
  * Facade shader. Per-vertex aFacade = (u, v, seed, w) where u/v are meters along the wall
  * and above street level, and w packs the facade kind (low 3 bits) and the wall height.
  * Kinds mirror `Facade` in scripts/lib/city.ts.
@@ -61,13 +70,14 @@ const FACADE_GLSL = /* glsl */ `
       float mullion = box1(f.x, 0.05, 0.95, aa.x);
       float spandrel = box1(f.y, 0.24, 1.0, aa.y);
       float glassMask = mullion * spandrel;
-      glow = glassMask * step(0.6, h21(id * 1.7 + seed * 5.0)) * upper * detail;
+      // Lit panes per window; far away (sub-pixel panes) the wall glows at the average share.
+      glow = mix(0.22, glassMask * step(0.6, h21(id * 1.7 + seed * 5.0)), detail) * upper;
       vec3 detailed = mix(base * 1.08, mix(tower, glass, 0.35), glassMask);
       col = mix(mix(base, tower, 0.82), detailed, detail);
       col = mix(base, col, upper);
     } else {
       float win = box1(f.x, 0.27, 0.73, aa.x) * box1(f.y, 0.24, 0.88, aa.y);
-      glow = win * step(0.5, h21(id * 1.3 + seed * 9.0)) * upper * detail;
+      glow = mix(0.14, win * step(0.5, h21(id * 1.3 + seed * 9.0)), detail) * upper;
       float sill = box1(f.x, 0.22, 0.78, aa.x) * box1(f.y, 0.16, 0.24, aa.y);
       vec3 detailed = mix(base, glass, win);
       detailed = mix(detailed, base * 1.28, sill);
@@ -80,11 +90,14 @@ const FACADE_GLSL = /* glsl */ `
     }
 
     // Ground floor: shop glass with mullions and a kick plate.
-    float gfx = fract(u / (curtain ? 3.0 : 2.6));
-    float shop = box1(v, 0.55, gf - 0.75, fwidth(v) + 0.02) * box1(gfx, 0.06, 0.94, fwidth(u / 2.6) + 0.02);
+    float shopBay = curtain ? 3.0 : 2.6;
+    float gfx = fract(u / shopBay);
+    float shop = box1(v, 0.55, gf - 0.75, fwidth(v) + 0.02) * box1(gfx, 0.06, 0.94, fwidth(u / shopBay) + 0.02);
     float shopsOn = kind > 2.5 ? 1.0 : (curtain ? 0.9 : 0.55);
     col = mix(col, mix(darkGlass, vec3(0.32, 0.36, 0.38), 0.35), shop * shopsOn);
-    glow = max(glow, shop * shopsOn * 0.8);
+    // After hours only some shops keep their lights on, a few bays each.
+    float open = step(0.55, h21(vec2(floor(u / (shopBay * 3.0)), seed * 3.1)));
+    glow = max(glow, shop * shopsOn * open * 0.7);
 
     diffuseColor.rgb = col;
   } else if (kind > 3.5 && kind < 4.5) {
@@ -149,6 +162,9 @@ const STREET_HELPERS = /* glsl */ `
   uniform sampler2D tKind;
   uniform vec4 streetGrid; // x0, z0, cell, unused
   uniform vec2 streetSize; // cols, rows
+  uniform float wet;       // 0..1 pavement wetness
+  uniform vec3 wetSky;     // colour the wet ground mirrors
+  uniform float night;     // 0..1: the sheen fades as daylight goes
   varying vec3 vWorld;
   float sh(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
   float sn(vec2 p) {
@@ -254,6 +270,30 @@ const STREET_GLSL = /* glsl */ `
     g = mix(g, plaza, frontage);
 
     diffuseColor.rgb = mix(mix(g, walk, inWalk), road, inRoad);
+
+    // ---- rain: soaked asphalt, a grazing-angle sky sheen, gutter puddles ----
+    // Asphalt and alleys darken most; concrete pavement and pavers in between; sidewalks and
+    // plazas least, since they are porous and stay pale. Only paved surfaces react, never grass.
+    float wetRoad = inRoad * (kw.r + kw.a * 0.9 + kw.b * 0.5 + kw.g * 0.4);
+    float wetWalk = inWalk * 0.45 + frontage * 0.5;
+    float wetAmt = clamp(wet * (wetRoad + wetWalk), 0.0, 1.0);
+    // Puddles: low-frequency patches stretched along the street, pooling in the gutter pan.
+    // Contrast fades with distance (detail) so the noise cannot alias into sparkle.
+    if (wetAmt > 0.001) {
+      float pool = sn(vec2(a * 0.37, b * 0.9)) * 0.62 + sn(vec2(a * 0.12 + 5.3, b * 0.26 - 2.7)) * 0.38;
+      pool += 0.22 * (1.0 - smoothstep(0.0, 1.4, -dRoad));
+      float puddle = smoothstep(0.58, 0.76, pool) * wetRoad * smoothstep(0.15, 0.6, wet) * mix(0.4, 1.0, detail);
+      vec3 WET_V = normalize(cameraPosition - vWorld);
+      vec3 WET_N = normalize(vNormal);
+      // Fake reflection: no env map or extra pass, just more sky light the more grazing the view.
+      float fres = pow(1.0 - clamp(dot(WET_N, WET_V), 0.0, 1.0), 4.0);
+      float day = mix(1.0, 0.5, night);
+      diffuseColor.rgb *= 1.0 - wetAmt * 0.42;
+      diffuseColor.rgb += wetSky * day * fres * wetAmt * 0.7;
+      // Standing water mirrors the sky; steep views keep the asphalt showing through the water.
+      vec3 mirror = wetSky * day * (0.22 + 0.78 * fres) * 0.9;
+      diffuseColor.rgb = mix(diffuseColor.rgb, mirror, puddle * 0.75);
+    }
   }
 `;
 
@@ -272,6 +312,9 @@ export function terrainMaterial(gradient: THREE.Texture, street: StreetTextures)
       tKind: { value: street.kind },
       streetGrid: { value: street.grid },
       streetSize: { value: street.size },
+      wet: WET,
+      wetSky: WET_SKY,
+      night: NIGHT,
     });
     shader.vertexShader = `varying vec3 vWorld;\n${shader.vertexShader}`.replace(
       '#include <project_vertex>',
@@ -279,6 +322,6 @@ export function terrainMaterial(gradient: THREE.Texture, street: StreetTextures)
     );
     shader.fragmentShader = `${STREET_HELPERS}\n${shader.fragmentShader}`.replace('#include <color_fragment>', `#include <color_fragment>\n${STREET_GLSL}`);
   };
-  material.customProgramCacheKey = () => 'seataxi-street-v3';
+  material.customProgramCacheKey = () => 'seataxi-street-v4';
   return material;
 }

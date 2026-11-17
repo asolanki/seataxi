@@ -20,6 +20,7 @@ import { StuntTracker, STREAK_WINDOW } from './stunts';
 import { Surroundings } from './surroundings';
 import { MonorailTrains } from './monorail';
 import { Ferries } from './ferries';
+import { FREE_DRIVE_WEATHER, SHIFT_WEATHER, Weather } from './weather';
 import { StreetLife } from './streetlife';
 import { AdaptiveResolution, Profiler } from './perf';
 import { Menu, type Quality, type Settings } from './menu';
@@ -45,7 +46,7 @@ const scene = new THREE.Scene();
 // Clear autumn afternoon: low sun from the southwest over the Sound, haze toward the horizon.
 const HORIZON = new THREE.Color('#d9e3ea');
 scene.background = HORIZON;
-scene.fog = new THREE.Fog(HORIZON, 480, 2500);
+scene.fog = new THREE.Fog(HORIZON, 480, 2500); // retuned per frame for overcast (applyLight)
 const SUN_DIR = new THREE.Vector3(-0.62, 0.52, 0.58).normalize();
 
 const hemi = new THREE.HemisphereLight('#d4e3ef', '#6e6a5c', 1.3);
@@ -89,6 +90,8 @@ headlights.target.position.set(0, -1.2, 14);
 car.mesh.add(headlights, headlights.target);
 
 const camera = new THREE.PerspectiveCamera(62, innerWidth / innerHeight, 0.3, 4000);
+const weather = new Weather(scene, camera, sky);
+weather.set(FREE_DRIVE_WEATHER);
 const chase = new ChaseCamera(camera, physics, renderer.domElement);
 const input = new Input(window);
 const post = new PostFX(renderer);
@@ -153,6 +156,7 @@ const startShift = () => {
   setTimeOfDay(game.slot.night);
   ticker.restart(game.slot.headline);
   streetLife.setMix({ ...game.slot.crowd, night: game.slot.night });
+  weather.set(SHIFT_WEATHER[game.slot.id] ?? FREE_DRIVE_WEATHER);
 };
 startButton.addEventListener('click', startShift);
 muteButton.addEventListener('click', () => {
@@ -269,19 +273,51 @@ const ticker = {
 /** 0 = day, 1 = night: lights, sky, haze, water reflections, lit windows and street lamps. */
 const DAY_LIGHT = { sky: new THREE.Color('#d4e3ef'), ground: new THREE.Color('#6e6a5c'), hemi: 1.3, sun: new THREE.Color('#ffe7c4'), sunI: 2.3, horizon: HORIZON.clone() };
 const NIGHT_LIGHT = { sky: new THREE.Color('#4c5a88'), ground: new THREE.Color('#22222c'), hemi: 0.6, sun: new THREE.Color('#93a6dc'), sunI: 0.55, horizon: new THREE.Color('#1d2440') };
+/**
+ * Overcast tints, [day, night]: a flat silver lid by day; at night the cloud deck glows with the
+ * city's light (warm sodium grey), which is brighter than a clear night sky.
+ */
+const OVERCAST = {
+  sky: [new THREE.Color('#b8c1c7'), new THREE.Color('#7a6e66')],
+  ground: [new THREE.Color('#5e5d55'), new THREE.Color('#3a3530')],
+  sun: [new THREE.Color('#dbe1e6'), new THREE.Color('#4a4642')],
+  horizon: [new THREE.Color('#a7afb5'), new THREE.Color('#4d4642')],
+};
+/** Under full overcast: diffuse sky light up, direct sun mostly gone, haze closer. */
+const OVERCAST_HEMI_GAIN = 0.3;
+const OVERCAST_SUN_LOSS = 0.82;
+const FOG = { near: 480, far: 2500, overcastNear: 220, overcastFar: 1700 };
+let nightLevel = 0;
+const tint = new THREE.Color();
+const overcastTint = (pair: THREE.Color[]) => tint.lerpColors(pair[0], pair[1], nightLevel);
+
 function setTimeOfDay(n: number) {
-  hemi.color.lerpColors(DAY_LIGHT.sky, NIGHT_LIGHT.sky, n);
-  hemi.groundColor.lerpColors(DAY_LIGHT.ground, NIGHT_LIGHT.ground, n);
-  hemi.intensity = THREE.MathUtils.lerp(DAY_LIGHT.hemi, NIGHT_LIGHT.hemi, n);
-  sun.color.lerpColors(DAY_LIGHT.sun, NIGHT_LIGHT.sun, n);
-  sun.intensity = THREE.MathUtils.lerp(DAY_LIGHT.sunI, NIGHT_LIGHT.sunI, n);
-  // Background, fog and the water's sky reflection all share this color.
-  HORIZON.lerpColors(DAY_LIGHT.horizon, NIGHT_LIGHT.horizon, n);
+  nightLevel = n;
   sky.setNight(n);
   world.setNight(n);
   headlights.intensity = n * HEADLIGHT_INTENSITY;
   monorailTrains.setNight(n);
   ferries.setNight(n);
+  applyLight();
+}
+
+/** Lights, haze and the shared horizon color from the time of day plus the current overcast. */
+function applyLight() {
+  const n = nightLevel;
+  const o = weather.overcast;
+  hemi.color.lerpColors(DAY_LIGHT.sky, NIGHT_LIGHT.sky, n).lerp(overcastTint(OVERCAST.sky), o);
+  hemi.groundColor.lerpColors(DAY_LIGHT.ground, NIGHT_LIGHT.ground, n).lerp(overcastTint(OVERCAST.ground), o);
+  hemi.intensity = THREE.MathUtils.lerp(DAY_LIGHT.hemi, NIGHT_LIGHT.hemi, n) * (1 + OVERCAST_HEMI_GAIN * o);
+  sun.color.lerpColors(DAY_LIGHT.sun, NIGHT_LIGHT.sun, n).lerp(overcastTint(OVERCAST.sun), o);
+  sun.intensity = THREE.MathUtils.lerp(DAY_LIGHT.sunI, NIGHT_LIGHT.sunI, n) * (1 - OVERCAST_SUN_LOSS * o);
+  // Background, fog and the water's sky reflection all share this color.
+  HORIZON.lerpColors(DAY_LIGHT.horizon, NIGHT_LIGHT.horizon, n).lerp(overcastTint(OVERCAST.horizon), o);
+  const fog = scene.fog as THREE.Fog;
+  // THREE.Fog copies its color, so it doesn't share HORIZON: keep it in step (the distant city
+  // used to fade into daytime haze on night shifts).
+  fog.color.copy(HORIZON);
+  fog.near = THREE.MathUtils.lerp(FOG.near, FOG.overcastNear, o);
+  fog.far = THREE.MathUtils.lerp(FOG.far, FOG.overcastFar, o);
 }
 
 /** The shift total counts up toward what's been earned, like a taxi meter. */
@@ -434,6 +470,9 @@ renderer.setAnimationLoop((now) => {
     const v = car.body.linvel();
     streetLife.update(dt, { position: car.mesh.position, velocity: carVelocity.set(v.x, v.y, v.z), heading }, effectTime);
   }
+  profiler.section('weather');
+  weather.update(dt, camera, carVelocity);
+  applyLight();
   profiler.section('stunts');
   if (dt > 0 && !freeCam) {
     const around = surroundings.sense(car);

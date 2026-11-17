@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { NIGHT } from './materials';
 
 /**
  * Elliott Bay: depth-tinted, toon-shaded water with animated shoreline foam and sun glints.
@@ -56,6 +57,7 @@ export function createWater(
       uniform vec4 bounds;
       uniform float level, time;
       uniform vec3 sunDir, horizon;
+      uniform float night;
       varying vec3 vWorld;
       #include <fog_pars_fragment>
 
@@ -94,18 +96,20 @@ export function createWater(
 
         // Banded (toon) sky reflection at grazing angles.
         float fres = pow(1.0 - max(dot(N, V), 0.0), 4.0);
+        // Night: the bay goes dark; what's left is the (night) sky it reflects.
+        col *= mix(1.0, 0.3, night);
         col = mix(col, horizon * 0.8, floor(fres * 3.0) / 3.0 * 0.45);
 
         // Sun glints: hard-edged sparkles on wave crests.
         vec3 R = reflect(-normalize(sunDir), N);
         float glint = pow(max(dot(R, V), 0.0), 220.0);
-        col += vec3(1.0, 0.95, 0.85) * step(0.35, glint) * 0.9;
+        col += vec3(1.0, 0.95, 0.85) * step(0.35, glint) * 0.9 * (1.0 - night);
 
         // Shoreline foam: a wobbling white line where the water gets shallow.
         float wob = noise(vWorld.xz * 0.15 + time * 0.4) * 0.7;
         float foam = 1.0 - smoothstep(0.25, 0.55, depth - wob * 0.6);
         float ripple = step(0.5, fract((depth - time * 0.25) * 1.1 + wob)) * (1.0 - smoothstep(0.6, 2.2, depth));
-        col = mix(col, vec3(0.93, 0.96, 0.96), max(foam, ripple * 0.55) * inside);
+        col = mix(col, vec3(0.93, 0.96, 0.96) * mix(1.0, 0.35, night), max(foam, ripple * 0.55) * inside);
 
         gl_FragColor = vec4(col, 1.0);
         #include <colorspace_fragment>
@@ -115,6 +119,7 @@ export function createWater(
   material.uniforms.tHeight.value = tex;
   material.uniforms.sunDir.value = sunDir;
   material.uniforms.horizon.value = horizon;
+  material.uniforms.night = NIGHT; // shared by reference with the buildings and lamps
 
   const mesh = new THREE.Mesh(new THREE.PlaneGeometry(24000, 24000).rotateX(-Math.PI / 2), material);
   mesh.position.y = WATER_LEVEL;
