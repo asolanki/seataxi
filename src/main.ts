@@ -72,6 +72,12 @@ physics.step();
 const { spawn } = map.meta;
 const car = new Car(physics, scene, gradient, { position: new THREE.Vector3(spawn.x, 1000, spawn.z), yaw: spawn.yaw });
 document.getElementById('attribution')!.textContent = map.meta.attribution;
+// Headlights: one spot ahead of the bumper, off by day (see setTimeOfDay).
+const HEADLIGHT_INTENSITY = 260;
+const headlights = new THREE.SpotLight('#fff1d8', 0, 70, 0.55, 0.6, 1.3);
+headlights.position.set(0, 0.1, 2.3);
+headlights.target.position.set(0, -1.2, 14);
+car.mesh.add(headlights, headlights.target);
 
 const camera = new THREE.PerspectiveCamera(62, innerWidth / innerHeight, 0.3, 4000);
 const chase = new ChaseCamera(camera, physics, renderer.domElement);
@@ -249,6 +255,7 @@ function setTimeOfDay(n: number) {
   HORIZON.lerpColors(DAY_LIGHT.horizon, NIGHT_LIGHT.horizon, n);
   sky.setNight(n);
   world.setNight(n);
+  headlights.intensity = n * HEADLIGHT_INTENSITY;
 }
 
 /** The shift total counts up toward what's been earned, like a taxi meter. */
