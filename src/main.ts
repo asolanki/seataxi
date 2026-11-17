@@ -70,7 +70,7 @@ const car = new Car(physics, scene, gradient, { position: new THREE.Vector3(spaw
 document.getElementById('attribution')!.textContent = map.meta.attribution;
 
 const camera = new THREE.PerspectiveCamera(62, innerWidth / innerHeight, 0.3, 4000);
-const chase = new ChaseCamera(camera, physics);
+const chase = new ChaseCamera(camera, physics, renderer.domElement);
 const input = new Input(window);
 const post = new PostFX(renderer);
 const speedEl = document.getElementById('speed')!.firstChild as Text;

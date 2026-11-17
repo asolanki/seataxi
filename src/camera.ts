@@ -7,7 +7,27 @@ const HEIGHT = 3.2;
 const BASE_FOV = 62;
 const SPEED_FOV = 26;
 
-/** Chase camera that trails the car's direction of travel and widens with speed. */
+/** Mouse look: radians of orbit per pixel dragged. */
+const ORBIT_SENSITIVITY = 0.006;
+/** Camera elevation limits while orbiting (radians above the horizon). */
+const ELEVATION_MIN = 0.04;
+const ELEVATION_MAX = 1.35;
+/** Wheel zoom range, as a multiple of the default chase distance. */
+const ZOOM_MIN = 0.55;
+const ZOOM_MAX = 2.6;
+const ZOOM_PER_WHEEL = 0.0012;
+/** After a drag ends, a moving taxi eases the camera back behind it; a parked one keeps the view. */
+const RECENTER_DELAY = 1.0;
+const RECENTER_RATE = 2.2;
+const RECENTER_MIN_SPEED = 4; // m/s
+const DOUBLE_TAP_MS = 350;
+const DOUBLE_TAP_PX = 8;
+const UP = new THREE.Vector3(0, 1, 0);
+
+/**
+ * Chase camera that trails the car's direction of travel and widens with speed. Dragging with
+ * the mouse (or a finger) orbits it around the taxi, the wheel zooms, double-click recenters.
+ */
 export class ChaseCamera {
   private readonly heading = new THREE.Vector3(0, 0, 1);
   private readonly target = new THREE.Vector3();
@@ -15,11 +35,56 @@ export class ChaseCamera {
   private readonly carFwd = new THREE.Vector3();
   private readonly velDir = new THREE.Vector3();
   private readonly desiredHeading = new THREE.Vector3();
+  private readonly orbitDir = new THREE.Vector3();
   private readonly sight = new THREE.Vector3();
   private readonly previousCar = new THREE.Vector3(Infinity, Infinity, Infinity);
   private readonly ray = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 1 });
+  private orbitYaw = 0;
+  private orbitPitch = 0;
+  private zoom = 1;
+  private dragging: number | null = null;
+  private lastX = 0;
+  private lastY = 0;
+  private sinceRelease = Infinity;
+  private lastDown = { t: -Infinity, x: 0, y: 0 };
 
-  constructor(readonly camera: THREE.PerspectiveCamera, private readonly physics: RAPIER.World) {}
+  constructor(readonly camera: THREE.PerspectiveCamera, private readonly physics: RAPIER.World, surface: HTMLElement) {
+    surface.addEventListener('pointerdown', (e) => {
+      if (this.dragging !== null || (e.pointerType === 'mouse' && e.button !== 0 && e.button !== 2)) return;
+      // Double-click or double-tap in place: back to the default chase view.
+      if (e.timeStamp - this.lastDown.t < DOUBLE_TAP_MS && Math.hypot(e.clientX - this.lastDown.x, e.clientY - this.lastDown.y) < DOUBLE_TAP_PX) {
+        this.orbitYaw = this.orbitPitch = 0;
+        this.zoom = 1;
+      }
+      this.lastDown = { t: e.timeStamp, x: e.clientX, y: e.clientY };
+      this.dragging = e.pointerId;
+      this.lastX = e.clientX;
+      this.lastY = e.clientY;
+      surface.setPointerCapture(e.pointerId);
+      surface.classList.add('orbiting');
+    });
+    surface.addEventListener('pointermove', (e) => {
+      if (e.pointerId !== this.dragging) return;
+      this.orbitYaw -= (e.clientX - this.lastX) * ORBIT_SENSITIVITY;
+      this.orbitPitch += (e.clientY - this.lastY) * ORBIT_SENSITIVITY;
+      this.lastX = e.clientX;
+      this.lastY = e.clientY;
+    });
+    const release = (e: PointerEvent) => {
+      if (e.pointerId !== this.dragging) return;
+      this.dragging = null;
+      this.sinceRelease = 0;
+      surface.classList.remove('orbiting');
+    };
+    surface.addEventListener('pointerup', release);
+    surface.addEventListener('pointercancel', release);
+    // Right-drag orbits too, so the browser's context menu stays out of the way.
+    surface.addEventListener('contextmenu', (e) => e.preventDefault());
+    surface.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      this.zoom = THREE.MathUtils.clamp(this.zoom * Math.exp(e.deltaY * ZOOM_PER_WHEEL), ZOOM_MIN, ZOOM_MAX);
+    }, { passive: false });
+  }
 
   update(dt: number, car: Car): void {
     const p = car.mesh.position;
@@ -37,10 +102,29 @@ export class ChaseCamera {
     if (snap) this.heading.copy(desiredHeading);
     else this.heading.lerp(desiredHeading, 1 - Math.exp(-6 * dt)).normalize();
 
-    this.desired.copy(p).addScaledVector(this.heading, -(DISTANCE + Math.min(speed / 20, 2)));
-    this.desired.y = p.y + HEIGHT + Math.min(speed / 50, 1);
+    // Mouse orbit: once the drag ends, a moving taxi swings the camera back behind it.
+    this.orbitYaw = Math.atan2(Math.sin(this.orbitYaw), Math.cos(this.orbitYaw));
+    if (this.dragging === null) {
+      this.sinceRelease += dt;
+      if (speed > RECENTER_MIN_SPEED && this.sinceRelease > RECENTER_DELAY) {
+        const k = Math.exp(-RECENTER_RATE * dt);
+        this.orbitYaw *= k;
+        this.orbitPitch *= k;
+      }
+    }
+    const back = DISTANCE + Math.min(speed / 20, 2);
+    const up = HEIGHT + Math.min(speed / 50, 1);
+    const base = Math.atan2(up, back);
+    this.orbitPitch = THREE.MathUtils.clamp(this.orbitPitch, ELEVATION_MIN - base, ELEVATION_MAX - base);
+    const elevation = base + this.orbitPitch;
+    const radius = Math.hypot(back, up) * this.zoom;
+    this.orbitDir.copy(this.heading).applyAxisAngle(UP, this.orbitYaw);
+
+    this.desired.copy(p).addScaledVector(this.orbitDir, -radius * Math.cos(elevation));
+    this.desired.y = p.y + radius * Math.sin(elevation);
+    // Follow the hand closely while dragging; lag a little behind the car otherwise.
     if (snap) this.camera.position.copy(this.desired);
-    else this.camera.position.lerp(this.desired, 1 - Math.exp(-10 * dt));
+    else this.camera.position.lerp(this.desired, 1 - Math.exp(-(this.dragging === null ? 10 : 30) * dt));
     this.target.copy(p);
     this.target.y += 1;
     this.sight.subVectors(this.camera.position, this.target);
@@ -52,7 +136,9 @@ export class ChaseCamera {
       const hit = this.physics.castRay(this.ray, length + 0.4, true, undefined, undefined, undefined, car.body);
       if (hit) this.camera.position.copy(this.target).addScaledVector(this.sight, Math.max(0.3, hit.timeOfImpact - 0.4));
     }
-    this.target.addScaledVector(this.heading, 4 + Math.min(speed / 15, 3));
+    // Look ahead of the taxi along the view direction, less so when looking back at it.
+    const ahead = (4 + Math.min(speed / 15, 3)) * Math.max(0, Math.cos(this.orbitYaw));
+    this.target.addScaledVector(this.orbitDir, ahead);
     this.camera.lookAt(this.target);
 
     const fov = BASE_FOV + SPEED_FOV * THREE.MathUtils.smoothstep(speed, 8, 55);
