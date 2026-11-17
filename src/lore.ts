@@ -6,6 +6,8 @@
  * Hill, Sunday game night). The slot decides who requests rides, from where, to where, and who is
  * out on the sidewalks; dispatch chatters at you the whole time.
  */
+import type { Look } from './portraits';
+
 
 export type SlotId = 'mon' | 'sat' | 'fri' | 'sun';
 
@@ -175,6 +177,8 @@ export interface Scenario {
   thanks: string[];
   /** Buys Comfort Routing™: a fee on the receipt for a route that doesn't change. */
   comfortRouting?: boolean;
+  /** Who they are: portrait look, age range, and bios for the dispatch card. */
+  profile: { look: Look; age: [number, number]; bios: string[] };
 }
 
 const HOODS = ['Capitol Hill Station', 'Cal Anderson Park', 'Elliott Bay Book Company', 'Westlake Center', 'Occidental Square', 'Seattle Central College'];
@@ -184,6 +188,14 @@ const SIGHTS = ['Pike Place Market', 'Space Needle', 'Gum Wall', 'Starbucks Rese
 export const SCENARIOS: Scenario[] = [
   {
     label: 'Amazon PM, RTO day', slots: ['mon'], weight: 3, comfortRouting: true,
+    profile: {
+      look: { outfit: '#3d4f63', accessory: 'lanyard', bg: '#f2b33d' }, age: [29, 41],
+      bios: [
+        'Owns 112 RSUs and no home. Commutes 41 minutes to a desk-booking app that has never found them a desk.',
+        'Promoted twice, re-orged three times. Rent is 44% of take-home; the stock is "long-term."',
+        'Wrote the memo that brought everyone back to the office. Was brought back to the office.',
+      ],
+    },
     from: HOODS, to: ['Amazon Day 1', 'Amazon Spheres'], temperament: COMMUTER,
     hello: ['{place}. If I don\'t badge in by 9, my manager gets a Slack about it.', '{place}. Five days a week now. For "collaboration."', '{place}, please. It\'s always Day 1. It has been Day 1 for nine years.'],
     cheer: ['Please don\'t log that under my employee ID.', 'Is that… allowed?', 'I\'m writing a six-pager about this.'],
@@ -192,6 +204,13 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     label: 'Laid-off engineer, returning a laptop', slots: ['mon', 'sat'], weight: 1.5,
+    profile: {
+      look: { outfit: '#4a5560', accessory: 'hoodie', bg: '#9fb4c7' }, age: [27, 45],
+      bios: [
+        'Laid off by email at 5:58 AM, two weeks after shipping the labeling pipeline this car runs on. Severance: nine weeks. COBRA: $812 a month.',
+        'Nine years at a big tech company. Now drives for a gig app at night and interviews for their old team by day.',
+      ],
+    },
     from: HOODS, to: ['Amazon Spheres', 'Amazon Day 1'], temperament: { ...THRILL, tipShare: 0.3, stuntComfort: 6 },
     hello: ['{place}. Returning my laptop. They said I could keep the lanyard.', '{place}. I trained the model that drives this car, you know. Funny how that works.'],
     cheer: ['Do another one. I have nothing but time now.', 'Honestly? Liberating.', 'Put that in the training set. Name it after me.'],
@@ -200,6 +219,13 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     label: 'Night-shift nurse', slots: ['mon', 'fri', 'sun'], weight: 1.5,
+    profile: {
+      look: { outfit: '#3a7fa0', accessory: 'scrubs', bg: '#c7e3e0' }, age: [26, 58],
+      bios: [
+        'Works three twelves at Harborview and picks up a fourth for rent. The union contract expires in March.',
+        'Commutes from Kent because a Capitol Hill one-bedroom is $2,300. Kept four people alive tonight; billed for none of it.',
+      ],
+    },
     from: ['Harborview'], to: HOODS, temperament: { ...NERVOUS, comfortTip: 2.4 },
     hello: ['{place}. Twelve-hour shift. Please drive like I\'m the patient.', 'Just {place}. I\'ve seen what scooters do at 2 AM.'],
     cheer: ['I\'m going to be treating you later.', 'I have stitched people up for less than that.'],
@@ -208,6 +234,13 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     label: 'Ferry commuter, late', slots: ['mon', 'sun'], weight: 1.5,
+    profile: {
+      look: { outfit: '#2f5d50', accessory: 'raincoat', bg: '#a9c4d6' }, age: [31, 62],
+      bios: [
+        'Moved to Bainbridge when Ballard rent doubled, then Bainbridge rent doubled. The ferry is late one run in four; the mortgage is never late.',
+        'Spends 11 hours a week on boats and buses to keep a job that could be done from home.',
+      ],
+    },
     from: [...DOWNTOWN, 'Amazon Spheres'], to: ['Colman Dock'], temperament: { ...COMMUTER, stuntComfort: 3, comfortLoss: 0.5, urgency: 2 },
     hello: ['Colman Dock. The boat to Bainbridge leaves without me in eight minutes.', '{place}, fast. If I miss this ferry I live on Bainbridge time.'],
     cheer: ['YES. Faster than the water taxi!', 'Do that again by the water.'],
@@ -216,6 +249,13 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     label: 'Link rider, bus-bridge refugee', slots: ['mon', 'fri'], weight: 1.2,
+    profile: {
+      look: { outfit: '#55606b', accessory: 'headphones', bg: '#b9d3a6' }, age: [19, 48],
+      bios: [
+        'Pays $3 for a train that is single-tracking, then $14 for this ride because the train is single-tracking.',
+        'Barista at two cafés on two ends of the line. The line is down at both ends today.',
+      ],
+    },
     from: ['Capitol Hill Station', 'Westlake Center'], to: ['Westlake Center', 'Capitol Hill Station', 'Occidental Square'], temperament: COMMUTER,
     hello: ['{place}. Link is single-tracking again and the shuttle bus has a 40-minute "headway."', 'Train\'s down between Capitol Hill and Westlake. {place}. Please.'],
     cheer: ['This is faster than light rail. Don\'t tell Sound Transit.'],
@@ -224,6 +264,14 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     label: 'AI founder', slots: ['mon', 'sat', 'sun'], weight: 1.2, comfortRouting: true,
+    profile: {
+      look: { outfit: '#2e3440', accessory: 'vest', bg: '#e8e2d0' }, age: [24, 36],
+      bios: [
+        'Raised $40M to automate customer service. Has never worked in customer service.',
+        'His startup\'s moat is your edge cases. He has not asked what you\'re paid for them.',
+        'Calls his layoffs "right-sizing" and his funding round "conviction."',
+      ],
+    },
     from: ['Pacific Place', 'Amazon Spheres', 'Starbucks Reserve Roastery', 'Westlake Center'], to: ['Convention Center Summit', 'Convention Center Arch', 'Starbucks Reserve Roastery'], temperament: INSIDER,
     hello: ['{place}. I\'m pitching an AI startup that\'s basically you, but with a subscription.', '{place}. Quick question: how much for your edge cases? Like, all of them.'],
     cheer: ['That\'s a Series A edge case.', 'Labeled. Long tail, baby.', 'Can I license that maneuver?'],
@@ -232,6 +280,13 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     label: 'Cruise-ship tourists', slots: ['sat'], weight: 3, comfortRouting: true,
+    profile: {
+      look: { outfit: '#f0e6d2', accessory: 'sunhat', bg: '#9fd0e8' }, age: [61, 79],
+      bios: [
+        'Retired on a union pension, which is now taught in history class. Four hours in port.',
+        'Paid $2,900 for the cruise. The crew who cleaned the cabin made $2,900 in four months.',
+      ],
+    },
     from: ['Pier 66 Cruise Terminal', 'Pike Place Market', 'Seattle Aquarium'], to: SIGHTS, temperament: { ...NERVOUS, comfortLoss: 1.4, stuntComfort: -6, comfortTip: 1.5 },
     hello: ['{place}! Is that where they throw the fish?', 'We have four hours in port. {place}, then the first Starbucks, then the ship.', '{place}. Is it always this… moist?'],
     cheer: ['Is this part of the tour?!', 'Harold, film this!'],
@@ -240,6 +295,13 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     label: 'Influencer, live', slots: ['sat', 'sun'], weight: 1.5,
+    profile: {
+      look: { outfit: '#f08ab0', accessory: 'phone', bg: '#ffd6e5' }, age: [21, 30],
+      bios: [
+        '212 live viewers, three sponsors, no health insurance. Calls it being their own boss.',
+        'Gets paid in exposure by a skincare brand worth $1.1 billion.',
+      ],
+    },
     from: SIGHTS, to: SIGHTS, temperament: THRILL,
     hello: ['{place}. Go fast, I\'m live. Say hi to 212 people.', '{place}! Drift for the content. I\'ll tag you. Well, the car.'],
     cheer: ['That\'s the thumbnail.', 'Chat is going insane.', 'Okay, that\'s going viral in Bellevue.'],
@@ -248,6 +310,13 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     label: 'Going to a show', slots: ['fri'], weight: 3,
+    profile: {
+      look: { outfit: '#1d1f24', accessory: 'beanie', bg: '#7d6ac2' }, age: [22, 34],
+      bios: [
+        'Works two service jobs to afford one night at Neumos. The ticket fees were 31% of the ticket.',
+        'Their band practices in a storage unit that costs more per square foot than their apartment.',
+      ],
+    },
     from: [...HOODS, 'Pike Place Market', 'Westlake Park'], to: ['Neumos', 'The Showbox'], temperament: { ...THRILL, tipShare: 0.4, stuntComfort: 8, comfortLoss: 0.5 },
     hello: ['{place}. Doors at 9, I\'m already late, the opener is my roommate.', '{place}! I\'ve seen this band four times. They\'re from Tacoma.'],
     cheer: ['That was more punk than the show will be.', 'Mosh pit energy. Respect.'],
@@ -256,6 +325,13 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     label: 'Pike/Pine bar crawl', slots: ['fri'], weight: 3,
+    profile: {
+      look: { outfit: '#6a4fa3', accessory: 'party', bg: '#ff9f6b' }, age: [23, 35],
+      bios: [
+        'Bartends four nights a week; tonight is the night off. Spending tonight\'s tips at a bar where someone else is spending theirs.',
+        'Has lived in five Capitol Hill apartments in six years. Each rent increase was "in line with the market."',
+      ],
+    },
     from: ["Linda's Tavern", 'Neumos', 'Cal Anderson Park', 'Elliott Bay Book Company', 'The Showbox'], to: ["Dick's Drive-In", 'Capitol Hill Station'],
     temperament: { ...THRILL, tipShare: 0.5, comfortLoss: 0.4, stuntComfort: 10, comfortTip: 0.4 },
     hello: ['{place}. Deluxe. Fries. Shake. Go go go before it closes.', '{place}. I am extremely fine. My friend is not.', '{place}. Does the robot have an aux cord?'],
@@ -265,6 +341,13 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     label: 'Kraken fan', slots: ['sun'], weight: 3,
+    profile: {
+      look: { outfit: '#001628', accessory: 'jersey', bg: '#68a2b9' }, age: [18, 66],
+      bios: [
+        'Season-ticket holder at an arena named for a climate pledge by a delivery company. The beer is $19.',
+        'Pays $14 for parking at a public building. The building was rebuilt with $930M in private money and a public lease.',
+      ],
+    },
     from: [...DOWNTOWN, 'Capitol Hill Station', 'Pike Place Market'], to: ['Climate Pledge Arena'], temperament: { ...THRILL, tipShare: 0.35, urgency: 1.5 },
     hello: ['Climate Pledge. Puck drops in 10. Release the Kraken!', '{place}. The arena has a living wall and a $19 beer. Let\'s go.'],
     cheer: ['RELEASE THE KRAKEN!', 'That hit was cleaner than our power play.'],
@@ -273,6 +356,13 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     label: 'Symphony subscriber', slots: ['sun', 'sat'], weight: 1,
+    profile: {
+      look: { outfit: '#2b2b33', accessory: 'scarf', bg: '#d9c7a0' }, age: [64, 84],
+      bios: [
+        'Subscriber since 1987. Her Queen Anne house is now worth more than the symphony\'s endowment, and taxed less.',
+        'Remembers when a teacher could buy a house on Capitol Hill. Was the teacher.',
+      ],
+    },
     from: DOWNTOWN, to: ['Benaroya Hall'], temperament: NERVOUS,
     hello: ['Benaroya Hall, and if you could keep it andante.', '{place}. Mahler tonight. Long one. Please don\'t add percussion.'],
     cheer: ['That was… fortissimo.'],
@@ -281,6 +371,13 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     label: 'Seattle lifer', slots: ['sat', 'sun', 'fri'], weight: 1,
+    profile: {
+      look: { outfit: '#8a3b2e', accessory: 'flannel', bg: '#b7b49a' }, age: [48, 70],
+      bios: [
+        'Has outlived four record stores, two newspapers and the Kingdome. The rent outlived all of them.',
+        'Was at WTO in 1999. Thinks it was the last time the city agreed on what it was against.',
+      ],
+    },
     from: ['Capitol Hill Station', 'Elliott Bay Book Company', 'Occidental Square', 'Pike Place Market'], to: ['KEXP', 'MoPOP', 'Elliott Bay Book Company'], temperament: COMMUTER,
     hello: ['{place}. I lived here before the Spheres. BEFORE the Spheres.', '{place}. You know this used to be all record stores?'],
     cheer: ['Okay, that was very 1994.', 'That\'s the most Seattle thing since the WTO.'],
@@ -289,6 +386,13 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     label: 'City Council member', slots: ['mon'], weight: 1, comfortRouting: true,
+    profile: {
+      look: { outfit: '#2c3e5a', accessory: 'blazer', bg: '#d6dbe3' }, age: [38, 63],
+      bios: [
+        'Campaigned on housing. The largest donor was a parking-garage investment trust.',
+        'Has formed nine task forces on homelessness. Each one met indoors.',
+      ],
+    },
     from: ['City Hall'], to: ['Convention Center Summit', 'Amazon Spheres', 'Westlake Center'], temperament: INSIDER,
     hello: ['{place}. I\'m presenting our new transit vision. Robotaxis are the transit.', '{place}. Ribbon-cutting for a bike lane we just removed.'],
     cheer: ['I\'ll be referring that to committee.', 'Let\'s get that on the agenda.'],
@@ -297,6 +401,13 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     label: 'First robotaxi ride', slots: ['mon', 'sat', 'sun'], weight: 1,
+    profile: {
+      look: { outfit: '#4f7a5a', accessory: 'raincoat', bg: '#e9e1c8' }, age: [19, 72],
+      bios: [
+        'Saw an ad: "No driver. No tip." Is about to meet the driver.',
+        'Read that robotaxis are safer than people. The study was funded by a robotaxi company.',
+      ],
+    },
     from: [...DOWNTOWN, 'Pike Place Market'], to: SIGHTS, temperament: NERVOUS,
     hello: ['Is this the self-driving one? {place}, please. Gently.', '{place}. My mom said these are safe.'],
     cheer: ['WHY ARE WE SIDEWAYS', 'I would like to speak to the algorithm.', 'Please. Please. Please.'],

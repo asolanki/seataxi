@@ -7,7 +7,10 @@ const SHIFT_SECONDS = 180;
 export const STOP_RADIUS = 10;
 const STOP_SPEED = 4.5; // m/s (~10 mph): a rolling stop counts
 const STOP_DWELL = 0.5;
-const RIDERS = ['Alex', 'Morgan', 'Sam', 'Casey', 'Robin', 'Jamie', 'Priya', 'Theo', 'June', 'Marco', 'Dana', 'Kai', 'Noor', 'Eli'];
+const RIDERS = [
+  'Alex', 'Morgan', 'Sam', 'Casey', 'Robin', 'Jamie', 'Priya', 'Theo', 'June', 'Marco', 'Dana', 'Kai', 'Noor', 'Eli',
+  'Mei', 'Tomás', 'Aisha', 'Hiro', 'Fatima', 'Darnell', 'Linh', 'Rosa', 'Yusuf', 'Ingrid', 'Malia', 'Diego', 'Bao', 'Siobhan',
+];
 type Phase = 'idle' | 'pickup' | 'dropoff' | 'ended';
 type Event = 'start' | 'pickup' | 'dropoff' | 'warning' | 'gameover';
 
@@ -47,6 +50,10 @@ export class FareGame {
   comfort = 100;
   target: Place | null = null;
   rider = '';
+  /** The current rider's card: age, a bio from their kind of ride, and a seed for their portrait. */
+  riderAge = 0;
+  riderBio = '';
+  riderSeed = 0;
   scenario: Scenario = SCENARIOS[0];
   message = 'Free drive, or start a three-minute shift.';
   lastReceipt = '';
@@ -117,6 +124,11 @@ export class FareGame {
   get meter(): number {
     if (this.phase !== 'dropoff') return 0;
     return this.rideBase + this.speedBonus() + this.rideTips + this.comfortTip();
+  }
+
+  /** Route length (m) of the current ride, for the meter's progress bar. */
+  get rideLength(): number {
+    return this.rideDistance;
   }
 
   private speedBonus() {
@@ -210,6 +222,10 @@ export class FareGame {
     this.routeTimer = this.dwell = 0;
     this.scenario = next.scenario;
     this.rider = this.pick(RIDERS.filter((n) => n !== this.rider));
+    const [youngest, oldest] = this.scenario.profile.age;
+    this.riderAge = youngest + Math.floor(this.random() * (oldest - youngest + 1));
+    this.riderBio = this.pick(this.scenario.profile.bios);
+    this.riderSeed = Math.floor(this.random() * 2 ** 31);
     this.message = `Dispatch: ${this.rider} (${this.scenario.label.toLowerCase()}) at ${next.place.name}.`;
   }
 

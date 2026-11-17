@@ -26,6 +26,8 @@ import { Traffic } from './traffic';
 import { Encampments } from './encampments';
 import { AdaptiveResolution, Profiler } from './perf';
 import { Menu, type Quality, type Settings } from './menu';
+import { Wallet } from './wallet';
+import { drawPortrait } from './portraits';
 
 const STEP = 1 / 60;
 const MAX_STEPS_PER_FRAME = 5;
@@ -198,10 +200,15 @@ const routePoints: number[] = [];
 let hudTimer = 0;
 const fareTitle = document.getElementById('fare-title')!;
 const objective = document.getElementById('fare-objective')!;
-const clockEl = document.getElementById('shift-clock')!;
-const earningsEl = document.getElementById('shift-earnings')!;
-const meterWrap = document.getElementById('meter')!;
-const meterValue = document.getElementById('meter-value')!;
+const wallet = new Wallet();
+const riderCard = document.getElementById('rider-card')!;
+const riderPortrait = document.getElementById('rider-portrait') as HTMLCanvasElement;
+const riderName = document.getElementById('rider-name')!;
+const riderRole = document.getElementById('rider-role')!;
+const riderBio = document.getElementById('rider-bio')!;
+let shownRiderSeed = -1;
+/** Meters left on the current ride (refreshed with the fare HUD), for the meter's progress bar. */
+let rideRemaining = 0;
 const dataLine = document.getElementById('data-line')!;
 const LORE = objective.textContent!;
 const comfortWrap = document.getElementById('comfort-wrap')!;
@@ -220,11 +227,19 @@ function updateFareHud(dt: number) {
   car.setStatus(occupied ? 'occupied' : active ? 'enRoute' : 'available');
   const status = occupied ? 'Rider aboard' : active ? 'En route' : 'Available';
   statusText.textContent = active || game.phase === 'ended' ? `${game.clock} · ${status}` : `SeaTaxi · ${status}`;
-  fareTitle.textContent = occupied ? `${game.rider} · ${game.scenario.label}` : active ? `Pick up ${game.rider}` : game.phase === 'ended' ? 'Shift complete' : 'Your city. Your shift.';
-  const remaining = Math.ceil(game.timeLeft);
-  clockEl.textContent = `${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, '0')}`;
-  meterWrap.hidden = !occupied;
-  meterValue.textContent = `$${game.meter.toFixed(2)}`;
+  fareTitle.textContent = occupied ? `${game.rider} aboard` : active ? `Pick up ${game.rider}` : game.phase === 'ended' ? 'Shift complete' : 'Your city. Your shift.';
+  riderCard.hidden = !active;
+  if (active && game.riderSeed !== shownRiderSeed) {
+    shownRiderSeed = game.riderSeed;
+    drawPortrait(riderPortrait, game.riderSeed, game.scenario.profile.look);
+    riderName.textContent = `${game.rider}, ${game.riderAge}`;
+    riderRole.textContent = game.scenario.label;
+    riderBio.textContent = game.riderBio;
+    riderCard.classList.remove('fresh');
+    void riderCard.offsetWidth; // restart the slide-in
+    riderCard.classList.add('fresh');
+  }
+  rideRemaining = occupied ? router.distance(game.route) : 0;
   const rating = game.rating;
   dataLine.textContent = `Training data: ${game.edgeCases} edge case${game.edgeCases === 1 ? '' : 's'} · $${game.bounties.toFixed(2)}${game.bestStreak > 1 ? ` · best ×${game.bestStreak}` : ''}${rating ? ` · rating ${rating.toFixed(2)}★` : ''}`;
   comfortWrap.hidden = !occupied;
@@ -339,12 +354,20 @@ function applyLight() {
   fog.far = THREE.MathUtils.lerp(FOG.far, FOG.overcastFar, o);
 }
 
-/** The shift total counts up toward what's been earned, like a taxi meter. */
-let shownEarnings = 0;
-function tickEarnings(dt: number) {
-  const target = game.earnings;
-  shownEarnings = Math.abs(target - shownEarnings) < 0.01 ? target : shownEarnings + (target - shownEarnings) * (1 - Math.exp(-6 * dt));
-  earningsEl.textContent = `$${shownEarnings.toFixed(2)}`;
+/** The wallet rolls every frame; gains fly in from the bounty feed, or from the receipt for fares. */
+let seenReceipt = '';
+function updateWallet(dt: number) {
+  const fromReceipt = game.lastReceipt !== seenReceipt;
+  seenReceipt = game.lastReceipt;
+  const occupied = game.phase === 'dropoff';
+  wallet.update(dt, {
+    active: game.phase === 'pickup' || game.phase === 'dropoff',
+    timeLeft: game.timeLeft,
+    earnings: game.earnings,
+    kept: game.kept,
+    fare: occupied ? game.meter : null,
+    progress: occupied && game.rideLength > 0 ? 1 - rideRemaining / game.rideLength : 0,
+  }, fromReceipt ? receiptEl : null);
 }
 
 /** Edge-case chip: the stunt accruing now (bounty so far × the streak it would log at) and the streak. */
@@ -516,7 +539,7 @@ renderer.setAnimationLoop((now) => {
   }
   profiler.section('hud');
   updateStuntHud();
-  tickEarnings(frameDt);
+  updateWallet(frameDt);
   profiler.section('effects');
   if (dt > 0) effects.update(dt, car.telemetry, effectTime);
   profiler.section('hud');
