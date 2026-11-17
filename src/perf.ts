@@ -1,0 +1,158 @@
+import * as THREE from 'three';
+
+/** Frames averaged per readout. */
+const WINDOW = 60;
+/** GPU queries in flight; results arrive a few frames late. */
+const QUERY_RING = 6;
+
+export interface PerfStats {
+  fps: number;
+  /** Mean ms per frame across the window. */
+  frame: number;
+  cpu: number;
+  /** GPU time of everything inside `gpuBegin`/`gpuEnd`, or null without timer queries. */
+  gpu: number | null;
+  /** Worst frame interval in the window (ms): hitches show up here before they move the mean. */
+  worst: number;
+  sections: Record<string, number>;
+  calls: number;
+  triangles: number;
+}
+
+/**
+ * Frame profiler: CPU time per named section, GPU time per frame via
+ * EXT_disjoint_timer_query_webgl2, draw calls and triangles over every pass (shadows, scene,
+ * post). Backquote toggles the overlay; `stats` is always available for automated checks.
+ */
+export class Profiler {
+  stats: PerfStats = { fps: 0, frame: 0, cpu: 0, gpu: null, worst: 0, sections: {}, calls: 0, triangles: 0 };
+  private readonly gl: WebGL2RenderingContext;
+  private readonly timer: { TIME_ELAPSED_EXT: number; GPU_DISJOINT_EXT: number } | null;
+  private readonly free: WebGLQuery[] = [];
+  private readonly pending: WebGLQuery[] = [];
+  private active: WebGLQuery | null = null;
+
+  private frames = 0;
+  private frameStart = 0;
+  private lastFrame = 0;
+  private sumInterval = 0;
+  private worst = 0;
+  private sumCpu = 0;
+  private sumGpu = 0;
+  private gpuSamples = 0;
+  private sumCalls = 0;
+  private sumTris = 0;
+  private readonly sums = new Map<string, number>();
+  private open = '';
+  private openAt = 0;
+
+  private readonly overlay = document.createElement('pre');
+
+  constructor(private readonly renderer: THREE.WebGLRenderer) {
+    this.gl = renderer.getContext() as WebGL2RenderingContext;
+    this.timer = this.gl.getExtension('EXT_disjoint_timer_query_webgl2');
+    if (this.timer) for (let i = 0; i < QUERY_RING; i++) this.free.push(this.gl.createQuery()!);
+    renderer.info.autoReset = false;
+
+    this.overlay.id = 'perf';
+    this.overlay.hidden = true;
+    document.body.append(this.overlay);
+    addEventListener('keydown', (e) => {
+      if (e.code === 'Backquote' && !e.repeat) this.overlay.hidden = !this.overlay.hidden;
+    });
+  }
+
+  /** Call first thing in the animation loop. */
+  beginFrame() {
+    const now = performance.now();
+    if (this.lastFrame) {
+      const interval = now - this.lastFrame;
+      this.sumInterval += interval;
+      this.worst = Math.max(this.worst, interval);
+    }
+    this.lastFrame = now;
+    this.frameStart = now;
+    this.renderer.info.reset();
+    this.pollGpu();
+  }
+
+  /** Starts a CPU section; the previous one (if any) ends here. */
+  section(name: string) {
+    const now = performance.now();
+    if (this.open) this.sums.set(this.open, (this.sums.get(this.open) ?? 0) + now - this.openAt);
+    this.open = name;
+    this.openAt = now;
+  }
+
+  gpuBegin() {
+    if (!this.timer || this.active || !this.free.length) return;
+    this.active = this.free.pop()!;
+    this.gl.beginQuery(this.timer.TIME_ELAPSED_EXT, this.active);
+  }
+
+  gpuEnd() {
+    if (!this.timer || !this.active) return;
+    this.gl.endQuery(this.timer.TIME_ELAPSED_EXT);
+    this.pending.push(this.active);
+    this.active = null;
+  }
+
+  /** Call last thing in the animation loop. */
+  endFrame() {
+    this.section('');
+    this.open = '';
+    this.sumCpu += performance.now() - this.frameStart;
+    this.sumCalls += this.renderer.info.render.calls;
+    this.sumTris += this.renderer.info.render.triangles;
+    if (++this.frames < WINDOW) return;
+
+    const n = this.frames;
+    const sections: Record<string, number> = {};
+    for (const [k, v] of this.sums) sections[k] = v / n;
+    this.stats = {
+      fps: this.sumInterval ? 1000 / (this.sumInterval / (n - 1)) : 0,
+      frame: this.sumInterval / (n - 1),
+      cpu: this.sumCpu / n,
+      gpu: this.gpuSamples ? this.sumGpu / this.gpuSamples : null,
+      worst: this.worst,
+      sections,
+      calls: Math.round(this.sumCalls / n),
+      triangles: Math.round(this.sumTris / n),
+    };
+    this.frames = 0;
+    this.sumInterval = this.sumCpu = this.sumGpu = this.sumCalls = this.sumTris = 0;
+    this.gpuSamples = 0;
+    this.worst = 0;
+    this.lastFrame = 0;
+    this.sums.clear();
+    if (!this.overlay.hidden) this.draw();
+  }
+
+  private pollGpu() {
+    const gl = this.gl;
+    if (!this.timer) return;
+    const disjoint = gl.getParameter(this.timer.GPU_DISJOINT_EXT);
+    while (this.pending.length) {
+      const q = this.pending[0];
+      if (!gl.getQueryParameter(q, gl.QUERY_RESULT_AVAILABLE)) break;
+      this.pending.shift();
+      if (!disjoint) {
+        this.sumGpu += gl.getQueryParameter(q, gl.QUERY_RESULT) / 1e6;
+        this.gpuSamples++;
+      }
+      this.free.push(q);
+    }
+  }
+
+  private draw() {
+    const s = this.stats;
+    const ms = (v: number) => v.toFixed(2).padStart(6);
+    const rows = Object.entries(s.sections).sort((a, b) => b[1] - a[1]).map(([k, v]) => `  ${k.padEnd(12)}${ms(v)}`);
+    this.overlay.textContent = [
+      `${s.fps.toFixed(0)} fps  frame ${s.frame.toFixed(2)}  worst ${s.worst.toFixed(1)} ms`,
+      `cpu ${ms(s.cpu)}   gpu ${s.gpu === null ? '   n/a' : ms(s.gpu)}`,
+      `${s.calls} calls  ${(s.triangles / 1e6).toFixed(2)}M tris`,
+      ...rows,
+    ].join('\n');
+  }
+}

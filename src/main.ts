@@ -19,6 +19,7 @@ import { StuntTracker, STREAK_WINDOW } from './stunts';
 import { Surroundings } from './surroundings';
 import { MonorailTrains } from './monorail';
 import { StreetLife } from './streetlife';
+import { Profiler } from './perf';
 
 const STEP = 1 / 60;
 const MAX_STEPS_PER_FRAME = 5;
@@ -339,16 +340,19 @@ function setFreeCam(pos: [number, number, number] | null, target: [number, numbe
   freeCam = pos ? { pos: new THREE.Vector3(...pos), target: new THREE.Vector3(...target) } : null;
 }
 
+const profiler = new Profiler(renderer);
 let last = performance.now();
 let accumulator = 0;
 let effectTime = 0;
 renderer.setAnimationLoop((now) => {
+  profiler.beginFrame();
   const frameDt = Math.min((now - last) / 1000, STEP * MAX_STEPS_PER_FRAME);
   last = now;
   if (density !== devicePixelRatio) { density = devicePixelRatio; resize(); }
   const paused = document.hidden;
   const dt = paused ? 0 : frameDt;
   if (audio.muted !== (userMuted || paused)) audio.setMuted(userMuted || paused);
+  profiler.section('physics');
   accumulator += dt;
   while (accumulator >= STEP) {
     const drive = input.read();
@@ -358,6 +362,7 @@ renderer.setAnimationLoop((now) => {
     accumulator -= STEP;
   }
   car.sync(accumulator / STEP);
+  profiler.section('game');
   const t = car.telemetry;
   const jolts = car.takeJolts();
   const p = car.mesh.position;
@@ -367,6 +372,7 @@ renderer.setAnimationLoop((now) => {
   audio.update(dt, sound);
   if (!paused && (jolts.impact > 1 || jolts.landing > 4)) audio.impact(Math.max(jolts.impact, jolts.landing * 0.4) / 15);
   effectTime += dt;
+  profiler.section('camera');
   if (freeCam) {
     camera.position.copy(freeCam.pos);
     camera.lookAt(freeCam.target);
@@ -381,32 +387,45 @@ renderer.setAnimationLoop((now) => {
   snapToTexel(LIGHT_UP);
   sun.target.position.copy(shadowFocus);
   sun.position.copy(shadowFocus).addScaledVector(SUN_DIR, SUN_DISTANCE);
+  profiler.section('world');
   sky.update(camera, now / 1000);
   world.water.update(now / 1000);
   monorailTrains.update(dt);
   world.updateProps(camera.position);
 
+  profiler.section('hud');
   speedEl.data = String(Math.round(car.speed * MS_TO_MPH));
   speedBar.style.width = `${Math.min(100, (car.speed / MAX_SPEED) * 100).toFixed(1)}%`;
   heading.set(0, 0, 1).applyQuaternion(car.mesh.quaternion).setY(0).normalize();
   updateStreetHud(frameDt);
+  profiler.section('streetLife');
   if (dt > 0) {
     const v = car.body.linvel();
     streetLife.update(dt, { position: car.mesh.position, velocity: carVelocity.set(v.x, v.y, v.z), heading }, effectTime);
   }
+  profiler.section('stunts');
   if (dt > 0 && !freeCam) {
     const around = surroundings.sense(car);
     around.people = streetLife.nearMisses;
     stunts.update(dt, t, jolts, around);
   }
+  profiler.section('hud');
   updateStuntHud();
   tickEarnings(frameDt);
+  profiler.section('effects');
   if (dt > 0) effects.update(dt, car.telemetry, effectTime);
+  profiler.section('hud');
   updateFareHud(frameDt);
   ticker.update(frameDt);
+  profiler.section('navigation');
   navigation.update(car.mesh.position, camera.position, game, map.meta.graph, effectTime, dt);
+  profiler.section('minimap');
   minimap.draw(car.mesh.position.x, car.mesh.position.z, heading.x, heading.z, car.speed);
+  profiler.section('render');
+  profiler.gpuBegin();
   post.render(scene, camera);
+  profiler.gpuEnd();
+  profiler.endFrame();
 });
 
-if (import.meta.env.DEV) Object.assign(window, { __game: { car, physics, scene, camera, renderer, game, router, minimap, audio, stunts, streets, surroundings, world, map, gradient, streetLife, setFreeCam } });
+if (import.meta.env.DEV) Object.assign(window, { __game: { car, physics, scene, camera, renderer, post, sun, game, router, minimap, audio, stunts, streets, surroundings, world, map, gradient, streetLife, profiler, setFreeCam } });
