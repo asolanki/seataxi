@@ -175,13 +175,23 @@ const SETTLE = 1;
  */
 export class AdaptiveResolution {
   scale = 1;
+  /** A fixed scale (quality preset) turns the governor off; null lets it adapt. */
+  fixed: number | null = null;
   private settle = 0;
   private seen: PerfStats | null = null;
 
   constructor(private readonly profiler: Profiler, private readonly apply: (scale: number) => void) {}
 
+  setFixed(scale: number | null) {
+    this.fixed = scale;
+    this.settle = SETTLE;
+    const next = scale ?? this.scale;
+    if (next !== this.scale) { this.scale = next; this.apply(next); }
+  }
+
   update(dt: number) {
     this.settle -= dt;
+    if (this.fixed !== null) return;
     const s = this.profiler.stats;
     if (s === this.seen || this.settle > 0 || !s.fps) return;
     this.seen = s;

@@ -20,6 +20,7 @@ import { Surroundings } from './surroundings';
 import { MonorailTrains } from './monorail';
 import { StreetLife } from './streetlife';
 import { AdaptiveResolution, Profiler } from './perf';
+import { Menu, type Quality, type Settings } from './menu';
 
 const STEP = 1 / 60;
 const MAX_STEPS_PER_FRAME = 5;
@@ -159,7 +160,7 @@ muteButton.addEventListener('click', () => {
 addEventListener('pointerdown', () => audio.start());
 addEventListener('keydown', (e) => {
   audio.start();
-  if (e.code === 'Enter' && !e.repeat && !(e.target instanceof HTMLButtonElement) &&
+  if (e.code === 'Enter' && !e.repeat && !(e.target instanceof HTMLButtonElement) && !menu.open &&
       !minimap.expanded && (game.phase === 'idle' || game.phase === 'ended')) startShift();
 });
 const placePins = map.meta.places.map((p) => {
@@ -354,13 +355,23 @@ const resolution = new AdaptiveResolution(profiler, resize);
 let last = performance.now();
 let accumulator = 0;
 let effectTime = 0;
+
+/** Pixel-ratio scale per graphics preset; Auto lets AdaptiveResolution decide. */
+const QUALITY_SCALE: Record<Quality, number | null> = { auto: null, high: 1, balanced: 0.8, low: 0.6 };
+const menu = new Menu(() => minimap.expanded);
+const applySettings = (s: Settings) => {
+  resolution.setFixed(QUALITY_SCALE[s.quality]);
+  audio.setVolume(s.volume);
+};
+menu.onChange = applySettings;
+applySettings(menu.settings);
 renderer.setAnimationLoop((now) => {
   profiler.beginFrame();
   const frameDt = Math.min((now - last) / 1000, STEP * MAX_STEPS_PER_FRAME);
   last = now;
   if (density !== devicePixelRatio) { density = devicePixelRatio; resize(); }
   resolution.update(frameDt);
-  const paused = document.hidden;
+  const paused = document.hidden || menu.open;
   const dt = paused ? 0 : frameDt;
   if (audio.muted !== (userMuted || paused)) audio.setMuted(userMuted || paused);
   profiler.section('physics');

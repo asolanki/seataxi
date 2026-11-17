@@ -116,6 +116,7 @@ export class CarAudio {
   private squealGain!: GainNode;
   private lastImpact = -Infinity;
   private isMuted = false;
+  private volume = 1;
 
   start(): void {
     if (this.ctx) {
@@ -126,7 +127,7 @@ export class CarAudio {
     this.ctx = ctx;
 
     this.master = ctx.createGain();
-    this.master.gain.value = this.isMuted ? 0 : MASTER_GAIN;
+    this.master.gain.value = this.isMuted ? 0 : MASTER_GAIN * this.volume;
     this.master.connect(ctx.destination);
     this.bus = ctx.createDynamicsCompressor();
     this.bus.threshold.value = -18;
@@ -297,7 +298,17 @@ export class CarAudio {
 
   setMuted(muted: boolean): void {
     this.isMuted = muted;
-    if (this.ctx) this.master.gain.setTargetAtTime(muted ? 0 : MASTER_GAIN, this.ctx.currentTime, MUTE_TIME);
+    this.applyGain();
+  }
+
+  /** Master volume, 0..1 (the menu's slider). */
+  setVolume(volume: number): void {
+    this.volume = volume;
+    this.applyGain();
+  }
+
+  private applyGain(): void {
+    if (this.ctx) this.master.gain.setTargetAtTime(this.isMuted ? 0 : MASTER_GAIN * this.volume, this.ctx.currentTime, MUTE_TIME);
   }
 
   get muted(): boolean {
