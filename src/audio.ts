@@ -78,7 +78,7 @@ const WIND_GAIN = 0.16;
 // Rain: a soft high hiss on the roof plus a lower patter, both from the shared noise buffer.
 const RAIN_HISS_HZ = 5200;
 const RAIN_PATTER_HZ = 1100;
-const RAIN_GAIN = 0.07;
+const RAIN_GAIN = 0.05;
 // Wet tires: a bright spray hiss that grows with speed on wet pavement.
 const SPRAY_HZ = 3200;
 const SPRAY_GAIN = 0.12;
