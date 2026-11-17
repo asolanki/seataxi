@@ -2,10 +2,10 @@
  * Synthesized robotaxi audio: everything is generated with the Web Audio API at runtime.
  * An EV has no engine to hear, so it is built from what an electric car actually emits:
  * - "The banshee": the pedestrian-warning synth (AVAS) EVs pipe out at low speed, a detuned
- *   saw pad with a resonant filter that wails upward as the taxi pulls away.
- * - Motor and inverter whine: a pure tone tracking motor RPM (speed), loud under load
- *   (accelerating or regenerating) and nearly gone when coasting, with a gear-mesh partial.
- * - Inverter steps on launch: the stepped carrier tones some traction inverters sing.
+ *   saw pad with a resonant filter that opens up into a wail as the taxi pulls away. Its pitch
+ *   only rises a fourth; the motion is carried by the filter, so it never glides like a whistle.
+ * - Motor rush: band-limited noise that swells under load (accelerating or regenerating) and
+ *   brightens with speed. Deliberately unpitched: a sine tracking speed sounds like a slide whistle.
  * - Tire roar, road rumble and wind, which dominate an EV at speed; tire squeal; impacts; chimes.
  * Continuous layers are built once and steered per frame with setTargetAtTime; one-shots create
  * short-lived nodes that disconnect themselves. Graph: layers → compressor → master → output.
@@ -39,7 +39,7 @@ const NOISE_SECONDS = 2;
 // The banshee (AVAS): two detuned saws and a soft fifth through a resonant lowpass. Loudest at
 // walking pace, where real cars must sound; it thins out to a faint wail at speed.
 const BANSHEE_HZ_IDLE = 138; // ~C#3
-const BANSHEE_HZ_TOP = 330; // reached at BANSHEE_TOP_SPEED
+const BANSHEE_HZ_TOP = 184; // a fourth up, reached at BANSHEE_TOP_SPEED
 const BANSHEE_TOP_SPEED = 22;
 const BANSHEE_DETUNE_CENTS = 9;
 const BANSHEE_FIFTH_MIX = 0.22;
@@ -49,22 +49,17 @@ const BANSHEE_CUTOFF_HARMONIC = 3; // cutoff at this multiple of the pitch…
 const BANSHEE_CUTOFF_LOAD = 5; // …plus this many more under full torque (the wail opening up)
 const BANSHEE_LFO_HZ = 0.35;
 const BANSHEE_LFO_DEPTH = 0.18; // fraction of cutoff
-const BANSHEE_LOAD_BEND = 0.06; // pitch leans up this much under full torque
+const BANSHEE_LOAD_BEND = 0.02; // pitch leans up this much under full torque
 const BANSHEE_IDLE_GAIN = 0.03;
 const BANSHEE_LOW_SPEED_GAIN = 0.075; // peak, at AVAS speeds (to ~20 km/h)
 const BANSHEE_HIGHWAY_GAIN = 0.02;
 
-// Motor whine: a sine at motor RPM (single reduction, so ∝ speed) plus a gear-mesh partial.
-const WHINE_HZ_PER_MS = 58; // ~3.2 kHz at top speed
-const WHINE_MESH_RATIO = 2.76;
-const WHINE_MESH_MIX = 0.3;
-const WHINE_GAIN = 0.05;
-const WHINE_COAST_GAIN = 0.004;
-
-// Inverter steps: on launch the carrier climbs a major scale as the motor spins up, then fades.
-const INVERTER_SCALE = [349.2, 392, 440, 466.2, 523.3, 587.3, 659.3, 698.5]; // F4 major-ish, up an octave
-const INVERTER_SPAN = 9; // m/s over which it climbs the scale
-const INVERTER_GAIN = 0.022;
+// Motor rush: noise through a wide bandpass whose center rises with speed.
+const RUSH_HZ_IDLE = 450;
+const RUSH_HZ_PER_MS = 16; // ~1.35 kHz at top speed
+const RUSH_Q = 1.3;
+const RUSH_GAIN = 0.05;
+const RUSH_COAST_GAIN = 0.004;
 
 const TIRE_HZ = 900;
 const TIRE_Q = 0.8;
@@ -112,11 +107,8 @@ export class CarAudio {
   private bansheeFilter!: BiquadFilterNode;
   private bansheeLfo!: GainNode;
   private bansheeGain!: GainNode;
-  private whine!: OscillatorNode;
-  private whineMesh!: OscillatorNode;
-  private whineGain!: GainNode;
-  private inverter!: OscillatorNode;
-  private inverterGain!: GainNode;
+  private rushFilter!: BiquadFilterNode;
+  private rushGain!: GainNode;
   private tireGain!: GainNode;
   private roadGain!: GainNode;
   private windGain!: GainNode;
@@ -158,12 +150,10 @@ export class CarAudio {
     this.bansheeLfo = this.gain(BANSHEE_HZ_IDLE * BANSHEE_CUTOFF_HARMONIC * BANSHEE_LFO_DEPTH, this.bansheeFilter.frequency);
     this.osc('sine', BANSHEE_LFO_HZ, this.bansheeLfo);
 
-    // Motor whine and its gear-mesh partial, and the inverter's launch steps.
-    this.whineGain = this.gain(0, this.bus);
-    this.whine = this.osc('sine', 0, this.whineGain);
-    this.whineMesh = this.osc('sine', 0, this.gain(WHINE_MESH_MIX, this.whineGain));
-    this.inverterGain = this.gain(0, this.bus);
-    this.inverter = this.osc('square', INVERTER_SCALE[0], this.filter('bandpass', 1200, 0.9, this.inverterGain));
+    // Motor rush under load.
+    this.rushGain = this.gain(0, this.bus);
+    this.rushFilter = this.filter('bandpass', RUSH_HZ_IDLE, RUSH_Q, this.rushGain);
+    this.noiseLoop(NOISE_SECONDS / 6, this.rushFilter);
 
     // Tire roar: the loudest thing about an EV at speed.
     this.tireGain = this.gain(0, this.bus);
@@ -207,18 +197,10 @@ export class CarAudio {
       : BANSHEE_LOW_SPEED_GAIN + (BANSHEE_HIGHWAY_GAIN - BANSHEE_LOW_SPEED_GAIN) * clamp01((speed - 6) / 14);
     this.bansheeGain.gain.setTargetAtTime(avas * (0.8 + 0.4 * drive), t, SMOOTH * 2);
 
-    // Motor whine: pitch is motor RPM; level is load (drive or regen), barely there coasting.
-    const whz = Math.max(20, speed * WHINE_HZ_PER_MS);
-    this.whine.frequency.setTargetAtTime(whz, t, SMOOTH);
-    this.whineMesh.frequency.setTargetAtTime(whz * WHINE_MESH_RATIO, t, SMOOTH);
+    // Motor rush: swells with load (drive or regen), barely there coasting, brighter with speed.
     const spinning = clamp01(speed / 2);
-    this.whineGain.gain.setTargetAtTime((WHINE_COAST_GAIN + WHINE_GAIN * load ** 0.8) * spinning, t, SMOOTH);
-
-    // Inverter steps: on a launch the carrier climbs the scale note by note, then fades out.
-    const step = Math.min(INVERTER_SCALE.length - 1, Math.floor((speed / INVERTER_SPAN) * INVERTER_SCALE.length));
-    this.inverter.frequency.setTargetAtTime(INVERTER_SCALE[step], t, 0.01);
-    const launch = drive * spinning * (1 - clamp01((speed - INVERTER_SPAN * 0.8) / (INVERTER_SPAN * 0.4)));
-    this.inverterGain.gain.setTargetAtTime(INVERTER_GAIN * launch, t, SMOOTH);
+    this.rushFilter.frequency.setTargetAtTime(RUSH_HZ_IDLE + speed * RUSH_HZ_PER_MS, t, SMOOTH * 2);
+    this.rushGain.gain.setTargetAtTime((RUSH_COAST_GAIN + RUSH_GAIN * load ** 0.8) * spinning, t, SMOOTH);
 
     this.tireGain.gain.setTargetAtTime(s.grounded ? TIRE_GAIN * f ** 1.2 : 0, t, SMOOTH);
     this.roadGain.gain.setTargetAtTime(s.grounded ? ROAD_GAIN * f : 0, t, SMOOTH);
