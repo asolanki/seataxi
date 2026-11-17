@@ -114,7 +114,7 @@ const streetLife = new StreetLife(scene, map.meta.streets, world.heights, map.me
 streetLife.setMix({ pedestrians: 130, scooters: 14, cyclists: 12, robots: 6, night: 0 });
 const carVelocity = new THREE.Vector3();
 const audio = new CarAudio();
-const sound: DriveSound = { speed: 0, slipSpeed: 0, drifting: false, grounded: false, torque: 0 };
+const sound: DriveSound = { speed: 0, slipSpeed: 0, drifting: false, grounded: false, torque: 0, rain: 0, wet: 0 };
 let userMuted = false;
 game.onEvent = (kind) => audio.chime(kind);
 const stunts = new StuntTracker();
@@ -435,6 +435,7 @@ renderer.setAnimationLoop((now) => {
   game.update(dt, p.x, p.y, p.z, t, jolts, streets.roadAt(p.x, p.z, heading.x, heading.z, 0) < 0);
   sound.speed = t.speed; sound.slipSpeed = t.slipSpeed; sound.torque = t.torque;
   sound.drifting = t.drifting; sound.grounded = t.grounded > 0;
+  sound.rain = weather.rain; sound.wet = weather.wet;
   audio.update(dt, sound);
   if (!paused && (jolts.impact > 1 || jolts.landing > 4)) audio.impact(Math.max(jolts.impact, jolts.landing * 0.4) / 15);
   effectTime += dt;

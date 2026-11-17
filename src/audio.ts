@@ -22,6 +22,10 @@ export interface DriveSound {
   grounded: boolean;
   /** Motor load, -1..1: drive torque positive, regen negative. */
   torque: number;
+  /** 0..1 rainfall (the bed of rain on the roof and the street). */
+  rain: number;
+  /** 0..1 street wetness: tires hiss on wet pavement, louder with speed. */
+  wet: number;
 }
 
 type ChimeKind = 'pickup' | 'dropoff' | 'tick' | 'gameover' | 'start' | 'warning' | 'disengage';
@@ -71,6 +75,14 @@ const WIND_HZ = 1400;
 const WIND_Q = 0.7;
 const WIND_GAIN = 0.16;
 
+// Rain: a soft high hiss on the roof plus a lower patter, both from the shared noise buffer.
+const RAIN_HISS_HZ = 5200;
+const RAIN_PATTER_HZ = 1100;
+const RAIN_GAIN = 0.07;
+// Wet tires: a bright spray hiss that grows with speed on wet pavement.
+const SPRAY_HZ = 3200;
+const SPRAY_GAIN = 0.12;
+
 const SQUEAL_HZ = 1800;
 const SQUEAL_HZ_PER_SLIP = 30; // slides get a touch higher-pitched as they get wilder
 const SQUEAL_Q = 9;
@@ -112,6 +124,8 @@ export class CarAudio {
   private tireGain!: GainNode;
   private roadGain!: GainNode;
   private windGain!: GainNode;
+  private rainGain!: GainNode;
+  private sprayGain!: GainNode;
   private squealFilter!: BiquadFilterNode;
   private squealGain!: GainNode;
   private lastImpact = -Infinity;
@@ -172,6 +186,13 @@ export class CarAudio {
     this.noiseLoop((NOISE_SECONDS * 2) / 3, this.squealFilter);
     const lfoDepth = this.gain(SQUEAL_LFO_DEPTH, this.squealFilter.frequency);
     this.osc('sine', SQUEAL_LFO_HZ, lfoDepth);
+
+    // Rain and wet-road spray.
+    this.rainGain = this.gain(0, this.bus);
+    this.noiseLoop(NOISE_SECONDS / 5, this.filter('highpass', RAIN_HISS_HZ, 0.5, this.rainGain));
+    this.noiseLoop((NOISE_SECONDS * 3) / 5, this.filter('bandpass', RAIN_PATTER_HZ, 0.6, this.gain(0.6, this.rainGain)));
+    this.sprayGain = this.gain(0, this.bus);
+    this.noiseLoop((NOISE_SECONDS * 4) / 5, this.filter('bandpass', SPRAY_HZ, 0.9, this.sprayGain));
   }
 
   // dt is unused: setTargetAtTime already smooths frame-rate independently on the audio clock.
@@ -206,6 +227,8 @@ export class CarAudio {
     this.tireGain.gain.setTargetAtTime(s.grounded ? TIRE_GAIN * f ** 1.2 : 0, t, SMOOTH);
     this.roadGain.gain.setTargetAtTime(s.grounded ? ROAD_GAIN * f : 0, t, SMOOTH);
     this.windGain.gain.setTargetAtTime(WIND_GAIN * f * f, t, SMOOTH);
+    this.rainGain.gain.setTargetAtTime(RAIN_GAIN * s.rain, t, SMOOTH * 8);
+    this.sprayGain.gain.setTargetAtTime(s.grounded ? SPRAY_GAIN * s.wet * f ** 0.8 : 0, t, SMOOTH);
 
     const slip = s.grounded ? clamp01((s.slipSpeed - SQUEAL_MIN_SLIP) / (SQUEAL_FULL_SLIP - SQUEAL_MIN_SLIP)) : 0;
     const squeal = Math.min(1, slip * (s.drifting ? SQUEAL_DRIFT_BOOST : 1)) * SQUEAL_GAIN;
