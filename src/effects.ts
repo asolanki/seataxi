@@ -179,7 +179,9 @@ class Smoke {
   update(dt: number, t: CarTelemetry) {
     const strength = slideAmount(t);
     // Emit from both rear tires, faster the harder they slide.
-    this.carry += strength > 0.25 ? strength * 70 * dt : 0;
+    // Bounded: a physics blow-up (non-finite slip) must never spin this loop forever.
+    const emit = strength > 0.25 ? strength * 70 * dt : 0;
+    this.carry = Number.isFinite(emit) ? Math.min(this.carry + emit, SMOKE_PARTICLES) : 0;
     while (this.carry >= 1) {
       this.carry -= 1;
       const i = this.next;

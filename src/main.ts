@@ -133,6 +133,12 @@ stunts.onLost = (streak, voided) => {
   feedLine(`Disengagement · ${lost}`, true);
   audio.chime('disengage');
 };
+stunts.onIncident = (label, dataValue, lostStreak) => {
+  game.incident(label, dataValue);
+  const lost = lostStreak > 1 ? ` · ×${lostStreak} streak lost` : '';
+  feedLine(`Incident report · ${label} · <b>+$${dataValue.toFixed(2)} to SeaTaxi</b>${lost}`, true);
+  audio.chime('disengage');
+};
 const startButton = document.getElementById('start-shift') as HTMLButtonElement;
 const muteButton = document.getElementById('mute') as HTMLButtonElement;
 const startShift = () => {
@@ -220,6 +226,7 @@ function summary() {
     `${game.completed} ride${game.completed === 1 ? '' : 's'} · your cut $${game.fares.toFixed(2)} · tips $${game.tips.toFixed(2)} · training data $${game.bounties.toFixed(2)} (${game.edgeCases} edge cases, best streak ×${game.bestStreak})`,
     `Total $${game.earnings.toFixed(2)}. SeaTaxi kept $${game.kept.toFixed(2)}.${rating ? ` Rating ${rating.toFixed(2)}★${rating < RETRAIN_RATING ? ': retraining scheduled.' : '.'}` : ''}`,
     autonomy ? `SeaTaxi autonomy: ${autonomy.after.toFixed(2)}% (+${(autonomy.after - autonomy.before).toFixed(2)} from your data). At 100% your contract ends. Thank you for your service.` : '',
+    game.incidents ? `${game.incidents} incident report${game.incidents === 1 ? '' : 's'} filed against you. SeaTaxi sold the pedestrian data for $${game.incidentData.toFixed(2)}.` : '',
   ].filter(Boolean).join('\n');
 }
 

@@ -9,7 +9,7 @@ import type { CarTelemetry, Jolts } from './car';
  * Continuous stunts (drift, air, close shave, oncoming, wrong way, sidewalk) accrue while they
  * last and are banked when they end; prop near misses and triple digits bank on the spot.
  */
-export type StuntKind = 'drift' | 'air' | 'shave' | 'graze' | 'dodge' | 'oncoming' | 'wrongWay' | 'sidewalk' | 'ton';
+export type StuntKind = 'drift' | 'air' | 'shave' | 'graze' | 'oncoming' | 'wrongWay' | 'sidewalk' | 'ton';
 
 export interface Stunt {
   kind: StuntKind;
@@ -39,7 +39,6 @@ const LABELS: Record<StuntKind, string> = {
   air: 'Airtime',
   shave: 'Close shave',
   graze: 'Near miss',
-  dodge: 'Edge case',
   oncoming: 'Oncoming lane',
   wrongWay: 'Wrong way',
   sidewalk: 'Sidewalk survey',
@@ -70,7 +69,8 @@ const WRONG_WAY_RATE = 1.0;
 const SIDEWALK_MIN_TIME = 0.8;
 const SIDEWALK_RATE = 0.5;
 const GRAZE_BOUNTY = 0.9;
-const DODGE_BOUNTY = 2.2;
+/** What one scared pedestrian is worth to SeaTaxi's training set at 15 m/s (never to you). */
+const INCIDENT_DATA_VALUE = 2.2;
 const GRAZE_COOLDOWN = 4; // s before the same prop pays again
 const TON_SPEED = 44.7; // 100 mph
 const TON_RESET = 40;
@@ -86,6 +86,11 @@ export class StuntTracker {
   active: Running | null = null;
   onBank?: (stunt: Stunt) => void;
   onLost?: (multiplier: number, voided: StuntKind | null) => void;
+  /**
+   * Someone had to leap clear: the company keeps `dataValue`, the driver gets the report and
+   * loses any streak (`lostStreak` > 1).
+   */
+  onIncident?: (label: string, dataValue: number, lostStreak: number) => void;
 
   private readonly running = new Map<StuntKind, Running>();
   private readonly grazed = new Map<number, number>();
@@ -135,8 +140,14 @@ export class StuntTracker {
         this.grazed.set(id, this.clock);
         this.bank('graze', `${LABELS.graze} · ${label}`, GRAZE_BOUNTY * (t.speed / 15));
       }
-      // People are the long tail the model most needs. Nobody is hit: they always jump clear.
-      for (const person of ctx.people) this.bank('dodge', `${LABELS.dodge}: ${person.label}`, DODGE_BOUNTY * (t.speed / 15));
+      // People are the long tail the model most needs, so SeaTaxi bills for them: the data
+      // value goes to the company and the driver gets an incident report. Nobody is hit.
+      for (const person of ctx.people) {
+        const lostStreak = this.sinceLast <= STREAK_WINDOW ? this.multiplier : 1;
+        this.multiplier = 1;
+        this.sinceLast = Infinity;
+        this.onIncident?.(person.label, Math.round(INCIDENT_DATA_VALUE * (t.speed / 15) * 100) / 100, lostStreak);
+      }
     }
     if (this.tonArmed && t.speed > TON_SPEED) { this.tonArmed = false; this.bank('ton', LABELS.ton, TON_BOUNTY); }
     if (t.speed < TON_RESET) this.tonArmed = true;

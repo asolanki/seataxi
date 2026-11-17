@@ -24,6 +24,15 @@ const MIN_RIDE = 150; // m
 const LOCAL_RIDE = 2000; // m: rides this long or shorter are preferred
 /** Edge cases on one ride that make a thrill-seeking rider's day; a clean ride gets them to 3 stars. */
 const STUNTS_FOR_FIVE_STARS = 4;
+/** Comfort a rider loses when someone has to leap out of the way. */
+const INCIDENT_COMFORT = 25;
+const INCIDENT_LINES = [
+  'Did we just... is that a bounty?',
+  'That man was holding a latte.',
+  "I'm leaving a review. A long one.",
+  'Do they get a cut of the training data?',
+  'Is that a Seattle thing or a you thing?',
+];
 const THRILL_COMFORT_SHARE = 0.55;
 
 /** Pure shift state; only the caller advances time, so map/background pauses are exact. */
@@ -49,6 +58,9 @@ export class FareGame {
   /** What SeaTaxi kept of the fares. */
   kept = 0;
   edgeCases = 0;
+  /** Incident reports filed against you, and what SeaTaxi earned from them. */
+  incidents = 0;
+  incidentData = 0;
   bestStreak = 1;
   ratings: number[] = [];
   autonomy: { before: number; after: number } | null = null;
@@ -63,6 +75,7 @@ export class FareGame {
   private rideBase = 0;
   private rideTips = 0;
   private rideStunts = 0;
+  private rideIncidents = 0;
   private chatCooldown = 0;
   private warned = false;
   private lastPlace: Place | null = null;
@@ -91,7 +104,7 @@ export class FareGame {
   start(x: number, z: number, slot?: Slot) {
     this.slot = slot ?? this.pick(SLOTS.filter((s) => s !== this.slot));
     this.timeLeft = SHIFT_SECONDS; this.elapsed = 0; this.earnings = this.completed = 0; this.comfort = 100;
-    this.fares = this.tips = this.bounties = this.kept = this.edgeCases = 0; this.bestStreak = 1; this.ratings = [];
+    this.fares = this.tips = this.bounties = this.kept = this.edgeCases = this.incidents = this.incidentData = 0; this.bestStreak = 1; this.ratings = [];
     this.autonomy = null; this.lastReceipt = ''; this.lastPlace = null; this.warned = false; this.chatCooldown = 0;
     this.dispatch(x, z);
     if (this.phase !== 'ended') this.onEvent?.('start');
@@ -140,6 +153,24 @@ export class FareGame {
       if (this.chatCooldown < CHEER_GAP) { this.say(this.scenario.cheer); this.chatCooldown = 4; }
     }
     return bounty;
+  }
+
+  /**
+   * Someone leapt out of the taxi's way. The data is worth money to SeaTaxi, not to you: you get
+   * the incident report, the rider gets a story, and the ride loses a star.
+   */
+  incident(label: string, dataValue: number) {
+    if (this.phase !== 'pickup' && this.phase !== 'dropoff') return;
+    this.incidents++;
+    this.incidentData = Math.round((this.incidentData + dataValue) * 100) / 100;
+    if (this.phase === 'dropoff') {
+      this.rideIncidents++;
+      this.comfort = Math.max(0, this.comfort - INCIDENT_COMFORT);
+      this.say(INCIDENT_LINES);
+    } else {
+      this.message = `Incident report filed: ${label}. SeaTaxi thanks you for the data. Your rating does not.`;
+    }
+    this.chatCooldown = 5;
   }
 
   /** A collision ended a streak. */
@@ -192,7 +223,7 @@ export class FareGame {
     if (!pool.length) { this.end('No reachable destination. Dispatch is unavailable.'); return; }
     const next = this.pick(pool);
     this.phase = 'dropoff'; this.target = next.place; this.route = next.path;
-    this.from = pickup.node; this.routeTimer = this.dwell = this.rideTime = this.rideStunts = 0;
+    this.from = pickup.node; this.routeTimer = this.dwell = this.rideTime = this.rideStunts = this.rideIncidents = 0;
     this.rideDistance = next.distance; this.comfort = 100;
     this.rideBase = FLAG_DROP + next.distance * PER_METER; this.rideTips = 0;
     this.say(this.scenario.hello);
@@ -206,7 +237,7 @@ export class FareGame {
     const score = this.scenario.temperament.stuntComfort > 0
       ? THRILL_COMFORT_SHARE * comfort + (1 - THRILL_COMFORT_SHARE) * Math.min(1, this.rideStunts / STUNTS_FOR_FIVE_STARS)
       : comfort;
-    return Math.max(1, Math.min(5, Math.round(1 + 4 * score)));
+    return Math.max(1, Math.min(5, Math.round(1 + 4 * score) - this.rideIncidents));
   }
 
   update(dt: number, x: number, y: number, z: number, t: CarTelemetry, jolts: Jolts, offRoad: boolean) {
