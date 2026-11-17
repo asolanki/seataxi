@@ -25,6 +25,10 @@
       #menu h3 { margin: 14px 0 4px; font-size: 12px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--teal); }
       #menu p { margin: 0; opacity: 0.9; }
       #menu a { color: var(--teal); }
+      #rules table { width: 100%; border-collapse: collapse; margin-top: 6px; font-size: 12px; }
+      #rules th { text-align: left; white-space: nowrap; padding: 3px 8px 3px 0; color: var(--teal); font-weight: 700; vertical-align: top; }
+      #rules td { padding: 3px 6px 3px 0; opacity: 0.9; vertical-align: top; }
+      #rules td:last-child { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
       #menu label { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 10px; font-weight: 600; }
       #menu select, #menu input { flex: 0 0 60%; font: inherit; }
       #resume { width: 100%; }
@@ -140,7 +144,7 @@
       <section id="game-panel" class="panel" aria-label="Taxi shift">
         <h2 id="fare-title">Your city. Your shift.</h2>
         <div id="shift-stats"><span id="shift-clock">3:00</span><span id="shift-earnings">$0</span><span id="meter" hidden>meter <b id="meter-value">$0.00</b></span></div>
-        <p id="fare-objective">SeaTaxi's autopilot is in beta. Riders pay fares and tips; the training team pays a bounty for every edge case you log: drifts, air, close shaves, the oncoming lane. Chain them for a streak. Crashing ends it.</p>
+        <p id="fare-objective">SeaTaxi's autopilot is in beta. Riders pay fares and tips; the training team pays a bounty for every edge case you log: drifts, air, close shaves, the oncoming lane. Faster pays more (speed², nothing under 18 mph). Chain them for a streak; crashing ends it. Esc for the full price list.</p>
         <p id="data-line">Training data: 0 edge cases · $0.00</p>
         <div id="comfort-wrap" hidden><label for="comfort">Rider comfort <span id="comfort-value">100%</span></label><progress id="comfort" max="100" value="100"></progress></div>
         <p id="rider-message" aria-live="polite">Free drive, or start a three-minute shift.</p>
@@ -171,6 +175,8 @@
       <button id="resume">Resume · Esc</button>
       <label>Graphics <select id="quality"></select></label>
       <label>Volume <input id="volume" type="range" min="0" max="100" step="1" /></label>
+      <h3>Edge-case bounties</h3>
+      <div id="rules"></div>
       <h3>Controls</h3>
       <p><b>W/S</b> drive · <b>A/D</b> steer · <b>Space</b> drift · <b>R</b> reset · <b>Enter</b> start shift · <b>M</b> / hold <b>Shift</b> map<br />Mouse: <b>drag</b> look around · <b>wheel</b> zoom · <b>double-click</b> recenter<br />Gamepad: <b>RT/LT</b> drive · stick steer · <b>A</b> drift · <b>Y</b> reset</p>
       <h3>Credits</h3>

@@ -1,6 +1,9 @@
+import { EDGE_CASES, MAX_MULTIPLIER, STREAK_WINDOW } from './stunts';
+
 /**
- * Pause menu: resume, graphics quality, volume, controls and credits. Esc (or the Menu button)
- * toggles it; the game is paused while it's open. Settings persist in localStorage.
+ * Pause menu: resume, graphics quality, volume, how bounties work, controls and credits. Esc
+ * (or the Menu button) toggles it; the game is paused while it's open. Settings persist in
+ * localStorage.
  */
 
 export type Quality = 'auto' | 'high' | 'balanced' | 'low';
@@ -51,6 +54,7 @@ export class Menu {
     volume.addEventListener('input', () => this.set({ volume: Number(volume.value) / 100 }));
 
     this.root.querySelector('#resume')!.addEventListener('click', () => this.close());
+    this.renderRules();
     this.button.addEventListener('click', () => this.toggle());
     // Capture phase: runs before the full map's own Esc handler can close it and free the key.
     addEventListener('keydown', (e) => {
@@ -83,5 +87,17 @@ export class Menu {
     Object.assign(this.settings, patch);
     localStorage.setItem(STORAGE_KEY, JSON.stringify(this.settings));
     this.onChange?.(this.settings);
+  }
+
+  /** The bounty rules, written out from the same table the tracker prices with. */
+  private renderRules() {
+    const rules = this.root.querySelector('#rules')!;
+    const rows = Object.values(EDGE_CASES).map((r) =>
+      `<tr><th>${r.label}</th><td>${r.what}</td><td>$${r.rate.toFixed(2)}${r.continuous ? '/s' : ''}</td></tr>`).join('');
+    rules.innerHTML =
+      `<p>Every bounty is its rate at 45 mph × your speed², so half the speed pays a quarter and nothing under 18 mph counts. ` +
+      `Ongoing ones pay when they end. Log the next within ${STREAK_WINDOW} s for ×2, ×3 … ×${MAX_MULTIPLIER}; ` +
+      `the clock holds while one is building. A crash or a pedestrian jumping clear ends the streak.</p>` +
+      `<table>${rows}</table>`;
   }
 }

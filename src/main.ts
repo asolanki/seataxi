@@ -344,13 +344,15 @@ const stuntStreak = document.getElementById('stunt-streak')!;
 const streakBar = document.querySelector<HTMLElement>('#streak-bar > i')!;
 function updateStuntHud() {
   const active = stunts.active;
-  const streakAlive = stunts.multiplier > 1 && stunts.sinceLast < STREAK_WINDOW;
+  const streakAlive = stunts.multiplier > 1 && stunts.streakAlive;
   stuntEl.classList.toggle('on', !!active || streakAlive);
   if (!active && !streakAlive) return;
   stuntLabel.textContent = active ? stunts.label(active.kind) : 'Streak';
   stuntValue.textContent = active ? `$${(active.value * stunts.multiplier * game.bountyRate).toFixed(2)}` : '';
   stuntStreak.textContent = `×${stunts.multiplier}`;
-  streakBar.style.width = `${streakAlive ? Math.max(0, 1 - stunts.sinceLast / STREAK_WINDOW) * 100 : active ? 100 : 0}%`;
+  // The window only counts down between edge cases: while one is building, the bar holds full.
+  const left = stunts.building ? 1 : streakAlive ? Math.max(0, 1 - stunts.sinceLast / STREAK_WINDOW) : active ? 1 : 0;
+  streakBar.style.width = `${left * 100}%`;
 }
 
 /** Street HUD: refreshed a few times a second; a new name has to persist briefly before it shows. */
