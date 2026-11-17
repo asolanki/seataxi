@@ -24,7 +24,7 @@ export class Surroundings {
   private readonly ray = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 });
   private readonly fwd = new THREE.Vector3();
   private readonly right = new THREE.Vector3();
-  private readonly ctx: StuntContext = { lane: 'ok', wallGap: Infinity, grazes: [] };
+  private readonly ctx: StuntContext = { lane: 'ok', wallGap: Infinity, grazes: [], people: [] };
 
   constructor(meta: MapMeta, private readonly physics: RAPIER.World, private readonly streets: StreetLookup) {
     let id = 0;

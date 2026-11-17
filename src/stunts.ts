@@ -9,7 +9,7 @@ import type { CarTelemetry, Jolts } from './car';
  * Continuous stunts (drift, air, close shave, oncoming, wrong way, sidewalk) accrue while they
  * last and are banked when they end; prop near misses and triple digits bank on the spot.
  */
-export type StuntKind = 'drift' | 'air' | 'shave' | 'graze' | 'oncoming' | 'wrongWay' | 'sidewalk' | 'ton';
+export type StuntKind = 'drift' | 'air' | 'shave' | 'graze' | 'dodge' | 'oncoming' | 'wrongWay' | 'sidewalk' | 'ton';
 
 export interface Stunt {
   kind: StuntKind;
@@ -30,6 +30,8 @@ export interface StuntContext {
   wallGap: number;
   /** Street furniture passed within the graze gap this frame (stable ids), with its kind. */
   grazes: { id: number; label: string }[];
+  /** People (and their scooters, bikes, delivery robots) who just leapt out of the taxi's way. */
+  people: { id: number; label: string }[];
 }
 
 const LABELS: Record<StuntKind, string> = {
@@ -37,6 +39,7 @@ const LABELS: Record<StuntKind, string> = {
   air: 'Airtime',
   shave: 'Close shave',
   graze: 'Near miss',
+  dodge: 'Edge case',
   oncoming: 'Oncoming lane',
   wrongWay: 'Wrong way',
   sidewalk: 'Sidewalk survey',
@@ -67,6 +70,7 @@ const WRONG_WAY_RATE = 1.0;
 const SIDEWALK_MIN_TIME = 0.8;
 const SIDEWALK_RATE = 0.5;
 const GRAZE_BOUNTY = 0.9;
+const DODGE_BOUNTY = 2.2;
 const GRAZE_COOLDOWN = 4; // s before the same prop pays again
 const TON_SPEED = 44.7; // 100 mph
 const TON_RESET = 40;
@@ -131,6 +135,8 @@ export class StuntTracker {
         this.grazed.set(id, this.clock);
         this.bank('graze', `${LABELS.graze} · ${label}`, GRAZE_BOUNTY * (t.speed / 15));
       }
+      // People are the long tail the model most needs. Nobody is hit: they always jump clear.
+      for (const person of ctx.people) this.bank('dodge', `${LABELS.dodge}: ${person.label}`, DODGE_BOUNTY * (t.speed / 15));
     }
     if (this.tonArmed && t.speed > TON_SPEED) { this.tonArmed = false; this.bank('ton', LABELS.ton, TON_BOUNTY); }
     if (t.speed < TON_RESET) this.tonArmed = true;

@@ -18,6 +18,7 @@ import { DISPATCH, loadAutonomy, RETRAIN_RATING } from './lore';
 import { StuntTracker, STREAK_WINDOW } from './stunts';
 import { Surroundings } from './surroundings';
 import { MonorailTrains } from './monorail';
+import { StreetLife } from './streetlife';
 
 const STEP = 1 / 60;
 const MAX_STEPS_PER_FRAME = 5;
@@ -97,6 +98,10 @@ const router = new Router(map.meta.graph);
 const game = new FareGame(router, map.meta.places);
 const navigation = new Navigation(scene);
 const monorailTrains = new MonorailTrains(scene, map.meta.monorail ?? [], gradient);
+const streetLife = new StreetLife(scene, map.meta.streets, world.heights, map.meta.terrain, gradient);
+/** Free drive (no shift): an ordinary weekday afternoon. */
+streetLife.setMix({ pedestrians: 130, scooters: 14, cyclists: 12, robots: 6, night: 0 });
+const carVelocity = new THREE.Vector3();
 const audio = new CarAudio();
 const sound: DriveSound = { speed: 0, slipSpeed: 0, drifting: false, grounded: false, torque: 0 };
 let userMuted = false;
@@ -133,6 +138,7 @@ const startShift = () => {
   game.start(car.mesh.position.x, car.mesh.position.z);
   setTimeOfDay(game.slot.night);
   ticker.restart(game.slot.headline);
+  streetLife.setMix({ ...game.slot.crowd, night: game.slot.night });
 };
 startButton.addEventListener('click', startShift);
 muteButton.addEventListener('click', () => {
@@ -384,7 +390,15 @@ renderer.setAnimationLoop((now) => {
   speedBar.style.width = `${Math.min(100, (car.speed / MAX_SPEED) * 100).toFixed(1)}%`;
   heading.set(0, 0, 1).applyQuaternion(car.mesh.quaternion).setY(0).normalize();
   updateStreetHud(frameDt);
-  if (dt > 0 && !freeCam) stunts.update(dt, t, jolts, surroundings.sense(car));
+  if (dt > 0) {
+    const v = car.body.linvel();
+    streetLife.update(dt, { position: car.mesh.position, velocity: carVelocity.set(v.x, v.y, v.z), heading }, effectTime);
+  }
+  if (dt > 0 && !freeCam) {
+    const around = surroundings.sense(car);
+    around.people = streetLife.nearMisses;
+    stunts.update(dt, t, jolts, around);
+  }
   updateStuntHud();
   tickEarnings(frameDt);
   if (dt > 0) effects.update(dt, car.telemetry, effectTime);
@@ -395,4 +409,4 @@ renderer.setAnimationLoop((now) => {
   post.render(scene, camera);
 });
 
-if (import.meta.env.DEV) Object.assign(window, { __game: { car, physics, scene, camera, renderer, game, router, minimap, audio, stunts, streets, surroundings, world, map, gradient, setFreeCam } });
+if (import.meta.env.DEV) Object.assign(window, { __game: { car, physics, scene, camera, renderer, game, router, minimap, audio, stunts, streets, surroundings, world, map, gradient, streetLife, setFreeCam } });
