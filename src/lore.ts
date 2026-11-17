@@ -261,19 +261,40 @@ export const DRIVER_CUT = 0.32;
 /** Ratings below this get you "retrained." */
 export const RETRAIN_RATING = 4.6;
 
-/** SeaTaxi's autonomy, persisted across shifts: every logged edge case moves it toward 100%. */
+/**
+ * SeaTaxi's autonomy, persisted across shifts. Every bounty dollar closes a fixed share of the
+ * gap to 100%, so it climbs fast at first and then forever approaches full autonomy without
+ * reaching it (~1 point for a $40 shift at the start, ~50 shifts to 90%).
+ */
 const AUTONOMY_KEY = 'seataxi.autonomy';
 const AUTONOMY_START = 61.3;
-const AUTONOMY_PER_DOLLAR = 0.004; // percentage points per bounty dollar
+const AUTONOMY_GAP_PER_DOLLAR = 0.00065;
+
+/** Corporate memos as autonomy climbs: each one trims the bounty rate a little further. */
+export const AUTONOMY_MILESTONES: { at: number; rate: number; memo: string }[] = [
+  { at: 65, rate: 0.9, memo: 'Memo: SeaTaxi passed 65% autonomy! To celebrate, bounty rates are adjusted 10% downward. The adjustment is also autonomous.' },
+  { at: 70, rate: 0.9, memo: 'Memo: 70% autonomous. Safety drivers are now "Autonomy Assurance Associates." Same pay, longer title, 10% fewer bounties.' },
+  { at: 75, rate: 0.85, memo: 'Memo: 75%. Edge cases are now "expected cases." Bounties have been expected downward.' },
+  { at: 80, rate: 0.9, memo: 'Memo: 80%. Remote assistance has moved into your car to save on rent. Bounties adjusted for the new office.' },
+  { at: 90, rate: 0.9, memo: 'Memo: 90%. Full autonomy expected next quarter.' },
+  { at: 95, rate: 0.9, memo: 'Memo: 95%. Full autonomy expected next quarter.' },
+  { at: 99, rate: 0.9, memo: 'Memo: 99%. Full autonomy expected next quarter. Please train your replacement. You are doing so now.' },
+];
 
 export function loadAutonomy(): number {
   const v = Number(localStorage.getItem(AUTONOMY_KEY));
   return Number.isFinite(v) && v > 0 ? v : AUTONOMY_START;
 }
 
-export function saveAutonomy(bounties: number): { before: number; after: number } {
+/** What a bounty dollar is worth now, after every memo already sent. */
+export function bountyRate(autonomy: number): number {
+  return AUTONOMY_MILESTONES.reduce((rate, m) => (autonomy >= m.at ? rate * m.rate : rate), 1);
+}
+
+export function saveAutonomy(bounties: number): { before: number; after: number; memos: string[] } {
   const before = loadAutonomy();
-  const after = Math.min(99.99, before + bounties * AUTONOMY_PER_DOLLAR);
+  const after = 100 - (100 - before) * Math.exp(-bounties * AUTONOMY_GAP_PER_DOLLAR);
   localStorage.setItem(AUTONOMY_KEY, after.toFixed(4));
-  return { before, after };
+  const memos = AUTONOMY_MILESTONES.filter((m) => before < m.at && after >= m.at).map((m) => m.memo);
+  return { before, after, memos };
 }

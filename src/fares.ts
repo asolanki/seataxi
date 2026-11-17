@@ -1,5 +1,5 @@
 import type { CarTelemetry, Jolts } from './car';
-import { DRIVER_CUT, saveAutonomy, SCENARIOS, SLOTS, type Scenario, type Slot } from './lore';
+import { bountyRate, DRIVER_CUT, loadAutonomy, saveAutonomy, SCENARIOS, SLOTS, type Scenario, type Slot } from './lore';
 import { Router, type Place } from './routing';
 import type { Stunt } from './stunts';
 
@@ -63,7 +63,9 @@ export class FareGame {
   incidentData = 0;
   bestStreak = 1;
   ratings: number[] = [];
-  autonomy: { before: number; after: number } | null = null;
+  autonomy: { before: number; after: number; memos: string[] } | null = null;
+  /** Bounty dollars per logged dollar, after SeaTaxi's autonomy memos (see lore.ts). */
+  bountyRate = 1;
   onEvent?: (kind: Event) => void;
   /** Taxi is inside the stop ring (any speed). */
   inZone = false;
@@ -106,6 +108,7 @@ export class FareGame {
     this.timeLeft = SHIFT_SECONDS; this.elapsed = 0; this.earnings = this.completed = 0; this.comfort = 100;
     this.fares = this.tips = this.bounties = this.kept = this.edgeCases = this.incidents = this.incidentData = 0; this.bestStreak = 1; this.ratings = [];
     this.autonomy = null; this.lastReceipt = ''; this.lastPlace = null; this.warned = false; this.chatCooldown = 0;
+    this.bountyRate = bountyRate(loadAutonomy());
     this.dispatch(x, z);
     if (this.phase !== 'ended') this.onEvent?.('start');
   }
@@ -140,7 +143,7 @@ export class FareGame {
     if (this.phase !== 'pickup' && this.phase !== 'dropoff') return 0;
     const aboard = this.phase === 'dropoff';
     const mood = this.scenario.temperament;
-    const bounty = Math.round(stunt.amount * (aboard ? mood.bountyBoost : 1) * 100) / 100;
+    const bounty = Math.round(stunt.amount * this.bountyRate * (aboard ? mood.bountyBoost : 1) * 100) / 100;
     this.earnings = Math.round((this.earnings + bounty) * 100) / 100;
     this.bounties += bounty;
     this.edgeCases++;

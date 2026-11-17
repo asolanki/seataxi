@@ -229,6 +229,7 @@ function summary() {
     `${game.completed} ride${game.completed === 1 ? '' : 's'} · your cut $${game.fares.toFixed(2)} · tips $${game.tips.toFixed(2)} · training data $${game.bounties.toFixed(2)} (${game.edgeCases} edge cases, best streak ×${game.bestStreak})`,
     `Total $${game.earnings.toFixed(2)}. SeaTaxi kept $${game.kept.toFixed(2)}.${rating ? ` Rating ${rating.toFixed(2)}★${rating < RETRAIN_RATING ? ': retraining scheduled.' : '.'}` : ''}`,
     autonomy ? `SeaTaxi autonomy: ${autonomy.after.toFixed(2)}% (+${(autonomy.after - autonomy.before).toFixed(2)} from your data). At 100% your contract ends. Thank you for your service.` : '',
+    ...(autonomy?.memos ?? []),
     game.incidents ? `${game.incidents} incident report${game.incidents === 1 ? '' : 's'} filed against you. SeaTaxi sold the pedestrian data for $${game.incidentData.toFixed(2)}.` : '',
   ].filter(Boolean).join('\n');
 }
