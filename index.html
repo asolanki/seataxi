@@ -80,7 +80,7 @@
       #wallet-fare-bar { grid-column: 1 / -1; display: flex; gap: 2px; height: 6px; }
       #wallet-fare-bar i { flex: 1; border-radius: 1px; background: rgba(255, 255, 255, 0.14); }
       #wallet-fare-bar i.on { background: #f2b33d; box-shadow: 0 0 6px rgba(242, 179, 61, 0.6); }
-      #wallet-cut { margin-top: 8px; display: flex; align-items: baseline; justify-content: flex-end; gap: 8px; }
+      #wallet-cut { margin-top: 8px; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
       #wallet-cut span { font-size: 10px; font-weight: 800; letter-spacing: 0.14em; color: var(--teal); }
       #wallet-cut b { display: inline-block; transform-origin: right center; font: italic 900 34px/1 system-ui, sans-serif; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; color: #fff; }
       #wallet-cut b::before { content: '$'; font-size: 20px; margin-right: 2px; color: var(--teal); }
@@ -88,6 +88,16 @@
       @keyframes gain { 0% { color: #ffd23f; transform: scale(1.18); text-shadow: 0 0 18px rgba(255, 210, 63, 0.8); } 100% { color: #fff; transform: none; text-shadow: none; } }
       #wallet-kept { margin-top: 4px; font-size: 11px; opacity: 0.6; font-variant-numeric: tabular-nums; }
       #wallet-kept.flash { animation: kept 0.8s ease-out; }
+      /* OVERRIDE meter: charged by bounties, drained by boost (E). Dim until there's enough to fire. */
+      #override { margin-top: 8px; display: flex; align-items: center; gap: 8px; font: 800 10px system-ui, sans-serif; letter-spacing: 0.14em; opacity: 0.5; transition: opacity 0.2s; }
+      #override.ready { opacity: 1; }
+      #override div { flex: 1; height: 6px; border-radius: 3px; background: rgba(255, 255, 255, 0.15); overflow: hidden; }
+      #override i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, #ff4d6d, #ffd23f); }
+      #override.on { color: #ffd23f; text-shadow: 0 0 8px #ff4d6d; }
+      #override.on i { animation: override-flicker 0.12s steps(2) infinite; }
+      #override.charged div { animation: override-pulse 0.4s ease-out; }
+      @keyframes override-flicker { 50% { filter: brightness(1.6); } }
+      @keyframes override-pulse { from { box-shadow: 0 0 0 3px #ffd23f80; } to { box-shadow: none; } }
       @keyframes kept { 0% { color: #ff6b5b; opacity: 1; } 100% { color: inherit; opacity: 0.6; } }
       .wallet-chip { position: fixed; z-index: 4; pointer-events: none; font: italic 900 22px system-ui, sans-serif; color: #ffd23f; text-shadow: 0 2px 0 #6b4500, 0 0 10px rgba(0, 0, 0, 0.5); white-space: nowrap; }
       #data-line { font-size: 12px; color: #9fd8d1; }
@@ -95,7 +105,6 @@
       #rider-message { color: #d1ece9; min-height: 36px; }
       #game-actions { display: flex; gap: 8px; margin-top: 12px; }
       #game-actions button { flex: 1; }
-      #run-summary { padding-top: 8px; border-top: 1px solid #ffffff30; white-space: pre-line; line-height: 1.45; }
       /* Dispatch radio: one announcement at a time, bottom center. */
       #ticker { position: absolute; left: 50%; bottom: 26px; transform: translateX(-50%); width: max-content; max-width: calc(100vw - 820px); padding: 6px 14px; font-size: 13px; line-height: 1.35; text-align: center; }
       @media (max-width: 1150px) { #ticker { bottom: 104px; max-width: calc(100vw - 200px); } }
@@ -191,7 +200,6 @@
         <div id="comfort-wrap" hidden><label for="comfort">Rider comfort <span id="comfort-value">100%</span></label><progress id="comfort" max="100" value="100"></progress></div>
         <p id="rider-message" aria-live="polite">Free drive, or start a three-minute shift.</p>
         <p id="receipt"></p>
-        <div id="run-summary" hidden></div>
         <div id="game-actions"><button id="start-shift">Start shift · Enter</button><button id="mute" aria-pressed="false">Sound on</button></div>
       </section>
       <div id="wallet" class="panel" aria-live="off">
@@ -199,9 +207,10 @@
         <div id="wallet-fare" hidden><span>FARE</span><b id="wallet-fare-value">$0.00</b><div id="wallet-fare-bar"></div></div>
         <div id="wallet-cut"><span>YOUR CUT</span><b id="wallet-cut-value">0.00</b></div>
         <div id="wallet-kept">SeaTaxi kept <b id="wallet-kept-value">$0.00</b></div>
+        <div id="override" title="Edge cases charge it; hold E to boost"><span>OVERRIDE <b>E</b></span><div><i></i></div></div>
       </div>
       <div id="speedo" class="panel"><div id="speed">0<small>mph</small></div><div id="speed-bar"><i></i></div></div>
-      <div id="help" class="panel"><b>W/S</b> drive · <b>A/D</b> steer · <b>Space</b> drift · <b>R</b> reset<br />Mouse: <b>drag</b> look around · <b>wheel</b> zoom · <b>double-click</b> recenter<br />Gamepad: <b>RT/LT</b> drive · stick steer · <b>A</b> drift · <b>Y</b> reset</div>
+      <div id="help" class="panel"><b>W/S</b> drive · <b>A/D</b> steer · <b>Space</b> drift · <b>E</b> override boost · <b>R</b> reset<br />Mouse: <b>drag</b> look around · <b>wheel</b> zoom · <b>double-click</b> recenter<br />Gamepad: <b>RT/LT</b> drive · stick steer · <b>A</b> drift · <b>B</b> boost · <b>Y</b> reset</div>
       <div id="ticker" class="panel" aria-live="polite"><b>DISPATCH</b><span id="ticker-text"></span></div>
       <div id="attribution"></div>
     </div>
@@ -211,6 +220,7 @@
         <button data-code="Space">Drift</button>
         <button data-code="KeyW" class="gas">Go</button>
         <button data-code="KeyS">Brake</button>
+        <button data-code="KeyE" class="boost">Boost</button>
       </div>
     </div>
     <div id="map-overlay" hidden>

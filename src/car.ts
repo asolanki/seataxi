@@ -39,6 +39,10 @@ const BASE_SPEED = 14; // m/s (~31 mph): the motor runs out of torque and into i
 const POWER_ACCEL = LAUNCH_ACCEL * BASE_SPEED; // accel × speed (m²/s³) along the power limit
 /** Aero drag coefficient (1/m) that exactly balances full power at MAX_SPEED. */
 const AERO = POWER_ACCEL / MAX_SPEED ** 3;
+/** Override boost: extra shove (m/s²) fading to zero at BOOST_TOP_SPEED, with less aero drag. */
+const BOOST_ACCEL = 9;
+const BOOST_TOP_SPEED = 72; // m/s (~160 mph)
+const BOOST_AERO = 0.55;
 const REGEN_DECEL = 2.6; // m/s² lift-off regen
 const REGEN_FADE_SPEED = 5; // regen eases out below this, where the hold takes over
 const BRAKE_ACCEL = 24;
@@ -96,6 +100,8 @@ export interface CarTelemetry {
   throttle: number;
   /** Brake pedal while rolling forward, or handbrake. */
   braking: boolean;
+  /** Override boost active this step. */
+  boosting: boolean;
   drifting: boolean;
   /** Sideways speed of the rear axle (m/s): 0 when gripping, ~5-20 when sliding. */
   slipSpeed: number;
@@ -148,7 +154,7 @@ export class Car {
   private readonly lastVel = new THREE.Vector3();
   private jolts: Jolts = { impact: 0, landing: 0 };
   readonly telemetry: CarTelemetry = {
-    speed: 0, forwardSpeed: 0, throttle: 0, braking: false, drifting: false, slipSpeed: 0, slipAngle: 0, grounded: 0, torque: 0,
+    speed: 0, forwardSpeed: 0, throttle: 0, braking: false, boosting: false, drifting: false, slipSpeed: 0, slipAngle: 0, grounded: 0, torque: 0,
     rear: [{ x: 0, y: 0, z: 0, grounded: false }, { x: 0, y: 0, z: 0, grounded: false }],
   };
 
@@ -237,7 +243,13 @@ export class Car {
     if (input.throttle === 0 && input.brake === 0 && this.speed > HOLD_SPEED) {
       torque = -REGEN_TORQUE * Math.min(1, this.speed / REGEN_FADE_SPEED);
     }
-    driveForce -= MASS * AERO * forwardSpeed * Math.abs(forwardSpeed);
+    // Override: the safety limiter off. A shove past the motor's power limit and a slipperier
+    // aero curve, so the top speed climbs from ~125 to ~150 mph while it lasts.
+    if (input.boost) {
+      driveForce += MASS * BOOST_ACCEL * Math.max(0, 1 - Math.max(0, forwardSpeed) / BOOST_TOP_SPEED);
+      torque = 1;
+    }
+    driveForce -= MASS * AERO * (input.boost ? BOOST_AERO : 1) * forwardSpeed * Math.abs(forwardSpeed);
 
     const com = this.pos.clone().addScaledVector(up, -COM_DROP);
     const wheelFwd = new THREE.Vector3();
@@ -343,6 +355,7 @@ export class Car {
     tel.slipAngle = Math.atan2(slipSpeed, Math.abs(forwardSpeed));
     tel.grounded = grounded;
     tel.torque = torque;
+    tel.boosting = input.boost;
     // Wheels are ordered FL, FR, RL, RR (+x is the driver's left).
     for (const [i, w] of [this.wheels[2], this.wheels[3]].entries()) {
       tel.rear[i].x = w.contact.x;

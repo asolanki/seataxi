@@ -6,6 +6,8 @@ export interface DriveInput {
   /** -1 (left) .. 1 (right) */
   steer: number;
   handbrake: boolean;
+  /** Override boost held (E, gamepad B, touch Boost). The game gates it on the Override meter. */
+  boost: boolean;
   /** true for exactly one read per press */
   reset: boolean;
 }
@@ -39,7 +41,7 @@ export class Input {
       // Enter activates focused HUD buttons; Space always belongs to the handbrake.
       if (e.target instanceof HTMLElement && (e.target.closest('input, select, textarea') || e.target.isContentEditable ||
           (e.target.closest('button') && e.code === 'Enter'))) return;
-      if (/^(Key[WASDR]|Arrow|Space)/.test(e.code) && e.target instanceof HTMLButtonElement) e.target.blur();
+      if (/^(Key[WASDRE]|Arrow|Space)/.test(e.code) && e.target instanceof HTMLButtonElement) e.target.blur();
       this.keys.add(e.code);
       if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
     });
@@ -58,6 +60,7 @@ export class Input {
     let brake = k('KeyS', 'ArrowDown');
     let steer = this.touchSteer ?? k('KeyD', 'ArrowRight') - k('KeyA', 'ArrowLeft');
     let handbrake = this.keys.has('Space');
+    let boost = this.keys.has('KeyE');
     let resetDown = this.keys.has('KeyR');
 
     const pad = navigator.getGamepads?.().find((p) => p !== null);
@@ -67,12 +70,13 @@ export class Input {
       throttle = Math.max(throttle, pad.buttons[7]?.value ?? 0);
       brake = Math.max(brake, pad.buttons[6]?.value ?? 0);
       handbrake ||= pad.buttons[0]?.pressed ?? false;
+      boost ||= pad.buttons[1]?.pressed ?? false;
       resetDown ||= pad.buttons[3]?.pressed ?? false;
     }
 
     const reset = resetDown && !this.resetHeld;
     this.resetHeld = resetDown;
-    return { throttle, brake, steer, handbrake, reset };
+    return { throttle, brake, steer, handbrake, boost, reset };
   }
 
   /**

@@ -15,8 +15,10 @@ import { CarAudio, type DriveSound } from './audio';
 import { FareGame } from './fares';
 import { Navigation, TIER_COLORS } from './navigation';
 import { Router } from './routing';
-import { DISPATCH, loadAutonomy, OUT_OF_DISTRIBUTION, RETRAIN_RATING, SWEEP_NOTICES } from './lore';
+import { DISPATCH, loadAutonomy, OUT_OF_DISTRIBUTION, RETRAIN_RATING, SWEEP_NOTICES, type SlotId } from './lore';
 import { StuntTracker, STREAK_WINDOW } from './stunts';
+import { Juice } from './juice';
+import { ResultsScreen } from './results';
 import { Surroundings } from './surroundings';
 import { MonorailTrains } from './monorail';
 import { Ferries } from './ferries';
@@ -27,6 +29,7 @@ import { Encampments } from './encampments';
 import { AdaptiveResolution, Profiler } from './perf';
 import { Menu, type Quality, type Settings } from './menu';
 import { Wallet } from './wallet';
+import { Override } from './override';
 import { drawPortrait } from './portraits';
 
 const STEP = 1 / 60;
@@ -97,6 +100,8 @@ const camera = new THREE.PerspectiveCamera(62, innerWidth / innerHeight, 0.3, 40
 const weather = new Weather(scene, camera, sky);
 weather.set(FREE_DRIVE_WEATHER);
 const chase = new ChaseCamera(camera, physics, renderer.domElement);
+/** Screen shake, slow-mo, speed lines, boost FOV and streak pops. */
+const juice = new Juice(camera);
 const input = new Input(window);
 const post = new PostFX(renderer);
 const speedEl = document.getElementById('speed')!.firstChild as Text;
@@ -131,8 +136,26 @@ const carState = { position: car.mesh.position, velocity: carVelocity, heading }
 const audio = new CarAudio();
 const sound: DriveSound = { speed: 0, slipSpeed: 0, drifting: false, grounded: false, torque: 0, rain: 0, wet: 0 };
 let userMuted = false;
-game.onEvent = (kind) => audio.chime(kind);
+/** Where each shift happens, for the results card. */
+const SLOT_LABELS: Record<SlotId, string> = {
+  mon: 'Monday morning, South Lake Union',
+  sat: 'Saturday afternoon, Pier 66',
+  fri: 'Friday night, Capitol Hill',
+  sun: 'Sunday evening, Climate Pledge',
+};
+const results = new ResultsScreen();
+game.onEvent = (kind) => {
+  audio.chime(kind);
+  if (kind !== 'gameover') return;
+  results.show({
+    slotId: game.slot.id, slotLabel: SLOT_LABELS[game.slot.id],
+    rides: game.completed, earnings: game.earnings, fares: game.fares, tips: game.tips,
+    bounties: game.bounties, edgeCases: game.edgeCases, bestStreak: game.bestStreak, kept: game.kept,
+    incidents: game.incidents, incidentData: game.incidentData, rating: game.rating, autonomy: game.autonomy,
+  });
+};
 const stunts = new StuntTracker();
+const override = new Override();
 const surroundings = new Surroundings(map.meta, physics, streets);
 const feed = document.getElementById('bounty-feed')!;
 const FEED_MAX = 4;
@@ -149,6 +172,10 @@ stunts.onBank = (s) => {
   const streak = s.multiplier > 1 ? ` ×${s.multiplier}` : '';
   feedLine(`${s.label}${paid ? ` <b>+$${paid.toFixed(2)}</b>` : ''}${streak}`);
   audio.bounty(s.multiplier);
+  override.feed();
+  if (s.multiplier >= 3) juice.pop(`×${s.multiplier}!`, car.mesh.position, '#1fb5a8');
+  if (s.kind === 'air' && s.base > 1.2) juice.slowMo(0.35);
+  else if (s.multiplier >= 4) juice.slowMo(0.3, 0.45);
 };
 stunts.onLost = (streak, voided) => {
   if (streak > 1) game.disengaged(streak);
@@ -167,6 +194,7 @@ const muteButton = document.getElementById('mute') as HTMLButtonElement;
 const startShift = () => {
   audio.start();
   stunts.reset();
+  override.reset();
   game.start(car.mesh.position.x, car.mesh.position.z);
   setTimeOfDay(game.slot.night);
   ticker.restart(game.slot.headline);
@@ -178,6 +206,7 @@ const startShift = () => {
   traffic.setMix({ ...game.slot.traffic, night: game.slot.night });
   weather.set(SHIFT_WEATHER[game.slot.id] ?? FREE_DRIVE_WEATHER);
 };
+results.onRestart = startShift;
 startButton.addEventListener('click', startShift);
 muteButton.addEventListener('click', () => {
   audio.start();
@@ -217,7 +246,6 @@ const comfortEl = document.getElementById('comfort') as HTMLProgressElement;
 const comfortValue = document.getElementById('comfort-value')!;
 const messageEl = document.getElementById('rider-message')!;
 const receiptEl = document.getElementById('receipt')!;
-const summaryEl = document.getElementById('run-summary')!;
 const statusText = document.getElementById('status-text')!;
 function updateFareHud(dt: number) {
   hudTimer -= dt;
@@ -250,8 +278,6 @@ function updateFareHud(dt: number) {
   receiptEl.textContent = game.lastReceipt;
   startButton.hidden = active;
   startButton.textContent = game.phase === 'ended' ? 'New shift · Enter' : 'Start shift · Enter';
-  summaryEl.hidden = game.phase !== 'ended';
-  summaryEl.textContent = summary();
   const stopHint = game.inZone ? (game.stopProgress > 0 ? 'Stopping…' : 'In the ring: slow down to stop.') : occupied ? 'Stop in the gold ring.' : 'Stop in any ring.';
   objective.textContent = game.target ? `${occupied ? 'Drop off' : 'Pickup'}: ${game.target.name} · ${Math.round(router.distance(game.route))} m. ${stopHint}` : LORE;
   if (mapRoute !== game.route) {
@@ -297,18 +323,6 @@ function updateOffers() {
     li.classList.toggle('focus', o === game.focused);
     (li.lastElementChild as HTMLElement).style.width = `${(o.patience / o.maxPatience) * 100}%`;
   });
-}
-
-function summary() {
-  const rating = game.rating;
-  const autonomy = game.autonomy;
-  return [
-    `${game.completed} ride${game.completed === 1 ? '' : 's'} · your cut $${game.fares.toFixed(2)} · tips $${game.tips.toFixed(2)} · training data $${game.bounties.toFixed(2)} (${game.edgeCases} edge cases, best streak ×${game.bestStreak})`,
-    `Total $${game.earnings.toFixed(2)}. SeaTaxi kept $${game.kept.toFixed(2)}.${rating ? ` Rating ${rating.toFixed(2)}★${rating < RETRAIN_RATING ? ': retraining scheduled.' : '.'}` : ''}`,
-    autonomy ? `SeaTaxi autonomy: ${autonomy.after.toFixed(2)}% (+${(autonomy.after - autonomy.before).toFixed(2)} from your data). At 100% your contract ends. Thank you for your service.` : '',
-    ...(autonomy?.memos ?? []),
-    game.incidents ? `${game.incidents} incident report${game.incidents === 1 ? '' : 's'} filed against you. SeaTaxi sold the pedestrian data for $${game.incidentData.toFixed(2)}.` : '',
-  ].filter(Boolean).join('\n');
 }
 
 /** Dispatch radio: the shift's headline, then announcements every few seconds. */
@@ -500,10 +514,13 @@ renderer.setAnimationLoop((now) => {
   const paused = document.hidden || menu.open;
   const dt = paused ? 0 : frameDt;
   if (audio.muted !== (userMuted || paused)) audio.setMuted(userMuted || paused);
+  profiler.section('juice');
+  juice.update(dt, car.speed, car.telemetry.boosting);
   profiler.section('physics');
-  accumulator += dt;
+  accumulator += dt * juice.timeScale; // slow-mo slows only the simulation
   while (accumulator >= STEP) {
     const drive = input.read();
+    drive.boost = override.gate(drive.boost && game.phase !== 'ended', STEP);
     if (drive.reset) game.resetPenalty();
     car.step(STEP, drive);
     physics.step();
@@ -520,6 +537,8 @@ renderer.setAnimationLoop((now) => {
   sound.rain = weather.rain; sound.wet = weather.wet;
   audio.update(dt, sound);
   if (!paused && (jolts.impact > 1 || jolts.landing > 4)) audio.impact(Math.max(jolts.impact, jolts.landing * 0.4) / 15);
+  if (!paused && jolts.impact > 1) juice.kick(Math.min(1, jolts.impact / 15)); // curb tap ≈0.15, wall = 1
+  if (!paused && jolts.landing > 4) juice.kick(Math.min(0.8, jolts.landing / 30));
   effectTime += dt;
   profiler.section('camera');
   if (freeCam) {
@@ -527,6 +546,7 @@ renderer.setAnimationLoop((now) => {
     camera.lookAt(freeCam.target);
   } else {
     chase.update(dt, car);
+    juice.apply(camera); // last camera change before render
   }
 
   // Keep the shadow frustum centered on what the camera is looking at.
@@ -578,6 +598,7 @@ renderer.setAnimationLoop((now) => {
   profiler.section('hud');
   updateStuntHud();
   updateWallet(frameDt);
+  override.updateHud();
   profiler.section('effects');
   if (dt > 0) effects.update(dt, car.telemetry, effectTime);
   profiler.section('hud');
@@ -599,4 +620,4 @@ renderer.setAnimationLoop((now) => {
   }
 });
 
-if (import.meta.env.DEV) Object.assign(window, { __game: { car, physics, scene, camera, renderer, post, sun, game, router, minimap, audio, stunts, streets, surroundings, world, map, gradient, streetLife, traffic, weather, encampments, profiler, resolution, setFreeCam } });
+if (import.meta.env.DEV) Object.assign(window, { __game: { car, physics, scene, camera, renderer, post, sun, game, router, minimap, audio, stunts, override, streets, surroundings, world, map, gradient, streetLife, traffic, weather, encampments, profiler, resolution, setFreeCam } });
