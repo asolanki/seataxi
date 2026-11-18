@@ -174,6 +174,7 @@ function feedLine(html: string, kind: '' | 'lost' | 'crash' = '') {
   feed.prepend(li);
   while (feed.children.length > FEED_MAX) feed.lastElementChild!.remove();
 }
+let slowMoStreak = 1;
 stunts.onBank = (s) => {
   const paid = game.logStunt(s);
   const streak = s.multiplier > 1 ? ` ×${s.multiplier}` : '';
@@ -182,7 +183,9 @@ stunts.onBank = (s) => {
   override.feed();
   if (s.multiplier >= 3) juice.pop(`×${s.multiplier}!`, car.mesh.position, '#6dff4a');
   if (s.kind === 'air' && s.base > 1.2) juice.slowMo(0.35);
-  else if (s.multiplier >= 4) juice.slowMo(0.3, 0.45);
+  // Bullet time when a streak reaches ×4 and ×5, not on every clip after (back to back it read as lag).
+  else if (s.multiplier >= 4 && s.multiplier > slowMoStreak) juice.slowMo(0.3, 0.45);
+  slowMoStreak = s.multiplier;
 };
 // Crashes: SeaTaxi's autopilot "disengaged" just before impact, so they're always the driver's.
 stunts.onCrash = (impact, lostStreak, voided) => {
@@ -251,8 +254,10 @@ const BUBBLE_SECONDS = 4.5;
 const RECEIPT_SECONDS = 6;
 /** Under this many seconds of patience a waiting rider's row blinks. */
 const OFFER_LATE = 15;
-/** Seconds a phone notification stays during a shift before it slides away. */
-const NOTICE_SECONDS = 6;
+/** A windshield notification stays this long, plus reading time for its length. */
+const TOAST_SECONDS = 3;
+const TOAST_CHARS_PER_SECOND = 16;
+const TOAST_MAX_SECONDS = 9;
 
 /** Restart a one-shot CSS animation by toggling its class. */
 function restart(el: Element, cls = 'fresh') {
@@ -269,7 +274,13 @@ const fareTitle = document.getElementById('fare-title')!;
 const objective = document.getElementById('fare-objective')!;
 const appIntro = document.getElementById('app-intro')!;
 const appRating = document.getElementById('app-rating')!;
-const notice = document.getElementById('app-notice')!;
+const toast = document.getElementById('toast')!;
+const toastText = document.getElementById('toast-text')!;
+const clockOut = document.getElementById('clock-out') as HTMLButtonElement;
+const menuClockOut = document.getElementById('menu-clock-out') as HTMLButtonElement;
+const endShiftEarly = () => { menu.close(); game.clockOut(); };
+clockOut.addEventListener('click', endShiftEarly);
+menuClockOut.addEventListener('click', endShiftEarly);
 const wallet = new Wallet();
 const riderCard = document.getElementById('rider-card')!;
 const riderPortrait = document.getElementById('rider-portrait') as HTMLCanvasElement;
@@ -287,8 +298,8 @@ const dataValue = document.getElementById('data-value')!;
 const dataBest = document.getElementById('data-best')!;
 let shownRiderSeed = -1;
 let shownStatus = '';
-let shownNotice = '';
-let noticeLeft = 0;
+let shownNotice = 0;
+let toastLeft = 0;
 let shownSpeech = 0;
 let bubbleLeft = 0;
 let shownRide = 0;
@@ -326,15 +337,17 @@ function updateFareHud(dt: number) {
   startButton.textContent = game.phase === 'ended' ? 'Go online again · Enter' : 'Go online · Enter';
   const rating = game.rating;
   appRating.textContent = rating ? `★ ${rating.toFixed(2)}` : '';
-  if (game.message !== shownNotice) {
-    shownNotice = game.message;
-    notice.textContent = game.message;
-    notice.hidden = false;
-    restart(notice);
-    noticeLeft = NOTICE_SECONDS;
+  clockOut.hidden = menuClockOut.hidden = !active;
+  // SeaTaxi's notices land on the windshield, big, long enough to read; alerts in red.
+  if (game.noticeSeq !== shownNotice) {
+    shownNotice = game.noticeSeq;
+    toastText.textContent = game.message;
+    toast.classList.toggle('alert', game.messageTone === 'alert');
+    toast.hidden = false;
+    restart(toast);
+    toastLeft = Math.min(TOAST_MAX_SECONDS, TOAST_SECONDS + game.message.length / TOAST_CHARS_PER_SECOND);
     if (active) restart(phone, 'buzz');
-  } else if (active && noticeLeft > 0 && (noticeLeft -= HUD_STEP) <= 0) notice.hidden = true;
-  if (!active) notice.hidden = false;
+  } else if (toastLeft > 0 && (toastLeft -= HUD_STEP) <= 0) toast.hidden = true;
   riderCard.hidden = !occupied;
   if (occupied && game.riderSeed !== shownRiderSeed) {
     shownRiderSeed = game.riderSeed;
@@ -442,7 +455,7 @@ function updateOffers() {
 /** Dispatch radio: the shift's headline, then announcements every few seconds. */
 const TICKER_SECONDS = 11;
 /** Headsign marquee speed (CSS px per second) for announcements longer than the sign. */
-const TICKER_SCROLL_SPEED = 70;
+const TICKER_SCROLL_SPEED = 55;
 const tickerText = document.getElementById('ticker-text')!;
 const ticker = {
   timer: 0,
@@ -665,7 +678,7 @@ renderer.setAnimationLoop((now) => {
   sound.boosting = t.boosting;
   boostFX.update(dt, t.boosting, t.speed);
   car.setBoost(t.boosting);
-  if (t.boosting && !wasBoosting) juice.kick(0.4); // ignition shove
+  if (t.boosting && !wasBoosting) juice.kick(0.25); // ignition shove
   wasBoosting = t.boosting;
   audio.update(dt, sound);
   if (!paused && (jolts.impact > 1 || jolts.landing > 4)) audio.impact(Math.max(jolts.impact, jolts.landing * 0.4) / 15);

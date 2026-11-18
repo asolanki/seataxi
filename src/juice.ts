@@ -40,9 +40,9 @@ const SLOW_IN = 0.08;
 const SLOW_OUT = 0.25;
 const SLOW_SCALE = 0.35;
 const SLOW_FLOOR = 0.05;
-/** Boost widens the lens by this much (deg) over this long (s), and back just as fast. */
-const BOOST_FOV = 8;
-const FOV_RAMP = 0.25;
+/** Boost widens the lens by this much (deg), easing in and out with this time constant (s). */
+const BOOST_FOV = 6;
+const FOV_TAU = 0.22;
 
 /** Screen-space pop text: life (s) and the size of the pool. */
 const POP_LIFE = 0.9;
@@ -69,10 +69,8 @@ const JUICE_STYLE = `
  * Every value is driven by real (unscaled) dt; only `timeScale` is meant for the simulation.
  */
 export class Juice {
-  /** Base fov kick, in degrees, that `apply` adds on top of the chase camera's fov. */
+  /** Fov kick, in degrees, that `apply` adds on top of the chase camera's fov. */
   private fovKick = 0;
-  /** Kick already baked into the projection matrix, so `apply` only rebuilds it on change. */
-  private appliedFovKick = 0;
 
   /** 0..1 shake energy; the visible shake is its square. */
   private trauma = 0;
@@ -185,10 +183,10 @@ export class Juice {
     const eased = this.slowAmount * this.slowAmount * (3 - 2 * this.slowAmount);
     this.scale = 1 + (this.slowTarget - 1) * eased;
 
-    // Boost widens the lens and lets go at the same rate.
+    // Boost widens the lens: a smooth exponential ease both ways, so tapping boost doesn't pump.
     const fovTarget = boosting ? BOOST_FOV : 0;
-    const fovStep = (BOOST_FOV / FOV_RAMP) * dt;
-    this.fovKick += THREE.MathUtils.clamp(fovTarget - this.fovKick, -fovStep, fovStep);
+    this.fovKick += (fovTarget - this.fovKick) * (1 - Math.exp(-dt / FOV_TAU));
+    if (this.fovKick < 0.01 && !boosting) this.fovKick = 0;
 
     this.drawStreaks(dt, speed, boosting);
     this.movePops(dt);
@@ -196,14 +194,14 @@ export class Juice {
 
   /** Call after the chase camera has positioned the camera, before rendering: adds shake and boost FOV kick. */
   apply(camera: THREE.PerspectiveCamera): void {
-    // The chase camera writes its own fov every frame, so the kick is added here and taken back
-    // out of `camera.fov` once the projection matrix has it: nothing accumulates across frames.
-    if (Math.abs(this.fovKick - this.appliedFovKick) > 1e-4) {
+    // The chase camera rebuilds the projection from its own fov every frame, so the kick has to
+    // go back on every frame too (baking it only on change let it snap off mid-boost). It's
+    // taken back out of `camera.fov` once the matrix has it: nothing accumulates across frames.
+    if (this.fovKick > 0) {
       const base = camera.fov;
       camera.fov = base + this.fovKick;
       camera.updateProjectionMatrix();
       camera.fov = base;
-      this.appliedFovKick = this.fovKick;
     }
 
     // Undo last frame's offset first, so the shake stays centred on wherever the chase camera

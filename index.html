@@ -92,9 +92,14 @@
       #app-rating { color: var(--arcade); }
       #mute { padding: 2px 6px 0; font-size: 12px; border-width: 1px; box-shadow: none; background: #2a2a30; }
       #mute[aria-pressed="true"] { text-decoration: line-through; opacity: 0.6; }
-      #app-notice { margin: 8px 8px 0; padding: 7px 9px 6px; border-radius: 12px; background: #fff; box-shadow: 0 2px 6px #0002; font-size: 11.5px; line-height: 1.35; }
-      #app-notice::before { content: 'SEATAXI · NOW'; display: block; font: 900 9px/1 var(--sign-font); letter-spacing: 0.1em; color: #8a8a90; margin-bottom: 3px; }
-      #app-notice.fresh { animation: notice-in 0.3s ease-out; }
+      #clock-out { display: block; width: calc(100% - 16px); margin: 0 8px 8px; padding: 7px 8px 5px; font-size: 12px; background: #2a2a30; box-shadow: 0 2px 0 #000; }
+      /* Windshield notifications: SeaTaxi's notices, big enough to read while driving. */
+      #toast { position: absolute; left: 50%; bottom: 72px; transform: translateX(-50%); width: max-content; max-width: 540px; padding: 9px 16px 8px; border-radius: 12px; background: #0b0b0df0; border: 3px solid var(--amber); box-shadow: 0 5px 0 #000; font: 800 18px/1.3 var(--sign-font); color: #fff; text-align: center; }
+      #toast b { display: block; margin-bottom: 3px; font: 900 13px/1 var(--led-font); color: var(--amber); letter-spacing: 0.1em; text-shadow: 0 0 6px #ff8a00; }
+      #toast.alert { border-color: #ff3b3b; }
+      #toast.alert b { color: #ff5a4a; text-shadow: 0 0 6px #ff2020; }
+      #toast.fresh { animation: toast-in 0.35s cubic-bezier(0.3, 1.5, 0.5, 1); }
+      @keyframes toast-in { from { opacity: 0; transform: translateX(-50%) translateY(24px) scale(0.9); } to { opacity: 1; transform: translateX(-50%); } }
       @keyframes notice-in { from { transform: translateY(-110%); opacity: 0; } to { transform: none; opacity: 1; } }
       #app-nav { margin: 8px; padding: 8px 10px 7px; border-radius: 12px; background: #15151a; color: #fff; border-left: 6px solid var(--nav, var(--arcade)); }
       #fare-title { margin: 0; font: 900 17px/1.1 var(--sign-font); }
@@ -179,9 +184,9 @@
       #ticker { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); display: flex; align-items: center; gap: 10px; max-width: 480px; padding: 7px 12px 5px 7px; border-radius: 7px; background: #050505; box-shadow: inset 0 0 0 3px #2a2a2a, 0 4px 0 #0008; }
       #ticker .route { flex: none; padding: 4px 6px 2px; border-radius: 3px; background: #fff; color: #000; font: 900 15px/1 var(--sign-font); }
       #ticker .scroll { overflow: hidden; white-space: nowrap; }
-      #ticker-text { display: inline-block; font: 700 18px/1.1 var(--led-font); color: #ff9d00; text-shadow: 0 0 6px #ff7b00; letter-spacing: 0.04em; text-transform: uppercase; }
+      #ticker-text { display: inline-block; font: 700 21px/1.1 var(--led-font); color: #ff9d00; text-shadow: 0 0 6px #ff7b00; letter-spacing: 0.04em; text-transform: uppercase; }
       #ticker .scroll.fresh #ticker-text { animation: flicker 0.35s steps(1); }
-      #ticker .scroll.marquee #ticker-text { animation: marquee var(--dur, 8s) linear 0.8s forwards; }
+      #ticker .scroll.marquee #ticker-text { animation: flicker 0.35s steps(1), marquee var(--dur, 8s) linear 1.2s forwards; }
       @keyframes marquee { to { transform: translateX(var(--shift, 0)); } }
 
       #help { position: absolute; left: 16px; bottom: 16px; max-width: 250px; padding: 7px 10px 5px; border-radius: 8px; background: #0b0b0dcc; font: 700 12px/1.9 var(--sign-font); }
@@ -221,6 +226,7 @@
       #menu select, #menu input { flex: 0 0 60%; font: inherit; accent-color: var(--amber); }
       #menu select { padding: 5px 8px 3px; color: #eceae4; background: #16161a; border: 2px solid #38383d; border-radius: 6px; }
       #resume { width: 100%; padding: 12px; font: italic 900 20px/1 var(--arcade-font); text-transform: uppercase; color: #000; background: var(--arcade); border: 3px solid #000; border-radius: 12px; box-shadow: 0 4px 0 #000; }
+      #menu-clock-out { width: 100%; margin-top: 8px; padding: 9px; }
       #rules table { width: 100%; border-collapse: collapse; margin-top: 6px; font-size: 12px; }
       #rules th { text-align: left; white-space: nowrap; padding: 3px 8px 3px 0; color: var(--amber); font-weight: 900; vertical-align: top; }
       #rules td { padding: 3px 6px 3px 0; opacity: 0.9; vertical-align: top; }
@@ -235,6 +241,7 @@
         :root { --map: 128px; }
         #street-name { font-size: 20px; }
         #street-sub, #street-next, #help, #ticker, #bubble, #app-intro, #data, #wallet-kept, #corner kbd { display: none !important; }
+        #toast { bottom: 12px; max-width: 46vw; font-size: 13px; padding: 6px 10px; }
         #phone { left: 12px; right: auto; top: 62px; width: 220px; max-height: calc(100vh - 78px); padding: 6px; border-radius: 20px; }
         #rider-bio, #offers .bio { display: none !important; }
         #wallet { width: 210px; padding: 7px 10px 8px; }
@@ -268,7 +275,6 @@
       <section id="phone" aria-label="SeaTaxi Driver app">
         <div class="screen">
           <div class="app-bar"><span class="app">SeaTaxi Driver</span><span id="app-rating"></span><button id="mute" aria-pressed="false" title="Sound">♪</button></div>
-          <p id="app-notice" aria-live="polite"></p>
           <div id="app-nav"><h2 id="fare-title">Offline</h2><p id="fare-objective"></p></div>
           <div id="rider-card" hidden>
             <canvas id="rider-portrait" width="128" height="128"></canvas>
@@ -278,9 +284,11 @@
           <ol id="offers" hidden aria-label="Riders waiting (Tab picks the route)"></ol>
           <p id="app-intro">SeaTaxi tells riders this car drives itself. It doesn't: you do, and SeaTaxi buys the footage as training data. Drifts, airtime, close shaves, near misses, the oncoming lane: every risky clip pays a bounty, and faster pays more. Chain them for a streak; a crash ends it. Esc for the price list.</p>
           <button id="start-shift">Go online · Enter</button>
+          <button id="clock-out" hidden>Clock out</button>
         </div>
       </section>
       <div id="bubble" hidden><b id="bubble-who"></b><span id="bubble-text"></span></div>
+      <div id="toast" role="status" aria-live="polite" hidden><b>SEATAXI · NOW</b><span id="toast-text"></span></div>
       <div id="dash">
         <div id="receipt" aria-live="polite"></div>
         <div id="wallet" aria-live="off">
@@ -319,6 +327,7 @@
     <div id="menu" role="dialog" aria-labelledby="menu-title" hidden>
       <h2 id="menu-title">PAUSED</h2>
       <button id="resume">Resume · Esc</button>
+      <button id="menu-clock-out" hidden>Clock out · end the shift now</button>
       <label>Graphics <select id="quality"></select></label>
       <label>Volume <input id="volume" type="range" min="0" max="100" step="1" /></label>
       <h3>Training data: what pays</h3>

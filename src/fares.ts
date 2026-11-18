@@ -127,8 +127,11 @@ export class FareGame {
   riderBio = '';
   riderSeed = 0;
   scenario: Scenario = SCENARIOS[0];
-  /** System notices (dispatch, recovery, incident reports): the phone's notification line. */
+  /** System notices (dispatch, crashes, incident reports, resets): the windshield notification. */
   message = "You're offline. Riders can't see you. Neither can SeaTaxi, for now.";
+  /** 'alert' for notices that cost you (crashes, incidents, resets); `noticeSeq` increments on each. */
+  messageTone: 'info' | 'alert' = 'info';
+  noticeSeq = 0;
   /** The rider's last line; `seq` increments on every new one. */
   speech: Speech = { who: '', text: '', seq: 0 };
   /** The last drop-off's receipt (null until one); `rideSeq` increments on every drop-off. */
@@ -307,7 +310,7 @@ export class FareGame {
     this.incidentData = Math.round((this.incidentData + dataValue) * 100) / 100;
     this.earnings = Math.round((this.earnings - deductible) * 100) / 100;
     this.deductibles += deductible;
-    this.message = `Incident report: a ${label} had to jump out of your way. Your deductible: $${deductible}. SeaTaxi sold the clip for $${dataValue.toFixed(2)}.`;
+    this.notify(`Incident report: a ${label} had to jump out of your way. Your deductible: $${deductible}. SeaTaxi sold the clip for $${dataValue.toFixed(2)}.`, 'alert');
     if (this.phase === 'dropoff') {
       this.rideIncidents++;
       this.comfort = Math.max(0, this.comfort - INCIDENT_COMFORT);
@@ -327,7 +330,7 @@ export class FareGame {
     this.crashes++;
     this.damage += damage;
     const before = (0.2 + this.random() * 0.5).toFixed(1);
-    this.message = `Autopilot disengaged ${before} s before impact. This one's yours. Damage: $${damage}, billed at the end of your shift.`;
+    this.notify(`Autopilot disengaged ${before} s before impact. This one's yours. Damage: $${damage}, billed at the end of your shift.`, 'alert');
     if (this.phase === 'dropoff' && lostStreak > 1 && this.scenario.temperament.stuntComfort > 0) this.speak(`Booo. You had a ×${lostStreak} going.`);
     this.chatCooldown = 4;
     return damage;
@@ -415,7 +418,7 @@ export class FareGame {
     this.routeTimer = this.dwell = 0;
     this.manualFocus = false;
     this.refocus();
-    this.message = `Dispatch: ${this.offers.length} riders waiting. Stop in any ring. Tab picks which one the route leads to.`;
+    if (!this.completed) this.notify(`Dispatch: ${this.offers.length} riders waiting. Stop in any ring. Tab picks which one the route leads to.`);
   }
 
   private pickup(offer: Offer) {
@@ -476,7 +479,7 @@ export class FareGame {
       if ((o.patience -= dt) > 0) continue;
       this.offers.splice(i, 1);
       if (o === this.focused) { this.focused = null; this.manualFocus = false; this.routeTimer = 0; }
-      if (!this.chatCooldown) this.message = `${o.rider} cancelled: ${this.pick(CANCEL_LINES)}`;
+      if (!this.chatCooldown) this.notify(`${o.rider} cancelled: ${this.pick(CANCEL_LINES)}`);
       this.fillOffers(this.from >= 0 ? this.from : this.router.nearest(x, z));
     }
     this.routeTimer -= dt;
@@ -541,12 +544,24 @@ export class FareGame {
     this.dispatch(x, z);
   }
 
+  /** End the shift early; the statement bills the hours actually worked. */
+  clockOut() {
+    if (this.phase !== 'pickup' && this.phase !== 'dropoff') return;
+    this.end('You clocked out early. SeaTaxi has noted your commitment level.');
+  }
+
+  private notify(text: string, tone: 'info' | 'alert' = 'info') {
+    this.message = text;
+    this.messageTone = tone;
+    this.noticeSeq++;
+  }
+
   resetPenalty() {
     if (this.phase !== 'pickup' && this.phase !== 'dropoff') return;
     this.timeLeft = Math.max(0, this.timeLeft - 5);
     if (this.phase === 'dropoff') this.comfort = Math.max(0, this.comfort - 15);
     this.dwell = 0; this.from = -1; this.routeTimer = 0;
-    this.message = 'Reset: −5 seconds. Your rider was told it was "a software thing."';
+    this.notify('Reset: −5 seconds. Your rider was told it was "a software thing."', 'alert');
     if (!this.timeLeft) this.end('Shift complete. Dispatch has logged off. Please remain available.');
   }
 
@@ -554,7 +569,7 @@ export class FareGame {
     if (this.phase === 'pickup' || this.phase === 'dropoff') this.autonomy = saveAutonomy(this.trainingData);
     this.phase = 'ended'; this.target = null; this.route = []; this.dwell = 0; this.inZone = false;
     this.offers = []; this.focused = null;
-    this.message = message;
+    this.notify(message);
     this.onEvent?.('gameover');
   }
 }
