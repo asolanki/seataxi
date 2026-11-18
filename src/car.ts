@@ -88,6 +88,8 @@ export const BRAND_TEAL = '#1fb5a8';
 const BRAKE_IDLE = new THREE.Color('#6e1d1a');
 const BRAKE_ON = new THREE.Color('#ff3b30');
 const LIDAR_SPIN = 9; // rad/s
+const BOOST_LIGHT = new THREE.Color('#ff9a1f'); // OVERRIDE: status ring and light bars, hot gold
+const BOOST_SPIN = 3.4; // × LIDAR_SPIN while boosting: the roof sensor hunts like it means it
 
 /** Roof status ring colors (robotaxi states). */
 export const STATUS_COLORS = { available: '#1fb5a8', enRoute: '#f2b33d', occupied: '#4f8cff' } as const;
@@ -140,6 +142,11 @@ export class Car {
   private lidar!: THREE.Group;
   private statusLight!: THREE.MeshBasicMaterial;
   private brakeLights!: THREE.MeshBasicMaterial;
+  private status: TaxiStatus = 'available';
+  private boostOn = false;
+  /** Accumulated lidar spin (rad), so the boost can speed it up without a phase jump. */
+  private lidarSpin = 0;
+  private lastSyncMs = performance.now();
   private steerAngle = 0;
   private safe = { position: new THREE.Vector3(), yaw: 0 };
   private safeTimer = 0;
@@ -399,12 +406,29 @@ export class Car {
       w.mesh.position.set(w.mount.x, w.mount.y - drop, w.mount.z);
       w.mesh.rotation.set(w.spin, w.front ? this.steerAngle : 0, 0, 'YXZ');
     }
-    this.lidar.rotation.y = (performance.now() / 1000) * LIDAR_SPIN;
-    this.brakeLights.color.copy(this.telemetry.braking ? BRAKE_ON : BRAKE_IDLE);
+    // The lidar spins on wall-clock time, boosted while OVERRIDE fires. Accumulating (rather
+    // than reading the clock directly) lets the rate change without a phase jump.
+    const now = performance.now();
+    this.lidarSpin += LIDAR_SPIN * (this.boostOn ? BOOST_SPIN : 1) * Math.min(0.1, Math.max(0, (now - this.lastSyncMs) / 1000));
+    this.lastSyncMs = now;
+    this.lidar.rotation.y = this.lidarSpin;
+    this.brakeLights.color.copy(this.boostOn ? BOOST_LIGHT : this.telemetry.braking ? BRAKE_ON : BRAKE_IDLE);
   }
 
   setStatus(status: TaxiStatus) {
-    this.statusLight.color.set(STATUS_COLORS[status]);
+    this.status = status;
+    if (!this.boostOn) this.statusLight.color.set(STATUS_COLORS[status]);
+  }
+
+  /**
+   * OVERRIDE costume: while the boost fires, the roof status ring and the rear light bars burn
+   * hot gold and the lidar spins 3.4× faster; releasing restores the taxi's status colour.
+   * Materials and spin only: no geometry, no extra draw calls.
+   */
+  setBoost(on: boolean): void {
+    if (on === this.boostOn) return;
+    this.boostOn = on;
+    this.statusLight.color.set(on ? BOOST_LIGHT : STATUS_COLORS[this.status]);
   }
 
   private trackSafety(dt: number, grounded: number, up: THREE.Vector3) {

@@ -26,6 +26,11 @@ export interface DriveSound {
   rain: number;
   /** 0..1 street wetness: tires hiss on wet pavement, louder with speed. */
   wet: number;
+  /**
+   * OVERRIDE boost held (the meter gated it on). The boost layer ignites on the rising edge,
+   * roars while true and lets go with a vent on the falling edge.
+   */
+  boosting?: boolean;
 }
 
 type ChimeKind = 'pickup' | 'dropoff' | 'tick' | 'gameover' | 'start' | 'warning' | 'disengage';
@@ -83,6 +88,35 @@ const RAIN_GAIN = 0.05;
 const SPRAY_HZ = 3200;
 const SPRAY_GAIN = 0.12;
 
+// OVERRIDE boost. The sustain is noise through filters that open with speed: its colour and
+// loudness rise, but nothing about it is pitched, so it cannot glide like a motor whistle.
+const BOOST_DUCK = 0.6; // other drive layers while boosting, so the boost owns the mix
+const BOOST_ATTACK = 0.03; // s: the sustain slams in with the ignition…
+const BOOST_RELEASE = 0.14; // …and lets go
+const BOOST_ROAR_HZ_LO = 520; // band centre at a standstill
+const BOOST_ROAR_HZ_HI = 2400; // at BOOST_ROAR_TOP_SPEED
+const BOOST_ROAR_TOP_SPEED = 56;
+const BOOST_ROAR_Q = 0.9;
+const BOOST_ROAR_GAIN = 0.3;
+const BOOST_AIR_HZ = 6200; // high air layer over the roar, brighter with speed
+const BOOST_AIR_GAIN = 0.08;
+const BOOST_RUMBLE_HZ = 95; // resonant low-passed noise: the body of the thrust, no fixed pitch
+const BOOST_RUMBLE_Q = 2.2;
+const BOOST_RUMBLE_GAIN = 0.45;
+const BOOST_WHUMP_HZ = 140; // sine body of the ignition, dropping fast…
+const BOOST_WHUMP_END_HZ = 38; // …to here
+const BOOST_WHUMP_DUR = 0.25;
+const BOOST_WHUMP_GAIN = 0.7;
+const BOOST_CRACK_HZ = 900; // low-passed noise burst on top of the whump
+const BOOST_CRACK_GAIN = 0.4;
+const BOOST_CRACK_DUR = 0.2;
+const BOOST_IGNITE_MIN = 0.35; // s between WHUMPs: tapping must not machine-gun them
+const BOOST_PSSH_HZ_HI = 2800; // release vent, sweeping down…
+const BOOST_PSSH_HZ_LO = 700; // …to here
+const BOOST_PSSH_GAIN = 0.28;
+const BOOST_PSSH_DUR = 0.4;
+const BOOST_PSSH_MIN = 0.2; // s between vents
+
 const SQUEAL_HZ = 1800;
 const SQUEAL_HZ_PER_SLIP = 30; // slides get a touch higher-pitched as they get wilder
 const SQUEAL_Q = 9;
@@ -131,8 +165,14 @@ export class CarAudio {
   private sprayGain!: GainNode;
   private squealFilter!: BiquadFilterNode;
   private squealGain!: GainNode;
+  private boostGain!: GainNode;
+  private boostBand!: BiquadFilterNode;
+  private boostAir!: BiquadFilterNode;
   private lastImpact = -Infinity;
   private lastHonk = -Infinity;
+  private boostOn = false;
+  private lastBoostIgnite = -Infinity;
+  private lastBoostVent = -Infinity;
   private isMuted = false;
   private volume = 1;
 
@@ -197,6 +237,15 @@ export class CarAudio {
     this.noiseLoop((NOISE_SECONDS * 3) / 5, this.filter('bandpass', RAIN_PATTER_HZ, 0.6, this.gain(0.6, this.rainGain)));
     this.sprayGain = this.gain(0, this.bus);
     this.noiseLoop((NOISE_SECONDS * 4) / 5, this.filter('bandpass', SPRAY_HZ, 0.9, this.sprayGain));
+
+    // Boost sustain: one envelope under a band-passed roar, a bright air layer and a resonant
+    // low rumble. All of it is noise whose filters open with speed: no tone tracks the taxi.
+    this.boostGain = this.gain(0, this.bus);
+    this.boostBand = this.filter('bandpass', BOOST_ROAR_HZ_LO, BOOST_ROAR_Q, this.gain(BOOST_ROAR_GAIN, this.boostGain));
+    this.noiseLoop(NOISE_SECONDS * 0.09, this.boostBand);
+    this.boostAir = this.filter('highpass', BOOST_AIR_HZ * 0.55, 0.7, this.gain(BOOST_AIR_GAIN, this.boostGain));
+    this.noiseLoop(NOISE_SECONDS * 0.22, this.boostAir);
+    this.noiseLoop(NOISE_SECONDS * 0.42, this.filter('lowpass', BOOST_RUMBLE_HZ, BOOST_RUMBLE_Q, this.gain(BOOST_RUMBLE_GAIN, this.boostGain)));
   }
 
   // dt is unused: setTargetAtTime already smooths frame-rate independently on the audio clock.
@@ -208,6 +257,20 @@ export class CarAudio {
     const speed = Math.abs(s.speed);
     const load = clamp01(Math.abs(s.torque));
     const drive = clamp01(s.torque);
+
+    // OVERRIDE boost. One-shots on the edges; the sustain's filters open with speed, and the
+    // ordinary drive layers duck under it so the boost owns the mix while it fires.
+    const boosting = s.boosting === true;
+    if (boosting !== this.boostOn) {
+      this.boostOn = boosting;
+      if (boosting) this.igniteBoost(t);
+      else this.ventBoost(t);
+    }
+    const bs = clamp01(speed / BOOST_ROAR_TOP_SPEED);
+    this.boostGain.gain.setTargetAtTime(boosting ? 1 : 0, t, boosting ? BOOST_ATTACK : BOOST_RELEASE);
+    this.boostBand.frequency.setTargetAtTime(BOOST_ROAR_HZ_LO + (BOOST_ROAR_HZ_HI - BOOST_ROAR_HZ_LO) * bs, t, SMOOTH * 2);
+    this.boostAir.frequency.setTargetAtTime(BOOST_AIR_HZ * (0.55 + 0.45 * bs), t, SMOOTH * 2);
+    const duck = boosting ? BOOST_DUCK : 1;
 
     // The banshee: pitch rises with speed and leans up under torque; louder at AVAS speeds.
     const bf = clamp01(speed / BANSHEE_TOP_SPEED) ** 0.7;
@@ -221,24 +284,76 @@ export class CarAudio {
     const avas = speed < 6
       ? BANSHEE_IDLE_GAIN + (BANSHEE_LOW_SPEED_GAIN - BANSHEE_IDLE_GAIN) * (speed / 6)
       : BANSHEE_LOW_SPEED_GAIN + (BANSHEE_HIGHWAY_GAIN - BANSHEE_LOW_SPEED_GAIN) * clamp01((speed - 6) / 14);
-    this.bansheeGain.gain.setTargetAtTime(avas * (0.8 + 0.4 * drive), t, SMOOTH * 2);
+    this.bansheeGain.gain.setTargetAtTime(avas * (0.8 + 0.4 * drive) * duck, t, SMOOTH * 2);
 
     // Motor rush: swells with load (drive or regen), barely there coasting, brighter with speed.
     const spinning = clamp01(speed / 2);
     this.rushFilter.frequency.setTargetAtTime(RUSH_HZ_IDLE + speed * RUSH_HZ_PER_MS, t, SMOOTH * 2);
-    this.rushGain.gain.setTargetAtTime((RUSH_COAST_GAIN + RUSH_GAIN * load ** 0.8) * spinning, t, SMOOTH);
+    this.rushGain.gain.setTargetAtTime((RUSH_COAST_GAIN + RUSH_GAIN * load ** 0.8) * spinning * duck, t, SMOOTH);
 
-    this.tireGain.gain.setTargetAtTime(s.grounded ? TIRE_GAIN * f ** 1.2 : 0, t, SMOOTH);
-    this.roadGain.gain.setTargetAtTime(s.grounded ? ROAD_GAIN * f : 0, t, SMOOTH);
-    this.windGain.gain.setTargetAtTime(WIND_GAIN * f * f, t, SMOOTH);
-    this.rainGain.gain.setTargetAtTime(RAIN_GAIN * s.rain, t, SMOOTH * 8);
-    this.sprayGain.gain.setTargetAtTime(s.grounded ? SPRAY_GAIN * s.wet * f ** 0.8 : 0, t, SMOOTH);
+    this.tireGain.gain.setTargetAtTime(s.grounded ? TIRE_GAIN * f ** 1.2 * duck : 0, t, SMOOTH);
+    this.roadGain.gain.setTargetAtTime(s.grounded ? ROAD_GAIN * f * duck : 0, t, SMOOTH);
+    this.windGain.gain.setTargetAtTime(WIND_GAIN * f * f * duck, t, SMOOTH);
+    this.rainGain.gain.setTargetAtTime(RAIN_GAIN * s.rain * duck, t, SMOOTH * 8);
+    this.sprayGain.gain.setTargetAtTime(s.grounded ? SPRAY_GAIN * s.wet * f ** 0.8 * duck : 0, t, SMOOTH);
 
     const slip = s.grounded ? clamp01((s.slipSpeed - SQUEAL_MIN_SLIP) / (SQUEAL_FULL_SLIP - SQUEAL_MIN_SLIP)) : 0;
     const squeal = Math.min(1, slip * (s.drifting ? SQUEAL_DRIFT_BOOST : 1)) * SQUEAL_GAIN;
     const current = this.squealGain.gain.value;
     this.squealGain.gain.setTargetAtTime(squeal, t, squeal > current ? SQUEAL_ATTACK : SQUEAL_RELEASE);
     this.squealFilter.frequency.setTargetAtTime(SQUEAL_HZ + SQUEAL_HZ_PER_SLIP * Math.max(0, s.slipSpeed), t, SMOOTH);
+  }
+
+  /**
+   * Rising edge: a punchy WHUMP. A sine body drops from 140 to 38 Hz in a quarter second, a
+   * triangle an octave up adds grit, and a short low-passed noise burst is the shove itself.
+   * Rate-limited, so holding then tapping cannot machine-gun it.
+   */
+  private igniteBoost(t: number): void {
+    if (t - this.lastBoostIgnite < BOOST_IGNITE_MIN) return;
+    this.lastBoostIgnite = t;
+    const ctx = this.ctx!;
+
+    const env = this.gain(0, this.bus);
+    env.gain.setValueAtTime(0, t);
+    env.gain.linearRampToValueAtTime(BOOST_WHUMP_GAIN, t + 0.012);
+    env.gain.exponentialRampToValueAtTime(0.0001, t + BOOST_WHUMP_DUR + 0.2);
+    const body = this.osc('sine', BOOST_WHUMP_HZ, env, t);
+    body.frequency.exponentialRampToValueAtTime(BOOST_WHUMP_END_HZ, t + BOOST_WHUMP_DUR);
+    const gritEnv = this.gain(0.22, env);
+    const grit = this.osc('triangle', BOOST_WHUMP_HZ * 2, gritEnv, t);
+    grit.frequency.exponentialRampToValueAtTime(BOOST_WHUMP_END_HZ * 2, t + BOOST_WHUMP_DUR);
+    this.disposeAt(body, t + BOOST_WHUMP_DUR + 0.25, [env]);
+    this.disposeAt(grit, t + BOOST_WHUMP_DUR + 0.25, [gritEnv]);
+
+    // The crack of air being shoved: low-passed noise, gone almost as soon as it is heard.
+    const crackEnv = this.gain(0, this.bus);
+    crackEnv.gain.setValueAtTime(BOOST_CRACK_GAIN, t);
+    crackEnv.gain.exponentialRampToValueAtTime(0.0001, t + BOOST_CRACK_DUR);
+    const lp = this.filter('lowpass', BOOST_CRACK_HZ, 0.8, crackEnv);
+    const air = ctx.createBufferSource();
+    air.buffer = this.noise;
+    air.connect(lp);
+    air.start(t, Math.random() * (NOISE_SECONDS - 0.4));
+    this.disposeAt(air, t + BOOST_CRACK_DUR + 0.05, [lp, crackEnv]);
+  }
+
+  /** Falling edge: a venting PSSH — high-passed noise sweeping down over ~0.4 s. */
+  private ventBoost(t: number): void {
+    if (t - this.lastBoostVent < BOOST_PSSH_MIN) return;
+    this.lastBoostVent = t;
+    const ctx = this.ctx!;
+    const env = this.gain(0, this.bus);
+    env.gain.setValueAtTime(BOOST_PSSH_GAIN, t);
+    env.gain.exponentialRampToValueAtTime(0.0001, t + BOOST_PSSH_DUR);
+    const hp = this.filter('highpass', BOOST_PSSH_HZ_HI, 0.7, env);
+    hp.frequency.setValueAtTime(BOOST_PSSH_HZ_HI, t);
+    hp.frequency.exponentialRampToValueAtTime(BOOST_PSSH_HZ_LO, t + BOOST_PSSH_DUR);
+    const src = ctx.createBufferSource();
+    src.buffer = this.noise;
+    src.connect(hp);
+    src.start(t, Math.random() * (NOISE_SECONDS - 0.6));
+    this.disposeAt(src, t + BOOST_PSSH_DUR + 0.05, [hp, env]);
   }
 
   impact(strength: number): void {

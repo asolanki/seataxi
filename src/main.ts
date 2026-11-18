@@ -30,6 +30,7 @@ import { AdaptiveResolution, Profiler } from './perf';
 import { Menu, type Quality, type Settings } from './menu';
 import { Wallet } from './wallet';
 import { Override } from './override';
+import { BoostFX } from './boostfx';
 import { drawPortrait } from './portraits';
 
 const STEP = 1 / 60;
@@ -88,6 +89,9 @@ const world = buildMap(scene, physics, gradient, renderer, map, SUN_DIR, HORIZON
 physics.step();
 const { spawn } = map.meta;
 const car = new Car(physics, scene, gradient, { position: new THREE.Vector3(spawn.x, 1000, spawn.z), yaw: spawn.yaw });
+/** Boost ignition shockwave, light trails, screen-edge heat. */
+const boostFX = new BoostFX(scene, car);
+let wasBoosting = false;
 document.getElementById('attribution')!.textContent = map.meta.attribution;
 // Headlights: one spot ahead of the bumper, off by day (see setTimeOfDay).
 const HEADLIGHT_INTENSITY = 260;
@@ -535,6 +539,11 @@ renderer.setAnimationLoop((now) => {
   sound.speed = t.speed; sound.slipSpeed = t.slipSpeed; sound.torque = t.torque;
   sound.drifting = t.drifting; sound.grounded = t.grounded > 0;
   sound.rain = weather.rain; sound.wet = weather.wet;
+  sound.boosting = t.boosting;
+  boostFX.update(dt, t.boosting, t.speed);
+  car.setBoost(t.boosting);
+  if (t.boosting && !wasBoosting) juice.kick(0.4); // ignition shove
+  wasBoosting = t.boosting;
   audio.update(dt, sound);
   if (!paused && (jolts.impact > 1 || jolts.landing > 4)) audio.impact(Math.max(jolts.impact, jolts.landing * 0.4) / 15);
   if (!paused && jolts.impact > 1) juice.kick(Math.min(1, jolts.impact / 15)); // curb tap ≈0.15, wall = 1
