@@ -1,8 +1,10 @@
 /**
- * The end-of-shift results screen: what you made, what SeaTaxi kept, how the platform grades
- * you, and the two buttons that start the next loop. Self-contained — it creates its own
- * overlay, its own stylesheet, and owns nothing else on the page.
+ * The end-of-shift results screen: a thermal receipt — "SHIFT STATEMENT" — printed by the taxi
+ * meter. It feeds up out of the printer in steps, counts the money up row by row, then slams a
+ * rubber-stamp tier on the paper. Self-contained: it creates its own overlay, its own stylesheet,
+ * and owns nothing else on the page.
  */
+import './fonts';
 
 export interface ShiftStats {
   slotId: 'mon' | 'sat' | 'fri' | 'sun';
@@ -126,185 +128,340 @@ function saveBests(bests: Bests) {
 
 const money = (v: number) => `$${v.toFixed(2)}`;
 
+/** Speckle multiply overlay that roughens the stamp like uneven ink on cheap thermal paper. */
+const INK_NOISE = "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)'/%3E%3C/svg%3E\")";
+
 const STYLE = `
   #st-results {
     position: fixed; inset: 0; z-index: 900; display: grid; place-items: center;
-    box-sizing: border-box; padding: 12px; pointer-events: auto;
-    background: radial-gradient(120% 90% at 50% 50%, rgba(5, 12, 15, 0.24) 0%, rgba(4, 8, 11, 0.52) 100%);
-    font-family: system-ui, -apple-system, "Segoe UI", sans-serif; color: #eaf3f3;
-    animation: st-results-in 180ms ease both;
+    box-sizing: border-box; padding: 16px; pointer-events: auto;
+    background: radial-gradient(120% 82% at 50% 44%, rgba(4, 6, 8, 0.44) 0%, rgba(3, 4, 6, 0.82) 100%);
+    font-family: 'IBM Plex Mono', ui-monospace, monospace; color: #222;
+    animation: st-results-in 170ms ease both;
   }
   #st-results[hidden] { display: none; }
   #st-results [hidden] { display: none !important; }
   #st-results .st-card {
-    display: flex; flex-direction: column; width: min(520px, 100%); box-sizing: border-box;
-    max-height: calc(100vh - 24px); max-height: calc(100dvh - 24px);
-    background: rgba(16, 22, 28, 0.82); border: 1px solid rgba(255, 255, 255, 0.14);
-    border-radius: 14px; box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45);
-    backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); overflow: hidden;
-    animation: st-card-in 240ms cubic-bezier(0.2, 0.9, 0.3, 1) both;
+    display: flex; flex-direction: column; box-sizing: border-box;
+    zoom: var(--ui, 1);
+    width: min(clamp(360px, 34vw, 560px), calc((100vw - 32px) / var(--ui, 1)));
+    max-height: min(820px, calc((100dvh - 32px) / var(--ui, 1)));
+    background: #101013; border-radius: 10px; overflow: hidden;
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.12), 0 26px 70px rgba(0, 0, 0, 0.66), 0 0 0 2px #000;
+    animation: st-card-in 260ms cubic-bezier(0.2, 0.9, 0.3, 1) both;
   }
+
+  /* The meter housing the paper is printed from. */
+  #st-results .st-meter {
+    position: relative; flex: 0 0 auto; display: flex; align-items: center; gap: 8px;
+    padding: 8px 13px 9px;
+    background: linear-gradient(180deg, #36363d 0%, #1c1c20 42%, #0d0d10 100%);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), inset 0 -3px 6px rgba(0, 0, 0, 0.7);
+    font-family: 'Doto', monospace; font-weight: 900; font-size: 11px; line-height: 1;
+    letter-spacing: 0.05em; text-transform: uppercase; color: #ffb000;
+    text-shadow: 0 0 8px rgba(255, 138, 0, 0.55);
+  }
+  #st-results .st-meter-led {
+    width: 7px; height: 7px; border-radius: 50%; background: #43ff7a;
+    box-shadow: 0 0 7px rgba(67, 255, 122, 0.9);
+    animation: st-led 210ms steps(2, end) 5 both;
+  }
+  #st-results .st-meter-word { margin-right: auto; }
+  #st-results .st-meter-side { color: #ffb000; opacity: 0.62; font-weight: 700; font-size: 9px; }
+
+  /* Stage: dark printer throat. Clips the paper while it feeds in. */
+  #st-results .st-stage {
+    position: relative; display: flex; flex: 1 1 auto; min-height: 0;
+    padding: 12px 0; box-sizing: border-box; overflow: hidden;
+    background: linear-gradient(180deg, #060607 0%, #0c0c0e 100%);
+  }
+
+  /* The receipt itself. */
+  #st-results .st-paper {
+    --tear: 11px;
+    position: relative; display: flex; flex-direction: column;
+    flex: 1 1 auto; min-width: 0; min-height: 0;
+    color: #222; background-color: #fbfaf5;
+    background-image:
+      radial-gradient(140% 55% at 50% 0%, rgba(255, 255, 255, 0.7) 0%, rgba(255, 255, 255, 0) 60%),
+      repeating-linear-gradient(0deg, rgba(34, 34, 34, 0.02) 0 1px, transparent 1px 5px);
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.5);
+    animation: st-feed 820ms steps(8, end) both;
+  }
+  #st-results .st-paper::before, #st-results .st-paper::after {
+    content: ""; position: absolute; left: 0; right: 0; height: var(--tear);
+    background-size: calc(var(--tear) * 2) 100%; background-repeat: repeat-x;
+    pointer-events: none; z-index: 3;
+  }
+  #st-results .st-paper::before {
+    bottom: 100%;
+    background-image: conic-gradient(from 315deg at 50% 100%, #fbfaf5 90deg, transparent 0);
+  }
+  #st-results .st-paper::after {
+    top: 100%;
+    background-image: conic-gradient(from 135deg at 50% 0%, #fbfaf5 90deg, transparent 0);
+  }
+
+  /* Specimen's back. Scrolls when the shift prints more than the screen shows. */
   #st-results .st-body {
-    min-height: 0; padding: 20px 22px 6px; overflow-y: auto;
-    scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
+    flex: 1 1 auto; min-height: 0; padding: 15px 17px 12px;
+    overflow-y: auto; overflow-x: hidden;
+    scrollbar-width: thin; scrollbar-color: #c6c0af transparent;
   }
-  #st-results .st-body::-webkit-scrollbar { width: 8px; }
+  #st-results .st-body::-webkit-scrollbar { width: 6px; }
   #st-results .st-body::-webkit-scrollbar-track { background: transparent; }
-  #st-results .st-body::-webkit-scrollbar-thumb {
-    background: rgba(255, 255, 255, 0.18); border-radius: 4px;
-  }
+  #st-results .st-body::-webkit-scrollbar-thumb { background: #cfc9b9; border-radius: 3px; }
+
+  #st-results .st-head { padding-bottom: 8px; border-bottom: 2px dashed rgba(34, 34, 34, 0.3); }
+  #st-results .st-head-top { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
   #st-results .st-title {
-    margin: 0; font-size: 28px; font-weight: 800; letter-spacing: 0.01em; line-height: 1.15;
+    margin: 0; font-size: 15px; font-weight: 700; line-height: 1.1;
+    letter-spacing: 0.02em; text-transform: uppercase;
   }
-  #st-results .st-slot {
-    margin: 3px 0 0; font-size: 11px; font-weight: 700; letter-spacing: 0.12em;
-    text-transform: uppercase; color: #7fb3b0;
+  #st-results .st-head-no { flex: 0 0 auto; font-size: 9px; font-weight: 500; letter-spacing: 0.08em; color: #7d776a; }
+  #st-results .st-slot { margin: 5px 0 0; font-size: 11.5px; font-weight: 500; line-height: 1.35; color: #3b362c; }
+  #st-results .st-head-meta {
+    margin: 6px 0 0; font-size: 9px; font-weight: 500; letter-spacing: 0.09em;
+    text-transform: uppercase; color: #7d776a;
   }
-  #st-results .st-rows { display: flex; flex-direction: column; gap: 5px; margin-top: 14px; }
+
+  #st-results .st-rows { margin-top: 11px; }
   #st-results .st-row {
-    display: flex; align-items: baseline; justify-content: space-between; gap: 16px;
-    font-size: 13.5px; line-height: 1.5;
+    display: flex; align-items: flex-end; min-height: 22px;
+    font-size: 12.5px; line-height: 1.5;
   }
-  #st-results .st-key { color: #d1ece9; font-weight: 600; }
+  #st-results .st-key { flex: 0 0 auto; font-weight: 500; color: #2b2721; white-space: nowrap; }
   #st-results .st-key small {
-    margin-left: 4px; color: #7f9a98; font-size: 10.5px; font-weight: 600;
-    letter-spacing: 0.06em; text-transform: uppercase;
+    margin-left: 4px; color: #7d776a; font-size: 9px; font-weight: 500;
+    letter-spacing: 0.03em; text-transform: uppercase; white-space: nowrap;
+  }
+  #st-results .st-lead {
+    flex: 1 1 auto; min-width: 10px; margin: 0 7px 4px;
+    border-bottom: 2px dotted rgba(34, 34, 34, 0.32);
   }
   #st-results .st-val {
-    display: inline-flex; align-items: baseline; justify-content: flex-end; gap: 8px;
+    flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: flex-end;
     font-weight: 700; font-variant-numeric: tabular-nums;
   }
   #st-results .st-num { font-style: normal; font-variant-numeric: tabular-nums; }
-  #st-results .st-money .st-num { color: #ffd23f; }
   #st-results .st-note {
-    margin: 0 0 1px; font-size: 11px; color: #6f9b98; text-align: right;
+    margin: 5px 0 0; font-size: 9px; font-weight: 500; letter-spacing: 0.03em;
+    text-transform: uppercase; color: #7d776a; text-align: right;
     font-variant-numeric: tabular-nums;
   }
+
   #st-results .st-total {
-    display: flex; align-items: baseline; justify-content: space-between; gap: 12px;
-    margin-top: 7px; padding-top: 10px; border-top: 1px solid rgba(255, 255, 255, 0.1);
+    display: flex; align-items: flex-end; justify-content: space-between; gap: 6px;
+    margin-top: 10px; padding-top: 8px; border-top: 3px double #222;
   }
   #st-results .st-total-key {
-    font-size: 11px; font-weight: 800; letter-spacing: 0.18em; text-transform: uppercase;
-    color: #7fb3b0;
+    font-size: 11px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase;
   }
   #st-results .st-total-val {
-    display: inline-flex; align-items: baseline; gap: 8px;
-    font-size: 34px; font-weight: 900; line-height: 1.1; color: #ffd23f;
-    font-variant-numeric: tabular-nums; text-shadow: 0 2px 0 rgba(0, 0, 0, 0.35);
+    display: inline-flex; align-items: center; justify-content: flex-end;
+    font-size: 30px; font-weight: 700; line-height: 1;
+    letter-spacing: -0.02em; font-variant-numeric: tabular-nums;
   }
   #st-results .st-best {
-    min-height: 16px; margin: 2px 0 0; font-size: 11px; color: #8fa7a5;
+    min-height: 14px; margin: 6px 0 0; font-size: 9px; font-weight: 700;
+    letter-spacing: 0.06em; text-transform: uppercase; color: #7d776a;
     text-align: right; font-variant-numeric: tabular-nums; opacity: 0;
-    transition: opacity 220ms ease;
+    transition: opacity 200ms ease;
   }
   #st-results .st-best.on { opacity: 1; }
+
+  /* NEW BEST: a little arcade sticker peeled onto the receipt. */
   #st-results .st-tag {
-    display: inline-block; padding: 0 5px; border: 1px solid rgba(255, 210, 63, 0.5);
-    border-radius: 4px; font-style: normal; font-size: 9px; font-weight: 800;
-    letter-spacing: 0.14em; line-height: 1.6; color: #ffd23f; opacity: 0;
-    transform: translateY(2px); transition: opacity 160ms ease, transform 160ms ease;
+    display: inline-block; margin-left: 7px; padding: 2px 6px 1px;
+    font-family: 'Rubik', sans-serif; font-style: italic; font-weight: 900;
+    font-size: 10px; line-height: 1.2; letter-spacing: 0.01em;
+    text-transform: uppercase;
+    color: #0b0b0d; background: #ffe400;
+    border: 2px solid #0b0b0d; border-radius: 4px; box-shadow: 2px 2px 0 #0b0b0d;
+    transform: rotate(-7deg) scale(1.55); opacity: 0; pointer-events: none;
+    transition: opacity 120ms ease;
   }
-  #st-results .st-tag.on { opacity: 1; transform: none; animation: st-new-best 1.6s ease-in-out infinite; }
-  #st-results .st-tier-slot { margin-top: 12px; padding: 0 4px; overflow: hidden; }
+  #st-results .st-tag.on {
+    opacity: 1; animation: st-sticker 340ms cubic-bezier(0.22, 1.3, 0.36, 1) both;
+  }
+
+  /* The tier: a rubber stamp slammed on the paper. */
+  #st-results .st-tier-slot { padding: 15px 0 3px; overflow: hidden; }
   #st-results .st-tier {
-    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
-    min-height: 66px; padding: 7px 14px; box-sizing: border-box;
-    border: 2px solid currentColor; border-radius: 10px; text-align: center;
-    color: #c3d0d6; opacity: 0; transform: scale(2) rotate(-8deg); transform-origin: 50% 60%;
+    --stamp: #b07a00;
+    position: relative; display: flex; flex-direction: column; align-items: center; gap: 3px;
+    width: fit-content; max-width: 92%; margin: 0 auto; box-sizing: border-box;
+    padding: 8px 16px 9px;
+    border: 4px solid var(--stamp); border-radius: 7px;
+    box-shadow: inset 0 0 0 2px #fbfaf5, inset 0 0 0 3.5px var(--stamp);
+    color: var(--stamp); text-align: center; text-transform: uppercase;
+    font-family: 'Rubik', sans-serif; font-style: italic; font-weight: 900;
+    opacity: 0; transform: rotate(-10deg) scale(1.85); transform-origin: 50% 55%;
+    mix-blend-mode: multiply;
   }
-  #st-results .st-tier[data-tier="platinum"] { color: #e6f4f2; }
-  #st-results .st-tier[data-tier="gold"] { color: #ffd23f; }
-  #st-results .st-tier[data-tier="silver"] { color: #c3d0d6; }
-  #st-results .st-tier[data-tier="bronze"] { color: #d18b5b; }
-  #st-results .st-tier[data-tier="probation"] { color: #f2b33d; }
-  #st-results .st-tier[data-tier="deactivated"] { color: #ff8a7a; }
-  #st-results .st-tier.st-shown { opacity: 1; transform: none; }
-  #st-results .st-tier.st-slam { animation: st-slam ${SLAM_MS}ms cubic-bezier(0.2, 0.9, 0.25, 1.1) both; }
+  #st-results .st-tier::after {
+    content: ""; position: absolute; inset: -3px; pointer-events: none;
+    background-image: ${INK_NOISE}; background-size: 120px 120px;
+    opacity: 0.22; mix-blend-mode: multiply; border-radius: 5px;
+  }
+  #st-results .st-tier[data-tier="platinum"] { --stamp: #0f6b4a; }
+  #st-results .st-tier[data-tier="gold"] { --stamp: #a97600; }
+  #st-results .st-tier[data-tier="silver"] { --stamp: #5b6b78; }
+  #st-results .st-tier[data-tier="bronze"] { --stamp: #9a5327; }
+  #st-results .st-tier[data-tier="probation"] { --stamp: #b8530f; }
+  #st-results .st-tier[data-tier="deactivated"] { --stamp: #c40000; }
+  #st-results .st-tier.st-shown { opacity: 1; transform: rotate(-4deg); }
+  #st-results .st-tier.st-slam { animation: st-slam ${SLAM_MS}ms cubic-bezier(0.2, 0.85, 0.25, 1.15) both; }
   #st-results .st-tier-name {
-    font-size: 17px; font-weight: 900; letter-spacing: 0.12em; text-transform: uppercase;
-    line-height: 1.2;
+    font-size: 22px; font-style: italic; font-weight: 900; line-height: 1.02;
+    letter-spacing: -0.01em; color: var(--stamp);
+    -webkit-text-stroke: 2px currentColor;
   }
   #st-results .st-tier-blurb {
-    max-width: 46ch; color: #9fb6b4; font-size: 11.5px; font-weight: 500; line-height: 1.35;
+    max-width: 44ch; color: var(--stamp); opacity: 0.82;
+    font-family: 'IBM Plex Mono', monospace; font-style: normal; font-weight: 500;
+    font-size: 10px; line-height: 1.35; text-transform: none;
+  }
+
+  #st-results .st-settle {
+    margin-top: 12px; padding-top: 9px; border-top: 2px dashed rgba(34, 34, 34, 0.3);
   }
   #st-results .st-kept, #st-results .st-incidents {
-    margin: 10px 0 0; font-size: 11.5px; color: #9fb6b4; font-variant-numeric: tabular-nums;
+    margin: 0; font-size: 10.5px; line-height: 1.5; color: #3b362c;
+    font-variant-numeric: tabular-nums;
   }
-  #st-results .st-incidents { color: #c9a09a; }
+  #st-results .st-incidents { color: #8a3b12; }
   #st-results .st-rating {
-    display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 11.5px;
-    color: #9fb6b4; font-variant-numeric: tabular-nums;
+    display: flex; align-items: center; gap: 7px; margin-top: 6px;
+    font-size: 10.5px; color: #3b362c; font-variant-numeric: tabular-nums;
+  }
+  #st-results .st-rating::before {
+    content: "Rating"; font-size: 9px; font-weight: 700; letter-spacing: 0.04em;
+    text-transform: uppercase; color: #222;
   }
   #st-results .st-stars {
-    position: relative; display: inline-block; font-size: 14px; letter-spacing: 2px;
-    line-height: 1; color: rgba(255, 255, 255, 0.2); white-space: nowrap;
+    position: relative; display: inline-block; font-size: 12px; letter-spacing: 1px;
+    line-height: 1; color: rgba(34, 34, 34, 0.24); white-space: nowrap;
   }
   #st-results .st-stars-base::before, #st-results .st-stars-fill::before { content: "★★★★★"; }
   #st-results .st-stars-fill {
-    position: absolute; inset: 0; width: 0%; overflow: hidden; color: #ffd23f; white-space: nowrap;
+    position: absolute; inset: 0; width: 0%; overflow: hidden; color: #b07a00; white-space: nowrap;
   }
-  #st-results .st-auto {
-    margin-top: 10px; padding-top: 9px; border-top: 1px solid rgba(255, 255, 255, 0.08);
-    font-size: 11.5px; color: #9fb6b4; font-variant-numeric: tabular-nums;
+
+  #st-results .st-auto { margin-top: 12px; padding-top: 9px; border-top: 2px dashed rgba(34, 34, 34, 0.3); }
+  #st-results .st-auto-line {
+    margin: 0; font-size: 9.5px; font-weight: 700; letter-spacing: 0.03em;
+    text-transform: uppercase; color: #222; font-variant-numeric: tabular-nums;
   }
-  #st-results .st-auto-line { margin: 0; }
-  #st-results .st-auto-num { color: #1fb5a8; font-weight: 700; }
-  #st-results .st-auto-delta { color: #7f9a98; }
+  #st-results .st-auto-num { color: #b8530f; }
+  #st-results .st-auto-delta {
+    display: block; margin-top: 2px; font-size: 9px; font-weight: 500;
+    letter-spacing: 0.02em; text-transform: none; color: #7d776a;
+  }
   #st-results .st-memos {
-    margin: 5px 0 0; padding-left: 16px; color: #7f9a98; font-size: 10.5px; line-height: 1.4;
+    display: flex; flex-direction: column; gap: 5px; margin: 7px 0 0; padding: 0; list-style: none;
   }
-  #st-results .st-memos li { margin-top: 3px; }
+  #st-results .st-memos li {
+    padding: 5px 8px 5px 9px; border-left: 3px solid #c9c3b2;
+    background: rgba(34, 34, 34, 0.04);
+    font-size: 10px; line-height: 1.45; color: #4a453a;
+  }
+  #st-results .st-memos li::before {
+    content: "MEMO: "; font-weight: 700; color: #222; letter-spacing: 0.02em;
+  }
+
+  #st-results .st-barcode {
+    height: 30px; margin: 14px 0 0; opacity: 0.82;
+    background-image: repeating-linear-gradient(90deg,
+      #222 0 2px, transparent 2px 4px, #222 4px 6px, transparent 6px 9px,
+      #222 9px 11px, transparent 11px 14px, #222 14px 15px, transparent 15px 19px);
+  }
+  #st-results .st-fine {
+    margin: 5px 0 0; font-size: 8px; font-weight: 500; letter-spacing: 0.07em;
+    text-transform: uppercase; color: #7d776a; text-align: center;
+  }
+
+  /* Arcade controls in the meter housing, not on the paper. */
   #st-results .st-actions {
-    display: flex; gap: 10px; padding: 12px 22px 16px;
-    border-top: 1px solid rgba(255, 255, 255, 0.1); background: rgba(11, 17, 21, 0.55);
+    flex: 0 0 auto; display: flex; gap: 10px;
+    padding: 11px 12px 15px;
+    background: linear-gradient(180deg, #1d1d21 0%, #101013 55%, #08080a 100%);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1);
   }
   #st-results .st-actions button {
-    flex: 1 1 0; min-height: 38px; padding: 8px 10px; border-radius: 9px;
-    font: inherit; font-size: 13px; font-weight: 800; cursor: pointer;
+    box-sizing: border-box; min-height: 50px; padding: 7px 10px;
+    border-radius: 8px; cursor: pointer;
+    font-family: 'Rubik', sans-serif; font-style: italic; font-weight: 900;
+    letter-spacing: 0.01em; text-transform: uppercase; line-height: 1.05;
+    text-wrap: balance;
+    transition: transform 90ms ease, box-shadow 90ms ease, filter 120ms ease;
   }
-  #st-results .st-primary { background: #1fb5a8; border: 1px solid #1fb5a8; color: #05201d; }
-  #st-results .st-primary:hover { background: #27c7b9; }
-  #st-results .st-secondary { background: transparent; border: 1px solid rgba(255, 255, 255, 0.24); color: #d1ece9; }
-  #st-results .st-secondary:hover { background: rgba(255, 255, 255, 0.07); }
-  #st-results .st-actions button:focus-visible { outline: 3px solid #ffd23f; outline-offset: 2px; }
+  #st-results .st-primary {
+    flex: 1.4 1 0; font-size: 16px; color: #14130f; background: #ffe400;
+    border: 4px solid #0b0b0d;
+    box-shadow: 0 5px 0 #0b0b0d, 0 9px 16px rgba(0, 0, 0, 0.5);
+    text-shadow: 0 1px 0 rgba(255, 255, 255, 0.5);
+  }
+  #st-results .st-primary:hover { filter: brightness(1.06); }
+  #st-results .st-primary:active {
+    transform: translateY(4px);
+    box-shadow: 0 1px 0 #0b0b0d, 0 3px 8px rgba(0, 0, 0, 0.5);
+  }
+  #st-results .st-secondary {
+    flex: 1 1 0; font-size: 13px; color: #efece3; background: #232327;
+    border: 4px solid #0b0b0d;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 5px 0 #0b0b0d;
+  }
+  #st-results .st-secondary:hover { background: #2c2c31; }
+  #st-results .st-secondary:active { transform: translateY(4px); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 1px 0 #0b0b0d; }
+  #st-results .st-actions button:focus-visible { outline: 3px solid #ffb000; outline-offset: 3px; }
+
   @keyframes st-results-in { from { opacity: 0; } to { opacity: 1; } }
-  @keyframes st-card-in { from { opacity: 0; transform: translateY(8px) scale(0.985); } to { opacity: 1; transform: none; } }
+  @keyframes st-card-in { from { opacity: 0; transform: translateY(10px) scale(0.99); } to { opacity: 1; transform: none; } }
+  @keyframes st-feed { from { transform: translateY(calc(100% + 2px)); } to { transform: translateY(0); } }
+  @keyframes st-led { 0% { opacity: 1; } 50% { opacity: 0.2; } 100% { opacity: 1; } }
+  @keyframes st-sticker {
+    0% { opacity: 0; transform: rotate(-17deg) scale(1.75); }
+    55% { opacity: 1; transform: rotate(-4deg) scale(0.92); }
+    100% { opacity: 1; transform: rotate(-7deg) scale(1); }
+  }
   @keyframes st-slam {
-    0% { opacity: 0; transform: scale(2) rotate(-8deg); }
-    55% { opacity: 1; transform: scale(0.94) rotate(1.4deg); }
-    70% { transform: scale(1.03) rotate(-0.5deg) translateX(-2px); }
-    78% { transform: scale(1) rotate(0deg) translateX(2px); }
-    84% { transform: translateX(-1.5px); }
-    90% { transform: translateX(1px); }
-    100% { opacity: 1; transform: none; }
+    0% { opacity: 0; transform: rotate(-11deg) scale(1.85); }
+    38% { opacity: 1; transform: rotate(-3.2deg) scale(0.93); }
+    56% { transform: rotate(-4.6deg) scale(1.05); }
+    72% { transform: rotate(-3.7deg) scale(0.99) translateX(1px); }
+    84% { transform: rotate(-4.2deg) translateX(-1px); }
+    100% { opacity: 1; transform: rotate(-4deg); }
   }
-  @keyframes st-new-best {
-    0%, 100% { box-shadow: 0 0 0 0 rgba(255, 210, 63, 0); }
-    50% { box-shadow: 0 0 10px 1px rgba(255, 210, 63, 0.5); }
+
+  @media (max-height: 640px) {
+    #st-results { padding: 10px; }
+    #st-results .st-stage { padding: 9px 0; }
+    #st-results .st-body { padding: 12px 14px 9px; }
+    #st-results .st-title { font-size: 13.5px; }
+    #st-results .st-slot { font-size: 10.5px; }
+    #st-results .st-row { font-size: 11.5px; min-height: 19px; }
+    #st-results .st-total-val { font-size: 25px; }
+    #st-results .st-tier-slot { padding: 11px 0 2px; }
+    #st-results .st-tier { padding: 6px 12px 7px; }
+    #st-results .st-tier-name { font-size: 18px; }
+    #st-results .st-tier-blurb { font-size: 9px; }
+    #st-results .st-actions { padding: 8px 10px 12px; gap: 8px; }
+    #st-results .st-actions button { min-height: 44px; }
+    #st-results .st-primary { font-size: 13px; }
+    #st-results .st-secondary { font-size: 11.5px; }
+    #st-results .st-barcode { height: 24px; margin-top: 10px; }
   }
-  @media (max-height: 560px) {
-    #st-results .st-body { padding: 14px 18px 4px; }
-    #st-results .st-title { font-size: 23px; }
-    #st-results .st-rows { margin-top: 8px; gap: 3px; }
-    #st-results .st-total-val { font-size: 28px; }
-    #st-results .st-tier-slot { margin-top: 8px; }
-    #st-results .st-tier { min-height: 54px; padding: 5px 12px; }
-    #st-results .st-tier-name { font-size: 15px; }
-    #st-results .st-tier-blurb { font-size: 10.5px; }
-    #st-results .st-kept, #st-results .st-incidents, #st-results .st-rating,
-    #st-results .st-auto { font-size: 11px; }
-    #st-results .st-memos { font-size: 10px; }
-    #st-results .st-actions { padding: 9px 18px 12px; }
-  }
-  @media (max-width: 400px) {
+  @media (max-width: 380px) {
     #st-results .st-actions { flex-direction: column; }
   }
   @media (prefers-reduced-motion: reduce) {
-    #st-results, #st-results .st-card, #st-results .st-tier { animation: none; }
-    #st-results .st-tier { opacity: 1; transform: none; }
-    #st-results .st-tag, #st-results .st-best { transition: none; }
-    #st-results .st-tag.on { animation: none; }
+    #st-results, #st-results .st-card, #st-results .st-paper,
+    #st-results .st-meter-led, #st-results .st-tier { animation: none; }
+    #st-results .st-tier, #st-results .st-tier.st-slam { opacity: 1; transform: rotate(-4deg); }
+    #st-results .st-tag { transition: none; }
+    #st-results .st-tag.on { animation: none; transform: rotate(-7deg); }
+    #st-results .st-best { transition: none; }
   }
 `;
 
@@ -357,48 +514,71 @@ export class ResultsScreen {
     this.root.hidden = true;
     this.root.innerHTML = `
       <section class="st-card" role="dialog" aria-modal="true" aria-labelledby="st-results-title">
-        <div class="st-body">
-          <h2 class="st-title" id="st-results-title">Shift complete</h2>
-          <p class="st-slot"></p>
-          <div class="st-rows">
-            <div class="st-row">
-              <span class="st-key">Rides</span>
-              <span class="st-val"><b class="st-num" data-row="rides">0</b><i class="st-tag" data-tag="rides">NEW BEST</i></span>
+        <div class="st-meter" aria-hidden="true">
+          <span class="st-meter-led"></span>
+          <span class="st-meter-word">SeaTaxi meter</span>
+          <span class="st-meter-side">No. 0042 · printing</span>
+        </div>
+        <div class="st-stage">
+          <div class="st-paper">
+            <div class="st-body">
+              <header class="st-head">
+                <div class="st-head-top">
+                  <h2 class="st-title" id="st-results-title">Shift statement</h2>
+                  <span class="st-head-no">No. 0042</span>
+                </div>
+                <p class="st-slot"></p>
+                <p class="st-head-meta">King County, WA · driver contractor copy</p>
+              </header>
+              <div class="st-rows">
+                <div class="st-row">
+                  <span class="st-key">Rides</span>
+                  <span class="st-lead"></span>
+                  <span class="st-val"><b class="st-num" data-row="rides">0</b><i class="st-tag" data-tag="rides">New best</i></span>
+                </div>
+                <div class="st-row">
+                  <span class="st-key">Fares <small>your cut</small></span>
+                  <span class="st-lead"></span>
+                  <span class="st-val st-money"><b class="st-num" data-row="fares">$0.00</b></span>
+                </div>
+                <div class="st-row">
+                  <span class="st-key">Tips</span>
+                  <span class="st-lead"></span>
+                  <span class="st-val st-money"><b class="st-num" data-row="tips">$0.00</b></span>
+                </div>
+                <div class="st-row">
+                  <span class="st-key">Edge-case bounties</span>
+                  <span class="st-lead"></span>
+                  <span class="st-val st-money"><b class="st-num" data-row="bounties">$0.00</b><i class="st-tag" data-tag="bounties">New best</i></span>
+                </div>
+                <p class="st-note"></p>
+                <div class="st-total">
+                  <span class="st-total-key">Shift total</span>
+                  <span class="st-total-val"><b class="st-num" data-row="total">$0.00</b><i class="st-tag" data-tag="total">New best</i></span>
+                </div>
+                <p class="st-best" aria-live="polite"></p>
+              </div>
+              <div class="st-tier-slot">
+                <div class="st-tier" data-tier="probation" aria-live="polite">
+                  <span class="st-tier-name"></span>
+                  <span class="st-tier-blurb"></span>
+                </div>
+              </div>
+              <div class="st-settle">
+                <p class="st-kept"></p>
+                <p class="st-incidents" hidden></p>
+                <div class="st-rating">
+                  <span class="st-stars" aria-hidden="true"><span class="st-stars-base"></span><span class="st-stars-fill"></span></span>
+                  <span class="st-rating-text"></span>
+                </div>
+              </div>
+              <div class="st-auto" hidden>
+                <p class="st-auto-line">SeaTaxi autonomy <b class="st-auto-num"></b> <span class="st-auto-delta"></span></p>
+                <ul class="st-memos"></ul>
+              </div>
+              <div class="st-barcode" aria-hidden="true"></div>
+              <p class="st-fine" aria-hidden="true">Thank you for driving · keep this statement</p>
             </div>
-            <div class="st-row">
-              <span class="st-key">Fares <small>your cut</small></span>
-              <span class="st-val st-money"><b class="st-num" data-row="fares">$0.00</b></span>
-            </div>
-            <div class="st-row">
-              <span class="st-key">Tips</span>
-              <span class="st-val st-money"><b class="st-num" data-row="tips">$0.00</b></span>
-            </div>
-            <div class="st-row">
-              <span class="st-key">Edge-case bounties</span>
-              <span class="st-val st-money"><b class="st-num" data-row="bounties">$0.00</b><i class="st-tag" data-tag="bounties">NEW BEST</i></span>
-            </div>
-            <p class="st-note"></p>
-            <div class="st-total">
-              <span class="st-total-key">Total</span>
-              <span class="st-total-val"><b class="st-num" data-row="total">$0.00</b><i class="st-tag" data-tag="total">NEW BEST</i></span>
-            </div>
-            <p class="st-best" aria-live="polite"></p>
-          </div>
-          <div class="st-tier-slot">
-            <div class="st-tier" data-tier="probation" aria-live="polite">
-              <span class="st-tier-name"></span>
-              <span class="st-tier-blurb"></span>
-            </div>
-          </div>
-          <p class="st-kept"></p>
-          <p class="st-incidents" hidden></p>
-          <div class="st-rating">
-            <span class="st-stars" aria-hidden="true"><span class="st-stars-base"></span><span class="st-stars-fill"></span></span>
-            <span class="st-rating-text"></span>
-          </div>
-          <div class="st-auto" hidden>
-            <p class="st-auto-line">SeaTaxi autonomy <b class="st-auto-num"></b> <span class="st-auto-delta"></span></p>
-            <ul class="st-memos"></ul>
           </div>
         </div>
         <div class="st-actions">
@@ -590,7 +770,7 @@ export class ResultsScreen {
     if (this.totalTagged) {
       this.bestLine.classList.remove('on');
     } else {
-      this.bestLine.textContent = `Best: ${money(this.bestBar)}`;
+      this.bestLine.textContent = `Prior best ${money(this.bestBar)}`;
       this.bestLine.classList.add('on');
     }
     this.tierEl.classList.remove('st-slam', 'st-shown');

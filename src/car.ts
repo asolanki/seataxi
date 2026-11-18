@@ -33,7 +33,7 @@ const DAMPER = 3200;
  * closes it out at MAX_SPEED (measured on Alaskan Way: 0-60 mph 1.9 s, 0-100 mph 6.2 s). Lifting
  * off regenerates: a firm, steady slow-down like one-pedal driving that blends into a hold.
  */
-export const MAX_SPEED = 56; // m/s, about 125 mph
+const MAX_SPEED = 56; // m/s, about 125 mph
 const LAUNCH_ACCEL = 19; // m/s² at full torque
 const BASE_SPEED = 14; // m/s (~31 mph): the motor runs out of torque and into its power limit here
 const POWER_ACCEL = LAUNCH_ACCEL * BASE_SPEED; // accel × speed (m²/s³) along the power limit

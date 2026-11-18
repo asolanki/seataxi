@@ -1,10 +1,10 @@
 /**
- * The money cluster, bottom right above the speedometer (Crazy Taxi's fare meter, by way of a
- * robotaxi): time left, the running fare while a rider is aboard, your cut in big digits that roll
- * up, and what SeaTaxi kept, ticking up in grey beside it.
+ * The taxi meter, bottom right (Crazy Taxi's fare meter, as a red 7-segment cab meter): time
+ * left, the running fare with an LED progress bar while a rider is aboard, your cut in big digits
+ * that roll up, and what SeaTaxi kept.
  *
- * Every gain flies in: a "+$4.20" chip leaves the bounty feed (or the rider panel, for fares) and
- * lands in your cut, which pulses gold. When SeaTaxi takes its share, its line flashes red.
+ * Every gain flies in: a "+$4.20" chip leaves the bounty feed (or the printed receipt, for fares)
+ * and lands in your cut, which flares white. When SeaTaxi takes its share, its line flickers.
  */
 
 /** Seconds for the shown numbers to close most of the gap to the real ones. */
