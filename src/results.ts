@@ -198,14 +198,18 @@ const STYLE = `
     background: radial-gradient(120% 82% at 50% 44%, rgba(4, 6, 8, 0.44) 0%, rgba(3, 4, 6, 0.82) 100%);
     font-family: 'IBM Plex Mono', ui-monospace, monospace; color: #222;
     animation: st-results-in 170ms ease both;
+    /* The statement reads bigger than the HUD: an extra zoom on top of --ui where there's room. */
+    --st-zoom: calc(var(--ui, 1) * 1.3);
   }
+  @media (max-height: 900px) { #st-results { --st-zoom: calc(var(--ui, 1) * 1.15); } }
+  @media (max-height: 640px) { #st-results { --st-zoom: var(--ui, 1); } }
   #st-results[hidden] { display: none; }
   #st-results [hidden] { display: none !important; }
   #st-results .st-card {
     display: flex; flex-direction: column; box-sizing: border-box;
-    zoom: var(--ui, 1);
-    width: min(clamp(360px, 34vw, 560px), calc((100vw - 32px) / var(--ui, 1)));
-    max-height: min(820px, calc((100dvh - 32px) / var(--ui, 1)));
+    zoom: var(--st-zoom);
+    width: min(clamp(360px, 34vw, 560px), calc((100vw - 32px) / var(--st-zoom)));
+    max-height: min(820px, calc((100dvh - 32px) / var(--st-zoom)));
     background: #101013; border-radius: 10px; overflow: hidden;
     box-shadow: 0 1px 0 rgba(255, 255, 255, 0.12), 0 26px 70px rgba(0, 0, 0, 0.66), 0 0 0 2px #000;
     animation: st-card-in 260ms cubic-bezier(0.2, 0.9, 0.3, 1) both;
@@ -315,7 +319,7 @@ const STYLE = `
     color: #ffb000; text-shadow: 0 0 6px rgba(255, 138, 0, 0.5); margin-right: 2px;
   }
   #st-results .st-led-num { font-weight: 400; letter-spacing: 0; font-variant-numeric: tabular-nums; }
-  #st-results .st-led.st-neg .st-led-num { color: #ff2d2d; text-shadow: 0 0 11px rgba(255, 45, 45, 0.6); }
+  #st-results .st-led.st-neg .st-led-num, #st-results .st-led.st-neg .st-led-sign { color: #ff2d2d; text-shadow: 0 0 11px rgba(255, 45, 45, 0.6); }
   #st-results .st-led.st-dip .st-led-num { color: #ff2d2d; text-shadow: 0 0 11px rgba(255, 45, 45, 0.55); }
   #st-results .st-led.st-shake { animation: st-shake 260ms steps(1, end) both; }
 
@@ -376,6 +380,8 @@ const STYLE = `
   #st-results .st-tag.on {
     opacity: 1; animation: st-sticker 340ms cubic-bezier(0.22, 1.3, 0.36, 1) both;
   }
+  /* A row wearing a sticker needs room so it doesn't sit on the note underneath. */
+  #st-results .st-row:has(.st-tag.on) { margin-bottom: 7px; }
 
   /* Take-home: the big number. */
   #st-results .st-total { margin-top: 9px; padding-top: 6px; border-top: 3px double #222; }
