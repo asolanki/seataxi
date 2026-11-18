@@ -1,7 +1,8 @@
+import './fonts';
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { ChaseCamera } from './camera';
-import { Car, GRAVITY, MAX_SPEED } from './car';
+import { Car, GRAVITY } from './car';
 import { Input } from './input';
 import { buildMap, loadMap } from './map';
 import { showLoading } from './loading';
@@ -12,7 +13,7 @@ import { createSky } from './sky';
 import { TireEffects } from './effects';
 import { compass, StreetLookup } from './streets';
 import { CarAudio, type DriveSound } from './audio';
-import { FareGame } from './fares';
+import { FareGame, type RideReceipt } from './fares';
 import { Navigation, TIER_COLORS } from './navigation';
 import { Router } from './routing';
 import { DISPATCH, loadAutonomy, OUT_OF_DISTRIBUTION, RETRAIN_RATING, SWEEP_NOTICES, type SlotId } from './lore';
@@ -29,6 +30,7 @@ import { Encampments } from './encampments';
 import { AdaptiveResolution, Profiler } from './perf';
 import { Menu, type Quality, type Settings } from './menu';
 import { Wallet } from './wallet';
+import { applyUiScale } from './ui';
 import { Override } from './override';
 import { BoostFX } from './boostfx';
 import { drawPortrait } from './portraits';
@@ -46,6 +48,7 @@ const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'h
 const MAX_PIXEL_RATIO = 1.5;
 renderer.setPixelRatio(Math.min(devicePixelRatio, MAX_PIXEL_RATIO));
 renderer.setSize(innerWidth, innerHeight);
+applyUiScale(innerWidth, innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
 document.body.prepend(renderer.domElement);
@@ -109,7 +112,6 @@ const juice = new Juice(camera);
 const input = new Input(window);
 const post = new PostFX(renderer);
 const speedEl = document.getElementById('speed')!.firstChild as Text;
-const speedBar = document.querySelector<HTMLElement>('#speed-bar > i')!;
 const streets = new StreetLookup(map.meta.streets, map.meta.neighborhoods);
 const minimap = new Minimap(document.getElementById('minimap') as HTMLCanvasElement, map.meta.terrain, world.heights, world.ground, world.footprints, map.meta.streets);
 const streetName = document.getElementById('street-name')!;
@@ -177,7 +179,7 @@ stunts.onBank = (s) => {
   feedLine(`${s.label}${paid ? ` <b>+$${paid.toFixed(2)}</b>` : ''}${streak}`);
   audio.bounty(s.multiplier);
   override.feed();
-  if (s.multiplier >= 3) juice.pop(`×${s.multiplier}!`, car.mesh.position, '#1fb5a8');
+  if (s.multiplier >= 3) juice.pop(`×${s.multiplier}!`, car.mesh.position, '#6dff4a');
   if (s.kind === 'air' && s.base > 1.2) juice.slowMo(0.35);
   else if (s.multiplier >= 4) juice.slowMo(0.3, 0.45);
 };
@@ -215,7 +217,7 @@ startButton.addEventListener('click', startShift);
 muteButton.addEventListener('click', () => {
   audio.start();
   userMuted = !userMuted;
-  muteButton.textContent = userMuted ? 'Sound off' : 'Sound on';
+  muteButton.title = userMuted ? 'Sound off' : 'Sound on';
   muteButton.setAttribute('aria-pressed', String(userMuted));
 });
 addEventListener('pointerdown', () => audio.start());
@@ -232,58 +234,141 @@ const placePins = map.meta.places.map((p) => {
 let mapRoute: typeof game.route | null = null;
 const routePoints: number[] = [];
 let hudTimer = 0;
+/** Seconds between HUD text refreshes. */
+const HUD_STEP = 0.1;
+/** Seconds a rider's speech bubble stays up. */
+const BUBBLE_SECONDS = 4.5;
+/** Seconds a printed receipt hangs out of the meter before it's torn off. */
+const RECEIPT_SECONDS = 6;
+/** Under this many seconds of patience a waiting rider's row blinks. */
+const OFFER_LATE = 15;
+/** Seconds a phone notification stays during a shift before it slides away. */
+const NOTICE_SECONDS = 6;
+
+/** Restart a one-shot CSS animation by toggling its class. */
+function restart(el: Element, cls = 'fresh') {
+  el.classList.remove(cls);
+  void (el as HTMLElement).offsetWidth;
+  el.classList.add(cls);
+}
+
+const toplight = document.getElementById('toplight')!;
+const statusText = document.getElementById('status-text')!;
+const phone = document.getElementById('phone')!;
+const appNav = document.getElementById('app-nav')!;
 const fareTitle = document.getElementById('fare-title')!;
 const objective = document.getElementById('fare-objective')!;
+const appIntro = document.getElementById('app-intro')!;
+const appRating = document.getElementById('app-rating')!;
+const notice = document.getElementById('app-notice')!;
 const wallet = new Wallet();
 const riderCard = document.getElementById('rider-card')!;
 const riderPortrait = document.getElementById('rider-portrait') as HTMLCanvasElement;
 const riderName = document.getElementById('rider-name')!;
 const riderRole = document.getElementById('rider-role')!;
 const riderBio = document.getElementById('rider-bio')!;
+const heart = document.getElementById('heart')!;
+const heartBpm = document.getElementById('heart-bpm')!;
+const bubble = document.getElementById('bubble')!;
+const bubbleWho = document.getElementById('bubble-who')!;
+const bubbleText = document.getElementById('bubble-text')!;
+const receiptEl = document.getElementById('receipt')!;
+const dataCount = document.getElementById('data-count')!;
+const dataValue = document.getElementById('data-value')!;
+const dataBest = document.getElementById('data-best')!;
 let shownRiderSeed = -1;
+let shownStatus = '';
+let shownNotice = '';
+let noticeLeft = 0;
+let shownSpeech = 0;
+let bubbleLeft = 0;
+let shownRide = 0;
+let receiptLeft = 0;
 /** Meters left on the current ride (refreshed with the fare HUD), for the meter's progress bar. */
 let rideRemaining = 0;
-const dataLine = document.getElementById('data-line')!;
-const LORE = objective.textContent!;
-const comfortWrap = document.getElementById('comfort-wrap')!;
-const comfortEl = document.getElementById('comfort') as HTMLProgressElement;
-const comfortValue = document.getElementById('comfort-value')!;
-const messageEl = document.getElementById('rider-message')!;
-const receiptEl = document.getElementById('receipt')!;
-const statusText = document.getElementById('status-text')!;
+
+/** Phone, top-light, speech bubble, meter readouts and the receipt printer. */
 function updateFareHud(dt: number) {
   hudTimer -= dt;
   if (hudTimer > 0) return;
-  hudTimer = 0.1;
+  hudTimer = HUD_STEP;
   const active = game.phase === 'pickup' || game.phase === 'dropoff';
   const occupied = game.phase === 'dropoff';
   car.setStatus(occupied ? 'occupied' : active ? 'enRoute' : 'available');
-  const status = occupied ? 'Rider aboard' : active ? 'En route' : 'Available';
-  statusText.textContent = active || game.phase === 'ended' ? `${game.clock} · ${status}` : `SeaTaxi · ${status}`;
-  fareTitle.textContent = occupied ? `${game.rider} aboard` : active ? `Pick up ${game.rider}` : game.phase === 'ended' ? 'Shift complete' : 'Your city. Your shift.';
-  riderCard.hidden = !active;
-  if (active && game.riderSeed !== shownRiderSeed) {
+
+  // Roof top-light: flickers when the state word changes, not every clock minute.
+  const status = game.phase === 'ended' ? 'OFF DUTY' : occupied ? `HIRED · ${game.clock}` : active ? `EN ROUTE · ${game.clock}` : 'AVAILABLE';
+  if (status !== shownStatus) {
+    if (status.split(' · ')[0] !== shownStatus.split(' · ')[0]) restart(toplight);
+    shownStatus = status;
+    statusText.textContent = status.toUpperCase();
+  }
+  toplight.classList.toggle('off', game.phase === 'ended');
+
+  // The driver app: where to go, who's waiting, who's aboard.
+  fareTitle.textContent = occupied ? `Drop off ${game.rider}` : active ? (game.target ? `Pick up ${game.rider}` : 'Finding riders…') : game.phase === 'ended' ? 'Shift complete' : 'Offline';
+  appNav.style.setProperty('--nav', occupied ? 'var(--arcade)' : game.focused ? TIER_COLORS[game.focused.tier] : '#8a8a90');
+  const stopHint = game.inZone ? (game.stopProgress > 0 ? 'Stopping…' : 'In the ring: slow down.') : occupied ? 'Stop in the gold ring.' : 'Stop in any ring.';
+  objective.textContent = game.target
+    ? `${game.target.name} · ${(router.distance(game.route) / 1000).toFixed(1)} km. ${stopHint}`
+    : game.phase === 'ended' ? 'Dispatch has logged off.' : 'Free drive. Go online to take rides.';
+  appIntro.hidden = active;
+  startButton.hidden = active;
+  startButton.textContent = game.phase === 'ended' ? 'Go online again · Enter' : 'Go online · Enter';
+  const rating = game.rating;
+  appRating.textContent = rating ? `★ ${rating.toFixed(2)}` : '';
+  if (game.message !== shownNotice) {
+    shownNotice = game.message;
+    notice.textContent = game.message;
+    notice.hidden = false;
+    restart(notice);
+    noticeLeft = NOTICE_SECONDS;
+    if (active) restart(phone, 'buzz');
+  } else if (active && noticeLeft > 0 && (noticeLeft -= HUD_STEP) <= 0) notice.hidden = true;
+  if (!active) notice.hidden = false;
+  riderCard.hidden = !occupied;
+  if (occupied && game.riderSeed !== shownRiderSeed) {
     shownRiderSeed = game.riderSeed;
     drawPortrait(riderPortrait, game.riderSeed, game.scenario.profile.look);
     riderName.textContent = `${game.rider}, ${game.riderAge}`;
     riderRole.textContent = game.scenario.label;
     riderBio.textContent = game.riderBio;
-    riderCard.classList.remove('fresh');
-    void riderCard.offsetWidth; // restart the slide-in
-    riderCard.classList.add('fresh');
+    restart(riderCard);
   }
+  // Comfort is read off the rider's heart rate: the rougher the ride, the faster it beats.
+  const bpm = Math.round(66 + (100 - game.comfort) * 0.94);
+  heartBpm.textContent = `♥ ${bpm} BPM`;
+  heart.style.setProperty('--beat', `${(60 / bpm).toFixed(2)}s`);
+  heart.classList.toggle('stressed', game.comfort < 40);
+
+  // Rider speech: a comic bubble that punches in, then goes after a few seconds.
+  if (game.speech.seq !== shownSpeech) {
+    shownSpeech = game.speech.seq;
+    bubbleWho.textContent = game.speech.who;
+    bubbleText.textContent = game.speech.text;
+    bubble.hidden = false;
+    restart(bubble);
+    bubbleLeft = BUBBLE_SECONDS;
+  } else if (bubbleLeft > 0 && (bubbleLeft -= HUD_STEP) <= 0) bubble.hidden = true;
+
+  // The meter prints a receipt at every drop-off and tears it off a few seconds later.
+  if (game.rideSeq !== shownRide) {
+    shownRide = game.rideSeq;
+    if (game.lastRide) {
+      receiptEl.innerHTML = receiptHtml(game.lastRide);
+      receiptEl.classList.remove('torn');
+      restart(receiptEl, 'printing');
+      receiptLeft = RECEIPT_SECONDS;
+    }
+  } else if (receiptLeft > 0 && (receiptLeft -= HUD_STEP) <= 0) {
+    receiptEl.classList.remove('printing');
+    restart(receiptEl, 'torn');
+  }
+
   rideRemaining = occupied ? router.distance(game.route) : 0;
-  const rating = game.rating;
-  dataLine.textContent = `Training data: ${game.edgeCases} edge case${game.edgeCases === 1 ? '' : 's'} · $${game.bounties.toFixed(2)}${game.bestStreak > 1 ? ` · best ×${game.bestStreak}` : ''}${rating ? ` · rating ${rating.toFixed(2)}★` : ''}`;
-  comfortWrap.hidden = !occupied;
-  comfortEl.value = game.comfort;
-  comfortValue.textContent = `${Math.round(game.comfort)}%`;
-  messageEl.textContent = game.message;
-  receiptEl.textContent = game.lastReceipt;
-  startButton.hidden = active;
-  startButton.textContent = game.phase === 'ended' ? 'New shift · Enter' : 'Start shift · Enter';
-  const stopHint = game.inZone ? (game.stopProgress > 0 ? 'Stopping…' : 'In the ring: slow down to stop.') : occupied ? 'Stop in the gold ring.' : 'Stop in any ring.';
-  objective.textContent = game.target ? `${occupied ? 'Drop off' : 'Pickup'}: ${game.target.name} · ${Math.round(router.distance(game.route))} m. ${stopHint}` : LORE;
+  dataCount.textContent = String(game.edgeCases);
+  dataValue.textContent = game.bounties.toFixed(2);
+  dataBest.textContent = game.bestStreak > 1 ? `BEST ×${game.bestStreak}` : '';
   if (mapRoute !== game.route) {
     mapRoute = game.route; routePoints.length = 0;
     for (const id of game.route) { const p = map.meta.graph.nodes[id]; routePoints.push(p[0], p[2]); }
@@ -293,10 +378,20 @@ function updateFareHud(dt: number) {
   updateOffers();
 }
 
-/** The waiting riders: a row each (ride-length color, portrait, fare, patience), Tab cycles the focus. */
+const leader = (label: string, value: string, cls = '') => `<div class="ln ${cls}"><span>${label}</span><i></i><span>${value}</span></div>`;
+function receiptHtml(r: RideReceipt) {
+  return `<div class="hd">SeaTaxi ★ Ride ${String(r.n).padStart(3, '0')}</div><div>${r.rider} → ${r.place}</div>` +
+    leader('Fare', r.fare.toFixed(2)) + leader('Tips', r.tips.toFixed(2)) +
+    (r.comfortFee ? leader('Comfort Routing™', r.comfortFee.toFixed(2)) + '<div>(route unchanged)</div>' : '') +
+    leader('Rider paid', r.paid.toFixed(2)) + leader('SeaTaxi kept', r.kept.toFixed(2)) + leader('You', r.yours.toFixed(2), 'you') +
+    `<div class="ft">${'★'.repeat(r.stars)}${'☆'.repeat(5 - r.stars)} · +${r.timeBonus}s<br>Thank you for your data</div>`;
+}
+
+/** Riders waiting: a ping each (ride-length color, portrait, fare, patience); the focused one shows their bio. */
 const offersEl = document.getElementById('offers')!;
 let offersKey = '';
 const offerDots: { x: number; z: number; color: string }[] = [];
+const seenOffers = new Set<number>();
 function updateOffers() {
   const key = game.offers.map((o) => o.id).join(',');
   if (key !== offersKey) {
@@ -304,13 +399,18 @@ function updateOffers() {
     offersEl.replaceChildren(...game.offers.map((o) => {
       const li = document.createElement('li');
       li.style.setProperty('--tier', TIER_COLORS[o.tier]);
+      if (!seenOffers.has(o.id)) { seenOffers.add(o.id); li.classList.add('fresh'); }
       const face = document.createElement('canvas');
-      face.width = face.height = 56;
+      face.width = face.height = 96;
       drawPortrait(face, o.seed, o.scenario.profile.look);
       const text = document.createElement('div');
-      text.innerHTML = `<b>${o.rider}</b> <span>${o.scenario.label}</span><br><em>$${o.fare.toFixed(0)} · ${(o.rideDistance / 1000).toFixed(1)} km ride</em>`;
-      const patience = document.createElement('i');
-      li.append(face, text, patience);
+      text.innerHTML = `<div><b>${o.rider}, ${o.age}</b> <span>${o.scenario.label}</span></div><div><span>${(o.rideDistance / 1000).toFixed(1)} km · ${o.place.name}</span></div>`;
+      const fare = document.createElement('em');
+      fare.textContent = `$${o.fare.toFixed(0)}`;
+      const bio = document.createElement('p');
+      bio.className = 'bio';
+      bio.textContent = o.bio;
+      li.append(face, text, fare, bio, document.createElement('i'));
       return li;
     }));
     offerDots.length = 0;
@@ -325,12 +425,15 @@ function updateOffers() {
     const li = offersEl.children[i] as HTMLElement | undefined;
     if (!li) return;
     li.classList.toggle('focus', o === game.focused);
-    (li.lastElementChild as HTMLElement).style.width = `${(o.patience / o.maxPatience) * 100}%`;
+    li.classList.toggle('late', o.patience < OFFER_LATE);
+    (li.lastElementChild as HTMLElement).style.transform = `scaleX(${(o.patience / o.maxPatience).toFixed(3)})`;
   });
 }
 
 /** Dispatch radio: the shift's headline, then announcements every few seconds. */
 const TICKER_SECONDS = 11;
+/** Headsign marquee speed (CSS px per second) for announcements longer than the sign. */
+const TICKER_SCROLL_SPEED = 70;
 const tickerText = document.getElementById('ticker-text')!;
 const ticker = {
   timer: 0,
@@ -353,9 +456,18 @@ const ticker = {
     if (this.timer > 0) return;
     this.timer = TICKER_SECONDS;
     tickerText.textContent = this.next();
-    tickerText.parentElement!.classList.remove('fresh');
-    void tickerText.parentElement!.offsetWidth; // restart the fade-in
-    tickerText.parentElement!.classList.add('fresh');
+    const box = tickerText.parentElement!;
+    box.classList.remove('marquee');
+    restart(box);
+    // Too long for the sign: scroll it through once, and hold it up long enough to read.
+    const over = tickerText.scrollWidth - box.clientWidth;
+    if (over > 0) {
+      const seconds = over / TICKER_SCROLL_SPEED;
+      box.style.setProperty('--shift', `${-over - 12}px`);
+      box.style.setProperty('--dur', `${seconds.toFixed(1)}s`);
+      restart(box, 'marquee');
+      this.timer = Math.max(TICKER_SECONDS, seconds + 3.5);
+    }
   },
 };
 
@@ -410,11 +522,11 @@ function applyLight() {
   fog.far = THREE.MathUtils.lerp(FOG.far, FOG.overcastFar, o);
 }
 
-/** The wallet rolls every frame; gains fly in from the bounty feed, or from the receipt for fares. */
-let seenReceipt = '';
+/** The meter rolls every frame; gains fly in from the bounty feed, or from the receipt for fares. */
+let seenRide = 0;
 function updateWallet(dt: number) {
-  const fromReceipt = game.lastReceipt !== seenReceipt;
-  seenReceipt = game.lastReceipt;
+  const fromReceipt = game.rideSeq !== seenRide;
+  seenRide = game.rideSeq;
   const occupied = game.phase === 'dropoff';
   wallet.update(dt, {
     active: game.phase === 'pickup' || game.phase === 'dropoff',
@@ -437,7 +549,8 @@ function updateStuntHud() {
   const streakAlive = stunts.multiplier > 1 && stunts.streakAlive;
   stuntEl.classList.toggle('on', !!active || streakAlive);
   if (!active && !streakAlive) return;
-  stuntLabel.textContent = active ? stunts.label(active.kind) : 'Streak';
+  const label = active ? stunts.label(active.kind) : 'Streak';
+  if (label !== stuntLabel.textContent) { stuntLabel.textContent = label; restart(stuntLabel); }
   stuntValue.textContent = active ? `$${(active.value * stunts.multiplier * game.bountyRate).toFixed(2)}` : '';
   stuntStreak.textContent = `×${stunts.multiplier}`;
   // The window only counts down between edge cases: while one is building, the bar holds full.
@@ -481,6 +594,7 @@ function resize() {
   renderer.setPixelRatio(Math.min(devicePixelRatio, MAX_PIXEL_RATIO) * resolution.scale);
   renderer.setSize(width, height);
   post.setSize(width, height);
+  applyUiScale(width, height);
 }
 addEventListener('resize', resize);
 // Moving between displays can change density without changing CSS viewport dimensions.
@@ -574,7 +688,6 @@ renderer.setAnimationLoop((now) => {
 
   profiler.section('hud');
   speedEl.data = String(Math.round(car.speed * MS_TO_MPH));
-  speedBar.style.width = `${Math.min(100, (car.speed / MAX_SPEED) * 100).toFixed(1)}%`;
   heading.set(0, 0, 1).applyQuaternion(car.mesh.quaternion).setY(0).normalize();
   updateStreetHud(frameDt);
   profiler.section('streetLife');

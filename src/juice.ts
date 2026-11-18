@@ -58,7 +58,7 @@ const JUICE_STYLE = `
   #juice-lines > canvas { display: block; width: 100%; height: 100%; }
   #hud { z-index: 2; }
   #juice-pops { position: fixed; inset: 0; z-index: 3; pointer-events: none; overflow: hidden; }
-  .juice-pop { position: absolute; left: 0; top: 0; font: italic 900 22px system-ui, -apple-system, sans-serif; letter-spacing: 0.01em; color: ${POP_COLOR}; white-space: nowrap; opacity: 0; text-shadow: 0 2px 0 #4a2f00, 0 0 10px rgba(0, 0, 0, 0.65); transform-origin: 50% 100%; will-change: transform, opacity; }
+  .juice-pop { position: absolute; left: 0; top: 0; font: italic 900 calc(30px * var(--ui, 1)) Rubik, Impact, sans-serif; color: ${POP_COLOR}; -webkit-text-stroke: calc(7px * var(--ui, 1)) #000; paint-order: stroke fill; white-space: nowrap; opacity: 0; transform-origin: 50% 100%; will-change: transform, opacity; }
 `;
 
 /**

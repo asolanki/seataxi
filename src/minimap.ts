@@ -1,4 +1,5 @@
 import type { StreetNetwork } from './streets';
+import { uiScale } from './ui';
 
 /**
  * Heading-up circular minimap. The whole map is painted once into an offscreen canvas
@@ -200,7 +201,8 @@ export class Minimap {
   /** Draw the window around (x, z), rotated so the car's heading (dx, dz) points up. */
   draw(x: number, z: number, dx: number, dz: number, speed: number) {
     const dpr = Math.min(devicePixelRatio, 2);
-    const size = Math.round(this.view.clientWidth * dpr);
+    // clientWidth is the unzoomed CSS size; the HUD's zoom (uiScale) enlarges it on screen.
+    const size = Math.round(this.view.clientWidth * uiScale * dpr);
     if (this.view.width !== size) this.view.width = this.view.height = size;
     const ctx = this.ctx;
     const c = size / 2;

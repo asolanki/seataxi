@@ -77,7 +77,7 @@ export class Wallet {
     }
     this.fareRow.hidden = s.fare === null;
     if (s.fare !== null) {
-      this.fareValue.textContent = `$${money(s.fare)}`;
+      this.fareValue.textContent = money(s.fare); // 7-segment digits: the "FARE" label carries the unit
       const lit = Math.round(Math.min(1, Math.max(0, s.progress)) * SEGMENTS);
       this.segments.forEach((seg, i) => seg.classList.toggle('on', i < lit));
     }

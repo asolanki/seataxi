@@ -5,217 +5,301 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>SeaTaxi</title>
     <style>
+      /*
+       * Design language: every stream is a real object in or around a Seattle taxi (street blades,
+       * the roof top-light, a gig phone on the dash, a taxi meter that prints receipts, a Metro
+       * bus headsign), with Crazy Taxi arcade type for scoring moments and rider speech.
+       * The HUD scales with the window: --ui is set from JS and applied with CSS zoom.
+       */
       :root {
-        --teal: #1fb5a8;
-        --glass: rgba(16, 22, 28, 0.58);
-        --glass-edge: rgba(255, 255, 255, 0.14);
-        --ink: #eaf3f3;
+        --ui: 1;
+        --map: 200px;
+        --ink: #0b0b0d;
+        --sign: #00704a;
+        --amber: #ffb000;
+        --led-red: #ff2d2d;
+        --led-green: #43ff7a;
+        --arcade: #ffe400;
+        --paper: #fbfaf5;
+        --sign-font: Overpass, 'Arial Narrow', Arial, sans-serif;
+        --led-font: Doto, monospace;
+        --seg-font: DSEG7, monospace;
+        --arcade-font: Rubik, Impact, sans-serif;
+        --mono-font: 'IBM Plex Mono', monospace;
       }
-      html, body { margin: 0; height: 100%; overflow: hidden; background: #d9e3ea; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+      html, body { margin: 0; height: 100%; overflow: hidden; background: #d9e3ea; font-family: var(--sign-font); }
       canvas { display: block; }
       body > canvas { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; }
       body > canvas.orbiting { cursor: grabbing; }
-      button { font: inherit; cursor: pointer; color: var(--ink); background: #153e46; border: 1px solid #ffffff50; border-radius: 8px; padding: 9px 14px; pointer-events: auto; }
-      button:focus-visible { outline: 3px solid var(--teal); outline-offset: 3px; }
-      #map-toggle { position: absolute; right: 24px; top: calc(clamp(140px, 20vw, 230px) + 24px); }
-      #menu-toggle { position: absolute; right: 24px; top: calc(clamp(140px, 20vw, 230px) + 66px); }
-      /* Pause menu: the game stops underneath. */
-      #menu { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(460px, calc(100vw - 32px)); max-height: calc(100vh - 48px); overflow: auto; padding: 18px 20px; box-sizing: border-box; color: var(--ink); font-size: 13px; line-height: 1.45; z-index: 5; }
-      #menu h2 { margin: 0 0 12px; font-size: 20px; }
-      #menu h3 { margin: 14px 0 4px; font-size: 12px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--teal); }
-      #menu p { margin: 0; opacity: 0.9; }
-      #menu a { color: var(--teal); }
-      #rules table { width: 100%; border-collapse: collapse; margin-top: 6px; font-size: 12px; }
-      #rules th { text-align: left; white-space: nowrap; padding: 3px 8px 3px 0; color: var(--teal); font-weight: 700; vertical-align: top; }
-      #rules td { padding: 3px 6px 3px 0; opacity: 0.9; vertical-align: top; }
-      #rules td:last-child { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
-      #menu label { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 10px; font-weight: 600; }
-      #menu select, #menu input { flex: 0 0 60%; font: inherit; }
-      #resume { width: 100%; }
-      /* Touch controls (phones/tablets): steering pad bottom-left, pedals bottom-right. */
+      [hidden] { display: none !important; }
+      kbd { display: inline-block; min-width: 1.1em; padding: 2px 5px 0; border-radius: 4px; background: #f2f0ea; color: #111; font: 800 11px/1.3 var(--sign-font); text-align: center; box-shadow: 0 2px 0 #000, inset 0 -2px 0 #c9c5ba; }
+      /* Keycap buttons (Map, Menu, sound). */
+      button { font: 800 13px/1 var(--sign-font); color: #f2f2f2; background: linear-gradient(#2a2a30, #16161a); border: 2px solid #000; border-radius: 8px; padding: 8px 12px 6px; cursor: pointer; pointer-events: auto; box-shadow: 0 3px 0 #000; }
+      button:active { transform: translateY(2px); box-shadow: 0 1px 0 #000; }
+      button:focus-visible { outline: 3px solid var(--arcade); outline-offset: 2px; }
+      @keyframes flicker { 0% { opacity: 0.2; } 20% { opacity: 1; } 35% { opacity: 0.35; } 50%, 100% { opacity: 1; } }
+      @keyframes punch { 0% { transform: scale(1.6); opacity: 0; } 60% { transform: scale(0.94); opacity: 1; } 100% { transform: scale(1); } }
+      @keyframes buzz { 0%, 100% { transform: none; } 20% { transform: translateX(-3px) rotate(-1deg); } 40% { transform: translateX(3px) rotate(1deg); } 60% { transform: translateX(-2px); } 80% { transform: translateX(2px); } }
+
+      #hud { position: fixed; inset: 0; pointer-events: none; zoom: var(--ui); color: #fff; }
+
+      /* Street-name blades: Seattle green with the white inner border, plus a brown neighborhood plate. */
+      #street { position: absolute; left: 16px; top: 16px; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+      #street-name { background: var(--sign); color: #fff; font: 800 30px/1 var(--sign-font); padding: 7px 16px 4px; border-radius: 6px; box-shadow: inset 0 0 0 2px var(--sign), inset 0 0 0 4px #fff, 0 3px 0 #0008; white-space: nowrap; }
+      #street-name.off { background: #4b5560; box-shadow: inset 0 0 0 2px #4b5560, inset 0 0 0 4px #fff, 0 3px 0 #0008; }
+      #street-next { background: var(--sign); font: 700 14px/1 var(--sign-font); padding: 5px 10px 3px; border-radius: 4px; box-shadow: inset 0 0 0 1.5px #fff, 0 2px 0 #0008; }
+      #street-next:empty { display: none; }
+      #street-sub { background: #6b3f1f; color: #f6ead8; font: 800 11px/1 var(--sign-font); padding: 5px 8px 3px; border-radius: 3px; letter-spacing: 0.06em; text-transform: uppercase; box-shadow: 0 2px 0 #0008; }
+
+      /* Roof top-light: status and clock in amber dot matrix. */
+      #toplight { position: absolute; left: 50%; top: 10px; transform: translateX(-50%); background: linear-gradient(#26262a, #0d0d10); border-radius: 18px 18px 6px 6px; padding: 9px 22px 6px; box-shadow: 0 4px 0 #000a, inset 0 0 0 2px #3b3b40; white-space: nowrap; }
+      #status-text { font: 900 21px/1 var(--led-font); color: var(--amber); text-shadow: 0 0 8px #ff8a00; letter-spacing: 0.06em; }
+      #toplight.off #status-text { color: #8a2b20; text-shadow: none; }
+      #toplight.fresh #status-text { animation: flicker 0.35s steps(1) both; }
+
+      /* Arcade combos: the edge case building now, and every one that banks. */
+      #stunt { position: absolute; left: 50%; top: 66px; transform: translateX(-50%) scale(0.6) rotate(-3deg); opacity: 0; display: flex; flex-direction: column; align-items: center; transition: opacity 0.12s, transform 0.2s cubic-bezier(0.3, 1.7, 0.5, 1); white-space: nowrap; }
+      #stunt.on { opacity: 1; transform: translateX(-50%) scale(1) rotate(-3deg); }
+      #stunt-label { font: italic 900 46px/1 var(--arcade-font); color: var(--arcade); -webkit-text-stroke: 9px #d40000; paint-order: stroke fill; text-transform: uppercase; filter: drop-shadow(0 5px 0 #000); }
+      #stunt-label.fresh { animation: punch 0.22s ease-out; }
+      #stunt-row { display: flex; align-items: baseline; gap: 12px; margin-top: 2px; }
+      #stunt-value { font: italic 900 30px/1 var(--arcade-font); color: #fff; -webkit-text-stroke: 7px #000; paint-order: stroke fill; }
+      #stunt-streak { font: italic 900 32px/1 var(--arcade-font); color: #6dff4a; -webkit-text-stroke: 7px #000; paint-order: stroke fill; }
+      #streak-bar { width: 170px; height: 10px; margin-top: 6px; border: 3px solid #000; border-radius: 7px; background: #3a3a3a; overflow: hidden; box-shadow: 0 3px 0 #000; }
+      #streak-bar > i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, #ff2200, #ffb300, #fff36b); }
+      #bounty-feed { position: absolute; left: 50%; top: 178px; transform: translateX(-50%); margin: 0; padding: 0; list-style: none; text-align: center; }
+      #bounty-feed li { font: italic 900 24px/1.25 var(--arcade-font); color: #fff; -webkit-text-stroke: 6px #000; paint-order: stroke fill; text-transform: uppercase; white-space: nowrap; animation: bounty 2.2s ease-out forwards; }
+      #bounty-feed li b { color: var(--arcade); }
+      #bounty-feed li.lost { color: #ff5a4a; font-size: 20px; }
+      @keyframes bounty { 0% { opacity: 0; transform: scale(1.7) rotate(-4deg); } 9% { opacity: 1; transform: scale(0.95) rotate(-2deg); } 14% { transform: none; } 75% { opacity: 1; } 100% { opacity: 0; transform: translateY(-22px); } }
+      .wallet-chip { position: fixed; z-index: 4; pointer-events: none; font: italic 900 calc(26px * var(--ui)) var(--arcade-font); color: var(--arcade); -webkit-text-stroke: calc(6px * var(--ui)) #000; paint-order: stroke fill; white-space: nowrap; }
+
+      /* Minimap, with Map and Menu keycaps beside it. */
+      #minimap { position: absolute; right: 16px; top: 16px; width: var(--map); height: var(--map); border-radius: 50%; box-shadow: 0 0 0 5px var(--ink), 0 7px 0 5px #0007; }
+      #corner { position: absolute; right: calc(16px + var(--map) + 14px); top: 16px; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+      #corner button kbd { margin-left: 6px; }
+
+      /* The gig phone on the dash: SeaTaxi Driver. */
+      #phone { position: absolute; right: 16px; top: calc(var(--map) + 34px); width: 252px; max-height: calc(100vh / var(--ui) - var(--map) - 34px - 252px); display: flex; flex-direction: column; padding: 8px; border-radius: 28px; background: var(--ink); box-shadow: 0 10px 24px #0008, inset 0 0 0 2px #2c2c30; box-sizing: border-box; pointer-events: auto; }
+      #phone.buzz { animation: buzz 0.28s linear; }
+      .screen { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; border-radius: 21px; background: #f3f1ec; color: #15151a; overflow: hidden; font: 600 12px/1.35 var(--sign-font); }
+      .screen > * { flex: none; }
+      .app-bar { display: flex; align-items: center; gap: 8px; padding: 8px 12px 6px; background: #101014; color: #fff; font: 900 12px/1 var(--sign-font); }
+      .app-bar .app { flex: 1; }
+      #app-rating { color: var(--arcade); }
+      #mute { padding: 2px 6px 0; font-size: 12px; border-width: 1px; box-shadow: none; background: #2a2a30; }
+      #mute[aria-pressed="true"] { text-decoration: line-through; opacity: 0.6; }
+      #app-notice { margin: 8px 8px 0; padding: 7px 9px 6px; border-radius: 12px; background: #fff; box-shadow: 0 2px 6px #0002; font-size: 11.5px; line-height: 1.35; }
+      #app-notice::before { content: 'SEATAXI · NOW'; display: block; font: 900 9px/1 var(--sign-font); letter-spacing: 0.1em; color: #8a8a90; margin-bottom: 3px; }
+      #app-notice.fresh { animation: notice-in 0.3s ease-out; }
+      @keyframes notice-in { from { transform: translateY(-110%); opacity: 0; } to { transform: none; opacity: 1; } }
+      #app-nav { margin: 8px; padding: 8px 10px 7px; border-radius: 12px; background: #15151a; color: #fff; border-left: 6px solid var(--nav, var(--arcade)); }
+      #fare-title { margin: 0; font: 900 17px/1.1 var(--sign-font); }
+      #fare-objective { margin: 3px 0 0; font-size: 12px; opacity: 0.85; }
+      #app-intro { margin: 0 10px 8px; font-size: 12px; line-height: 1.4; }
+      #start-shift { display: block; width: calc(100% - 16px); margin: 0 8px 10px; padding: 11px 8px 9px; font: italic 900 17px/1 var(--arcade-font); color: #08200f; background: #3ddc6b; border: 3px solid #000; border-radius: 12px; box-shadow: 0 4px 0 #000; text-transform: uppercase; }
+      #rider-card { margin: 0 8px 8px; display: grid; grid-template-columns: 54px 1fr; gap: 9px; align-items: start; }
+      #rider-card.fresh { animation: punch 0.3s ease-out; }
+      #rider-portrait { width: 54px; height: 54px; border-radius: 50%; box-shadow: 0 0 0 2px #15151a; }
+      #rider-name { display: block; font: 900 15px/1.1 var(--sign-font); }
+      #rider-role { display: block; font: 900 10px/1.2 var(--sign-font); letter-spacing: 0.08em; text-transform: uppercase; color: #0f7c52; }
+      #rider-bio { margin: 3px 0 0; font-size: 11.5px; line-height: 1.3; font-style: italic; opacity: 0.85; }
+      #heart { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; padding: 5px 8px 3px; border-radius: 10px; background: #15151a; color: #ff4d6d; font: 900 13px/1 var(--sign-font); }
+      #heart svg { flex: 1; height: 20px; overflow: hidden; }
+      #heart polyline { animation: ecg var(--beat, 0.8s) linear infinite; }
+      #heart.stressed { color: #ff2d2d; background: #2a0d12; }
+      @keyframes ecg { from { transform: translateX(0); } to { transform: translateX(-40px); } }
+      #offers { list-style: none; margin: 0 8px 8px; padding: 0; display: grid; gap: 5px; flex: 0 1 auto; min-height: 0; overflow: auto; }
+      #offers li { position: relative; display: grid; grid-template-columns: 30px 1fr auto; gap: 8px; align-items: center; padding: 6px 8px 8px; border-radius: 10px; background: #fff; box-shadow: inset 4px 0 0 var(--tier); opacity: 0.75; }
+      #offers li > div { min-width: 0; }
+      #offers li > div > div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      #offers li.focus { opacity: 1; box-shadow: inset 4px 0 0 var(--tier), 0 0 0 2px var(--tier); }
+      #offers li.fresh { animation: notice-in 0.3s ease-out; }
+      #offers canvas { width: 30px; height: 30px; border-radius: 50%; }
+      #offers b { font-weight: 900; font-size: 13px; }
+      #offers span { color: #66666c; }
+      #offers em { font: italic 900 18px/1 var(--arcade-font); color: var(--tier); -webkit-text-stroke: 4px #15151a; paint-order: stroke fill; }
+      #offers .bio { display: none; grid-column: 1 / -1; margin: 2px 0 0; font-style: italic; font-size: 11px; line-height: 1.3; color: #333; }
+      #offers li.focus .bio { display: block; }
+      #offers i { position: absolute; left: 8px; right: 8px; bottom: 3px; height: 2px; border-radius: 1px; background: var(--tier); transform-origin: left; }
+      #offers li.late i { animation: flicker 0.5s steps(1) infinite; }
+
+      /* Rider speech: a comic bubble pointing at the phone. */
+      #bubble { position: absolute; right: calc(16px + 252px + 22px); top: calc(var(--map) - 10px); max-width: 290px; padding: 10px 15px 9px; background: #fff; color: #000; border: 4px solid #000; border-radius: 22px; box-shadow: 0 5px 0 #000; font: italic 800 19px/1.15 var(--arcade-font); transform: rotate(-2deg); }
+      #bubble::after { content: ''; position: absolute; right: -24px; top: 18px; border: 12px solid transparent; border-left: 18px solid #000; }
+      #bubble b { display: block; font: italic 900 13px/1 var(--arcade-font); color: #d40000; text-transform: uppercase; margin-bottom: 3px; }
+      #bubble.fresh { animation: punch 0.25s ease-out; }
+
+      /* The taxi meter, bottom right, printing receipts out of its top. */
+      #dash { position: absolute; right: 16px; bottom: 16px; }
+      #wallet { position: relative; z-index: 2; width: 292px; box-sizing: border-box; padding: 10px 14px 12px; border-radius: 12px; background: linear-gradient(#232327, #0e0e11); box-shadow: 0 6px 0 #000b, inset 0 0 0 2px #38383d; color: #8f9a9c; font: 800 10px/1 var(--sign-font); letter-spacing: 0.12em; }
+      .m-row { display: flex; justify-content: space-between; align-items: flex-end; gap: 10px; }
+      .m-col { display: flex; flex-direction: column; gap: 4px; }
+      .seg { font-family: var(--seg-font); letter-spacing: 0; }
+      #wallet-time-value { font-size: 26px; color: var(--amber); text-shadow: 0 0 10px #ff800080; }
+      #wallet-time.low #wallet-time-value { color: var(--led-red); animation: flicker 1s steps(1) infinite; }
+      #wallet-fare-value { font-size: 20px; color: var(--led-green); text-shadow: 0 0 8px #00ff5080; }
+      #wallet-fare-bar { display: flex; gap: 3px; height: 6px; margin-top: 8px; }
+      #wallet-fare-bar i { flex: 1; border-radius: 1px; background: #1d2b21; }
+      #wallet-fare-bar i.on { background: var(--led-green); box-shadow: 0 0 6px #43ff7a99; }
+      #wallet-cut { margin-top: 9px; }
+      #wallet-cut-value { font-size: 42px; line-height: 1; color: var(--led-red); text-shadow: 0 0 12px #ff000080; }
+      #wallet.gain #wallet-cut-value { animation: led-gain 0.5s ease-out; }
+      @keyframes led-gain { 0% { color: #fff; text-shadow: 0 0 22px #ff3b3b; } 100% { color: var(--led-red); } }
+      #speed { font-size: 22px; color: #d8f2ff; text-shadow: 0 0 8px #8fd8ff80; text-align: right; }
+      #data { margin-top: 9px; padding-top: 8px; border-top: 1px solid #2c2c31; display: flex; align-items: baseline; gap: 7px; }
+      #data .seg { font-size: 16px; color: var(--led-green); text-shadow: 0 0 6px #00ff5070; }
+      #data-best { margin-left: auto; color: var(--arcade); }
+      #wallet-kept { margin-top: 6px; letter-spacing: 0.08em; }
+      #wallet-kept b { color: #ff8a80; }
+      #wallet-kept.flash { animation: flicker 0.6s steps(1); }
+      #override { margin-top: 9px; display: flex; align-items: center; gap: 9px; opacity: 0.55; transition: opacity 0.2s; }
+      #override.ready { opacity: 1; }
+      #override div { position: relative; flex: 1; height: 14px; border-radius: 3px; background: repeating-linear-gradient(-45deg, #ffd200 0 8px, #111 8px 16px); box-shadow: inset 0 0 0 2px #111; overflow: hidden; }
+      #override i { position: absolute; inset: 0; left: auto; display: block; background: #111e; }
+      #override.on { color: var(--arcade); }
+      #override.on div { animation: hazard 0.3s linear infinite; box-shadow: inset 0 0 0 2px #111, 0 0 12px #ffb300; }
+      #override.charged div { animation: flicker 0.3s steps(1); }
+      @keyframes hazard { to { background-position: 22.6px 0; } }
+      #receipt { position: absolute; z-index: 1; right: calc(100% - 14px); bottom: 62px; width: 224px; padding: 12px 24px 10px 18px; box-sizing: border-box; background: var(--paper); color: #222; font: 500 11px/1.45 var(--mono-font); text-transform: uppercase; box-shadow: 0 6px 14px #0006; transform: translateX(105%); visibility: hidden; clip-path: polygon(6px 0, 100% 0, 100% 100%, 6px 100%, 0 95%, 6px 90%, 0 85%, 6px 80%, 0 75%, 6px 70%, 0 65%, 6px 60%, 0 55%, 6px 50%, 0 45%, 6px 40%, 0 35%, 6px 30%, 0 25%, 6px 20%, 0 15%, 6px 10%, 0 5%); }
+      #receipt.printing { visibility: visible; animation: feed 0.9s steps(9) forwards; }
+      #receipt.torn { visibility: visible; animation: tear 0.5s ease-in forwards; }
+      @keyframes feed { from { transform: translateX(105%); } to { transform: none; } }
+      @keyframes tear { from { transform: none; opacity: 1; } to { transform: translate(-70px, -50px) rotate(-14deg); opacity: 0; } }
+      #receipt .ln { display: flex; gap: 4px; }
+      #receipt .ln i { flex: 1; border-bottom: 2px dotted #999; margin-bottom: 4px; }
+      #receipt .hd { font-weight: 700; text-align: center; margin-bottom: 4px; }
+      #receipt .you { font-weight: 700; }
+      #receipt .ft { margin-top: 4px; text-align: center; }
+
+      /* Dispatch radio: a King County Metro LED headsign. */
+      #ticker { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); display: flex; align-items: center; gap: 10px; max-width: 480px; padding: 7px 12px 5px 7px; border-radius: 7px; background: #050505; box-shadow: inset 0 0 0 3px #2a2a2a, 0 4px 0 #0008; }
+      #ticker .route { flex: none; padding: 4px 6px 2px; border-radius: 3px; background: #fff; color: #000; font: 900 15px/1 var(--sign-font); }
+      #ticker .scroll { overflow: hidden; white-space: nowrap; }
+      #ticker-text { display: inline-block; font: 700 18px/1.1 var(--led-font); color: #ff9d00; text-shadow: 0 0 6px #ff7b00; letter-spacing: 0.04em; text-transform: uppercase; }
+      #ticker .scroll.fresh #ticker-text { animation: flicker 0.35s steps(1); }
+      #ticker .scroll.marquee #ticker-text { animation: marquee var(--dur, 8s) linear 0.8s forwards; }
+      @keyframes marquee { to { transform: translateX(var(--shift, 0)); } }
+
+      #help { position: absolute; left: 16px; bottom: 16px; max-width: 250px; padding: 7px 10px 5px; border-radius: 8px; background: #0b0b0dcc; font: 700 12px/1.9 var(--sign-font); }
+      @media (max-width: 1120px) { #help { bottom: 64px; } }
+      #attribution { position: absolute; left: 50%; bottom: 2px; transform: translateX(-50%); font: 600 10px/1 var(--sign-font); opacity: 0.8; white-space: nowrap; text-shadow: 0 1px 0 #000a; }
+      /* Frame profiler (backquote). */
+      #perf { position: fixed; left: 50%; top: 60px; transform: translateX(-50%); margin: 0; padding: 8px 12px; z-index: 10; pointer-events: none; font: 12px/1.35 var(--mono-font); color: #eaf3f3; background: rgba(16, 22, 28, 0.85); border-radius: 8px; }
+
+      /* Touch controls: arcade buttons. */
       #touch { position: fixed; inset: auto 0 0 0; height: 0; pointer-events: none; z-index: 3; }
       #touch-steer, #touch button { pointer-events: auto; touch-action: none; user-select: none; -webkit-user-select: none; }
-      #touch-steer { position: fixed; left: 16px; bottom: 20px; width: min(42vw, 260px); height: 72px; border-radius: 36px; display: flex; align-items: center; justify-content: center; }
-      #touch-steer i { width: 60px; height: 60px; border-radius: 50%; background: var(--teal); opacity: 0.85; transition: transform 0.12s; }
+      #touch-steer { position: fixed; left: 16px; bottom: 20px; width: min(42vw, 260px); height: 72px; border-radius: 36px; display: flex; align-items: center; justify-content: center; background: #0b0b0dcc; border: 3px solid #000; }
+      #touch-steer i { width: 60px; height: 60px; border-radius: 50%; background: var(--arcade); border: 3px solid #000; transition: transform 0.12s; }
       #touch-steer.on i { transition: none; }
       #touch-pedals { position: fixed; right: 16px; bottom: 20px; display: grid; grid-template-columns: auto auto; gap: 10px; }
-      #touch button { min-width: 74px; min-height: 64px; font-size: 15px; font-weight: 700; }
-      #touch button.gas { grid-row: span 2; min-height: 138px; background: #1f6b5e; }
-      #touch button.on { background: var(--teal); color: #08201d; }
+      #touch button { min-width: 74px; min-height: 64px; font: italic 900 16px/1 var(--arcade-font); text-transform: uppercase; border: 3px solid #000; border-radius: 14px; box-shadow: 0 4px 0 #000; background: #2f7dd1; color: #fff; }
+      #touch button.gas { grid-row: span 2; min-height: 138px; background: #3ddc6b; color: #08200f; }
+      #touch button[data-code="KeyS"] { background: #e8423a; }
+      #touch button.boost { background: var(--arcade); color: #000; }
+      #touch button.on { transform: translateY(3px); box-shadow: 0 1px 0 #000; filter: brightness(1.2); }
       body.touch #help { display: none; }
-      body.touch #speedo { bottom: auto; top: calc(clamp(140px, 20vw, 230px) + 112px); }
-      body.touch #wallet { bottom: 176px; }
+      body.touch #dash { bottom: 248px; }
+
       /* Full map: a see-through, click-through overlay; the game keeps running underneath. */
-      #map-overlay { position: fixed; inset: 56px 24px 64px; pointer-events: none; color: var(--ink); display: flex; flex-direction: column; align-items: center; }
-      #map-overlay h2 { margin: 0 0 6px; font-size: 16px; text-shadow: 0 1px 3px #000a; }
-      #map-overlay p { margin: 6px 0 0; font-size: 12px; text-shadow: 0 1px 3px #000a; }
+      #map-overlay { position: fixed; inset: 56px 24px 64px; pointer-events: none; color: #fff; display: flex; flex-direction: column; align-items: center; }
+      #map-overlay h2 { margin: 0 0 6px; font: 800 18px/1 var(--sign-font); zoom: var(--ui); background: var(--sign); padding: 6px 14px 3px; border-radius: 5px; box-shadow: inset 0 0 0 2px var(--sign), inset 0 0 0 4px #fff; }
+      #map-overlay p { margin: 6px 0 0; font: 700 12px/1.3 var(--sign-font); zoom: var(--ui); text-shadow: 0 1px 3px #000; }
       #full-map { width: 100%; flex: 1; min-height: 0; }
-      #game-panel { position: absolute; left: 16px; top: 122px; width: min(280px, calc(100vw - 32px)); padding: 14px; box-sizing: border-box; font-size: 13px; }
-      #game-panel h2 { font-size: 18px; margin: 0 0 8px; }
-      #game-panel p { margin: 8px 0; line-height: 1.4; }
-      /* Rider card: portrait, name and age, kind of ride, a line of who they are. */
-      #rider-card { display: grid; grid-template-columns: 64px 1fr; gap: 10px; align-items: start; margin: 2px 0 6px; }
-      #rider-portrait { width: 64px; height: 64px; border-radius: 50%; }
-      #rider-name { display: block; font-size: 15px; font-weight: 800; }
-      #rider-role { display: block; font-size: 11px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--teal); margin-top: 1px; }
-      #game-panel #rider-bio { margin: 4px 0 0; font-size: 12px; line-height: 1.35; opacity: 0.85; font-style: italic; }
-      #rider-card.fresh { animation: card-in 0.45s ease-out; }
-      /* Waiting riders: color = ride length (red short, yellow medium, green long); bar = patience. */
-      #offers { list-style: none; margin: 6px 0; padding: 0; display: grid; gap: 4px; }
-      #offers li { position: relative; display: grid; grid-template-columns: 28px 1fr; gap: 8px; align-items: center; padding: 4px 6px 6px 8px; border-radius: 8px; border-left: 3px solid var(--tier); background: rgba(255, 255, 255, 0.04); font-size: 11.5px; line-height: 1.3; opacity: 0.7; }
-      #offers li.focus { opacity: 1; background: rgba(255, 255, 255, 0.1); }
-      #offers canvas { width: 28px; height: 28px; border-radius: 50%; }
-      #offers span { opacity: 0.7; }
-      #offers em { font-style: normal; font-weight: 700; color: var(--tier); }
-      #offers i { position: absolute; left: 8px; bottom: 2px; height: 2px; border-radius: 1px; background: var(--tier); opacity: 0.8; }
-      @keyframes card-in { from { opacity: 0; transform: translateX(-12px); } to { opacity: 1; transform: none; } }
-      /* Wallet: Crazy Taxi's fare meter by way of a robotaxi. Big rolling digits, gold on gain. */
-      #wallet { position: absolute; right: 16px; bottom: 104px; min-width: 196px; padding: 10px 16px 10px; text-align: right; }
-      #wallet-time { font: italic 900 40px/1 system-ui, sans-serif; color: #ffd23f; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; text-shadow: 0 2px 0 #6b4500, 0 0 14px rgba(255, 210, 63, 0.35); }
-      #wallet-time small { font: italic 800 12px system-ui, sans-serif; color: #ffd23f; margin-left: 6px; letter-spacing: 0.08em; text-transform: uppercase; }
-      #wallet-time.low { color: #ff6b5b; text-shadow: 0 2px 0 #5a1208, 0 0 14px rgba(255, 107, 91, 0.45); animation: pulse-low 1s ease-in-out infinite; }
-      @keyframes pulse-low { 50% { opacity: 0.55; } }
-      #wallet-fare { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; align-items: baseline; margin-top: 8px; font-size: 11px; font-weight: 800; letter-spacing: 0.1em; color: #f2b33d; }
-      #wallet-fare b { font-size: 18px; letter-spacing: 0; text-align: right; font-variant-numeric: tabular-nums; }
-      #wallet-fare-bar { grid-column: 1 / -1; display: flex; gap: 2px; height: 6px; }
-      #wallet-fare-bar i { flex: 1; border-radius: 1px; background: rgba(255, 255, 255, 0.14); }
-      #wallet-fare-bar i.on { background: #f2b33d; box-shadow: 0 0 6px rgba(242, 179, 61, 0.6); }
-      #wallet-cut { margin-top: 8px; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
-      #wallet-cut span { font-size: 10px; font-weight: 800; letter-spacing: 0.14em; color: var(--teal); }
-      #wallet-cut b { display: inline-block; transform-origin: right center; font: italic 900 34px/1 system-ui, sans-serif; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; color: #fff; }
-      #wallet-cut b::before { content: '$'; font-size: 20px; margin-right: 2px; color: var(--teal); }
-      #wallet.gain #wallet-cut b { animation: gain 0.55s ease-out; }
-      @keyframes gain { 0% { color: #ffd23f; transform: scale(1.18); text-shadow: 0 0 18px rgba(255, 210, 63, 0.8); } 100% { color: #fff; transform: none; text-shadow: none; } }
-      #wallet-kept { margin-top: 4px; font-size: 11px; opacity: 0.6; font-variant-numeric: tabular-nums; }
-      #wallet-kept.flash { animation: kept 0.8s ease-out; }
-      /* OVERRIDE meter: charged by bounties, drained by boost (E). Dim until there's enough to fire. */
-      #override { margin-top: 8px; display: flex; align-items: center; gap: 8px; font: 800 10px system-ui, sans-serif; letter-spacing: 0.14em; opacity: 0.5; transition: opacity 0.2s; }
-      #override.ready { opacity: 1; }
-      #override div { flex: 1; height: 6px; border-radius: 3px; background: rgba(255, 255, 255, 0.15); overflow: hidden; }
-      #override i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, #ff4d6d, #ffd23f); }
-      #override.on { color: #ffd23f; text-shadow: 0 0 8px #ff4d6d; }
-      #override.on i { animation: override-flicker 0.12s steps(2) infinite; }
-      #override.charged div { animation: override-pulse 0.4s ease-out; }
-      @keyframes override-flicker { 50% { filter: brightness(1.6); } }
-      @keyframes override-pulse { from { box-shadow: 0 0 0 3px #ffd23f80; } to { box-shadow: none; } }
-      @keyframes kept { 0% { color: #ff6b5b; opacity: 1; } 100% { color: inherit; opacity: 0.6; } }
-      .wallet-chip { position: fixed; z-index: 4; pointer-events: none; font: italic 900 22px system-ui, sans-serif; color: #ffd23f; text-shadow: 0 2px 0 #6b4500, 0 0 10px rgba(0, 0, 0, 0.5); white-space: nowrap; }
-      #data-line { font-size: 12px; color: #9fd8d1; }
-      #comfort { width: 100%; accent-color: var(--teal); }
-      #rider-message { color: #d1ece9; min-height: 36px; }
-      #game-actions { display: flex; gap: 8px; margin-top: 12px; }
-      #game-actions button { flex: 1; }
-      /* Dispatch radio: one announcement at a time, bottom center. */
-      #ticker { position: absolute; left: 50%; bottom: 26px; transform: translateX(-50%); width: max-content; max-width: calc(100vw - 820px); padding: 6px 14px; font-size: 13px; line-height: 1.35; text-align: center; }
-      @media (max-width: 1150px) { #ticker { bottom: 104px; max-width: calc(100vw - 200px); } }
-      #ticker b { color: var(--teal); letter-spacing: 0.12em; font-size: 11px; margin-right: 6px; }
-      #ticker.fresh { animation: ticker 0.6s ease-out; }
-      @keyframes ticker { from { opacity: 0; transform: translateX(-50%) translateY(6px); } to { opacity: 1; transform: translateX(-50%); } }
-      [hidden] { display: none !important; }
-      /* Phone landscape: compact the shift panel so the road stays visible. */
+
+      /* Pause menu: the meter housing, LED title, arcade resume button. */
+      #menu { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); zoom: var(--ui); width: min(480px, calc((100vw - 32px) / var(--ui))); max-height: calc((100vh - 48px) / var(--ui)); overflow: auto; padding: 18px 20px; box-sizing: border-box; border-radius: 16px; background: linear-gradient(#232327, #0e0e11); box-shadow: 0 10px 0 #000b, inset 0 0 0 2px #38383d; color: #eceae4; font: 600 13px/1.45 var(--sign-font); z-index: 5; }
+      #menu h2 { margin: 0 0 12px; font: 900 28px/1 var(--led-font); color: var(--amber); text-shadow: 0 0 8px #ff8a00; letter-spacing: 0.08em; }
+      #menu h3 { margin: 16px 0 4px; font: 900 12px/1 var(--sign-font); letter-spacing: 0.12em; text-transform: uppercase; color: var(--arcade); }
+      #menu p { margin: 0; opacity: 0.9; }
+      #menu a { color: var(--arcade); }
+      #menu label { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 10px; font-weight: 800; }
+      #menu select, #menu input { flex: 0 0 60%; font: inherit; accent-color: var(--amber); }
+      #menu select { padding: 5px 8px 3px; color: #eceae4; background: #16161a; border: 2px solid #38383d; border-radius: 6px; }
+      #resume { width: 100%; padding: 12px; font: italic 900 20px/1 var(--arcade-font); text-transform: uppercase; color: #000; background: var(--arcade); border: 3px solid #000; border-radius: 12px; box-shadow: 0 4px 0 #000; }
+      #rules table { width: 100%; border-collapse: collapse; margin-top: 6px; font-size: 12px; }
+      #rules th { text-align: left; white-space: nowrap; padding: 3px 8px 3px 0; color: var(--amber); font-weight: 900; vertical-align: top; }
+      #rules td { padding: 3px 6px 3px 0; opacity: 0.9; vertical-align: top; }
+      #rules td:last-child { text-align: right; white-space: nowrap; font-weight: 900; color: var(--led-green); }
+
+      @media (prefers-reduced-motion: reduce) {
+        #hud *, #receipt, #phone { animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition: none !important; }
+      }
+      /* Phone landscape: the dash phone goes left under the street sign, the meter compacts beside the pedals. */
       @media (max-height: 500px) {
-        #game-panel { top: 64px; width: 230px; padding: 8px 10px; font-size: 11px; }
-        #game-panel h2 { font-size: 14px; margin-bottom: 4px; }
-        #game-panel p { margin: 4px 0; }
-        #fare-objective, #data-line, #ticker { display: none; }
-        #wallet { bottom: 92px; min-width: 160px; padding: 6px 12px; }
-        #wallet-time { font-size: 28px; }
-        #wallet-cut b { font-size: 24px; }
-        #rider-card { grid-template-columns: 44px 1fr; }
-        #rider-portrait { width: 44px; height: 44px; }
-        #game-panel #rider-bio { display: none; }
-        body.touch #speedo { display: none; }
-        #game-actions button { padding: 6px 8px; }
-        #help { display: none; }
+        :root { --map: 128px; }
+        #street-name { font-size: 20px; }
+        #street-sub, #street-next, #help, #ticker, #bubble, #app-intro, #data, #wallet-kept, #corner kbd { display: none !important; }
+        #phone { left: 12px; right: auto; top: 62px; width: 220px; max-height: calc(100vh - 78px); padding: 6px; border-radius: 20px; }
+        #rider-bio, #offers .bio { display: none !important; }
+        #wallet { width: 210px; padding: 7px 10px 8px; }
+        #wallet-cut-value { font-size: 28px; }
+        #wallet-time-value { font-size: 20px; }
+        body.touch #dash { right: 190px; bottom: 16px; }
+        #stunt { top: 52px; transform: translateX(-50%) scale(0.45); }
+        #stunt.on { transform: translateX(-50%) scale(0.7) rotate(-3deg); }
+        #bounty-feed { top: 130px; }
       }
       @media (max-width: 760px) {
-        #status { top: auto !important; bottom: 115px; font-size: 10px !important; }
-        #game-panel { top: 120px; width: 220px; padding: 10px; }
-        #help { max-width: calc(100vw - 190px); font-size: 10px !important; }
-        #attribution { font-size: 8px !important; }
-        #ticker { display: none; }
-        #stunt { top: auto !important; bottom: 155px; }
-        #bounty-feed { top: auto !important; bottom: 205px; }
-        #map-overlay { inset: 40px 8px 48px; }
+        #ticker, #help, #bubble { display: none !important; }
       }
-      #hud { position: fixed; inset: 0; pointer-events: none; color: var(--ink); }
-      /* Robotaxi HUD: dark glass panels with a teal accent. */
-      .panel { background: var(--glass); border: 1px solid var(--glass-edge); border-radius: 14px; backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18); }
-      #speedo { position: absolute; right: 16px; bottom: 16px; padding: 8px 16px 10px; min-width: 112px; text-align: right; }
-      #speed { font-size: 46px; font-weight: 800; font-variant-numeric: tabular-nums; line-height: 1; letter-spacing: -0.02em; }
-      #speed small { font-size: 15px; font-weight: 600; margin-left: 4px; opacity: 0.75; }
-      #speed-bar { height: 3px; margin-top: 7px; border-radius: 2px; background: rgba(255, 255, 255, 0.15); overflow: hidden; }
-      #speed-bar > i { display: block; height: 100%; width: 0; background: var(--teal); }
-      #help { position: absolute; left: 16px; bottom: 16px; padding: 8px 12px; font-size: 12px; line-height: 1.6; opacity: 0.9; }
-      #help b { color: var(--teal); font-weight: 700; }
-      #status { position: absolute; left: 50%; top: 14px; transform: translateX(-50%); padding: 7px 14px; font-size: 13px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; display: flex; align-items: center; gap: 8px; white-space: nowrap; }
-      #status i { width: 9px; height: 9px; border-radius: 50%; background: var(--teal); box-shadow: 0 0 0 0 var(--teal); animation: pulse 2s infinite; }
-      @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(31, 181, 168, 0.6); } 70% { box-shadow: 0 0 0 8px rgba(31, 181, 168, 0); } 100% { box-shadow: 0 0 0 0 rgba(31, 181, 168, 0); } }
-      #attribution { position: absolute; left: 50%; bottom: 6px; transform: translateX(-50%); font-size: 11px; opacity: 0.75; white-space: nowrap; text-shadow: 0 1px 0 #0006; }
-      /* Frame profiler (backquote). */
-      #perf { position: fixed; left: 50%; top: 60px; transform: translateX(-50%); margin: 0; padding: 8px 12px; z-index: 10; pointer-events: none; font: 12px/1.35 ui-monospace, Menlo, monospace; color: #eaf3f3; background: rgba(16, 22, 28, 0.78); border-radius: 8px; }
-      #minimap { position: absolute; right: 16px; top: 16px; width: clamp(140px, 20vw, 230px); height: clamp(140px, 20vw, 230px); filter: drop-shadow(0 6px 14px rgba(0, 0, 0, 0.22)); }
-      /* Street name as a Seattle street-sign blade (diegetic), with neighborhood, heading and the next cross street. */
-      #street { position: absolute; left: 16px; top: 16px; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
-      #street-name { background: #0f6b45; color: #fff; font: 700 clamp(18px, 2.4vw, 28px) "Arial Narrow", "Helvetica Neue", Arial, sans-serif; padding: 4px 14px 5px; border-radius: 5px; box-shadow: inset 0 0 0 2px #0f6b45, inset 0 0 0 4px #fff, 0 3px 0 #0006; letter-spacing: 0.01em; }
-      #street-name.off { background: #4b5560; box-shadow: inset 0 0 0 2px #4b5560, inset 0 0 0 4px #fff, 0 3px 0 #0006; }
-      #street-info { padding: 6px 10px; font-size: 13px; line-height: 1.45; }
-      #street-sub { font-weight: 600; }
-      #street-next { opacity: 0.85; }
-      #street-next:empty { display: none; }
-      /* Edge-case chip: the stunt accruing now, its bounty so far, and the streak multiplier. */
-      #stunt { position: absolute; left: 50%; top: 60px; transform: translateX(-50%) scale(0.9); padding: 8px 16px; display: flex; align-items: center; gap: 12px; opacity: 0; transition: opacity 0.15s, transform 0.15s; white-space: nowrap; }
-      #stunt.on { opacity: 1; transform: translateX(-50%) scale(1); }
-      #stunt-label { font-weight: 800; letter-spacing: 0.1em; text-transform: uppercase; color: var(--teal); }
-      #stunt-value { font: 800 20px system-ui, sans-serif; font-variant-numeric: tabular-nums; min-width: 64px; text-align: right; }
-      #stunt-streak { font: 900 18px system-ui, sans-serif; color: #f2b33d; min-width: 30px; }
-      #streak-bar { width: 70px; height: 5px; border-radius: 3px; background: rgba(255, 255, 255, 0.15); overflow: hidden; }
-      #streak-bar > i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--teal), #f2b33d); }
-      /* Bounty feed: each logged edge case floats up and fades. */
-      #bounty-feed { position: absolute; left: 50%; top: 112px; transform: translateX(-50%); margin: 0; padding: 0; list-style: none; text-align: center; }
-      #bounty-feed li { font: 800 16px system-ui, sans-serif; letter-spacing: 0.02em; color: #fff; text-shadow: 0 2px 6px #000c, 0 0 1px #000; animation: bounty 2.2s ease-out forwards; }
-      #bounty-feed li b { color: #f2b33d; }
-      #bounty-feed li.lost { color: #ff8a80; }
-      @keyframes bounty { 0% { opacity: 0; transform: translateY(8px) scale(0.92); } 10% { opacity: 1; transform: none; } 75% { opacity: 1; } 100% { opacity: 0; transform: translateY(-18px); } }
     </style>
   </head>
   <body>
     <div id="hud">
-      <div id="status" class="panel"><i></i><span id="status-text">SeaTaxi · Available</span></div>
       <div id="street">
         <div id="street-name">&nbsp;</div>
-        <div id="street-info" class="panel"><div id="street-sub"></div><div id="street-next"></div></div>
+        <div id="street-next"></div>
+        <div id="street-sub"></div>
       </div>
-      <div id="stunt" class="panel"><span id="stunt-label">Drift</span><span id="stunt-value">$0.00</span><span id="stunt-streak">×1</span><div id="streak-bar"><i></i></div></div>
+      <div id="toplight"><span id="status-text">AVAILABLE</span></div>
+      <div id="stunt"><b id="stunt-label">Drift</b><div id="stunt-row"><span id="stunt-value">$0.00</span><span id="stunt-streak">×1</span></div><div id="streak-bar"><i></i></div></div>
       <ol id="bounty-feed" aria-live="polite"></ol>
       <canvas id="minimap"></canvas>
-      <button id="map-toggle" aria-controls="map-overlay" aria-expanded="false">Map · M / hold Shift</button>
-      <button id="menu-toggle" aria-controls="menu" aria-expanded="false">Menu · Esc</button>
-      <section id="game-panel" class="panel" aria-label="Taxi shift">
-        <h2 id="fare-title">Your city. Your shift.</h2>
-        <div id="rider-card" hidden><canvas id="rider-portrait" width="128" height="128"></canvas><div><b id="rider-name"></b><span id="rider-role"></span><p id="rider-bio"></p></div></div>
-        <ol id="offers" hidden aria-label="Riders waiting (Tab picks the route)"></ol>
-        <p id="fare-objective">SeaTaxi's autopilot is in beta. Riders pay fares and tips; the training team pays a bounty for every edge case you log: drifts, air, close shaves, the oncoming lane. Faster pays more (speed², nothing under 18 mph). Chain them for a streak; crashing ends it. Esc for the full price list.</p>
-        <p id="data-line">Training data: 0 edge cases · $0.00</p>
-        <div id="comfort-wrap" hidden><label for="comfort">Rider comfort <span id="comfort-value">100%</span></label><progress id="comfort" max="100" value="100"></progress></div>
-        <p id="rider-message" aria-live="polite">Free drive, or start a three-minute shift.</p>
-        <p id="receipt"></p>
-        <div id="game-actions"><button id="start-shift">Start shift · Enter</button><button id="mute" aria-pressed="false">Sound on</button></div>
-      </section>
-      <div id="wallet" class="panel" aria-live="off">
-        <div id="wallet-time" hidden><span id="wallet-time-value">3:00</span><small>left</small></div>
-        <div id="wallet-fare" hidden><span>FARE</span><b id="wallet-fare-value">$0.00</b><div id="wallet-fare-bar"></div></div>
-        <div id="wallet-cut"><span>YOUR CUT</span><b id="wallet-cut-value">0.00</b></div>
-        <div id="wallet-kept">SeaTaxi kept <b id="wallet-kept-value">$0.00</b></div>
-        <div id="override" title="Edge cases charge it; hold E to boost"><span>OVERRIDE <b>E</b></span><div><i></i></div></div>
+      <div id="corner">
+        <button id="map-toggle" aria-controls="map-overlay" aria-expanded="false">MAP<kbd>M</kbd></button>
+        <button id="menu-toggle" aria-controls="menu" aria-expanded="false">MENU<kbd>Esc</kbd></button>
       </div>
-      <div id="speedo" class="panel"><div id="speed">0<small>mph</small></div><div id="speed-bar"><i></i></div></div>
-      <div id="help" class="panel"><b>W/S</b> drive · <b>A/D</b> steer · <b>Space</b> drift · <b>E</b> override boost · <b>R</b> reset<br />Mouse: <b>drag</b> look around · <b>wheel</b> zoom · <b>double-click</b> recenter<br />Gamepad: <b>RT/LT</b> drive · stick steer · <b>A</b> drift · <b>B</b> boost · <b>Y</b> reset</div>
-      <div id="ticker" class="panel" aria-live="polite"><b>DISPATCH</b><span id="ticker-text"></span></div>
+      <section id="phone" aria-label="SeaTaxi Driver app">
+        <div class="screen">
+          <div class="app-bar"><span class="app">SeaTaxi Driver</span><span id="app-rating"></span><button id="mute" aria-pressed="false" title="Sound">♪</button></div>
+          <p id="app-notice" aria-live="polite"></p>
+          <div id="app-nav"><h2 id="fare-title">Offline</h2><p id="fare-objective"></p></div>
+          <div id="rider-card" hidden>
+            <canvas id="rider-portrait" width="128" height="128"></canvas>
+            <div><b id="rider-name"></b><span id="rider-role"></span><p id="rider-bio"></p></div>
+            <div id="heart" aria-label="Rider heart rate"><span id="heart-bpm">72 BPM</span><svg viewBox="0 0 120 20" preserveAspectRatio="none"><polyline points="0,11 12,11 16,3 20,18 24,11 40,11 52,11 56,3 60,18 64,11 80,11 92,11 96,3 100,18 104,11 120,11 132,11 136,3 140,18 144,11 160,11" fill="none" stroke="currentColor" stroke-width="2.2" /></svg></div>
+          </div>
+          <ol id="offers" hidden aria-label="Riders waiting (Tab picks the route)"></ol>
+          <p id="app-intro">SeaTaxi's autopilot is in beta. Riders pay fares and tips; the training team pays a bounty for every edge case you log: drifts, air, close shaves, the oncoming lane. Faster pays more. Chain them for a streak; crashing ends it. Esc for the price list.</p>
+          <button id="start-shift">Go online · Enter</button>
+        </div>
+      </section>
+      <div id="bubble" hidden><b id="bubble-who"></b><span id="bubble-text"></span></div>
+      <div id="dash">
+        <div id="receipt" aria-live="polite"></div>
+        <div id="wallet" aria-live="off">
+          <div class="m-row">
+            <div id="wallet-time" class="m-col" hidden><span>TIME</span><span id="wallet-time-value" class="seg">3:00</span></div>
+            <div id="wallet-fare" class="m-col" style="text-align:right" hidden><span>FARE</span><span id="wallet-fare-value" class="seg">0.00</span></div>
+          </div>
+          <div id="wallet-fare-bar"></div>
+          <div id="wallet-cut" class="m-row">
+            <div class="m-col"><span>YOUR CUT $</span><span id="wallet-cut-value" class="seg">0.00</span></div>
+            <div class="m-col"><span style="text-align:right">MPH</span><span id="speed" class="seg">0</span></div>
+          </div>
+          <div id="data"><span>DATA</span><span id="data-count" class="seg">0</span><span>$</span><span id="data-value" class="seg">0.00</span><span id="data-best"></span></div>
+          <div id="wallet-kept">SEATAXI KEPT <b id="wallet-kept-value">$0.00</b></div>
+          <div id="override" title="Edge cases charge it; hold E to boost"><span>LIMITER</span><div><i></i></div><kbd>E</kbd></div>
+        </div>
+      </div>
+      <div id="help"><kbd>W</kbd><kbd>S</kbd> drive · <kbd>A</kbd><kbd>D</kbd> steer · <kbd>Space</kbd> drift · <kbd>E</kbd> boost · <kbd>Tab</kbd> rider · <kbd>R</kbd> reset</div>
+      <div id="ticker" aria-live="polite"><span class="route">SEA</span><div class="scroll"><span id="ticker-text"></span></div></div>
       <div id="attribution"></div>
     </div>
     <div id="touch" hidden>
-      <div id="touch-steer" class="panel" aria-label="Steer: drag left or right"><i></i></div>
+      <div id="touch-steer" aria-label="Steer: drag left or right"><i></i></div>
       <div id="touch-pedals">
         <button data-code="Space">Drift</button>
         <button data-code="KeyW" class="gas">Go</button>
@@ -228,15 +312,15 @@
       <canvas id="full-map" aria-label="Seattle street map with your location and current route"></canvas>
       <p>Teal: route / your taxi · Gold: destination · Live while you drive · M toggles, hold Shift to peek, Esc closes</p>
     </div>
-    <div id="menu" class="panel" role="dialog" aria-labelledby="menu-title" hidden>
-      <h2 id="menu-title">Paused</h2>
+    <div id="menu" role="dialog" aria-labelledby="menu-title" hidden>
+      <h2 id="menu-title">PAUSED</h2>
       <button id="resume">Resume · Esc</button>
       <label>Graphics <select id="quality"></select></label>
       <label>Volume <input id="volume" type="range" min="0" max="100" step="1" /></label>
       <h3>Edge-case bounties</h3>
       <div id="rules"></div>
       <h3>Controls</h3>
-      <p><b>W/S</b> drive · <b>A/D</b> steer · <b>Space</b> drift · <b>R</b> reset · <b>Enter</b> start shift · <b>M</b> / hold <b>Shift</b> map<br />Mouse: <b>drag</b> look around · <b>wheel</b> zoom · <b>double-click</b> recenter<br />Gamepad: <b>RT/LT</b> drive · stick steer · <b>A</b> drift · <b>Y</b> reset</p>
+      <p><kbd>W</kbd>/<kbd>S</kbd> drive · <kbd>A</kbd>/<kbd>D</kbd> steer · <kbd>Space</kbd> drift · <kbd>E</kbd> boost · <kbd>Tab</kbd> pick rider · <kbd>R</kbd> reset · <kbd>Enter</kbd> go online · <kbd>M</kbd> / hold <kbd>Shift</kbd> map<br />Mouse: drag to look around · wheel to zoom · double-click to recenter<br />Gamepad: RT/LT drive · stick steer · A drift · B boost · Y reset</p>
       <h3>Credits</h3>
       <p>Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a> (ODbL). Elevation: USGS 3D Elevation Program (public domain).<br />SeaTaxi is a parody. Companies mentioned are not involved, and would not approve. No pedestrians were harmed; several were inconvenienced.</p>
     </div>

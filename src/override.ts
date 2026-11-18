@@ -53,7 +53,7 @@ export class Override {
     const c = Math.round(this.charge * 200) / 200;
     if (c !== this.shown) {
       this.shown = c;
-      this.bar.style.width = `${c * 100}%`;
+      this.bar.style.width = `${(1 - c) * 100}%`; // the cover over the uncharged share of the stripes
       this.root.classList.toggle('ready', c > MIN_START);
     }
     this.root.classList.toggle('on', this.active);

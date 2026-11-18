@@ -69,6 +69,27 @@ const INCIDENT_LINES = [
 ];
 const THRILL_COMFORT_SHARE = 0.55;
 
+/** A rider's line, shown as a speech bubble. */
+export interface Speech { who: string; text: string; seq: number }
+
+/** What the meter prints at drop-off. */
+export interface RideReceipt {
+  /** Ride number this shift. */
+  n: number;
+  rider: string;
+  place: string;
+  fare: number;
+  tips: number;
+  /** Comfort Routing™ fee (0 unless the rider bought it). */
+  comfortFee: number;
+  paid: number;
+  kept: number;
+  yours: number;
+  stars: number;
+  /** Seconds added to the shift. */
+  timeBonus: number;
+}
+
 /** Pure shift state; only the caller advances time, so map/background pauses are exact. */
 export class FareGame {
   phase: Phase = 'idle';
@@ -86,8 +107,13 @@ export class FareGame {
   riderBio = '';
   riderSeed = 0;
   scenario: Scenario = SCENARIOS[0];
-  message = 'Free drive, or start a three-minute shift.';
-  lastReceipt = '';
+  /** System notices (dispatch, recovery, incident reports): the phone's notification line. */
+  message = "You're offline. Riders can't see you. Neither can SeaTaxi, for now.";
+  /** The rider's last line; `seq` increments on every new one. */
+  speech: Speech = { who: '', text: '', seq: 0 };
+  /** The last drop-off's receipt (null until one); `rideSeq` increments on every drop-off. */
+  lastRide: RideReceipt | null = null;
+  rideSeq = 0;
   route: number[] = [];
   /** Riders waiting right now. During pickup, `target` and the rider card follow the focused one. */
   offers: Offer[] = [];
@@ -152,7 +178,7 @@ export class FareGame {
     this.slot = slot ?? this.pick(SLOTS.filter((s) => s !== this.slot));
     this.timeLeft = SHIFT_SECONDS; this.elapsed = 0; this.earnings = this.completed = 0; this.comfort = 100;
     this.fares = this.tips = this.bounties = this.kept = this.edgeCases = this.incidents = this.incidentData = 0; this.bestStreak = 1; this.ratings = [];
-    this.autonomy = null; this.lastReceipt = ''; this.lastPlace = null; this.warned = false; this.chatCooldown = 0;
+    this.autonomy = null; this.lastRide = null; this.lastPlace = null; this.warned = false; this.chatCooldown = 0;
     this.offers = []; this.focused = null; this.manualFocus = false;
     this.bountyRate = bountyRate(loadAutonomy());
     this.dispatch(x, z);
@@ -191,7 +217,11 @@ export class FareGame {
   }
 
   private say(lines: string[]) {
-    this.message = `${this.rider}: “${this.pick(lines).replace('{place}', this.target?.name ?? 'there')}”`;
+    this.speak(this.pick(lines).replace('{place}', this.target?.name ?? 'there'));
+  }
+
+  private speak(text: string) {
+    this.speech = { who: this.rider, text, seq: this.speech.seq + 1 };
   }
 
   /**
@@ -238,9 +268,8 @@ export class FareGame {
   /** A collision ended a streak. */
   disengaged(streak: number) {
     if (this.phase !== 'pickup' && this.phase !== 'dropoff') return;
-    this.message = this.phase === 'dropoff' && this.scenario.temperament.stuntComfort > 0
-      ? `${this.rider}: “Booo. You had a ×${streak} going.”`
-      : `Disengagement report filed. ×${streak} streak lost. A remote supervisor has been notified, then laid off.`;
+    if (this.phase === 'dropoff' && this.scenario.temperament.stuntComfort > 0) this.speak(`Booo. You had a ×${streak} going.`);
+    else this.message = `Disengagement report filed. ×${streak} streak lost. A remote supervisor has been notified, then laid off.`;
     this.chatCooldown = 4;
   }
 
@@ -432,16 +461,16 @@ export class FareGame {
     this.ratings.push(stars);
     this.completed++;
     this.timeLeft += timeBonus;
-    const comfortLine = comfortFee ? ` · Comfort Routing™ $${comfortFee.toFixed(2)} (route unchanged)` : '';
-    this.lastReceipt = `Rider paid $${paid.toFixed(2)} · SeaTaxi kept $${(fare - fare * DRIVER_CUT + comfortFee).toFixed(2)}${comfortLine} · you $${yours.toFixed(2)} · ${'★'.repeat(stars)}${'☆'.repeat(5 - stars)} · +${timeBonus}s`;
+    this.lastRide = {
+      n: this.completed, rider: this.rider, place: this.target?.name ?? '', fare, tips, comfortFee, paid,
+      kept: fare - fare * DRIVER_CUT + comfortFee, yours, stars, timeBonus,
+    };
+    this.rideSeq++;
     this.say(this.scenario.thanks);
     this.chatCooldown = 4;
     this.lastPlace = this.target;
     this.onEvent?.('dropoff');
-    const thanks = this.message;
     this.dispatch(x, z);
-    // Keep the rider's parting line up a moment; the dispatch note follows in the HUD.
-    if (this.phase === 'pickup') this.message = `${thanks} ${this.message}`;
   }
 
   resetPenalty() {
