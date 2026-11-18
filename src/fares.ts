@@ -1,5 +1,5 @@
 import type { CarTelemetry, Jolts } from './car';
-import { bountyRate, COMFORT_ROUTING_FEE, DRIVER_CUT, loadAutonomy, saveAutonomy, SCENARIOS, SLOTS, type Scenario, type Slot } from './lore';
+import { bountyRate, COMFORT_ROUTING_FEE, DRIVER_COSTS, DRIVER_CUT, loadAutonomy, saveAutonomy, SCENARIOS, SLOTS, type Scenario, type Slot } from './lore';
 import { Router, type Place } from './routing';
 import type { Stunt } from './stunts';
 
@@ -7,6 +7,8 @@ const SHIFT_SECONDS = 180;
 export const STOP_RADIUS = 10;
 const STOP_SPEED = 4.5; // m/s (~10 mph): a rolling stop counts
 const STOP_DWELL = 0.5;
+/** Odometer ignores jumps longer than this in one step (teleports, resets). */
+const MAX_ODOMETER_STEP = 20;
 const RIDERS = [
   'Alex', 'Morgan', 'Sam', 'Casey', 'Robin', 'Jamie', 'Priya', 'Theo', 'June', 'Marco', 'Dana', 'Kai', 'Noor', 'Eli',
   'Mei', 'Tomás', 'Aisha', 'Hiro', 'Fatima', 'Darnell', 'Linh', 'Rosa', 'Yusuf', 'Ingrid', 'Malia', 'Diego', 'Bao', 'Siobhan',
@@ -56,7 +58,7 @@ const LONG_RIDE = 1600;
 const CANCEL_LINES = ['took the 49. It was late.', 'is walking. In the rain.', 'booked a rival robotaxi. It is stuck on Pine.', 'gave up and bought a scooter.'];
 const MIN_RIDE = 150; // m
 const LOCAL_RIDE = 2000; // m: rides this long or shorter are preferred
-/** Edge cases on one ride that make a thrill-seeking rider's day; a clean ride gets them to 3 stars. */
+/** Clips on one ride that make a thrill-seeking rider's day; a clean ride gets them to 3 stars. */
 const STUNTS_FOR_FIVE_STARS = 4;
 /** Comfort a rider loses when someone has to leap out of the way. */
 const INCIDENT_COMFORT = 25;
@@ -68,6 +70,22 @@ const INCIDENT_LINES = [
   'Is that a Seattle thing or a you thing?',
 ];
 const THRILL_COMFORT_SHARE = 0.55;
+
+/** What driving the shift cost you, in dollars (billed on the shift statement). */
+export interface ShiftCosts {
+  /** Vehicle lease, per hour on the shift clock. */
+  lease: number;
+  /** Charging: per km driven, plus every second of boost. */
+  charging: number;
+  /** Commercial rideshare insurance, per hour. */
+  insurance: number;
+  /** Incident deductibles (already taken from your cut when they happened). */
+  deductibles: number;
+  /** Cleaning fees for rides that ended with a rattled rider. */
+  cleaning: number;
+  /** Body work after crashes. */
+  damage: number;
+}
 
 /** A rider's line, shown as a speech bubble. */
 export interface Speech { who: string; text: string; seq: number }
@@ -88,6 +106,8 @@ export interface RideReceipt {
   stars: number;
   /** Seconds added to the shift. */
   timeBonus: number;
+  /** Cleaning fee this ride added to the shift's costs (0 if the rider was fine). */
+  cleaning: number;
 }
 
 /** Pure shift state; only the caller advances time, so map/background pauses are exact. */
@@ -119,16 +139,19 @@ export class FareGame {
   offers: Offer[] = [];
   /** The offer the route and arrow lead to (null aboard or idle). */
   focused: Offer | null = null;
-  /** Shift totals for the summary. */
+  /** Shift totals for the statement. */
   fares = 0;
   tips = 0;
-  bounties = 0;
+  /** What SeaTaxi paid for your clips (training data). */
+  trainingData = 0;
   /** What SeaTaxi kept of the fares. */
   kept = 0;
-  edgeCases = 0;
-  /** Incident reports filed against you, and what SeaTaxi earned from them. */
+  /** Clips sold as training data. */
+  clips = 0;
+  /** Incident reports filed against you, and what SeaTaxi sold those clips for. */
   incidents = 0;
   incidentData = 0;
+  crashes = 0;
   bestStreak = 1;
   ratings: number[] = [];
   autonomy: { before: number; after: number; memos: string[] } | null = null;
@@ -152,6 +175,14 @@ export class FareGame {
   private nextOfferId = 1;
   /** The player chose the focus (Tab); otherwise it follows the nearest offer. */
   private manualFocus = false;
+  /** Meters driven and seconds boosted this shift (charging), and the per-event bills. */
+  private odometer = 0;
+  private boostSeconds = 0;
+  private lastX = NaN;
+  private lastZ = NaN;
+  private deductibles = 0;
+  private cleaning = 0;
+  private damage = 0;
   private readonly byName: Map<string, Place>;
 
   constructor(private readonly router: Router, private readonly places: Place[], private readonly random = Math.random) {
@@ -166,6 +197,23 @@ export class FareGame {
     return this.ratings.length ? this.ratings.reduce((s, r) => s + r, 0) / this.ratings.length : null;
   }
 
+  /** Shift length so far on the game clock (a game minute per second played), in hours. */
+  get hours(): number { return this.elapsed / 60; }
+
+  /** What the shift has cost the driver so far. */
+  get costs(): ShiftCosts {
+    const km = this.odometer / 1000;
+    const cents = (v: number) => Math.round(v * 100) / 100;
+    return {
+      lease: cents(this.hours * DRIVER_COSTS.LEASE_PER_HOUR),
+      charging: cents(km * DRIVER_COSTS.CHARGING_PER_KM + this.boostSeconds * DRIVER_COSTS.CHARGING_PER_BOOST_SECOND),
+      insurance: cents(this.hours * DRIVER_COSTS.INSURANCE_PER_HOUR),
+      deductibles: this.deductibles,
+      cleaning: this.cleaning,
+      damage: this.damage,
+    };
+  }
+
   /** The status clock: the slot's start time plus a game minute per second played. */
   get clock(): string {
     const minutes = Math.floor(this.slot.start + this.elapsed) % (24 * 60);
@@ -177,7 +225,8 @@ export class FareGame {
   start(x: number, z: number, slot?: Slot) {
     this.slot = slot ?? this.pick(SLOTS.filter((s) => s !== this.slot));
     this.timeLeft = SHIFT_SECONDS; this.elapsed = 0; this.earnings = this.completed = 0; this.comfort = 100;
-    this.fares = this.tips = this.bounties = this.kept = this.edgeCases = this.incidents = this.incidentData = 0; this.bestStreak = 1; this.ratings = [];
+    this.fares = this.tips = this.trainingData = this.kept = this.clips = this.incidents = this.incidentData = this.crashes = 0; this.bestStreak = 1; this.ratings = [];
+    this.odometer = this.boostSeconds = this.deductibles = this.cleaning = this.damage = 0; this.lastX = this.lastZ = NaN;
     this.autonomy = null; this.lastRide = null; this.lastPlace = null; this.warned = false; this.chatCooldown = 0;
     this.offers = []; this.focused = null; this.manualFocus = false;
     this.bountyRate = bountyRate(loadAutonomy());
@@ -225,8 +274,8 @@ export class FareGame {
   }
 
   /**
-   * An edge case was logged. The training team pays the bounty straight into earnings (doubled
-   * with an insider aboard); the rider may tip on top, paid with the fare. Returns the bounty.
+   * A clip was logged. SeaTaxi pays for the training data straight into earnings (doubled with an
+   * insider aboard); the rider may tip on top, paid with the fare. Returns what it paid.
    */
   logStunt(stunt: Stunt): number {
     if (this.phase !== 'pickup' && this.phase !== 'dropoff') return 0;
@@ -234,43 +283,54 @@ export class FareGame {
     const mood = this.scenario.temperament;
     const bounty = Math.round(stunt.amount * this.bountyRate * (aboard ? mood.bountyBoost : 1) * 100) / 100;
     this.earnings = Math.round((this.earnings + bounty) * 100) / 100;
-    this.bounties += bounty;
-    this.edgeCases++;
+    this.trainingData += bounty;
+    this.clips++;
     this.bestStreak = Math.max(this.bestStreak, stunt.multiplier);
     if (aboard) {
       this.rideStunts++;
       this.rideTips += bounty * mood.tipShare;
       this.comfort = Math.max(0, Math.min(100, this.comfort + mood.stuntComfort));
-      // A logged edge case is worth talking about even right after a rough-driving remark.
+      // A clip is worth talking about even right after a rough-driving remark.
       if (this.chatCooldown < CHEER_GAP) { this.say(this.scenario.cheer); this.chatCooldown = 4; }
     }
     return bounty;
   }
 
   /**
-   * Someone leapt out of the taxi's way. The data is worth money to SeaTaxi, not to you: you get
-   * the incident report, the rider gets a story, and the ride loses a star.
+   * Someone had to jump out of the taxi's way. You pay the deductible from your cut on the spot;
+   * SeaTaxi sells the clip; the rider gets a story and the ride loses a star. Returns the deductible.
    */
-  incident(label: string, dataValue: number) {
-    if (this.phase !== 'pickup' && this.phase !== 'dropoff') return;
+  incident(label: string, dataValue: number): number {
+    if (this.phase !== 'pickup' && this.phase !== 'dropoff') return 0;
+    const deductible = DRIVER_COSTS.INCIDENT_DEDUCTIBLE;
     this.incidents++;
     this.incidentData = Math.round((this.incidentData + dataValue) * 100) / 100;
+    this.earnings = Math.round((this.earnings - deductible) * 100) / 100;
+    this.deductibles += deductible;
+    this.message = `Incident report: a ${label} had to jump out of your way. Your deductible: $${deductible}. SeaTaxi sold the clip for $${dataValue.toFixed(2)}.`;
     if (this.phase === 'dropoff') {
       this.rideIncidents++;
       this.comfort = Math.max(0, this.comfort - INCIDENT_COMFORT);
       this.say(INCIDENT_LINES);
-    } else {
-      this.message = `Incident report filed: ${label}. SeaTaxi thanks you for the data. Your rating does not.`;
     }
     this.chatCooldown = 5;
+    return deductible;
   }
 
-  /** A collision ended a streak. */
-  disengaged(streak: number) {
-    if (this.phase !== 'pickup' && this.phase !== 'dropoff') return;
-    if (this.phase === 'dropoff' && this.scenario.temperament.stuntComfort > 0) this.speak(`Booo. You had a ×${streak} going.`);
-    else this.message = `Disengagement report filed. ×${streak} streak lost. A remote supervisor has been notified, then laid off.`;
+  /**
+   * A crash. SeaTaxi's autopilot "disengaged" a moment before impact, so it's the driver's crash:
+   * body work is billed on the shift statement. Returns the damage.
+   */
+  crash(impact: number, lostStreak: number): number {
+    if (this.phase !== 'pickup' && this.phase !== 'dropoff') return 0;
+    const damage = Math.round(impact * DRIVER_COSTS.DAMAGE_PER_IMPACT);
+    this.crashes++;
+    this.damage += damage;
+    const before = (0.2 + this.random() * 0.5).toFixed(1);
+    this.message = `Autopilot disengaged ${before} s before impact. This one's yours. Damage: $${damage}, billed at the end of your shift.`;
+    if (this.phase === 'dropoff' && lostStreak > 1 && this.scenario.temperament.stuntComfort > 0) this.speak(`Booo. You had a ×${lostStreak} going.`);
     this.chatCooldown = 4;
+    return damage;
   }
 
   /** Routes from `from` to each candidate place, nearest first. */
@@ -387,6 +447,11 @@ export class FareGame {
     if ((this.phase !== 'pickup' && this.phase !== 'dropoff') || dt <= 0) return;
     this.timeLeft = Math.max(0, this.timeLeft - dt);
     this.elapsed += dt;
+    // Charging: distance driven (teleports and resets don't count) and seconds of boost.
+    const step = Math.hypot(x - this.lastX, z - this.lastZ);
+    if (step < MAX_ODOMETER_STEP) this.odometer += step;
+    this.lastX = x; this.lastZ = z;
+    if (t.boosting) this.boostSeconds += dt;
     // Expiry wins over arrival: a late delivery never earns money or rescues an expired run.
     if (this.timeLeft === 0) { this.end('Shift complete. Dispatch has logged off. Please remain available.'); return; }
     if (!this.warned && this.timeLeft <= 20) { this.warned = true; this.onEvent?.('warning'); }
@@ -454,6 +519,9 @@ export class FareGame {
     const yours = fare * DRIVER_CUT + tips;
     const stars = this.stars();
     const timeBonus = Math.round(15 + this.speedBonus() * 2);
+    // A rattled rider leaves the car needing a clean; that's on the driver.
+    const cleaning = this.comfort < DRIVER_COSTS.CLEANING_COMFORT ? DRIVER_COSTS.CLEANING_FEE : 0;
+    this.cleaning += cleaning;
     this.earnings = Math.round((this.earnings + yours) * 100) / 100;
     this.fares += fare * DRIVER_CUT;
     this.kept += fare - fare * DRIVER_CUT + comfortFee;
@@ -463,7 +531,7 @@ export class FareGame {
     this.timeLeft += timeBonus;
     this.lastRide = {
       n: this.completed, rider: this.rider, place: this.target?.name ?? '', fare, tips, comfortFee, paid,
-      kept: fare - fare * DRIVER_CUT + comfortFee, yours, stars, timeBonus,
+      kept: fare - fare * DRIVER_CUT + comfortFee, yours, stars, timeBonus, cleaning,
     };
     this.rideSeq++;
     this.say(this.scenario.thanks);
@@ -478,12 +546,12 @@ export class FareGame {
     this.timeLeft = Math.max(0, this.timeLeft - 5);
     if (this.phase === 'dropoff') this.comfort = Math.max(0, this.comfort - 15);
     this.dwell = 0; this.from = -1; this.routeTimer = 0;
-    this.message = 'Recovery used: −5 seconds. The rider was told the car "re-planned."';
+    this.message = 'Reset: −5 seconds. Your rider was told it was "a software thing."';
     if (!this.timeLeft) this.end('Shift complete. Dispatch has logged off. Please remain available.');
   }
 
   private end(message: string) {
-    if (this.phase === 'pickup' || this.phase === 'dropoff') this.autonomy = saveAutonomy(this.bounties);
+    if (this.phase === 'pickup' || this.phase === 'dropoff') this.autonomy = saveAutonomy(this.trainingData);
     this.phase = 'ended'; this.target = null; this.route = []; this.dwell = 0; this.inZone = false;
     this.offers = []; this.focused = null;
     this.message = message;

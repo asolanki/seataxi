@@ -429,7 +429,7 @@ export class CarAudio {
     }
   }
 
-  /** An edge case was logged: a bright two-note blip, higher the longer the streak. */
+  /** A clip was sold as training data: a bright two-note blip, higher the longer the streak. */
   bounty(multiplier: number): void {
     if (!this.ctx) return;
     const t = this.ctx.currentTime + 0.005;

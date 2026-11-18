@@ -25,7 +25,7 @@ const TIPS = [
   'Checking whether Pike Place is uphill both ways',
   'Bribing the GPS with a latte',
   'Confirming the Space Needle is not a lidar artifact',
-  'Compiling excuses for the next disengagement',
+  'Compiling excuses for the next crash',
 ];
 
 /** How long each tip stays up (ms); long enough for one pass of the LED ticker. */

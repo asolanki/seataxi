@@ -1,4 +1,5 @@
-import { EDGE_CASES, MAX_MULTIPLIER, STREAK_WINDOW } from './stunts';
+import { DRIVER_COSTS } from './lore';
+import { BOUNTIES, MAX_MULTIPLIER, STREAK_WINDOW } from './stunts';
 
 /**
  * Pause menu: resume, graphics quality, volume, how bounties work, controls and credits. Esc
@@ -92,12 +93,16 @@ export class Menu {
   /** The bounty rules, written out from the same table the tracker prices with. */
   private renderRules() {
     const rules = this.root.querySelector('#rules')!;
-    const rows = Object.values(EDGE_CASES).map((r) =>
+    const rows = Object.values(BOUNTIES).map((r) =>
       `<tr><th>${r.label}</th><td>${r.what}</td><td>$${r.rate.toFixed(2)}${r.continuous ? '/s' : ''}</td></tr>`).join('');
+    const c = DRIVER_COSTS;
     rules.innerHTML =
-      `<p>Every bounty is its rate at 45 mph × your speed², so half the speed pays a quarter and nothing under 18 mph counts. ` +
-      `Ongoing ones pay when they end. Log the next within ${STREAK_WINDOW} s for ×2, ×3 … ×${MAX_MULTIPLIER}; ` +
-      `the clock holds while one is building. A crash or a pedestrian jumping clear ends the streak.</p>` +
-      `<table>${rows}</table>`;
+      `<p>SeaTaxi buys every risky clip as training data. Each pays its rate at 45 mph × your speed², so half the speed pays a quarter and nothing under 18 mph counts. ` +
+      `Ongoing ones pay when they end. Sell the next within ${STREAK_WINDOW} s for ×2, ×3 … ×${MAX_MULTIPLIER}; ` +
+      `the clock holds while one is building. A crash or someone jumping out of your way ends the streak.</p>` +
+      `<table>${rows}</table>` +
+      `<p class="costs">What it costs you: a crash is $${c.DAMAGE_PER_IMPACT} of damage per m/s of impact (the autopilot always disengages first, so it's yours). ` +
+      `Anyone who has to jump out of your way is an incident report and a $${c.INCIDENT_DEDUCTIBLE} deductible, on the spot. A rattled rider leaves a $${c.CLEANING_FEE} cleaning fee. ` +
+      `Lease ($${c.LEASE_PER_HOUR}/h), insurance ($${c.INSURANCE_PER_HOUR}/h) and charging come out at the end of the shift.</p>`;
   }
 }

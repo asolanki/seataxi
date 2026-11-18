@@ -1,14 +1,14 @@
 /**
- * OVERRIDE: the safety limiter, switched off by you. Every bounty you bank charges the meter;
- * holding boost (E, gamepad B, touch Boost) drains it for a shove past the motor's power limit.
- * Edge cases buy speed, speed buys edge cases: the core loop feeding itself.
+ * Boost: the safety limiter, switched off by you. Every clip you sell charges the meter; holding
+ * boost (E, gamepad B, touch Boost) drains it for a shove past the motor's power limit. Clips buy
+ * speed, speed buys clips: the core loop feeding itself.
  */
 
 /**
- * Charge per banked edge case. Fixed, not per dollar: bounties scale with speed², so a dollar
- * charge refilled the meter from a single 120 mph near miss and the boost never ran out.
+ * Charge per clip sold. Fixed, not per dollar: bounties scale with speed², so a dollar charge
+ * refilled the meter from a single 120 mph near miss and the boost never ran out.
  */
-const CHARGE_PER_EDGE_CASE = 0.15;
+const CHARGE_PER_CLIP = 0.15;
 /** Seconds of boost in a full meter. */
 const BOOST_SECONDS = 4;
 /** A fresh boost needs at least this much charge, so a near-empty meter doesn't stutter. */
@@ -33,9 +33,9 @@ export class Override {
     this.active = false;
   }
 
-  /** An edge case was banked: charge the meter. */
+  /** A clip was sold: charge the meter. */
   feed() {
-    this.charge = Math.min(1, this.charge + CHARGE_PER_EDGE_CASE);
+    this.charge = Math.min(1, this.charge + CHARGE_PER_CLIP);
     this.root.classList.remove('charged');
     void this.root.offsetWidth; // restart the pulse
     this.root.classList.add('charged');

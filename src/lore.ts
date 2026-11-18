@@ -1,6 +1,7 @@
 /**
- * SeaTaxi's world. SeaTaxi is sold as fully autonomous; it is actually you, a contractor paid per
- * edge case to train the model that will replace you. Riders don't know (or pretend not to).
+ * SeaTaxi's world. SeaTaxi is sold as fully autonomous; it is actually you, a human contractor
+ * paid per clip of training data to teach the model that will replace you. Riders don't know (or
+ * pretend not to).
  *
  * A shift happens at one time slot (Monday commute, Saturday tourists, Friday night on Capitol
  * Hill, Sunday game night). The slot decides who requests rides, from where, to where, and who is
@@ -99,8 +100,8 @@ export const DISPATCH = [
   'Lidar cleaning fee deducted: $3.50. Seagulls.',
   'Fleet update 4.2.0: improved recognition of scooters lying down.',
   'Remote assistance queue: 412 vehicles. Estimated wait: you.',
-  'Reminder: bathroom breaks count as disengagements.',
-  'Your edge cases this week are worth $41,000 to SeaTaxi. Your share: $41.',
+  'Reminder: bathroom breaks are unpaid. So is waiting at red lights.',
+  'Your clips this week are worth $41,000 to SeaTaxi. Your share: $41.',
   'SeaTaxi\'s carbon offset is a tree in Ballard. One tree. It\'s a nice tree.',
   'A robotaxi from San Francisco was spotted on Pine. Do not make eye contact.',
   'City Council approves a robotaxi-only lane on 3rd Ave. Buses relocated to "the future."',
@@ -110,8 +111,8 @@ export const DISPATCH = [
   // The housing crisis, as the system sees it.
   'King County counted 18,365 people without a home this year. The empty luxury units downtown were not asked.',
   'A tent costs $79. The lidar on your roof costs $12,000. Only one of them is insured.',
-  'Reminder: the naloxone in the glovebox is a safety feature, not an edge case. Do not log it.',
-  'Model update: people living outside are now classified out-of-distribution. The car will not see them. Riders already didn\'t.',
+  'Reminder: the naloxone in the glovebox is a safety feature, not training data. Do not sell it.',
+  'Model update: the car no longer sees people living outside. Riders already didn\'t.',
   'Comfort Routing™ is now available: $4.99 to see less of the city you live in.',
   'Overdose deaths are down this year. Analysts credit naloxone, outreach workers, and how many have already died.',
   'Public Health installed naloxone vending machines downtown. The naloxone is free. The housing has a waitlist.',
@@ -132,8 +133,8 @@ export const SWEEP_NOTICES = [
   'Sweep at {site}: {n} tents, two sleeping bags and a birth certificate thrown out. The sidewalk is clean.',
 ];
 
-/** Feed line when the taxi passes an encampment: the training set doesn't want them. */
-export const OUT_OF_DISTRIBUTION = 'Out of distribution · not logged';
+/** Feed line when the taxi passes an encampment: SeaTaxi doesn't want that footage. */
+export const CAMP_PASSED = 'Tent camp · SeaTaxi doesn\'t train on this';
 
 /** Premium riders pay to avoid "visual discomfort." The route doesn't change; the fee does. */
 export const COMFORT_ROUTING_FEE = 4.99;
@@ -144,7 +145,7 @@ export interface Temperament {
   tipShare: number;
   /** Scales how much rough driving costs comfort. */
   comfortLoss: number;
-  /** What each logged edge case does to comfort (thrill-seekers love them). */
+  /** What each clip sold does to comfort (thrill-seekers love them). */
   stuntComfort: number;
   /** Scales the comfort tip at drop-off. */
   comfortTip: number;
@@ -268,7 +269,7 @@ export const SCENARIOS: Scenario[] = [
       look: { outfit: '#2e3440', accessory: 'vest', bg: '#e8e2d0' }, age: [24, 36],
       bios: [
         'Raised $40M to automate customer service. Has never worked in customer service.',
-        'His startup\'s moat is your edge cases. He has not asked what you\'re paid for them.',
+        'His startup\'s moat is your clips. He has not asked what you\'re paid for them.',
         'Calls his layoffs "right-sizing" and his funding round "conviction."',
       ],
     },
@@ -422,6 +423,30 @@ export const DRIVER_CUT = 0.32;
 export const RETRAIN_RATING = 4.6;
 
 /**
+ * What the shift costs the driver, billed on the shift statement. Tuned so a typical shift nets
+ * below Seattle's minimum wage and only a great one clears it: that's the point.
+ */
+export const DRIVER_COSTS = {
+  /** Vehicle lease, $ per hour on the shift clock. */
+  LEASE_PER_HOUR: 13,
+  /** Commercial rideshare insurance, $ per hour. */
+  INSURANCE_PER_HOUR: 4.5,
+  /** Fast charging, $ per km driven. */
+  CHARGING_PER_KM: 0.3,
+  /** Boost drains the pack: $ per second of boost. */
+  CHARGING_PER_BOOST_SECOND: 0.6,
+  /** Cleaning fee when a ride ends with the rider's comfort below CLEANING_COMFORT. */
+  CLEANING_FEE: 18,
+  CLEANING_COMFORT: 45,
+  /** Body work, $ per m/s of crash impact. */
+  DAMAGE_PER_IMPACT: 3,
+  /** Taken from your cut on the spot every time someone has to jump out of your way. */
+  INCIDENT_DEDUCTIBLE: 25,
+};
+/** Seattle's minimum wage in 2026 ($/h); the shift statement compares your take-home to it. */
+export const SEATTLE_MINIMUM_WAGE = 21.3;
+
+/**
  * SeaTaxi's autonomy, persisted across shifts. Every bounty dollar closes a fixed share of the
  * gap to 100%, so it climbs fast at first and then forever approaches full autonomy without
  * reaching it (~1 point for a $40 shift at the start, ~50 shifts to 90%).
@@ -434,7 +459,7 @@ const AUTONOMY_GAP_PER_DOLLAR = 0.00065;
 export const AUTONOMY_MILESTONES: { at: number; rate: number; memo: string }[] = [
   { at: 65, rate: 0.9, memo: 'Memo: SeaTaxi passed 65% autonomy! To celebrate, bounty rates are adjusted 10% downward. The adjustment is also autonomous.' },
   { at: 70, rate: 0.9, memo: 'Memo: 70% autonomous. Safety drivers are now "Autonomy Assurance Associates." Same pay, longer title, 10% fewer bounties.' },
-  { at: 75, rate: 0.85, memo: 'Memo: 75%. Edge cases are now "expected cases." Bounties have been expected downward.' },
+  { at: 75, rate: 0.85, memo: 'Memo: 75%. Clips are now "expected footage." Bounties have been expected downward.' },
   { at: 80, rate: 0.9, memo: 'Memo: 80%. Remote assistance has moved into your car to save on rent. Bounties adjusted for the new office.' },
   { at: 90, rate: 0.9, memo: 'Memo: 90%. Full autonomy expected next quarter.' },
   { at: 95, rate: 0.9, memo: 'Memo: 95%. Full autonomy expected next quarter.' },

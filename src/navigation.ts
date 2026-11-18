@@ -2,38 +2,111 @@ import * as THREE from 'three';
 import { STOP_RADIUS, type FareGame, type Offer, type Tier } from './fares';
 import type { RouteGraph } from './routing';
 
-/** Distance along the route the guide arrow aims at, measured from the car's nearest point on it. */
-const LOOKAHEAD = 22;
 /** Curb offset of the waiting rider from the stop node, to the right of the approach. */
 const CURB_OFFSET = 6;
-const ARROW_HEIGHT = 3.1;
-/** Tilt of the arrow's plane toward the chase camera, so it never reads edge-on whatever way it points. */
-const ARROW_TILT = 0.75;
-const ARM_DOWN = Math.PI - 0.15;
-const ARROW_TURN_RATE = 9;
 const WALK_SECONDS = 0.7;
 const STOP_RING_RADIUS = STOP_RADIUS;
 /** Crazy Taxi's code: the ring's color is how far the ride goes. */
 export const TIER_COLORS: Record<Tier, string> = { short: '#ff6b5b', medium: '#ffd23f', long: '#4cd964' };
+/** Ring color once a rider is aboard: no tier to show, the destination is just gold. */
+const GOLD = '#f2b33d';
 /** Markers for riders waiting elsewhere (one per possible offer). */
 const MARKERS = 4;
 /** Under this many seconds of patience a waiting rider's ring blinks. */
 const IMPATIENT = 15;
+const ARM_DOWN = Math.PI - 0.15;
+
+// Road chevrons: a run painted on the tarmac along the route, marching forward.
+const CHEVRON_FIRST = 6; // m ahead of the taxi's nearest point on the route, so it never sits on them
+const CHEVRON_SPACING = 4.6; // m between chevrons
+const CHEVRON_SPAN = 56; // m of route the run covers
+const CHEVRON_COUNT = Math.floor((CHEVRON_SPAN - CHEVRON_FIRST) / CHEVRON_SPACING) + 1;
+const CHEVRON_LIFT = 0.05; // m above the road surface
+const CHEVRON_HALF = 1.6; // half-width of one painted chevron
+const CHEVRON_APEX = 1.5; // m its point reaches forward
+const CHEVRON_BAND = 0.7; // painted depth of the band
+/** Radians per second the crest of light travels, and how far apart crests sit along the run:
+ *  rate / spread is the crest's speed in runs per second, tuned to ~10 m/s over the 56 m run. */
+const MARCH_RATE = 1.6;
+const MARCH_SPREAD = 8.5;
+
+// Turn sign: an upright arcade arrow standing at the next corner the route really turns at.
+const TURN_MIN = 0.61; // rad (~35 deg) of heading change that counts as a turn
+const TURN_OPPOSITE = 2.62; // rad (~150 deg): past this the route doubles back
+const TURN_RANGE = 120; // m ahead of the taxi that a corner gets a sign
+const TURN_ARRIVED = 4; // m from the corner at which the sign has done its job
+const TURN_LIFT = 2.9; // m the sign's center floats above the road
+const TURN_HEIGHT = 3.0; // m from the bottom of the arrow to its tip
+const SIGN_TURN = '#ffe400';
+const SIGN_UTURN = '#ff3b3b';
+const SIGN_INK = '#0b0b0d';
+
+type TurnKind = 'none' | 'left' | 'right' | 'uturn-left' | 'uturn-right';
 
 interface Marker { group: THREE.Group; ring: THREE.Mesh<THREE.TorusGeometry, THREE.MeshBasicMaterial>; beam: THREE.Mesh<THREE.CylinderGeometry, THREE.MeshBasicMaterial>; rider: THREE.Group }
 
-function chevron(): THREE.BufferGeometry {
+/** One painted chevron: a V band pointing along local +Z, lying flat in the XZ plane. */
+function chevronGeometry(): THREE.BufferGeometry {
   const s = new THREE.Shape();
-  s.moveTo(0, 1.2);
-  s.lineTo(1.0, 0.1);
-  s.lineTo(0.42, 0.1);
-  s.lineTo(0.42, -1.0);
-  s.lineTo(-0.42, -1.0);
-  s.lineTo(-0.42, 0.1);
-  s.lineTo(-1.0, 0.1);
+  s.moveTo(-CHEVRON_HALF, 0);
+  s.lineTo(0, CHEVRON_APEX);
+  s.lineTo(CHEVRON_HALF, 0);
+  s.lineTo(CHEVRON_HALF, -CHEVRON_BAND);
+  s.lineTo(0, CHEVRON_APEX - CHEVRON_BAND);
+  s.lineTo(-CHEVRON_HALF, -CHEVRON_BAND);
   s.closePath();
-  // Shape +Y becomes world +Z (forward); the extrusion hangs below.
-  return new THREE.ExtrudeGeometry(s, { depth: 0.22, bevelEnabled: false }).rotateX(Math.PI / 2);
+  // Shape +Y becomes world +Z (forward along the route); the extrusion hangs below the paint.
+  return new THREE.ExtrudeGeometry(s, { depth: 0.02, bevelEnabled: false }).rotateX(Math.PI / 2);
+}
+
+/**
+ * Big arcade corner arrow, extruded from a bent band so it reads at a glance: up the street,
+ * round the bend, and the head pointing where the route goes. Y is road-up, +Z is its face.
+ */
+function turnGeometry(uturn: boolean): THREE.BufferGeometry {
+  const w = 0.3; // half the band's thickness
+  const r = uturn ? 0.8 : 0.88; // radius of the bend
+  const run = uturn ? 0.95 : 1.2; // straight run before the bend
+  const head = uturn ? 0.82 : 0.86; // length of the arrowhead
+  const barb = 0.6; // half-width of the head where it meets the band
+  const steps = uturn ? 16 : 9;
+  const end = uturn ? 0 : Math.PI / 2;
+  const pts: [number, number][] = [[-w, 0], [-w, run]];
+  // Outer edge of the band, round the bend.
+  for (let i = 1; i <= steps; i++) {
+    const a = Math.PI + (end - Math.PI) * (i / steps);
+    pts.push([r + Math.cos(a) * (r + w), run + Math.sin(a) * (r + w)]);
+  }
+  if (uturn) {
+    // The head comes back down the far side, pointing down.
+    pts.push([2 * r + barb, run], [2 * r, run - head], [2 * r - barb, run], [2 * r - w, run]);
+    for (let i = 1; i < steps; i++) {
+      const a = (Math.PI * i) / steps;
+      pts.push([r + Math.cos(a) * (r - w), run + Math.sin(a) * (r - w)]);
+    }
+  } else {
+    // Head continues the bend, pointing across the new street.
+    pts.push([r, run + r + barb], [r + head, run + r], [r, run + r - barb], [r, run + r - w]);
+    for (let i = 1; i < steps; i++) {
+      const a = Math.PI / 2 + (Math.PI / 2) * (i / steps);
+      pts.push([r + Math.cos(a) * (r - w), run + Math.sin(a) * (r - w)]);
+    }
+  }
+  pts.push([w, run], [w, 0]);
+
+  const s = new THREE.Shape();
+  s.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i++) s.lineTo(pts[i][0], pts[i][1]);
+  s.closePath();
+  const geo = new THREE.ExtrudeGeometry(s, { depth: 0.24, bevelEnabled: false });
+  // Center on the shape's own box so the black outline is a plain scale-up and mirroring
+  // about x is the other hand; then bring it to world size.
+  geo.computeBoundingBox();
+  const box = geo.boundingBox!;
+  const k = TURN_HEIGHT / (box.max.y - box.min.y);
+  geo.translate(-(box.min.x + box.max.x) / 2, -(box.min.y + box.max.y) / 2, 0);
+  geo.scale(k, k, 1);
+  return geo;
 }
 
 function rider(coat: string): THREE.Group {
@@ -51,9 +124,9 @@ function rider(coat: string): THREE.Group {
 }
 
 /**
- * In-world guidance: a gold stop ring with a light beam over the target, the waiting rider
- * on the curb, a flat arrow above the taxi that follows the route, and riders walking
- * between the curb and the car on pickup and drop-off.
+ * In-world guidance: a ring with a light beam over the target, the waiting rider on the curb,
+ * a run of arcade chevrons painted along the route ahead of the taxi, an upright arrow at the
+ * next corner, and riders walking between the curb and the car on pickup and drop-off.
  */
 export class Navigation {
   private readonly beacon = new THREE.Group();
@@ -61,25 +134,44 @@ export class Navigation {
   private readonly fill: THREE.Mesh<THREE.CircleGeometry, THREE.MeshBasicMaterial>;
   private readonly waiting = rider('#e49561');
   private readonly walker = rider('#e49561');
-  private readonly arrow = new THREE.Group();
+  private readonly chevrons: THREE.InstancedMesh;
+  private readonly chevronPaint: THREE.ShaderMaterial;
+  private readonly chevronTint = new THREE.Color(GOLD);
+  private readonly turnSign = new THREE.Group();
+  private readonly turnFill: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
+  private readonly turnRim: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
+  private readonly turnGeometry = turnGeometry(false);
+  private readonly uTurnGeometry = turnGeometry(true);
+  /** Pickup-tier paints, parsed once so the per-frame tint is a copy, never a string parse. */
+  private readonly tierTint: Record<Tier, THREE.Color> = {
+    short: new THREE.Color(TIER_COLORS.short),
+    medium: new THREE.Color(TIER_COLORS.medium),
+    long: new THREE.Color(TIER_COLORS.long),
+  };
+  private readonly goldTint = new THREE.Color(GOLD);
+  private turnKind: TurnKind = 'none';
+  private turnNode = -1;
+  private turnDist = Infinity;
+  private lastTurnNode = -1;
+  private punch = 99;
+  /** Where the car sits on the route: segment index (its far node), 0..1 along it. */
+  private projSeg = 0;
+  private projT = 0;
+  private projDist = Infinity;
+  private projOk = false;
   private readonly curb = new THREE.Vector3();
   private readonly walkFrom = new THREE.Vector3();
   private readonly walkTo = new THREE.Vector3();
   private walkTime = WALK_SECONDS;
-  private arrowYaw = 0;
-  private readonly basis = new THREE.Matrix4();
-  private readonly ax = new THREE.Vector3();
-  private readonly ay = new THREE.Vector3();
-  private readonly az = new THREE.Vector3();
-  private arrowShown = false;
   private lastPhase = '';
   private lastTarget: unknown = null;
   private readonly markers: Marker[] = [];
+  private readonly place = new THREE.Matrix4();
   /** One neighbour per graph node, to face a waiting rider along their street (built on first use). */
   private neighbour: Int32Array | null = null;
 
   constructor(scene: THREE.Scene) {
-    const gold = new THREE.MeshBasicMaterial({ color: '#f2b33d', transparent: true, opacity: 0.85, depthWrite: false });
+    const gold = new THREE.MeshBasicMaterial({ color: GOLD, transparent: true, opacity: 0.85, depthWrite: false });
     this.ring = new THREE.Mesh(new THREE.TorusGeometry(STOP_RING_RADIUS, 0.18, 6, 64), gold);
     this.ring.rotation.x = -Math.PI / 2;
     this.ring.position.y = 0.15;
@@ -91,22 +183,63 @@ export class Navigation {
     this.fill.position.y = 0.13;
     const beam = new THREE.Mesh(
       new THREE.CylinderGeometry(0.7, 0.7, 70, 12, 1, true),
-      new THREE.MeshBasicMaterial({ color: '#f2b33d', transparent: true, opacity: 0.28, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide }),
+      new THREE.MeshBasicMaterial({ color: GOLD, transparent: true, opacity: 0.28, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide }),
     );
     beam.position.y = 35;
     this.beacon.add(this.ring, this.fill, beam);
 
-    const teal = new THREE.MeshBasicMaterial({ color: '#1fb5a8' });
-    const edge = new THREE.MeshBasicMaterial({ color: '#0d4d48' });
-    const top = new THREE.Mesh(chevron(), teal);
-    const rim = new THREE.Mesh(chevron(), edge);
-    rim.scale.set(1.14, 1, 1.14);
-    rim.position.set(0, -0.06, -0.04);
-    this.arrow.add(top, rim);
-    this.arrow.scale.setScalar(0.8);
     this.walker.getObjectByName('arm')!.rotation.z = ARM_DOWN;
 
-    scene.add(this.beacon, this.waiting, this.walker, this.arrow);
+    // The chevron run: one instanced draw call, the crest of light and the far fade in the shader.
+    const fade = new Float32Array(CHEVRON_COUNT);
+    for (let i = 0; i < CHEVRON_COUNT; i++) fade[i] = i / (CHEVRON_COUNT - 1);
+    const paintGeometry = chevronGeometry();
+    paintGeometry.setAttribute('aFade', new THREE.InstancedBufferAttribute(fade, 1));
+    this.chevronPaint = new THREE.ShaderMaterial({
+      uniforms: { uTime: { value: 0 }, uColor: { value: this.chevronTint } },
+      transparent: true,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
+      side: THREE.DoubleSide,
+      vertexShader: /* glsl */ `
+        attribute float aFade;
+        uniform float uTime;
+        varying float vGlow;
+        varying float vAlpha;
+        void main() {
+          gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+          // A crest of light runs forward along the run, so the paint reads as travel direction.
+          float wave = 0.5 + 0.5 * sin(uTime * ${MARCH_RATE.toFixed(2)} - aFade * ${MARCH_SPREAD.toFixed(2)});
+          vGlow = 0.55 + 0.85 * wave * wave;
+          // Fade out toward the far end so the run has no hard edge on the road.
+          vAlpha = 1.0 - smoothstep(0.55, 1.0, aFade);
+        }`,
+      fragmentShader: /* glsl */ `
+        uniform vec3 uColor;
+        varying float vGlow;
+        varying float vAlpha;
+        void main() {
+          gl_FragColor = vec4(uColor * vGlow, vAlpha * 0.95);
+          #include <colorspace_fragment>
+        }`,
+    });
+    this.chevrons = new THREE.InstancedMesh(paintGeometry, this.chevronPaint, CHEVRON_COUNT);
+    this.chevrons.instanceMatrix.setUsage(THREE.DynamicDrawUsage); // rewritten as the car moves
+    this.chevrons.frustumCulled = false; // the instances move with the car
+    this.chevrons.count = 0;
+    this.chevrons.visible = false;
+
+    // The corner arrow: a bright fill over a fat ink silhouette, which is the whole 3D look.
+    this.turnFill = new THREE.Mesh(this.turnGeometry, new THREE.MeshBasicMaterial({ color: SIGN_TURN, side: THREE.DoubleSide }));
+    this.turnRim = new THREE.Mesh(this.turnGeometry, new THREE.MeshBasicMaterial({ color: SIGN_INK, side: THREE.DoubleSide }));
+    this.turnRim.scale.set(1.14, 1.14, 1);
+    this.turnRim.position.z = -0.02;
+    this.turnSign.add(this.turnFill, this.turnRim);
+    this.turnSign.visible = false;
+
+    scene.add(this.beacon, this.waiting, this.walker, this.chevrons, this.turnSign);
     for (let i = 0; i < MARKERS; i++) {
       const ring = new THREE.Mesh(new THREE.TorusGeometry(STOP_RING_RADIUS, 0.18, 6, 48), new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false }));
       ring.rotation.x = -Math.PI / 2;
@@ -123,7 +256,7 @@ export class Navigation {
       scene.add(group);
       this.markers.push({ group, ring, beam, rider: waiting });
     }
-    this.beacon.visible = this.waiting.visible = this.walker.visible = this.arrow.visible = false;
+    this.beacon.visible = this.waiting.visible = this.walker.visible = false;
   }
 
   update(car: THREE.Vector3, camera: THREE.Vector3, game: FareGame, graph: RouteGraph, time: number, dt: number) {
@@ -143,7 +276,12 @@ export class Navigation {
     this.beacon.visible = target !== null;
     this.waiting.visible = target !== null && game.phase === 'pickup';
     this.updateMarkers(car, game, graph, time);
-    if (!target) { this.arrow.visible = false; this.arrowShown = false; return; }
+    if (!target) {
+      this.chevrons.visible = false;
+      this.turnSign.visible = false;
+      this.projOk = false;
+      return;
+    }
     const p = graph.nodes[target.node];
     this.beacon.position.set(p[0], p[1], p[2]);
     this.ring.material.opacity = 0.6 + Math.sin(time * 3) * 0.2;
@@ -151,7 +289,7 @@ export class Navigation {
     this.fill.visible = progress > 0;
     this.fill.scale.setScalar(Math.max(0.01, progress));
     // Pickup rings show how far the ride goes; the destination ring is gold.
-    const tierColor = game.phase === 'pickup' && game.focused ? TIER_COLORS[game.focused.tier] : '#f2b33d';
+    const tierColor = game.phase === 'pickup' && game.focused ? TIER_COLORS[game.focused.tier] : GOLD;
     this.ring.material.color.set(game.inZone ? '#1fb5a8' : tierColor);
 
     // The waiting rider faces the street and waves once the taxi is close.
@@ -160,7 +298,10 @@ export class Navigation {
     const arm = this.waiting.getObjectByName('arm')!;
     arm.rotation.z = near < 80 ? 0.45 + Math.sin(time * 9) * 0.45 : ARM_DOWN;
 
-    this.updateArrow(car, camera, game, graph, p, near, dt, time);
+    this.projectOnRoute(car, game.route, graph);
+    const riding = game.phase === 'pickup' || game.phase === 'dropoff';
+    this.updateChevrons(game, graph, time, riding);
+    this.updateTurnSign(camera, game, graph, dt, time, riding);
   }
 
   private placeCurb(game: FareGame, graph: RouteGraph) {
@@ -236,44 +377,125 @@ export class Navigation {
     return n < 0 ? node : n;
   }
 
-  private updateArrow(car: THREE.Vector3, camera: THREE.Vector3, game: FareGame, graph: RouteGraph, end: number[], near: number, dt: number, time: number) {
-    const route = game.route;
-    if (near < STOP_RING_RADIUS + 4 || route.length === 0) { this.arrow.visible = false; this.arrowShown = false; return; }
-    // Nearest point on the route polyline, then walk LOOKAHEAD meters further along it.
-    let best = Infinity, seg = 0, along = 0;
+  /** Nearest point on the route polyline: which segment the car is beside, and how far along it. */
+  private projectOnRoute(car: THREE.Vector3, route: readonly number[], graph: RouteGraph) {
+    this.projOk = false;
+    this.projDist = Infinity;
     for (let i = 1; i < route.length; i++) {
       const a = graph.nodes[route[i - 1]], b = graph.nodes[route[i]];
       const ex = b[0] - a[0], ez = b[2] - a[2];
       const len2 = ex * ex + ez * ez || 1;
       const t = THREE.MathUtils.clamp(((car.x - a[0]) * ex + (car.z - a[2]) * ez) / len2, 0, 1);
-      const d = Math.hypot(a[0] + ex * t - car.x, a[2] + ez * t - car.z);
-      if (d < best) { best = d; seg = i; along = t; }
+      const dx = a[0] + ex * t - car.x, dz = a[2] + ez * t - car.z;
+      const d = dx * dx + dz * dz;
+      if (d >= this.projDist) continue;
+      this.projDist = d;
+      this.projSeg = i;
+      this.projT = t;
+      this.projOk = true;
     }
-    let tx = end[0], tz = end[2];
-    if (route.length >= 2) {
-      let left = LOOKAHEAD;
-      const a = graph.nodes[route[seg - 1]], s = graph.nodes[route[seg]];
-      let sx = a[0] + (s[0] - a[0]) * along, sz = a[2] + (s[2] - a[2]) * along;
-      for (let i = seg; i < route.length; i++) {
-        const b = graph.nodes[route[i]];
-        const step = Math.hypot(b[0] - sx, b[2] - sz);
-        if (step >= left) { tx = sx + ((b[0] - sx) / step) * left; tz = sz + ((b[2] - sz) / step) * left; break; }
-        left -= step; sx = tx = b[0]; sz = tz = b[2];
+  }
+
+  /** Paint the run of chevrons along the route ahead of the taxi, in the current target's color. */
+  private updateChevrons(game: FareGame, graph: RouteGraph, time: number, riding: boolean) {
+    const route = game.route;
+    if (!this.projOk || !riding || game.inZone || route.length < 2) {
+      this.chevrons.visible = false;
+      return;
+    }
+    this.chevronTint.copy(game.phase === 'pickup' && game.focused ? this.tierTint[game.focused.tier] : this.goldTint);
+    this.chevronPaint.uniforms.uTime.value = time;
+    // Walk the polyline forward from the car's nearest point, dropping a chevron every few
+    // meters; the road's own node heights are interpolated so they lie on the surface.
+    const a = graph.nodes[route[this.projSeg - 1]], b = graph.nodes[route[this.projSeg]];
+    let cx = a[0] + (b[0] - a[0]) * this.projT;
+    let cy = a[1] + (b[1] - a[1]) * this.projT;
+    let cz = a[2] + (b[2] - a[2]) * this.projT;
+    let seg = this.projSeg;
+    let travelled = 0;
+    let count = 0;
+    const m = this.place;
+    for (let k = 0; k < CHEVRON_COUNT; k++) {
+      const want = CHEVRON_FIRST + k * CHEVRON_SPACING;
+      let placed = false;
+      while (seg < route.length) {
+        const q = graph.nodes[route[seg]];
+        const ex = q[0] - cx, ey = q[1] - cy, ez = q[2] - cz;
+        const len = Math.hypot(ex, ez);
+        if (len < 1e-3) { seg++; continue; }
+        const need = want - travelled;
+        if (need <= len) {
+          const f = need / len;
+          m.makeRotationY(Math.atan2(ex, ez));
+          m.setPosition(cx + ex * f, cy + ey * f + CHEVRON_LIFT, cz + ez * f);
+          this.chevrons.setMatrixAt(count++, m);
+          placed = true;
+          break;
+        }
+        travelled += len;
+        cx = q[0]; cy = q[1]; cz = q[2];
+        seg++;
       }
+      if (!placed) break;
     }
-    const yaw = Math.atan2(tx - car.x, tz - car.z);
-    if (!this.arrowShown) this.arrowYaw = yaw;
-    const diff = Math.atan2(Math.sin(yaw - this.arrowYaw), Math.cos(yaw - this.arrowYaw));
-    this.arrowYaw += diff * (1 - Math.exp(-ARROW_TURN_RATE * dt));
-    this.arrowShown = this.arrow.visible = true;
-    this.arrow.position.set(car.x, car.y + ARROW_HEIGHT + Math.sin(time * 3) * 0.08, car.z);
-    // Plane normal: up, leaned toward the camera. The arrow points along the route direction
-    // projected into that plane, so turns and U-turns all show their full face.
-    this.ax.set(camera.x - car.x, 0, camera.z - car.z).normalize();
-    this.ay.set(0, Math.cos(ARROW_TILT), 0).addScaledVector(this.ax, Math.sin(ARROW_TILT));
-    this.az.set(Math.sin(this.arrowYaw), 0, Math.cos(this.arrowYaw));
-    this.az.addScaledVector(this.ay, -this.az.dot(this.ay)).normalize();
-    this.ax.crossVectors(this.ay, this.az);
-    this.arrow.quaternion.setFromRotationMatrix(this.basis.makeBasis(this.ax, this.ay, this.az));
+    this.chevrons.count = count;
+    this.chevrons.visible = count > 0;
+    if (count > 0) this.chevrons.instanceMatrix.needsUpdate = true;
+  }
+
+  /** Upright arrow over the corner where the route turns next, punched in as it becomes next. */
+  private updateTurnSign(camera: THREE.Vector3, game: FareGame, graph: RouteGraph, dt: number, time: number, riding: boolean) {
+    this.scanTurn(game.route, graph, riding && this.projOk);
+    const kind = this.turnKind;
+    if (kind === 'none' || this.turnDist < TURN_ARRIVED) {
+      this.turnSign.visible = false;
+      return;
+    }
+    const uturn = kind === 'uturn-left' || kind === 'uturn-right';
+    const geo = uturn ? this.uTurnGeometry : this.turnGeometry;
+    if (this.turnFill.geometry !== geo) {
+      this.turnFill.geometry = geo;
+      this.turnRim.geometry = geo;
+      this.turnFill.material.color.set(uturn ? SIGN_UTURN : SIGN_TURN);
+    }
+    if (this.turnNode !== this.lastTurnNode) { this.lastTurnNode = this.turnNode; this.punch = 0; }
+    else this.punch += dt;
+    const p = graph.nodes[this.turnNode];
+    this.turnSign.position.set(p[0], p[1] + TURN_LIFT + Math.sin(time * 2.2) * 0.12, p[2]);
+    // Billboard about Y only, so it always shows its face and never leans over the road.
+    this.turnSign.rotation.y = Math.atan2(camera.x - p[0], camera.z - p[2]);
+    const s = 1 + 0.32 * Math.exp(-7 * this.punch) * Math.cos(10 * this.punch);
+    // Mirrored about x for the other hand: the bent band already draws the right-hand arrow.
+    this.turnSign.scale.set(kind === 'left' || kind === 'uturn-left' ? -s : s, s, s);
+    this.turnSign.visible = true;
+  }
+
+  /** First corner ahead where the heading really turns, and how far along the route it is. */
+  private scanTurn(route: readonly number[], graph: RouteGraph, ok: boolean) {
+    this.turnKind = 'none';
+    this.turnNode = -1;
+    this.turnDist = Infinity;
+    if (!ok || route.length < 3) return;
+    const a = graph.nodes[route[this.projSeg - 1]], b = graph.nodes[route[this.projSeg]];
+    let px = a[0] + (b[0] - a[0]) * this.projT;
+    let pz = a[2] + (b[2] - a[2]) * this.projT;
+    let dist = 0;
+    for (let i = this.projSeg; i < route.length - 1; i++) {
+      const c = graph.nodes[route[i]];
+      dist += Math.hypot(c[0] - px, c[2] - pz);
+      px = c[0]; pz = c[2];
+      if (dist > TURN_RANGE) return;
+      const prev = graph.nodes[route[i - 1]], next = graph.nodes[route[i + 1]];
+      const heading = Math.atan2(c[0] - prev[0], c[2] - prev[2]);
+      const onward = Math.atan2(next[0] - c[0], next[2] - c[2]);
+      const turn = Math.atan2(Math.sin(onward - heading), Math.cos(onward - heading));
+      const size = Math.abs(turn);
+      if (size < TURN_MIN) continue;
+      this.turnNode = route[i];
+      this.turnDist = dist;
+      // Yaw grows toward +x, and +x is the driver's left: a positive turn is a left-hander.
+      this.turnKind = size > TURN_OPPOSITE ? (turn > 0 ? 'uturn-left' : 'uturn-right') : turn > 0 ? 'left' : 'right';
+      return;
+    }
   }
 }

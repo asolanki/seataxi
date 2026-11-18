@@ -5,8 +5,8 @@ import type { StreetNetwork } from './streets';
 /**
  * Where people live outside: tents and tarps on the sidewalks under I-5, by City Hall Park and on
  * 3rd Ave, RVs along Dexter, an outreach van, a naloxone vending machine. Drawn with the same care
- * as everything else, never as hazards or targets: nothing here pays a bounty, and the training
- * set calls them "out of distribution."
+ * as everything else, never as hazards or targets: nothing here pays a bounty, and SeaTaxi
+ * won't train on footage of them.
  *
  * Between shifts the city sweeps one or two sites: the camp reappears a block down the same street.
  * The sweep is announced on dispatch; the housing never is.

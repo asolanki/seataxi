@@ -16,7 +16,7 @@ import { CarAudio, type DriveSound } from './audio';
 import { FareGame, type RideReceipt } from './fares';
 import { Navigation, TIER_COLORS } from './navigation';
 import { Router } from './routing';
-import { DISPATCH, loadAutonomy, OUT_OF_DISTRIBUTION, RETRAIN_RATING, SWEEP_NOTICES, type SlotId } from './lore';
+import { CAMP_PASSED, DISPATCH, loadAutonomy, RETRAIN_RATING, SEATTLE_MINIMUM_WAGE, SWEEP_NOTICES, type SlotId } from './lore';
 import { StuntTracker, STREAK_WINDOW } from './stunts';
 import { Juice } from './juice';
 import { ResultsScreen } from './results';
@@ -154,10 +154,11 @@ game.onEvent = (kind) => {
   audio.chime(kind);
   if (kind !== 'gameover') return;
   results.show({
-    slotId: game.slot.id, slotLabel: SLOT_LABELS[game.slot.id],
-    rides: game.completed, earnings: game.earnings, fares: game.fares, tips: game.tips,
-    bounties: game.bounties, edgeCases: game.edgeCases, bestStreak: game.bestStreak, kept: game.kept,
-    incidents: game.incidents, incidentData: game.incidentData, rating: game.rating, autonomy: game.autonomy,
+    slotId: game.slot.id, slotLabel: SLOT_LABELS[game.slot.id], rides: game.completed,
+    fares: game.fares, tips: game.tips, trainingData: game.trainingData, clips: game.clips, bestStreak: game.bestStreak,
+    kept: game.kept, incidents: game.incidents, incidentData: game.incidentData, crashes: game.crashes,
+    costs: game.costs, hours: game.hours, minimumWage: SEATTLE_MINIMUM_WAGE,
+    rating: game.rating, autonomy: game.autonomy,
   });
 };
 const stunts = new StuntTracker();
@@ -165,10 +166,10 @@ const override = new Override();
 const surroundings = new Surroundings(map.meta, physics, streets);
 const feed = document.getElementById('bounty-feed')!;
 const FEED_MAX = 4;
-function feedLine(html: string, lost = false) {
+function feedLine(html: string, kind: '' | 'lost' | 'crash' = '') {
   const li = document.createElement('li');
   li.innerHTML = html;
-  li.classList.toggle('lost', lost);
+  if (kind) li.classList.add(kind);
   li.addEventListener('animationend', () => li.remove());
   feed.prepend(li);
   while (feed.children.length > FEED_MAX) feed.lastElementChild!.remove();
@@ -176,23 +177,24 @@ function feedLine(html: string, lost = false) {
 stunts.onBank = (s) => {
   const paid = game.logStunt(s);
   const streak = s.multiplier > 1 ? ` ×${s.multiplier}` : '';
-  feedLine(`${s.label}${paid ? ` <b>+$${paid.toFixed(2)}</b>` : ''}${streak}`);
+  feedLine(paid ? `<b>+$${paid.toFixed(2)}</b> Training data · ${s.label}${streak}` : `${s.label}${streak}`);
   audio.bounty(s.multiplier);
   override.feed();
   if (s.multiplier >= 3) juice.pop(`×${s.multiplier}!`, car.mesh.position, '#6dff4a');
   if (s.kind === 'air' && s.base > 1.2) juice.slowMo(0.35);
   else if (s.multiplier >= 4) juice.slowMo(0.3, 0.45);
 };
-stunts.onLost = (streak, voided) => {
-  if (streak > 1) game.disengaged(streak);
-  const lost = [streak > 1 ? `×${streak} streak lost` : '', voided ? `${stunts.label(voided).toLowerCase()} voided` : ''].filter(Boolean).join(', ');
-  feedLine(`Disengagement · ${lost}`, true);
+// Crashes: SeaTaxi's autopilot "disengaged" just before impact, so they're always the driver's.
+stunts.onCrash = (impact, lostStreak, voided) => {
+  const damage = game.crash(impact, lostStreak);
+  const lost = [lostStreak > 1 ? `×${lostStreak} streak lost` : '', voided ? `${stunts.label(voided).toLowerCase()} lost` : ''].filter(Boolean).join(' · ');
+  feedLine(`Crash!${damage ? ` <b>−$${damage}</b> damage` : ''}${lost ? `<small>${lost}</small>` : ''}`, 'crash');
   audio.chime('disengage');
 };
 stunts.onIncident = (label, dataValue, lostStreak) => {
-  game.incident(label, dataValue);
-  const lost = lostStreak > 1 ? ` · ×${lostStreak} streak lost` : '';
-  feedLine(`Incident report · ${label} · <b>+$${dataValue.toFixed(2)} to SeaTaxi</b>${lost}`, true);
+  const deductible = game.incident(label, dataValue);
+  const lost = lostStreak > 1 ? `<small>×${lostStreak} streak lost</small>` : '';
+  feedLine(`Incident report · ${label}${deductible ? ` <b>−$${deductible}</b> deductible` : ''}${lost}`, 'lost');
   audio.chime('disengage');
 };
 const startButton = document.getElementById('start-shift') as HTMLButtonElement;
@@ -213,6 +215,13 @@ const startShift = () => {
   weather.set(SHIFT_WEATHER[game.slot.id] ?? FREE_DRIVE_WEATHER);
 };
 results.onRestart = startShift;
+// The statement tallies like an arcade score: a blip per earning, a thud per cost, a slam at the end.
+results.onTick = (kind) => {
+  if (kind === 'income') audio.bounty(2);
+  else if (kind === 'cost') audio.impact(0.35);
+  else if (kind === 'total') audio.chime('dropoff');
+  else audio.impact(0.9);
+};
 startButton.addEventListener('click', startShift);
 muteButton.addEventListener('click', () => {
   audio.start();
@@ -366,8 +375,8 @@ function updateFareHud(dt: number) {
   }
 
   rideRemaining = occupied ? router.distance(game.route) : 0;
-  dataCount.textContent = String(game.edgeCases);
-  dataValue.textContent = game.bounties.toFixed(2);
+  dataCount.textContent = String(game.clips);
+  dataValue.textContent = game.trainingData.toFixed(2);
   dataBest.textContent = game.bestStreak > 1 ? `BEST ×${game.bestStreak}` : '';
   if (mapRoute !== game.route) {
     mapRoute = game.route; routePoints.length = 0;
@@ -448,7 +457,7 @@ const ticker = {
     if (game.phase === 'pickup' || game.phase === 'dropoff') pool.push(...game.slot.ticker, ...game.slot.ticker);
     const rating = game.rating;
     if (rating && rating < RETRAIN_RATING) pool.push(`Your rating is ${rating.toFixed(2)}. Below ${RETRAIN_RATING} you will be "retrained." Retraining is a webinar.`);
-    pool.push(`SeaTaxi autonomy: ${loadAutonomy().toFixed(2)}%. Every edge case you log brings it closer to 100%. Keep up the great work.`);
+    pool.push(`SeaTaxi autonomy: ${loadAutonomy().toFixed(2)}%. Every clip you sell brings it closer to 100%. Keep up the great work.`);
     return pool[Math.floor(Math.random() * pool.length)];
   },
   update(dt: number) {
@@ -538,7 +547,7 @@ function updateWallet(dt: number) {
   }, fromReceipt ? receiptEl : null);
 }
 
-/** Edge-case chip: the stunt accruing now (bounty so far × the streak it would log at) and the streak. */
+/** Streak chip: the clip building now (bounty so far × the streak it would log at) and the streak. */
 const stuntEl = document.getElementById('stunt')!;
 const stuntLabel = document.getElementById('stunt-label')!;
 const stuntValue = document.getElementById('stunt-value')!;
@@ -553,7 +562,7 @@ function updateStuntHud() {
   if (label !== stuntLabel.textContent) { stuntLabel.textContent = label; restart(stuntLabel); }
   stuntValue.textContent = active ? `$${(active.value * stunts.multiplier * game.bountyRate).toFixed(2)}` : '';
   stuntStreak.textContent = `×${stunts.multiplier}`;
-  // The window only counts down between edge cases: while one is building, the bar holds full.
+  // The window only counts down between clips: while one is building, the bar holds full.
   const left = stunts.building ? 1 : streakAlive ? Math.max(0, 1 - stunts.sinceLast / STREAK_WINDOW) : active ? 1 : 0;
   streakBar.style.width = `${left * 100}%`;
 }
@@ -714,7 +723,7 @@ renderer.setAnimationLoop((now) => {
     const camp = encampments.near(car.mesh.position.x, car.mesh.position.z);
     if (camp >= 0 && effectTime - (oodShownAt.get(camp) ?? -Infinity) > OOD_REPEAT) {
       oodShownAt.set(camp, effectTime);
-      feedLine(OUT_OF_DISTRIBUTION, true);
+      feedLine(CAMP_PASSED, 'lost');
     }
   }
   profiler.section('hud');

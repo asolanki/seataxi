@@ -15,7 +15,7 @@ const GRAZE_FLOOR = 0.05;
 const PROP_CELL = 8;
 
 /**
- * What's around the taxi, for edge-case detection: which lane it's in, how close the nearest wall
+ * What's around the taxi, for training-data detection: which lane it's in, how close the nearest wall
  * runs beside it (physics rays), and which street furniture it just slipped past.
  */
 export class Surroundings {

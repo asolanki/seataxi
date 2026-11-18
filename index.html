@@ -57,7 +57,7 @@
       #toplight.off #status-text { color: #8a2b20; text-shadow: none; }
       #toplight.fresh #status-text { animation: flicker 0.35s steps(1) both; }
 
-      /* Arcade combos: the edge case building now, and every one that banks. */
+      /* Arcade combos: the clip building now, and every one that sells. */
       #stunt { position: absolute; left: 50%; top: 66px; transform: translateX(-50%) scale(0.6) rotate(-3deg); opacity: 0; display: flex; flex-direction: column; align-items: center; transition: opacity 0.12s, transform 0.2s cubic-bezier(0.3, 1.7, 0.5, 1); white-space: nowrap; }
       #stunt.on { opacity: 1; transform: translateX(-50%) scale(1) rotate(-3deg); }
       #stunt-label { font: italic 900 46px/1 var(--arcade-font); color: var(--arcade); -webkit-text-stroke: 9px #d40000; paint-order: stroke fill; text-transform: uppercase; filter: drop-shadow(0 5px 0 #000); }
@@ -71,6 +71,9 @@
       #bounty-feed li { font: italic 900 24px/1.25 var(--arcade-font); color: #fff; -webkit-text-stroke: 6px #000; paint-order: stroke fill; text-transform: uppercase; white-space: nowrap; animation: bounty 2.2s ease-out forwards; }
       #bounty-feed li b { color: var(--arcade); }
       #bounty-feed li.lost { color: #ff5a4a; font-size: 20px; }
+      #bounty-feed li.crash { color: #ff3b3b; font-size: 44px; line-height: 1.05; margin-bottom: 4px; -webkit-text-stroke: 9px #000; animation-duration: 2.6s; }
+      #bounty-feed li.crash b { color: #fff; font-size: 26px; }
+      #bounty-feed li small { display: block; margin: 2px 0 2px; font-size: 15px; line-height: 1.2; color: #fff; -webkit-text-stroke-width: 4px; }
       @keyframes bounty { 0% { opacity: 0; transform: scale(1.7) rotate(-4deg); } 9% { opacity: 1; transform: scale(0.95) rotate(-2deg); } 14% { transform: none; } 75% { opacity: 1; } 100% { opacity: 0; transform: translateY(-22px); } }
       .wallet-chip { position: fixed; z-index: 4; pointer-events: none; font: italic 900 calc(26px * var(--ui)) var(--arcade-font); color: var(--arcade); -webkit-text-stroke: calc(6px * var(--ui)) #000; paint-order: stroke fill; white-space: nowrap; }
 
@@ -222,6 +225,7 @@
       #rules th { text-align: left; white-space: nowrap; padding: 3px 8px 3px 0; color: var(--amber); font-weight: 900; vertical-align: top; }
       #rules td { padding: 3px 6px 3px 0; opacity: 0.9; vertical-align: top; }
       #rules td:last-child { text-align: right; white-space: nowrap; font-weight: 900; color: var(--led-green); }
+      #rules .costs { margin-top: 8px; color: #ff9a8f; }
 
       @media (prefers-reduced-motion: reduce) {
         #hud *, #receipt, #phone { animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition: none !important; }
@@ -272,7 +276,7 @@
             <div id="heart" aria-label="Rider heart rate"><span id="heart-bpm">72 BPM</span><svg viewBox="0 0 120 20" preserveAspectRatio="none"><polyline points="0,11 12,11 16,3 20,18 24,11 40,11 52,11 56,3 60,18 64,11 80,11 92,11 96,3 100,18 104,11 120,11 132,11 136,3 140,18 144,11 160,11" fill="none" stroke="currentColor" stroke-width="2.2" /></svg></div>
           </div>
           <ol id="offers" hidden aria-label="Riders waiting (Tab picks the route)"></ol>
-          <p id="app-intro">SeaTaxi's autopilot is in beta. Riders pay fares and tips; the training team pays a bounty for every edge case you log: drifts, air, close shaves, the oncoming lane. Faster pays more. Chain them for a streak; crashing ends it. Esc for the price list.</p>
+          <p id="app-intro">SeaTaxi tells riders this car drives itself. It doesn't: you do, and SeaTaxi buys the footage as training data. Drifts, airtime, close shaves, near misses, the oncoming lane: every risky clip pays a bounty, and faster pays more. Chain them for a streak; a crash ends it. Esc for the price list.</p>
           <button id="start-shift">Go online · Enter</button>
         </div>
       </section>
@@ -289,9 +293,9 @@
             <div class="m-col"><span>YOUR CUT $</span><span id="wallet-cut-value" class="seg">0.00</span></div>
             <div class="m-col"><span style="text-align:right">MPH</span><span id="speed" class="seg">0</span></div>
           </div>
-          <div id="data"><span>DATA</span><span id="data-count" class="seg">0</span><span>$</span><span id="data-value" class="seg">0.00</span><span id="data-best"></span></div>
+          <div id="data"><span>TRAINING</span><span id="data-count" class="seg">0</span><span>CLIPS $</span><span id="data-value" class="seg">0.00</span><span id="data-best"></span></div>
           <div id="wallet-kept">SEATAXI KEPT <b id="wallet-kept-value">$0.00</b></div>
-          <div id="override" title="Edge cases charge it; hold E to boost"><span>LIMITER</span><div><i></i></div><kbd>E</kbd></div>
+          <div id="override" title="Every clip you sell charges it; hold E to boost"><span>LIMITER</span><div><i></i></div><kbd>E</kbd></div>
         </div>
       </div>
       <div id="help"><kbd>W</kbd><kbd>S</kbd> drive · <kbd>A</kbd><kbd>D</kbd> steer · <kbd>Space</kbd> drift · <kbd>E</kbd> boost · <kbd>Tab</kbd> rider · <kbd>R</kbd> reset</div>
@@ -317,7 +321,7 @@
       <button id="resume">Resume · Esc</button>
       <label>Graphics <select id="quality"></select></label>
       <label>Volume <input id="volume" type="range" min="0" max="100" step="1" /></label>
-      <h3>Edge-case bounties</h3>
+      <h3>Training data: what pays</h3>
       <div id="rules"></div>
       <h3>Controls</h3>
       <p><kbd>W</kbd>/<kbd>S</kbd> drive · <kbd>A</kbd>/<kbd>D</kbd> steer · <kbd>Space</kbd> drift · <kbd>E</kbd> boost · <kbd>Tab</kbd> pick rider · <kbd>R</kbd> reset · <kbd>Enter</kbd> go online · <kbd>M</kbd> / hold <kbd>Shift</kbd> map<br />Mouse: drag to look around · wheel to zoom · double-click to recenter<br />Gamepad: RT/LT drive · stick steer · A drift · B boost · Y reset</p>
