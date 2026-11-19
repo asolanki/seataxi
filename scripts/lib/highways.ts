@@ -1,0 +1,2358 @@
+/**
+ * The highway region: I-5 from the I-90 interchange north over the Ship Canal Bridge to the
+ * NE 45th/50th exits, and I-90 east through the Mount Baker Ridge tunnel and across the Lake
+ * Washington floating bridges to Mercer Island — with every motorway ramp, the streets the ramps
+ * land on, and the water and ground around them.
+ *
+ * This is a second, coarser world outside the playable city (AREA). It has its own 4 m DEM grid,
+ * its own road-height solve (a masked blur along the road network, like the core's, then bridge
+ * and tunnel profiles), its own tiling for distance culling and its own trimesh colliders. The
+ * core map stays exactly as it was: region ways are clipped where AREA begins and their ends are
+ * snapped to the core road endpoints they continue as, so the two surfaces meet at one height.
+ *
+ * Only highways, their ramps and the streets at ramp ends are drivable. Every run that ends
+ * without a road to join gets a striped ROAD CLOSED barricade: it is the edge of SeaTaxi's
+ * service area. Lamps, exit signs, barriers and the bridge structures are emitted with the roads;
+ * the deferred pack in build-map.ts turns the meshes into region.bin.
+ */
+import { readFile } from 'node:fs/promises';
+import { fromArrayBuffer } from 'geotiff';
+import * as THREE from 'three';
+import { CACHE_DIR, REGION } from '../area.ts';
+import {
+  CELL, COLS, LAKE_LEVEL, project, ROWS, SEABED, smoothstep, unproject,
+  WATER_DEM, X0, X1, Z0, Z1, type Ring, type Tags,
+} from './mapdata.ts';
+import { endKey, isRoadway, isTunnel, roadWidth, solveEnds, type Road } from './streets.ts';
+import { joinLines } from './rings.ts';
+import type { StreetNetwork } from './streets.ts';
+
+// ---------- region grid ----------
+/** Region terrain spacing. The region is seen from the freeway; 4 m beats the far field's 20 m. */
+const REG_CELL = 4;
+const [WEST_X, NORTH_Z] = project(REGION.west, REGION.north);
+const [EAST_X, SOUTH_Z] = project(REGION.east, REGION.south);
+export const REG_X0 = Math.floor(WEST_X / REG_CELL) * REG_CELL;
+export const REG_X1 = Math.ceil(EAST_X / REG_CELL) * REG_CELL;
+export const REG_Z0 = Math.floor(NORTH_Z / REG_CELL) * REG_CELL;
+export const REG_Z1 = Math.ceil(SOUTH_Z / REG_CELL) * REG_CELL;
+const REG_COLS = Math.round((REG_X1 - REG_X0) / REG_CELL) + 1;
+const REG_ROWS = Math.round((REG_Z1 - REG_Z0) / REG_CELL) + 1;
+
+/** Bridge deck over a street below: 16 ft clearance plus structure, as in the core. */
+const CLEARANCE = 4.9 + 1.2;
+/** A deck's steepest climb to reach clearance, matching streets.ts OVERPASS_GRADE. */
+const DECK_GRADE = 0.16;
+/** Freeboard of the floating bridges above the lake surface. */
+const FLOAT_FREEBOARD = 1.6;
+/** Layers closer than this are visual structure above the same roadway, not another crossing. */
+const LAYER_CLEARANCE = 7.2;
+/** Profile relaxation passes for a deck: enough to spread a span's curvature end to end. */
+const DECK_ITERATIONS = 2400;
+/** Ground under a deck is cut this far below it (a bridge is not a tunnel). */
+const DECK_CUT = 0.35;
+const DECK_CUT_BLEND = 11;
+/** The Ship Canal Bridge is a high-level crossing: its mainline deck clears the canal by this. */
+const SHIP_CANAL_CLEARANCE = 35;
+/** The express lanes ride one full structure below the mainline on the Ship Canal Bridge. */
+const SHIP_CANAL_STACK = 8;
+/** The street-height blur: σ ≈ CELL·√(2n/3) over region cells, ~12 m. */
+const SMOOTH_PASSES = 42;
+/** Ground shoulder either side of a region road. */
+const SHOULDER = 7;
+/** Run ends this close to a road are junctions, not dead ends; heights must agree too. */
+const JUNCTION_MERGE = 12;
+const JUNCTION_HEIGHT = 2.5;
+/** Street extensions run this far from the ramp terminal, then a barricade. */
+const STREET_REACH = 250;
+/** Ramps to another freeway continue this far onto it, then a barricade. */
+const FREEWAY_STUB = 300;
+/** Region ways may run this deep into AREA to meet the core road endpoint they continue as. */
+const CORE_JOIN_DEPTH = 12;
+
+/** Fixed tuning for the look. */
+const ASPHALT = new THREE.Color('#5a6065');
+const CONCRETE = new THREE.Color('#b3ada2');
+const CONCRETE_DARK = new THREE.Color('#8f897f');
+const STEEL = new THREE.Color('#7e8a90');
+const STEEL_DARK = new THREE.Color('#5f6d74');
+const WHITE = new THREE.Color('#e9e6de');
+const YELLOW = new THREE.Color('#e8b63c');
+const TUNNEL_WALL = new THREE.Color('#2a2b2c');
+const TUNNEL_CEILING = new THREE.Color('#3a3b3c');
+const TUNNEL_LIGHT = new THREE.Color('#fff3d2');
+const ORANGE = new THREE.Color('#e8792e');
+const GREEN_GROUND = new THREE.Color('#6a9a58');
+const URBAN_GROUND = new THREE.Color('#8f8b82');
+const LEAFY_GROUND = new THREE.Color('#7b8a68');
+const SEABED_COLOR = new THREE.Color('#5f6f62');
+const PONTOON = new THREE.Color('#a9a69d');
+const WATERLINE = new THREE.Color('#d7e6e6');
+
+// ---------- small helpers ----------
+const clamp = THREE.MathUtils.clamp;
+const dist2 = (ax: number, az: number, bx: number, bz: number) => Math.hypot(bx - ax, bz - az);
+
+function resample(pts: [number, number][], step = 3): [number, number][] {
+  if (pts.length < 2) return pts;
+  const out: [number, number][] = [pts[0]];
+  for (let i = 1; i < pts.length; i++) {
+    const [ax, az] = pts[i - 1];
+    const [bx, bz] = pts[i];
+    const n = Math.max(1, Math.ceil(dist2(ax, az, bx, bz) / step));
+    for (let k = 1; k <= n; k++) out.push([ax + ((bx - ax) * k) / n, az + ((bz - az) * k) / n]);
+  }
+  return out;
+}
+
+function cumulative(pts: [number, number][]): Float64Array {
+  const along = new Float64Array(pts.length);
+  for (let i = 1; i < pts.length; i++) along[i] = along[i - 1] + dist2(pts[i - 1][0], pts[i - 1][1], pts[i][0], pts[i][1]);
+  return along;
+}
+
+function dirsOf(pts: [number, number][]): [number, number][] {
+  return pts.map((_, i) => {
+    const [ax, az] = pts[Math.max(0, i - 1)];
+    const [bx, bz] = pts[Math.min(pts.length - 1, i + 1)];
+    const len = Math.hypot(bx - ax, bz - az) || 1;
+    return [(bx - ax) / len, (bz - az) / len] as [number, number];
+  });
+}
+
+const insideRegion = (x: number, z: number) => x >= REG_X0 && x <= REG_X1 && z >= REG_Z0 && z <= REG_Z1;
+const insideCore = (x: number, z: number) => x > X0 && x < X1 && z > Z0 && z < Z1;
+const insideCorePad = (x: number, z: number, pad: number) => x > X0 + pad && x < X1 - pad && z > Z0 + pad && z < Z1 - pad;
+
+/** A flat triangle accumulator with per-vertex colour, like MeshData but without facade data. */
+class Soup {
+  readonly pos: number[] = [];
+  readonly col: number[] = [];
+  readonly idx: number[] = [];
+
+  vert(x: number, y: number, z: number, c: THREE.Color): number {
+    this.pos.push(x, y, z);
+    this.col.push(Math.round(c.r * 255), Math.round(c.g * 255), Math.round(c.b * 255));
+    return this.pos.length / 3 - 1;
+  }
+
+  tri(a: number, b: number, c: number) {
+    this.idx.push(a, b, c);
+  }
+
+  quad(a: number, b: number, c: number, d: number) {
+    this.idx.push(a, b, c, a, c, d);
+  }
+
+  /** A triangle wound to face up (+y), whatever order its corners come in. */
+  triUp(a: number, b: number, c: number) {
+    const p = this.pos;
+    const cross = (p[b * 3 + 2] - p[a * 3 + 2]) * (p[c * 3] - p[a * 3]) - (p[b * 3] - p[a * 3]) * (p[c * 3 + 2] - p[a * 3 + 2]);
+    if (cross >= 0) this.idx.push(a, b, c);
+    else this.idx.push(a, c, b);
+  }
+
+  quadUp(a: number, b: number, c: number, d: number) {
+    this.triUp(a, b, c);
+    this.triUp(a, c, d);
+  }
+
+  get triCount() {
+    return this.idx.length / 3;
+  }
+}
+
+/** A grid of quads in a horizontal plane, wound to face up. */
+function flatQuad(m: Soup, a: [number, number, number], b: [number, number, number], c: [number, number, number], d: [number, number, number], color: THREE.Color) {
+  m.quadUp(m.vert(...a, color), m.vert(...b, color), m.vert(...c, color), m.vert(...d, color));
+}
+
+// ---------- region DEM ----------
+interface DemTile { west: number; south: number; east: number; north: number; w: number; h: number; data: Float32Array }
+
+/** Read the 2x2 region tiles and return a bilinear sampler in game meters. */
+async function loadRegionDem(): Promise<(x: number, z: number) => number> {
+  const { tiles } = JSON.parse(await readFile(new URL('region-dem.json', CACHE_DIR), 'utf8')) as {
+    tiles: { file: string; bbox: [number, number, number, number] }[];
+  };
+  const decoded: DemTile[] = [];
+  for (const t of tiles) {
+    const buf = await readFile(new URL(t.file, CACHE_DIR));
+    const img = await (await fromArrayBuffer(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer)).getImage();
+    const [data] = (await img.readRasters()) as unknown as Float32Array[];
+    const [west, south, east, north] = img.getBoundingBox();
+    decoded.push({ west, south, east, north, w: img.getWidth(), h: img.getHeight(), data });
+  }
+  // Sample each tile where it lives instead of stitching one raster. EPSG:4326 pixels are
+  // square in meters but not in degrees, the tiles meet at half-pixel overlaps, and a stitched
+  // raster that gets either wrong shifts whole hillsides into the lakes.
+  return (x: number, z: number): number => {
+    const [lon, lat] = unproject(x, z);
+    let fallback: DemTile = decoded[0];
+    let fallbackD = Infinity;
+    for (const d of decoded) {
+      if (lon < d.west || lon > d.east || lat < d.south || lat > d.north) {
+        // Outside every tile (a couple of meters past the region edge): nearest tile wins.
+        const dl = Math.max(d.west - lon, lon - d.east, 0) / (d.east - d.west);
+        const db = Math.max(d.south - lat, lat - d.north, 0) / (d.north - d.south);
+        const dist = dl + db;
+        if (dist < fallbackD) {
+          fallbackD = dist;
+          fallback = d;
+        }
+        continue;
+      }
+      fallback = d;
+      fallbackD = 0;
+      break;
+    }
+    const fx = clamp(((lon - fallback.west) / (fallback.east - fallback.west)) * fallback.w - 0.5, 0, fallback.w - 1.001);
+    const fy = clamp(((fallback.north - lat) / (fallback.north - fallback.south)) * fallback.h - 0.5, 0, fallback.h - 1.001);
+    const c = Math.floor(fx);
+    const r = Math.floor(fy);
+    const tx = fx - c;
+    const ty = fy - r;
+    const i = r * fallback.w + c;
+    return (fallback.data[i] * (1 - tx) + fallback.data[i + 1] * tx) * (1 - ty)
+      + (fallback.data[i + fallback.w] * (1 - tx) + fallback.data[i + fallback.w + 1] * tx) * ty;
+  };
+
+}
+
+// ---------- region OSM ----------
+interface LatLon { lat: number; lon: number }
+type Element =
+  | { type: 'way'; id: number; nodes?: number[]; tags?: Tags; geometry?: LatLon[] }
+  | { type: 'relation'; id: number; tags?: Tags; members?: { type: string; role: string; geometry?: LatLon[] }[] }
+  | { type: 'node'; id: number; lat: number; lon: number; tags?: Tags };
+
+interface RegWay {
+  id: number;
+  nodes: number[];
+  tags: Tags;
+  pts: [number, number][];
+}
+
+interface RegOsm {
+  ways: RegWay[];
+  nodes: Map<number, [number, number]>;
+  nodeTags: Map<number, Tags>;
+  relations: { id: number; tags: Tags; members: { type: string; role: string; geometry?: LatLon[] }[] }[];
+}
+
+async function loadRegionOsm(): Promise<RegOsm> {
+  const json = JSON.parse(await readFile(new URL('region-osm.json', CACHE_DIR), 'utf8')) as { elements: Element[] };
+  const ways: RegWay[] = [];
+  const nodes = new Map<number, [number, number]>();
+  const nodeTags = new Map<number, Tags>();
+  const relations: RegOsm['relations'] = [];
+  for (const e of json.elements) {
+    if (e.type === 'node') {
+      nodes.set(e.id, project(e.lon, e.lat));
+      if (e.tags) nodeTags.set(e.id, e.tags);
+    } else if (e.type === 'way' && e.geometry && e.geometry.length >= 2) {
+      const pts = e.geometry.map((p) => project(p.lon, p.lat));
+      const ids = e.nodes ?? pts.map((_, i) => -(e.id * 1e6 + i));
+      for (let i = 0; i < ids.length && i < pts.length; i++) if (!nodes.has(ids[i])) nodes.set(ids[i], pts[i]);
+      ways.push({ id: e.id, nodes: ids, tags: e.tags ?? {}, pts });
+    } else if (e.type === 'relation') {
+      relations.push({ id: e.id, tags: e.tags ?? {}, members: e.members ?? [] });
+    }
+  }
+  return { ways, nodes, nodeTags, relations };
+}
+
+// ---------- water ----------
+/** Stitch a multipolygon relation's member geometries into closed rings by matching endpoints. */
+function memberRings(members: { type: string; role: string; geometry?: LatLon[] }[], role: 'outer' | 'inner'): Ring[] {
+  const lines = members
+    .filter((m) => m.type === 'way' && m.geometry && m.geometry.length > 1 && (m.role === role || (role === 'outer' && m.role === '')))
+    .map((m) => m.geometry!.map((p) => [p.lon, p.lat] as [number, number]));
+  return joinLines(lines).map((ring) => ring.map(([lon, lat]) => project(lon, lat)));
+}
+
+const ringArea = (ring: Ring) => {
+  let a = 0;
+  for (let i = 0; i < ring.length; i++) {
+    const [x1, z1] = ring[i];
+    const [x2, z2] = ring[(i + 1) % ring.length];
+    a += x1 * z2 - x2 * z1;
+  }
+  return a / 2;
+};
+
+interface WaterFeature {
+  name: string;
+  outer: Ring[];
+  inner: Ring[];
+  area: number;
+}
+
+/** Every lake-level water feature in the region, outer rings for the surface and holes for the bed. */
+function regionLakes(osm: RegOsm, dem: (x: number, z: number) => number): { features: WaterFeature[]; lakeLevel: number } {
+  const features: WaterFeature[] = [];
+  const isWater = (tags: Tags) => tags.natural === 'water' || tags.waterway === 'canal' || tags.waterway === 'riverbank' || tags.landuse === 'reservoir';
+  for (const rel of osm.relations) {
+    if (!isWater(rel.tags)) continue;
+    const outer = memberRings(rel.members, 'outer');
+    const inner = memberRings(rel.members, 'inner');
+    if (!outer.length) continue;
+    const area = outer.reduce((s, r) => s + Math.abs(ringArea(r)), 0);
+    features.push({ name: rel.tags.name ?? '', outer, inner, area });
+  }
+  for (const way of osm.ways) {
+    if (!isWater(way.tags) || way.nodes.length < 4 || way.nodes[0] !== way.nodes[way.nodes.length - 1]) continue;
+    const ring = way.pts.slice(0, -1);
+    features.push({ name: way.tags.name ?? '', outer: [ring], inner: [], area: Math.abs(ringArea(ring)) });
+  }
+  // A lake's DEM surface is hydro-flattened near 5 m, the Sound is 0 and hilltop ponds are high.
+  const chosen = features.filter((f) => {
+    if (f.area < 30_000) return false;
+    const ring = f.outer.reduce((a, b) => (Math.abs(ringArea(b)) > Math.abs(ringArea(a)) ? b : a));
+    let sum = 0;
+    let n = 0;
+    const stride = Math.max(1, Math.floor(ring.length / 48));
+    for (let i = 0; i < ring.length; i += stride) {
+      const [x, z] = ring[i];
+      if (!insideRegion(x, z)) continue;
+      sum += dem(x, z);
+      n++;
+    }
+    if (!n) return false;
+    const mean = sum / n;
+    return mean > WATER_DEM + 1 && mean < 12;
+  });
+  // Lake Union already reaches the region from the core's map.json; drawing it again would z-fight.
+  const surface = chosen.filter((f) => f.name !== 'Lake Union');
+  return { features: surface, lakeLevel: LAKE_LEVEL };
+}
+
+/** Toggle raster cells inside a ring (even-odd), in region grid coordinates. */
+function fillRing(mask: Uint8Array, ring: Ring) {
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  for (const [, z] of ring) {
+    minZ = Math.min(minZ, z);
+    maxZ = Math.max(maxZ, z);
+  }
+  const r0 = Math.max(0, Math.ceil((minZ - REG_Z0) / REG_CELL));
+  const r1 = Math.min(REG_ROWS - 1, Math.floor((maxZ - REG_Z0) / REG_CELL));
+  const xs: number[] = [];
+  for (let r = r0; r <= r1; r++) {
+    const z = REG_Z0 + r * REG_CELL;
+    xs.length = 0;
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const [xi, zi] = ring[i];
+      const [xj, zj] = ring[j];
+      if (zi > z !== zj > z) xs.push(xi + ((z - zi) / (zj - zi)) * (xj - xi));
+    }
+    xs.sort((a, b) => a - b);
+    for (let k = 0; k + 1 < xs.length; k += 2) {
+      const c0 = Math.max(0, Math.ceil((xs[k] - REG_X0) / REG_CELL));
+      const c1 = Math.min(REG_COLS - 1, Math.floor((xs[k + 1] - REG_X0) / REG_CELL));
+      for (let c = c0; c <= c1; c++) mask[r * REG_COLS + c] ^= 1;
+    }
+  }
+}
+
+// ---------- road selection ----------
+const HW = /^(motorway|motorway_link|trunk|trunk_link)$/;
+const isLink = (tags: Tags) => /^(motorway_link|trunk_link)$/.test(tags.highway ?? '');
+
+const normalRef = (tags: Tags) => (tags.ref ?? '').replace(/-/g, ' ').replace(/\s+/g, ' ').trim().toUpperCase();
+const refsOf = (tags: Tags) => normalRef(tags).split(';').map((s) => s.trim());
+const majorRef = (tags: Tags) => refsOf(tags).some((r) => r === 'I 5' || r.startsWith('I 5 ') || r === 'I 90' || r.startsWith('I 90 '));
+const refLabel = (tags: Tags) => {
+  const raw = (tags.ref ?? '').split(';')[0].trim();
+  if (!raw) return '';
+  const upper = normalRef({ ref: raw });
+  if (upper === 'I 5') return 'I-5';
+  if (upper === 'I 90') return 'I-90';
+  if (upper.startsWith('I 5 ')) return `I-5 ${raw.replace(/^I\s*5\s*/i, '')}`.trim();
+  if (upper.startsWith('I 90 ')) return `I-90 ${raw.replace(/^I\s*90\s*/i, '')}`.trim();
+  return raw;
+};
+
+type RoadKind = 'freeway' | 'ramp' | 'street';
+
+interface RegRoad {
+  way: RegWay;
+  name: string;
+  label: string;
+  ref: string;
+  kind: RoadKind;
+  highway: string;
+  width: number;
+  oneway: boolean;
+  bridge: boolean;
+  tunnel: boolean;
+  floating: boolean;
+  layer: number;
+  pts: [number, number][];
+  heights: number[];
+  /** Pinned end heights from the core road this end continues as. */
+  pin: [number | undefined, number | undefined];
+  joinCore: [boolean, boolean];
+  /** Forced barricade flags (extensions and stubs); undefined lets the height solve decide. */
+  force: [boolean | undefined, boolean | undefined];
+  barricade: [boolean, boolean];
+  dest: string;
+}
+
+function makeRoad(way: RegWay, pts: [number, number][], kind: RoadKind): RegRoad {
+  const tags = way.tags;
+  const name = tags.name ?? '';
+  const layerTag = parseInt(tags.layer ?? '0', 10);
+  const dest = (tags.destination ?? tags['destination:ref'] ?? tags.exit_to ?? '').split(';')[0].trim();
+  return {
+    way,
+    name,
+    label: kind === 'street' ? name : kind === 'ramp' ? dest || name || refLabel(tags) : refLabel(tags) || name || dest,
+    ref: tags.ref ?? '',
+    kind,
+    highway: tags.highway ?? 'unclassified',
+    width: roadWidth(tags),
+    // The express lanes are reversible in OSM; gameplay lets the taxi take them either way.
+    oneway: tags.oneway === 'yes' || tags.oneway === '1',
+    bridge: !!tags.bridge && tags.bridge !== 'no',
+    tunnel: isTunnel(tags),
+    floating: false,
+    layer: Number.isFinite(layerTag) ? layerTag : 0,
+    pts,
+    heights: [],
+    pin: [undefined, undefined],
+    joinCore: [false, false],
+    force: [undefined, undefined],
+    barricade: [false, false],
+    dest,
+  };
+}
+
+/** Clip a resampled centerline into runs inside REGION that are not deep inside AREA. */
+function clipRuns(pts: [number, number][]): [number, number][][] {
+  const runs: [number, number][][] = [];
+  let run: [number, number][] = [];
+  for (const p of pts) {
+    const keep = insideRegion(p[0], p[1]) && !insideCorePad(p[0], p[1], CORE_JOIN_DEPTH);
+    if (keep) run.push(p);
+    else if (run.length) {
+      runs.push(run);
+      run = [];
+    }
+  }
+  if (run.length) runs.push(run);
+  return runs.filter((r) => r.length >= 2 && cumulative(r)[r.length - 1] > 3);
+}
+
+/** Walk one non-motorway street away from a node, keeping STREET_REACH meters of it. */
+function walkStreet(start: RegWay, fromNode: number, byNode: Map<number, RegWay[]>, reach: number): { way: RegWay; pts: [number, number][] }[] {
+  const out: { way: RegWay; pts: [number, number][] }[] = [];
+  const used = new Set<RegWay>();
+  let way = start;
+  let node = fromNode;
+  let budget = reach;
+  for (;;) {
+    if (used.has(way) || budget < 2) break;
+    used.add(way);
+    const at = way.nodes.indexOf(node);
+    if (at < 0) break;
+    const forward = at <= way.nodes.length / 2;
+    const seq = forward ? way.nodes.slice(at) : way.nodes.slice(0, at + 1).reverse();
+    const pts: [number, number][] = [];
+    let length = 0;
+    let lastNode = seq[0];
+    for (let i = 0; i < seq.length; i++) {
+      const p = way.pts[i === 0 ? at : forward ? at + i : at - i];
+      if (!p) break;
+      if (pts.length) length += dist2(pts[pts.length - 1][0], pts[pts.length - 1][1], p[0], p[1]);
+      pts.push(p);
+      lastNode = seq[i];
+      if (length >= budget) break;
+    }
+    // Trim the last segment to the remaining budget.
+    if (length > budget && pts.length >= 2) {
+      const [ax, az] = pts[pts.length - 2];
+      const [bx, bz] = pts[pts.length - 1];
+      const seg = dist2(ax, az, bx, bz);
+      const t = (budget - (length - seg)) / seg;
+      pts[pts.length - 1] = [ax + (bx - ax) * t, az + (bz - az) * t];
+      length = budget;
+    }
+    out.push({ way, pts });
+    budget -= length;
+    // Continue through a degree-2 node with the same street name; a junction is where it ends.
+    const others = (byNode.get(lastNode) ?? []).filter((w) => w !== way && isRoadway(w.tags) && !HW.test(w.tags.highway ?? ''));
+    const sameName = others.filter((w) => (w.tags.name ?? '') === (way.tags.name ?? ''));
+    if (sameName.length === 1) {
+      way = sameName[0];
+      node = lastNode;
+      continue;
+    }
+    break;
+  }
+  return out;
+}
+
+/** Follow a freeway away from a ramp end for FREEWAY_STUB meters, in the same direction of travel. */
+function walkFreewayStub(start: RegWay, fromNode: number, byNode: Map<number, RegWay[]>, ref: string): { way: RegWay; pts: [number, number][] }[] {
+  const out: { way: RegWay; pts: [number, number][] }[] = [];
+  let way = start;
+  let node = fromNode;
+  let budget = FREEWAY_STUB;
+  const used = new Set<RegWay>();
+  for (;;) {
+    if (used.has(way) || budget < 2) break;
+    used.add(way);
+    const at = way.nodes.indexOf(node);
+    if (at < 0) break;
+    const forward = at <= way.nodes.length / 2;
+    const pts: [number, number][] = [];
+    let length = 0;
+    for (let i = 0; i < way.nodes.length; i++) {
+      const idx = forward ? at + i : at - i;
+      if (idx < 0 || idx >= way.pts.length) break;
+      const p = way.pts[idx];
+      if (pts.length) length += dist2(pts[pts.length - 1][0], pts[pts.length - 1][1], p[0], p[1]);
+      pts.push(p);
+      node = way.nodes[idx];
+      if (length >= budget) break;
+    }
+    if (length > budget && pts.length >= 2) {
+      const [ax, az] = pts[pts.length - 2];
+      const [bx, bz] = pts[pts.length - 1];
+      const seg = dist2(ax, az, bx, bz);
+      const t = (budget - (length - seg)) / seg;
+      pts[pts.length - 1] = [ax + (bx - ax) * t, az + (bz - az) * t];
+      length = budget;
+    }
+    out.push({ way, pts });
+    budget -= length;
+    const others = (byNode.get(node) ?? []).filter((w) => w !== way && HW.test(w.tags.highway ?? '') && !isLink(w.tags) && refsOf(w.tags).includes(ref));
+    if (others.length === 1) {
+      way = others[0];
+      continue;
+    }
+    break;
+  }
+  return out;
+}
+
+/** All drivable region ways: I-5/I-90, every ramp hanging off them, the streets ramps land on. */
+function selectRoads(osm: RegOsm): RegRoad[] {
+  const byNode = new Map<number, RegWay[]>();
+  for (const way of osm.ways) {
+    if (!isRoadway(way.tags)) continue;
+    for (const n of way.nodes) {
+      const list = byNode.get(n);
+      if (list) list.push(way);
+      else byNode.set(n, [way]);
+    }
+  }
+  const selected = new Set<RegWay>();
+  for (const way of osm.ways) if (isRoadway(way.tags) && HW.test(way.tags.highway ?? '') && majorRef(way.tags)) selected.add(way);
+  // Flood through motorway links only: ramps chain into each other, but a link onto SR 520 must
+  // stop at that freeway instead of dragging all of SR 520 into the region.
+  const queue = [...selected];
+  while (queue.length) {
+    const way = queue.pop()!;
+    for (const node of way.nodes) {
+      for (const other of byNode.get(node) ?? []) {
+        if (selected.has(other) || !isLink(other.tags)) continue;
+        selected.add(other);
+        queue.push(other);
+      }
+    }
+  }
+
+  // Core road endpoints, for snapping region ends to the streets they continue as.
+  const built: RegRoad[] = [];
+  for (const way of selected) {
+    const kind: RoadKind = isLink(way.tags) ? 'ramp' : HW.test(way.tags.highway ?? '') ? 'freeway' : 'street';
+    for (const run of clipRuns(resample(way.pts, 3))) built.push(makeRoad(way, run, kind));
+  }
+
+  // Streets at ramp ends: 250 m along the network, in both directions from the terminal node.
+  const seenStreet = new Set<string>();
+  const addStreet = (way: RegWay, node: number) => {
+    if (HW.test(way.tags.highway ?? '')) return;
+    const key = `${way.id}`;
+    const parts = walkStreet(way, node, byNode, STREET_REACH);
+    parts.forEach((part, pi) => {
+      const id = `${key}:${part.pts[0][0].toFixed(0)},${part.pts[0][1].toFixed(0)}`;
+      if (seenStreet.has(id)) return;
+      seenStreet.add(id);
+      const runs = clipRuns(resample(part.pts, 3));
+      runs.forEach((run, ri) => {
+        const road = makeRoad(way, run, 'street');
+        // Only the far end of the whole extension is the service-area edge; every earlier way
+        // joint stays open so the player can drive the 250 m.
+        if (pi === 0 && ri === 0) road.force[0] = false;
+        if (pi === parts.length - 1 && ri === runs.length - 1) road.force[1] = true;
+        built.push(road);
+      });
+    });
+  };
+  // Ramps to another freeway: 300 m onto it, then a barricade.
+  const stubs = new Set<string>();
+  for (const way of selected) {
+    if (!isLink(way.tags)) continue;
+    for (const node of [way.nodes[0], way.nodes[way.nodes.length - 1]]) {
+      for (const other of byNode.get(node) ?? []) {
+        if (selected.has(other)) continue;
+        if (isRoadway(other.tags) && !HW.test(other.tags.highway ?? '')) {
+          addStreet(other, node);
+          continue;
+        }
+        if (!HW.test(other.tags.highway ?? '') || isLink(other.tags)) continue;
+        const key = `${other.id}:${node}`;
+        if (stubs.has(key)) continue;
+        stubs.add(key);
+        const parts = walkFreewayStub(other, node, byNode, normalRef(other.tags));
+        parts.forEach((part, pi) => {
+          const runs = clipRuns(resample(part.pts, 3));
+          runs.forEach((run, ri) => {
+            const road = makeRoad(other, run, 'freeway');
+            if (pi === 0 && ri === 0) road.force[0] = false;
+            if (pi === parts.length - 1 && ri === runs.length - 1) road.force[1] = true;
+            built.push(road);
+          });
+        });
+      }
+    }
+  }
+  // Street extensions that begin at a ramp terminal: mark their start as a junction.
+  return built;
+}
+
+// ---------- ground heights ----------
+interface RegionGrid {
+  h: Float32Array;
+  water: Uint8Array;
+  /** Cells covered by a ground road: their height is the solved street surface, not DEM. */
+  street: Uint8Array;
+  lake: number;
+}
+
+function buildRegionGrid(dem: (x: number, z: number) => number, coreTerrain: Float32Array, lakes: Ring[]): RegionGrid {
+  const N = REG_ROWS * REG_COLS;
+  const raw = new Float32Array(N);
+  for (let r = 0; r < REG_ROWS; r++) {
+    const z = REG_Z0 + r * REG_CELL;
+    for (let c = 0; c < REG_COLS; c++) raw[r * REG_COLS + c] = dem(REG_X0 + c * REG_CELL, z);
+  }
+  // 3x3 binomial blur, then water cells drop to the bed. The far field also lowers the Sound
+  // and its lakes this way, so the water plane's foam finds a real shore slope.
+  const h = new Float32Array(N);
+  const k = [1, 2, 1];
+  for (let r = 0; r < REG_ROWS; r++) {
+    for (let c = 0; c < REG_COLS; c++) {
+      let sum = 0;
+      let wsum = 0;
+      for (let dr = -1; dr <= 1; dr++) {
+        for (let dc = -1; dc <= 1; dc++) {
+          const rr = r + dr;
+          const cc = c + dc;
+          if (rr < 0 || rr >= REG_ROWS || cc < 0 || cc >= REG_COLS) continue;
+          const wgt = k[dr + 1] * k[dc + 1];
+          sum += raw[rr * REG_COLS + cc] * wgt;
+          wsum += wgt;
+        }
+      }
+      // The bare-earth DEM is at sea level over the Sound; the global water plane is above it,
+      // and a flat seabed keeps the depth tint deep, exactly as the core's terrain does.
+      h[r * REG_COLS + c] = raw[r * REG_COLS + c] <= WATER_DEM ? SEABED : sum / wsum;
+    }
+  }
+  const water = new Uint8Array(N);
+  for (const ring of lakes) fillRing(water, ring);
+  for (let i = 0; i < N; i++) if (water[i]) h[i] = SEABED;
+
+  // Meet the core's terrain at its edge: the region ground samples the core heights there and
+  // eases into the region DEM over a few meters, so the two meshes meet at the same height.
+  const BLEND = 10;
+  for (let r = 0; r < REG_ROWS; r++) {
+    const z = REG_Z0 + r * REG_CELL;
+    for (let c = 0; c < REG_COLS; c++) {
+      const x = REG_X0 + c * REG_CELL;
+      if (x < X0 - BLEND || x > X1 + BLEND || z < Z0 - BLEND || z > Z1 + BLEND) continue;
+      const cx = clamp(x, X0, X1);
+      const cz = clamp(z, Z0, Z1);
+      const core = sampleCore(coreTerrain, cx, cz);
+      const d = Math.max(Math.max(X0 - x, x - X1), Math.max(Z0 - z, z - Z1));
+      if (d <= 0) {
+        h[r * REG_COLS + c] = core;
+        water[r * REG_COLS + c] = 0;
+      } else {
+        const f = smoothstep(BLEND, 0, d);
+        h[r * REG_COLS + c] = h[r * REG_COLS + c] * (1 - f) + core * f;
+        if (f > 0.55) water[r * REG_COLS + c] = 0;
+      }
+    }
+  }
+  return { h, water, street: new Uint8Array(N), lake: LAKE_LEVEL };
+}
+
+function sampleCore(grid: Float32Array, x: number, z: number): number {
+  const fx = clamp((x - X0) / CELL, 0, COLS - 1.001);
+  const fz = clamp((z - Z0) / CELL, 0, ROWS - 1.001);
+  const c = Math.floor(fx);
+  const r = Math.floor(fz);
+  const tx = fx - c;
+  const tz = fz - r;
+  const i = r * COLS + c;
+  return (grid[i] * (1 - tx) + grid[i + 1] * tx) * (1 - tz) + (grid[i + COLS] * (1 - tx) + grid[i + COLS + 1] * tx) * tz;
+}
+
+function sampleRegion(grid: RegionGrid, x: number, z: number): number {
+  const fx = clamp((x - REG_X0) / REG_CELL, 0, REG_COLS - 1.001);
+  const fz = clamp((z - REG_Z0) / REG_CELL, 0, REG_ROWS - 1.001);
+  const c = Math.floor(fx);
+  const r = Math.floor(fz);
+  const tx = fx - c;
+  const tz = fz - r;
+  const i = r * REG_COLS + c;
+  const g = grid.h;
+  return (g[i] * (1 - tx) + g[i + 1] * tx) * (1 - tz) + (g[i + REG_COLS] * (1 - tx) + g[i + REG_COLS + 1] * tx) * tz;
+}
+
+const cellIndex = (x: number, z: number) => {
+  const c = clamp(Math.round((x - REG_X0) / REG_CELL), 0, REG_COLS - 1);
+  const r = clamp(Math.round((z - REG_Z0) / REG_CELL), 0, REG_ROWS - 1);
+  return r * REG_COLS + c;
+};
+
+/** Iterate the region cells within reach of a→b. */
+function eachRegionCell(a: [number, number], b: [number, number], reach: number, visit: (k: number, t: number, d: number) => void) {
+  const [ax, az] = a;
+  const [bx, bz] = b;
+  const dx = bx - ax;
+  const dz = bz - az;
+  const len2 = dx * dx + dz * dz || 1;
+  const c0 = Math.max(0, Math.floor((Math.min(ax, bx) - reach - REG_X0) / REG_CELL));
+  const c1 = Math.min(REG_COLS - 1, Math.ceil((Math.max(ax, bx) + reach - REG_X0) / REG_CELL));
+  const r0 = Math.max(0, Math.floor((Math.min(az, bz) - reach - REG_Z0) / REG_CELL));
+  const r1 = Math.min(REG_ROWS - 1, Math.ceil((Math.max(az, bz) + reach - REG_Z0) / REG_CELL));
+  for (let r = r0; r <= r1; r++) {
+    const z = REG_Z0 + r * REG_CELL;
+    for (let c = c0; c <= c1; c++) {
+      const x = REG_X0 + c * REG_CELL;
+      const t = clamp(((x - ax) * dx + (z - az) * dz) / len2, 0, 1);
+      const d = Math.hypot(x - (ax + dx * t), z - (az + dz * t));
+      if (d <= reach) visit(r * REG_COLS + c, t, d);
+    }
+  }
+}
+
+/** The masked street-height blur: one smooth surface through every ground road and its shoulder. */
+function solveGroundRoads(grid: RegionGrid, roads: RegRoad[]) {
+  const N = grid.h.length;
+  grid.street.fill(0);
+  const street = grid.street;
+  const cells: number[] = [];
+  const band: number[] = [];
+  const bandMark = new Uint8Array(N);
+  const edge = new Float32Array(N).fill(Infinity);
+  const halfOf = (road: RegRoad) => road.width / 2 + 1.2;
+
+  for (const road of roads) {
+    if (road.bridge || road.tunnel) continue;
+    const reach = halfOf(road) + SHOULDER;
+    for (let i = 1; i < road.pts.length; i++) {
+      eachRegionCell(road.pts[i - 1], road.pts[i], reach, (k, _t, d) => {
+        if (d > halfOf(road)) return;
+        if (!street[k]) {
+          street[k] = 1;
+          cells.push(k);
+        }
+      });
+    }
+  }
+  // The shoulder is the band just outside the street cells; it needs its own distance field so
+  // natural hillside and cut slope meet the road surface over SHOULDER meters, not a wall.
+  for (const road of roads) {
+    if (road.bridge || road.tunnel) continue;
+    const half = halfOf(road);
+    for (let i = 1; i < road.pts.length; i++) {
+      eachRegionCell(road.pts[i - 1], road.pts[i], half + SHOULDER, (k, _t, d) => {
+        if (street[k]) return;
+        if (!bandMark[k]) {
+          bandMark[k] = 1;
+          band.push(k);
+        }
+        const de = Math.max(0, d - half);
+        if (de < edge[k]) edge[k] = de;
+      });
+    }
+  }
+
+  // Masked blur of the street surface: junctions meet, lidar-scale bumps vanish.
+  let a = grid.h.slice();
+  for (const k of cells) a[k] = Math.max(a[k], 2.6);
+  let b = a.slice();
+  for (let pass = 0; pass < SMOOTH_PASSES; pass++) {
+    for (const k of cells) {
+      const c = k % REG_COLS;
+      let sum = 0;
+      let n = 0;
+      for (let dr = -REG_COLS; dr <= REG_COLS; dr += REG_COLS) {
+        for (let dc = -1; dc <= 1; dc++) {
+          if ((c === 0 && dc < 0) || (c === REG_COLS - 1 && dc > 0)) continue;
+          const nk = k + dr + dc;
+          if (nk < 0 || nk >= N || !street[nk]) continue;
+          sum += a[nk];
+          n++;
+        }
+      }
+      b[k] = sum / n;
+    }
+    [a, b] = [b, a];
+  }
+  for (const k of cells) grid.h[k] = a[k];
+
+  // Carry the street height outward into the shoulder, then blend back to natural ground.
+  const ext = new Float32Array(N).fill(NaN);
+  for (const k of cells) ext[k] = a[k];
+  for (let pass = 0; pass < Math.ceil(SHOULDER / REG_CELL) + 1; pass++) {
+    for (const k of band) {
+      if (!Number.isNaN(ext[k])) continue;
+      let sum = 0;
+      let n = 0;
+      for (const nk of [k - 1, k + 1, k - REG_COLS, k + REG_COLS]) {
+        if (nk < 0 || nk >= N || Number.isNaN(ext[nk])) continue;
+        sum += ext[nk];
+        n++;
+      }
+      if (n) ext[k] = sum / n;
+    }
+  }
+  for (const k of band) {
+    if (Number.isNaN(ext[k])) continue;
+    const f = smoothstep(0, SHOULDER, edge[k]);
+    grid.h[k] = THREE.MathUtils.lerp(ext[k], grid.h[k], f);
+  }
+  for (const road of roads) {
+    if (road.bridge || road.tunnel) continue;
+    road.heights = road.pts.map(([x, z]) => sampleRegion(grid, x, z));
+  }
+  // The asphalt strip stands a whisker above the ground field; without this the two surfaces
+  // are coplanar and the road shimmers against its own shoulder.
+  for (const k of cells) grid.h[k] -= 0.12;
+}
+
+/** Blend a road's end heights into the core endpoint heights they continue as. */
+function blendPins(roads: RegRoad[]) {
+  for (const road of roads) {
+    for (const e of [0, 1] as const) {
+      const target = road.pin[e];
+      if (target === undefined || road.heights.length !== road.pts.length) continue;
+      const i = e === 0 ? 0 : road.pts.length - 1;
+      const delta = target - road.heights[i];
+      if (Math.abs(delta) < 0.01) continue;
+      const along = cumulative(e === 0 ? road.pts : road.pts.slice().reverse());
+      for (let j = 0; j < road.pts.length; j++) {
+        const d = along[e === 0 ? j : road.pts.length - 1 - j];
+        road.heights[j] += delta * (1 - smoothstep(0, 32, d));
+      }
+    }
+  }
+}
+
+// ---------- road index for clearances and openings ----------
+interface Seg {
+  x1: number; z1: number; x2: number; z2: number;
+  half: number;
+  h1: number; h2: number;
+  layer: number;
+  road: number;
+}
+
+class RoadIndex {
+  private readonly cellSize = 24;
+  private readonly cells = new Map<string, number[]>();
+  readonly segs: Seg[] = [];
+
+  add(road: RegRoad, index: number) {
+    if (!road.heights.length) return;
+    for (let i = 1; i < road.pts.length; i++) {
+      const [x1, z1] = road.pts[i - 1];
+      const [x2, z2] = road.pts[i];
+      const id = this.segs.push({
+        x1, z1, x2, z2, half: road.width / 2,
+        h1: road.heights[i - 1], h2: road.heights[i], layer: road.layer, road: index,
+      }) - 1;
+      const key = `${Math.floor(x1 / this.cellSize)},${Math.floor(z1 / this.cellSize)}`;
+      const list = this.cells.get(key);
+      if (list) list.push(id);
+      else this.cells.set(key, [id]);
+    }
+  }
+
+  /** Segments whose roadway contains (x,z), with their interpolated height. */
+  hits(x: number, z: number, skip: number): { h: number; layer: number; road: number; half: number }[] {
+    const out: { h: number; layer: number; road: number; half: number }[] = [];
+    const cx = Math.floor(x / this.cellSize);
+    const cz = Math.floor(z / this.cellSize);
+    for (let dz = -1; dz <= 1; dz++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        for (const id of this.cells.get(`${cx + dx},${cz + dz}`) ?? []) {
+          const s = this.segs[id];
+          if (s.road === skip) continue;
+          const vx = s.x2 - s.x1;
+          const vz = s.z2 - s.z1;
+          const len2 = vx * vx + vz * vz || 1;
+          const t = clamp(((x - s.x1) * vx + (z - s.z1) * vz) / len2, 0, 1);
+          // Strictly inside the other roadway: a parallel carriageway 20 m across is not a
+          // merge, but a ramp whose asphalt overlaps this edge is.
+          if (Math.hypot(x - (s.x1 + vx * t), z - (s.z1 + vz * t)) > s.half - 0.1) continue;
+          out.push({ h: s.h1 + (s.h2 - s.h1) * t, layer: s.layer, road: s.road, half: s.half });
+        }
+      }
+    }
+    return out;
+  }
+
+  /** Segments crossing the point within `margin` of their roadway edge, for deck clearance. */
+  underpasses(x: number, z: number, skip: number, across: [number, number], margin: number): { h: number; layer: number; road: number }[] {
+    const out: { h: number; layer: number; road: number }[] = [];
+    const cx = Math.floor(x / this.cellSize);
+    const cz = Math.floor(z / this.cellSize);
+    for (let dz = -1; dz <= 1; dz++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        for (const id of this.cells.get(`${cx + dx},${cz + dz}`) ?? []) {
+          const s = this.segs[id];
+          if (s.road === skip) continue;
+          const vx = s.x2 - s.x1;
+          const vz = s.z2 - s.z1;
+          const len = Math.hypot(vx, vz) || 1;
+          if (Math.abs(across[0] * vx + across[1] * vz) > 0.8 * len) continue;
+          const len2 = vx * vx + vz * vz || 1;
+          const t = clamp(((x - s.x1) * vx + (z - s.z1) * vz) / len2, 0, 1);
+          if (Math.hypot(x - (s.x1 + vx * t), z - (s.z1 + vz * t)) - s.half > margin) continue;
+          out.push({ h: s.h1 + (s.h2 - s.h1) * t, layer: s.layer, road: s.road });
+        }
+      }
+    }
+    return out;
+  }
+}
+
+// ---------- profiles ----------
+interface Chain {
+  runs: { road: RegRoad; reverse: boolean }[];
+  pts: [number, number][];
+  stationRoad: number[];
+  stationIndex: number[];
+  /** Run points skipped as a shared joint: their height is the chain's previous station. */
+  joints: { run: number; index: number; station: number }[];
+  /** Highest OSM layer in the chain: it decides which decks are above it. */
+  layer: number;
+  h0: number;
+  h1: number;
+}
+
+/** Group deck runs into chains that share unpinned endpoints, then lay each chain head to tail. */
+function deckChains(roads: RegRoad[], ends: Map<RegRoad, [number, number]>): Chain[] {
+  const byKey = new Map<string, { road: RegRoad; atStart: boolean }[]>();
+  const keyOf = (r: RegRoad, atStart: boolean) => endKey(atStart ? r.pts[0][0] : r.pts[r.pts.length - 1][0], atStart ? r.pts[0][1] : r.pts[r.pts.length - 1][1]);
+  for (const road of roads) {
+    for (const atStart of [true, false]) {
+      const k = keyOf(road, atStart);
+      const list = byKey.get(k);
+      if (list) list.push({ road, atStart });
+      else byKey.set(k, [{ road, atStart }]);
+    }
+  }
+  // Only a key where this is not a bridge-to-bridge joint ends a chain. A ground road that
+  // happens to end at the same node is an abutment for the chain's end height, not a break in
+  // the deck: breaking there pinned mid-bridge joints to the ground under the water.
+  const boundary = (k: string) => (byKey.get(k)?.length ?? 0) !== 2;
+  const solved = new Set<RegRoad>();
+  const chains: Chain[] = [];
+  for (const seed of roads) {
+    if (solved.has(seed)) continue;
+    const steps: { road: RegRoad; reverse: boolean }[] = [{ road: seed, reverse: false }];
+    let simple = true;
+    // Walk back.
+    for (;;) {
+      const step = steps[0];
+      const k = keyOf(step.road, !step.reverse);
+      if (boundary(k)) break;
+      const other = byKey.get(k)!.find((e) => e.road !== step.road);
+      if (!other) { simple = false; break; }
+      if (steps.some((s) => s.road === other.road)) { simple = false; break; }
+      steps.unshift({ road: other.road, reverse: !other.atStart });
+    }
+    if (simple) {
+      for (;;) {
+        const step = steps[steps.length - 1];
+        const k = keyOf(step.road, step.reverse);
+        if (boundary(k)) break;
+        const other = byKey.get(k)!.find((e) => e.road !== step.road);
+        if (!other) { simple = false; break; }
+        if (steps.some((s) => s.road === other.road)) { simple = false; break; }
+        steps.push({ road: other.road, reverse: !other.atStart });
+      }
+    }
+    if (!simple) {
+      // A branch or loop: solve this run on its own, between the heights its ends already have.
+      solved.add(seed);
+      const [h0, h1] = ends.get(seed)!;
+      chains.push({ runs: [{ road: seed, reverse: false }], pts: seed.pts, stationRoad: seed.pts.map(() => 0), stationIndex: seed.pts.map((_, i) => i), joints: [], layer: seed.layer, h0, h1 });
+      continue;
+    }
+    const pts: [number, number][] = [];
+    const stationRoad: number[] = [];
+    const stationIndex: number[] = [];
+    const runs: { road: RegRoad; reverse: boolean }[] = [];
+    const joints: { run: number; index: number; station: number }[] = [];
+    for (const step of steps) {
+      solved.add(step.road);
+      runs.push(step);
+      const src = step.reverse ? step.road.pts.slice().reverse() : step.road.pts;
+      const last = pts[pts.length - 1];
+      const first = last && endKey(last[0], last[1]) === endKey(src[0][0], src[0][1]) ? 1 : 0;
+      // The joint point is shared with the previous run: give this run its own height there too,
+      // or the skipped first point stays at the zero the array was initialized with and the deck
+      // steps down into the water at every OSM way joint.
+      if (first === 1) joints.push({ run: runs.length - 1, index: step.reverse ? step.road.pts.length - 1 : 0, station: pts.length - 1 });
+      for (let j = first; j < src.length; j++) {
+        pts.push(src[j]);
+        stationRoad.push(runs.length - 1);
+        stationIndex.push(step.reverse ? step.road.pts.length - 1 - j : j);
+      }
+    }
+    const firstStep = steps[0];
+    const lastStep = steps[steps.length - 1];
+    const h0 = ends.get(firstStep.road)![firstStep.reverse ? 1 : 0];
+    const h1 = ends.get(lastStep.road)![lastStep.reverse ? 0 : 1];
+    chains.push({ runs, pts, stationRoad, stationIndex, joints, layer: Math.max(...runs.map((r) => r.road.layer)), h0, h1 });
+  }
+  return chains;
+}
+
+/** Relax one chain's profile between its end heights, clamped into the clearance bounds. */
+function relaxProfile(s: Float64Array, h0: number, h1: number, lower: Float64Array, upper: Float64Array): Float64Array {
+  const n = s.length;
+  const h = new Float64Array(n);
+  const total = s[n - 1] || 1;
+  for (let i = 0; i < n; i++) h[i] = h0 + (h1 - h0) * (s[i] / total);
+  if (n < 3) {
+    h[0] = h0;
+    h[n - 1] = h1;
+    return h;
+  }
+  const next = new Float64Array(n);
+  for (let iter = 0; iter < DECK_ITERATIONS; iter++) {
+    next[0] = h0;
+    next[n - 1] = h1;
+    for (let i = 1; i < n - 1; i++) {
+      const smooth = (h[i - 1] + 2 * h[i] + h[i + 1]) * 0.25;
+      next[i] = clamp(smooth, lower[i], upper[i]);
+    }
+    h.set(next);
+  }
+  for (let i = 1; i < n - 1; i++) h[i] = clamp(h[i], lower[i], upper[i]);
+  h[0] = h0;
+  h[n - 1] = h1;
+  return h;
+}
+
+/** Solve every bridge and tunnel: end heights, chain profiles, clearance and layer stacking. */
+function solveDecks(grid: RegionGrid, roads: RegRoad[]) {
+  const ground = roads.filter((r) => !r.bridge && !r.tunnel);
+  // The floating bridges are a fixed level. A ground road that meets one at the shore has to
+  // ramp to that level, or the car steps off the pontoon onto a 10 m bank.
+  const floating = roads.filter((r) => r.floating);
+  const floatingKeys = new Map<string, number>();
+  for (const road of floating) {
+    road.heights = road.pts.map(() => LAKE_LEVEL + FLOAT_FREEBOARD);
+    const h = LAKE_LEVEL + FLOAT_FREEBOARD;
+    floatingKeys.set(endKey(road.pts[0][0], road.pts[0][1]), h);
+    floatingKeys.set(endKey(road.pts[road.pts.length - 1][0], road.pts[road.pts.length - 1][1]), h);
+  }
+  for (const road of ground) {
+    if (!road.heights.length) continue;
+    for (const e of [0, 1] as const) {
+      const i = e === 0 ? 0 : road.pts.length - 1;
+      const fh = floatingKeys.get(endKey(road.pts[i][0], road.pts[i][1]));
+      if (fh !== undefined) road.pin[e] = fh;
+    }
+  }
+  blendPins(ground);
+  const fixed = new Map<string, number>();
+  const pin = (x: number, z: number, h: number) => fixed.set(endKey(x, z), h);
+  for (const road of ground) {
+    if (!road.heights.length) continue;
+    pin(road.pts[0][0], road.pts[0][1], road.heights[0]);
+    pin(road.pts[road.pts.length - 1][0], road.pts[road.pts.length - 1][1], road.heights[road.heights.length - 1]);
+  }
+  // Core pin heights and the floating deck end keys.
+  for (const road of roads) {
+    for (const e of [0, 1] as const) {
+      if (road.pin[e] !== undefined) {
+        const i = e === 0 ? 0 : road.pts.length - 1;
+        pin(road.pts[i][0], road.pts[i][1], road.pin[e]!);
+      }
+    }
+  }
+  for (const [k, h] of floatingKeys) fixed.set(k, h);
+  // Ground roads are the first clearance surface a deck has to clear.
+  const allIndex = new RoadIndex();
+  ground.forEach((road, i) => allIndex.add(road, i));
+  // Every deck/tunnel end gets a starting height: the pinned core/ground height, else the
+  // ground under it. solveEnds then equalizes shared unpinned ends up the ladder of OSM ways.
+  const decks = roads.filter((r) => (r.bridge || r.tunnel) && !r.floating);
+  const ends = solveEnds(decks, grid.h, (k) => fixed.get(k) ?? groundAtKey(k));
+  function groundAtKey(k: string): number {
+    const [xs, zs] = k.split(',');
+    return sampleRegion(grid, Number(xs), Number(zs));
+  }
+  const tunnels = decks.filter((r) => r.tunnel);
+  const bridges = decks.filter((r) => !r.tunnel);
+  // Tunnels first: their portal heights come from the ground roads they join, and no deck
+  // clearance applies inside a bore.
+  for (const road of tunnels) {
+    const [h0, h1] = ends.get(road)!;
+    const s = cumulative(road.pts);
+    road.heights = [...relaxProfile(s, h0, h1, new Float64Array(s.length).fill(-Infinity), new Float64Array(s.length).fill(Infinity))];
+    allIndex.add(road, roads.indexOf(road));
+  }
+  // Chains span layer changes: OSM tags the express lanes layer 1 and 2 on the same deck, and
+  // grouping by layer broke that deck into three pieces with a 6 m dip between them. Process
+  // chains highest first so a lower deck can duck under the one above it.
+  const chains = deckChains(bridges, ends).sort((a, b) => b.layer - a.layer);
+  {
+    for (const chain of chains) {
+      const currentLayer = chain.layer;
+      const s = cumulative(chain.pts);
+      const n = s.length;
+      const lower = new Float64Array(n).fill(-Infinity);
+      const upper = new Float64Array(n).fill(Infinity);
+      const dirs = dirsOf(chain.pts);
+      const total = s[n - 1] || 1;
+      for (let i = 1; i < n - 1; i++) {
+        const [x, z] = chain.pts[i];
+        const base = chain.h0 + (chain.h1 - chain.h0) * (s[i] / total);
+        const cap = Math.min(chain.h0 + DECK_GRADE * s[i], chain.h1 + DECK_GRADE * (total - s[i]));
+        for (const other of allIndex.underpasses(x, z, -1, dirs[i], 0.5)) {
+          if (other.h < base - 0.7) {
+            lower[i] = Math.max(lower[i], Math.min(other.h + CLEARANCE, cap));
+          } else if (other.layer > currentLayer && other.h > base + 1.5) {
+            // A higher deck whose plan overlaps this one: stay below it by a full structure.
+            upper[i] = Math.min(upper[i], other.h - LAYER_CLEARANCE);
+          }
+        }
+        const ship = chain.runs[chain.stationRoad[i]].road.name.includes('Ship Canal Bridge');
+        if (grid.water[cellIndex(x, z)]) lower[i] = Math.max(lower[i], LAKE_LEVEL + (ship && currentLayer >= 3 ? SHIP_CANAL_CLEARANCE : 2.4));
+        if (lower[i] > upper[i]) upper[i] = Infinity;
+      }
+      const h = relaxProfile(s, chain.h0, chain.h1, lower, upper);
+      chain.runs.forEach((step, runIndex) => {
+        const road = step.road;
+        road.heights = road.heights.length === road.pts.length ? road.heights : road.pts.map(() => 0);
+        for (let i = 0; i < n; i++) {
+          if (chain.stationRoad[i] !== runIndex) continue;
+          road.heights[chain.stationIndex[i]] = h[i];
+        }
+        for (const joint of chain.joints) if (joint.run === runIndex) road.heights[joint.index] = h[joint.station];
+        allIndex.add(road, roads.indexOf(road));
+      });
+    }
+  }
+  // A run a branch or loop left out of the chain solve would otherwise be a deck at sea level.
+  for (const road of bridges) {
+    if (road.heights.length === road.pts.length && road.heights.every((h) => Number.isFinite(h)) && !road.heights.every((h) => h === 0)) continue;
+    const [h0, h1] = ends.get(road) ?? [sampleRegion(grid, road.pts[0][0], road.pts[0][1]), sampleRegion(grid, road.pts[road.pts.length - 1][0], road.pts[road.pts.length - 1][1])];
+    const s = cumulative(road.pts);
+    const lower = new Float64Array(s.length).fill(-Infinity);
+    for (let i = 0; i < road.pts.length; i++) if (grid.water[cellIndex(road.pts[i][0], road.pts[i][1])]) lower[i] = LAKE_LEVEL + 2.4;
+    road.heights = [...relaxProfile(s, h0, h1, lower, new Float64Array(s.length).fill(Infinity))];
+    allIndex.add(road, roads.indexOf(road));
+  }
+  // The Ship Canal express lanes run one deck below the mainline. OSM draws the two carriageways
+  // side by side, so a plan-overlap clearance test cannot see the stack; relate them by layer.
+  const shipMain = bridges.filter((r) => r.name.includes('Ship Canal Bridge') && r.layer >= 3);
+  for (const road of bridges) {
+    if (!road.name.includes('Ship Canal Bridge') || road.layer >= 3 || !shipMain.length) continue;
+    const s = cumulative(road.pts);
+    const upper = new Float64Array(s.length).fill(Infinity);
+    for (let i = 0; i < road.pts.length; i++) {
+      let nearest = Infinity;
+      for (const main of shipMain) {
+        for (let j = 0; j < main.pts.length; j += 2) {
+          const d = dist2(road.pts[i][0], road.pts[i][1], main.pts[j][0], main.pts[j][1]);
+          if (d < nearest) nearest = d;
+          if (d < 45) upper[i] = Math.min(upper[i], main.heights[j] - SHIP_CANAL_STACK);
+        }
+      }
+      if (nearest > 90) upper[i] = Infinity;
+    }
+    if (upper.some((u) => Number.isFinite(u))) {
+      const loose = new Float64Array(s.length).fill(-Infinity);
+      road.heights = [...relaxProfile(s, road.heights[0], road.heights[road.heights.length - 1], loose, upper)];
+    }
+  }
+  // Ends of decks that meet nothing pinned: keep the solved profile's end heights as pins for
+  // any later clearance query.
+  for (const road of decks) {
+    if (!road.heights.length) road.heights = road.pts.map(() => sampleRegion(grid, road.pts[0][0], road.pts[0][1]));
+  }
+  // Ground under a deck is cut away, easing back to natural ground beside it.
+  for (const road of bridges) {
+    if (road.floating) continue;
+    const half = road.width / 2;
+    const reach = half + 2 + DECK_CUT_BLEND;
+    for (let i = 1; i < road.pts.length; i++) {
+      const [ax, az] = road.pts[i - 1];
+      const [bx, bz] = road.pts[i];
+      const ha = road.heights[i - 1];
+      const hb = road.heights[i];
+      eachRegionCell([ax, az], [bx, bz], reach, (k, t, d) => {
+        if (grid.water[k]) return;
+        const deckY = THREE.MathUtils.lerp(ha, hb, t) - DECK_CUT;
+        if (d <= half + 2) grid.h[k] = Math.min(grid.h[k], deckY);
+        else {
+          const f = smoothstep(0, DECK_CUT_BLEND, d - (half + 2));
+          grid.h[k] = Math.min(grid.h[k], THREE.MathUtils.lerp(deckY, grid.h[k], f));
+        }
+      });
+    }
+  }
+}
+
+/** Decide which run ends need a barricade, once their heights are known. */
+function markBarricades(roads: RegRoad[]) {
+  for (const road of roads) {
+    for (const e of [0, 1] as const) {
+      if (road.force[e] !== undefined) {
+        road.barricade[e] = road.force[e]!;
+        continue;
+      }
+      if (road.joinCore[e]) {
+        road.barricade[e] = false;
+        continue;
+      }
+      const i = e === 0 ? 0 : road.pts.length - 1;
+      const [x, z] = road.pts[i];
+      const h = road.heights[i];
+      let joined = false;
+      for (const other of roads) {
+        if (other === road) continue;
+        const j0 = other.pts.length - 1;
+        for (const j of [0, j0]) {
+          if (dist2(x, z, other.pts[j][0], other.pts[j][1]) > JUNCTION_MERGE) continue;
+          if (Math.abs(h - other.heights[j]) > JUNCTION_HEIGHT) continue;
+          joined = true;
+          break;
+        }
+        if (!joined) {
+          // A ramp can end in the middle of a way (a gore node OSM did not split on).
+          for (let j = 1; j < other.pts.length && !joined; j++) {
+            const [ax, az] = other.pts[j - 1];
+            const [bx, bz] = other.pts[j];
+            const vx = bx - ax;
+            const vz = bz - az;
+            const len2 = vx * vx + vz * vz || 1;
+            const t = clamp(((x - ax) * vx + (z - az) * vz) / len2, 0, 1);
+            if (Math.hypot(x - (ax + vx * t), z - (az + vz * t)) > 6) continue;
+            const oh = THREE.MathUtils.lerp(other.heights[j - 1], other.heights[j], t);
+            if (Math.abs(h - oh) <= JUNCTION_HEIGHT) joined = true;
+          }
+        }
+        if (joined) break;
+      }
+      road.barricade[e] = !joined;
+    }
+  }
+}
+
+// ---------- core joins ----------
+/** Snap region runs into the core to the exact core road endpoint and height they continue as. */
+function joinCore(roads: RegRoad[], core: Road[]): number {
+  interface End { x: number; z: number; h: number; dx: number; dz: number }
+  const endsByWay = new Map<number, End[]>();
+  const coreEnds: End[] = [];
+  for (const road of core) {
+    if (!road.heights.length || road.pts.length < 2) continue;
+    for (const end of [0, road.pts.length - 1] as const) {
+      const [x, z] = road.pts[end];
+      const [ax, az] = road.pts[end === 0 ? 1 : end - 1];
+      const len = dist2(x, z, ax, az) || 1;
+      const entry = { x, z, h: road.heights[end], dx: (x - ax) / len, dz: (z - az) / len };
+      coreEnds.push(entry);
+      const list = endsByWay.get(road.way.id);
+      if (list) list.push(entry);
+      else endsByWay.set(road.way.id, [entry]);
+    }
+  }
+  let joined = 0;
+  for (const road of roads) {
+    for (const e of [0, 1] as const) {
+      const i = e === 0 ? 0 : road.pts.length - 1;
+      const j = e === 0 ? Math.min(1, road.pts.length - 1) : Math.max(0, road.pts.length - 2);
+      const [x, z] = road.pts[i];
+      // The core clips its roads a few meters inside its terrain grid, so a region run can stop
+      // short of AREA entirely. Look for its core continuation in a band around the boundary.
+      if (x < X0 - 45 || x > X1 + 45 || z < Z0 - 45 || z > Z1 + 45) continue;
+      const rd = dist2(x, z, road.pts[j][0], road.pts[j][1]) || 1;
+      const rdx = (x - road.pts[j][0]) / rd;
+      const rdz = (z - road.pts[j][1]) / rd;
+      // Same OSM way first: OSM splits at every interchange, but a way that does cross the
+      // boundary is the exact continuation.
+      let best: End | null = null;
+      let bestD = 45;
+      for (const c of endsByWay.get(road.way.id) ?? []) {
+        const d = dist2(x, z, c.x, c.z);
+        if (d < bestD) {
+          bestD = d;
+          best = c;
+        }
+      }
+      if (!best) {
+        // Otherwise join geometrically: the nearest core end that points the other way, so the
+        // region road carries on from the core's clipped endpoint instead of beginning 40 m
+        // short of it with a barricade in sight of downtown.
+        let bestScore = Infinity;
+        for (const c of coreEnds) {
+          const d = dist2(x, z, c.x, c.z);
+          if (d > 80) continue;
+          if (rdx * c.dx + rdz * c.dz > -0.2) continue;
+          if ((c.x - x) * rdx + (c.z - z) * rdz < -0.3 * d) continue;
+          const score = d + (1 + (rdx * c.dx + rdz * c.dz)) * 20;
+          if (score < bestScore) {
+            bestScore = score;
+            best = c;
+          }
+        }
+      }
+      if (best) {
+        road.pts[i] = [best.x, best.z];
+        road.pin[e] = best.h;
+        road.joinCore[e] = true;
+        joined++;
+      } else {
+        // No core road here: close this end with a barricade instead of running into AREA.
+        road.joinCore[e] = false;
+        road.force[e] = true;
+      }
+    }
+  }
+  return joined;
+}
+
+// ---------- geometry ----------
+interface RegionLayer {
+  name: string;
+  soup: Soup;
+  range: number;
+  receiveShadow: boolean;
+  /** true: every tile collides; false: none; function: per tile bounds. */
+  collide: boolean | ((minX: number, minZ: number, maxX: number, maxZ: number) => boolean);
+}
+
+interface RegionSign {
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  lines: string[];
+  kind: 'overhead' | 'closed';
+}
+
+interface RegionLamp { x: number; y: number; z: number; r: number }
+
+const MARK_LIFT = 0.03;
+
+/** Paint a strip between lateral offsets on a road, with an optional dash pattern. */
+function paintStrip(soup: Soup, road: RegRoad, o0: number, o1: number, color: THREE.Color, dash?: { on: number; period: number }) {
+  const st = road.pts.map(([x, z], i) => {
+    const [ax, az] = road.pts[Math.max(0, i - 1)];
+    const [bx, bz] = road.pts[Math.min(road.pts.length - 1, i + 1)];
+    const len = Math.hypot(bx - ax, bz - az) || 1;
+    return { x, z, nx: -(bz - az) / len, nz: (bx - ax) / len, h: road.heights[i] };
+  });
+  let along = 0;
+  for (let i = 1; i < st.length; i++) {
+    const a = st[i - 1];
+    const b = st[i];
+    const seg = Math.hypot(b.x - a.x, b.z - a.z);
+    if (dash && along % dash.period >= dash.on) {
+      along += seg;
+      continue;
+    }
+    along += seg;
+    soup.quadUp(
+      soup.vert(a.x + a.nx * o0, a.h + MARK_LIFT, a.z + a.nz * o0, color),
+      soup.vert(b.x + b.nx * o0, b.h + MARK_LIFT, b.z + b.nz * o0, color),
+      soup.vert(b.x + b.nx * o1, b.h + MARK_LIFT, b.z + b.nz * o1, color),
+      soup.vert(a.x + a.nx * o1, a.h + MARK_LIFT, a.z + a.nz * o1, color),
+    );
+  }
+}
+
+/** A jersey barrier profile extruded between two stations, with a top face. */
+function barrierRun(walls: Soup, road: RegRoad, i0: number, i1: number, side: 1 | -1, gap: (x: number, z: number, h: number) => boolean) {
+  if (road.tunnel) return;
+  const half = road.width / 2 + 0.28;
+  const a = road.pts[i0];
+  const b = road.pts[i1];
+  const ha = road.heights[i0];
+  const hb = road.heights[i1];
+  const dirA = stationNormal(road, i0);
+  const dirB = stationNormal(road, i1);
+  const ax = a[0] + dirA[0] * half * side;
+  const az = a[1] + dirA[1] * half * side;
+  const bx = b[0] + dirB[0] * half * side;
+  const bz = b[1] + dirB[1] * half * side;
+  // A ramp merging here leaves the barrier open; the roadway below is continuous.
+  if (gap((ax + bx) / 2, (az + bz) / 2, (ha + hb) / 2)) return;
+  const w = 0.34;
+  const base = 0.05;
+  const top = 0.86;
+  const axo = ax + dirA[0] * w * side;
+  const azo = az + dirA[1] * w * side;
+  const bxo = bx + dirB[0] * w * side;
+  const bzo = bz + dirB[1] * w * side;
+  const axi = ax - dirA[0] * w * side;
+  const azi = az - dirA[1] * w * side;
+  const bxi = bx - dirB[0] * w * side;
+  const bzi = bz - dirB[1] * w * side;
+  // Inner face (toward the road), outer face, base and the chamfered top.
+  walls.quad(walls.vert(axi, ha + base, azi, CONCRETE_DARK), walls.vert(bxi, hb + base, bzi, CONCRETE_DARK),
+    walls.vert(bxi, hb + top, bzi, CONCRETE), walls.vert(axi, ha + top, azi, CONCRETE));
+  walls.quad(walls.vert(axo, ha + base, azo, CONCRETE_DARK), walls.vert(axo, ha + top, azo, CONCRETE),
+    walls.vert(bxo, hb + top, bzo, CONCRETE), walls.vert(bxo, hb + base, bzo, CONCRETE_DARK));
+  // Narrow top cap.
+  walls.quad(walls.vert(axi, ha + top, azi, CONCRETE), walls.vert(bxi, hb + top, bzi, CONCRETE),
+    walls.vert(bxo, hb + top, bzo, CONCRETE), walls.vert(axo, ha + top, azo, CONCRETE));
+  // The inner face leans out from the wide base to the narrow top: a jersey profile.
+  walls.quad(walls.vert(axi, ha + base, azi, CONCRETE_DARK), walls.vert(axi, ha + top, azi, CONCRETE),
+    walls.vert(axo, ha + top, azo, CONCRETE), walls.vert(axo, ha + base, azo, CONCRETE_DARK));
+}
+
+function stationNormal(road: RegRoad, i: number): [number, number] {
+  const [ax, az] = road.pts[Math.max(0, i - 1)];
+  const [bx, bz] = road.pts[Math.min(road.pts.length - 1, i + 1)];
+  const len = Math.hypot(bx - ax, bz - az) || 1;
+  return [-(bz - az) / len, (bx - ax) / len];
+}
+
+function addRoadSurface(road: RegRoad, self: number, top: Soup, marks: Soup, structures: Soup, walls: Soup, index: RoadIndex) {
+  if (!road.heights.length) return;
+  const half = road.width / 2;
+  const st = road.pts.map(([x, z], i) => {
+    const [nx, nz] = stationNormal(road, i);
+    return { x, z, nx, nz, h: road.heights[i] };
+  });
+  const bridge = road.bridge || road.tunnel;
+  for (let i = 1; i < st.length; i++) {
+    const a = st[i - 1];
+    const b = st[i];
+    // Roadway top.
+    flatQuad(
+      top,
+      [a.x - a.nx * half, a.h, a.z - a.nz * half],
+      [b.x - b.nx * half, b.h, b.z - b.nz * half],
+      [b.x + b.nx * half, b.h, b.z + b.nz * half],
+      [a.x + a.nx * half, a.h, a.z + a.nz * half],
+      ASPHALT,
+    );
+    if (bridge) {
+      // Fascia and underside: a deck is a slab, not a painted strip floating in the air.
+      const depth = road.floating ? 1.1 : 1.4;
+      for (const side of [1, -1] as const) {
+        const ax = a.x + a.nx * half * side;
+        const az = a.z + a.nz * half * side;
+        const bx = b.x + b.nx * half * side;
+        const bz = b.z + b.nz * half * side;
+        structures.quad(
+          structures.vert(ax, a.h, az, CONCRETE), structures.vert(bx, b.h, bz, CONCRETE),
+          structures.vert(bx, b.h - depth, bz, CONCRETE_DARK), structures.vert(ax, a.h - depth, az, CONCRETE_DARK),
+        );
+      }
+      // Underside, visible from the water.
+      const ax = a.x;
+      const az = a.z;
+      const bx = b.x;
+      const bz = b.z;
+      structures.quad(
+        structures.vert(ax - a.nx * half, a.h - 1.4, az - a.nz * half, CONCRETE_DARK),
+        structures.vert(ax + a.nx * half, a.h - 1.4, az + a.nz * half, CONCRETE_DARK),
+        structures.vert(bx + b.nx * half, b.h - 1.4, bz + b.nz * half, CONCRETE_DARK),
+        structures.vert(bx - b.nx * half, b.h - 1.4, bz - b.nz * half, CONCRETE_DARK),
+      );
+    } else {
+      // Ground roads get a gravel shoulder so the 8 m ground mesh does not show at the edge.
+      const inner = half;
+      const outer = half + 2.2;
+      for (const side of [1, -1] as const) {
+        const ax = a.x + a.nx * inner * side;
+        const az = a.z + a.nz * inner * side;
+        const bx = b.x + b.nx * inner * side;
+        const bz = b.z + b.nz * inner * side;
+        const axo = a.x + a.nx * outer * side;
+        const azo = a.z + a.nz * outer * side;
+        const bxo = b.x + b.nx * outer * side;
+        const bzo = b.z + b.nz * outer * side;
+        structures.quad(
+          structures.vert(ax, a.h - 0.05, az, CONCRETE_DARK), structures.vert(bx, b.h - 0.05, bz, CONCRETE_DARK),
+          structures.vert(bxo, b.h - 0.12, bzo, CONCRETE_DARK), structures.vert(axo, a.h - 0.12, azo, CONCRETE_DARK),
+        );
+      }
+    }
+  }
+
+  // Markings. Freeways and ramps: dashed lane lines and solid edge lines; streets: the same
+  // grammar at city scale, with a double yellow down a two-way street.
+  const lanes = parseInt(road.way.tags.lanes ?? '', 10);
+  const yellow = !road.oneway && road.kind !== 'ramp';
+  if (yellow && half > 3) {
+    paintStrip(marks, road, -0.24, -0.1, YELLOW);
+    paintStrip(marks, road, 0.1, 0.24, YELLOW);
+  }
+  const travel = Math.min(road.width - 1, (Number.isFinite(lanes) ? lanes : road.kind === 'street' ? 2 : 2) * 3.3);
+  const nLanes = Number.isFinite(lanes) ? lanes : road.kind === 'street' ? 2 : 2;
+  const perSide = yellow ? Math.max(1, Math.floor(nLanes / 2)) : nLanes;
+  for (let k = 1; k < perSide; k++) {
+    const o = -travel / 2 + (k * travel) / perSide + (yellow ? travel / 2 : 0);
+    if (yellow) {
+      paintStrip(marks, road, o - 0.07, o + 0.07, WHITE, { on: 3, period: 12 });
+      paintStrip(marks, road, -o - 0.07, -o + 0.07, WHITE, { on: 3, period: 12 });
+    } else {
+      paintStrip(marks, road, o - 0.07, o + 0.07, WHITE, { on: 3, period: 12 });
+    }
+  }
+  if (half > 2.6) {
+    paintStrip(marks, road, -half + 0.35, -half + 0.5, WHITE);
+    paintStrip(marks, road, half - 0.5, half - 0.35, WHITE);
+  }
+
+  // Barriers on every freeway and ramp edge: the car cannot leave the roadway. Streets are
+  // open to their sidewalks; only stubs get a barricade.
+  if (road.kind !== 'street') {
+    const gap = (x: number, z: number, h: number) => {
+      for (const hit of index.hits(x, z, self)) if (Math.abs(hit.h - h) < 1.2) return true;
+      return false;
+    };
+    // Barriers need no 3 m detail: two road stations per segment halves the geometry.
+    for (let i = 2; i < road.pts.length; i += 2) {
+      barrierRun(walls, road, i - 2, i, 1, gap);
+      barrierRun(walls, road, i - 2, i, -1, gap);
+    }
+  }
+}
+
+/** Striped barricade across a run end, plus its ROAD CLOSED panel. */
+function addBarricade(road: RegRoad, e: 0 | 1, walls: Soup, signs: RegionSign[]) {
+  const i = e === 0 ? 0 : road.pts.length - 1;
+  const j = e === 0 ? Math.min(1, road.pts.length - 1) : Math.max(0, road.pts.length - 2);
+  const [x, z] = road.pts[i];
+  const [ox, oz] = road.pts[j];
+  const len = Math.hypot(x - ox, z - oz) || 1;
+  const dx = (x - ox) / len;
+  const dz = (z - oz) / len;
+  const nx = -dz;
+  const nz = dx;
+  const h = road.heights[i] ?? LAKE_LEVEL;
+  const half = road.width / 2 + 0.3;
+  // Board high enough that a car meets it, across the full roadway.
+  const board = (y0: number, y1: number, colorA: THREE.Color, colorB: THREE.Color) => {
+    const strips = Math.max(4, Math.round((half * 2) / 0.9));
+    for (let s = 0; s < strips; s++) {
+      const o0 = -half + ((s * 2 * half) / strips);
+      const o1 = -half + (((s + 1) * 2 * half) / strips);
+      const color = s % 2 ? colorA : colorB;
+      const p = (o: number, y: number) => walls.vert(x + nx * o, y, z + nz * o, color);
+      walls.quad(p(o0, y0), p(o1, y0), p(o1, y1), p(o0, y1));
+    }
+  };
+  board(h + 0.35, h + 1.35, ORANGE, WHITE);
+  // Two legs standing on the road.
+  for (const side of [1, -1] as const) {
+    const px = x + nx * (half - 0.5) * side;
+    const pz = z + nz * (half - 0.5) * side;
+    walls.quad(
+      walls.vert(px - dx * 0.08, h, pz - dz * 0.08, CONCRETE_DARK),
+      walls.vert(px + dx * 0.08, h, pz + dz * 0.08, CONCRETE_DARK),
+      walls.vert(px + dx * 0.08, h + 0.45, pz + dz * 0.08, CONCRETE_DARK),
+      walls.vert(px - dx * 0.08, h + 0.45, pz - dz * 0.08, CONCRETE_DARK),
+    );
+  }
+  signs.push({ x, y: h + 1.1, z, yaw: Math.atan2(dx, dz), lines: ['ROAD CLOSED'], kind: 'closed' });
+}
+
+/** Piers under a deck that stands clear of its ground or water. */
+function addPiers(road: RegRoad, structures: Soup, index: RoadIndex, grid: RegionGrid) {
+  if (!road.bridge || road.floating) return;
+  const half = road.width / 2;
+  const along = cumulative(road.pts);
+  const total = along[along.length - 1];
+  for (let s = 30; s < total - 30; s += 34) {
+    let i = 1;
+    while (i < road.pts.length - 1 && along[i] < s) i++;
+    const [x, z] = road.pts[i];
+    const [nx, nz] = stationNormal(road, i);
+    const y = road.heights[i] - 1.4;
+    for (const o of road.width >= 9 ? [-(half - 1.6), half - 1.6] : [0]) {
+      const px = x + nx * o;
+      const pz = z + nz * o;
+      if (index.hits(px, pz, -1).length) continue;
+      const g = sampleRegion(grid, px, pz);
+      if (y - g < 2.5) continue;
+      const w = 1.4;
+      const c = CONCRETE;
+      const p = (sx: number, sy: number, sz: number) => structures.vert(sx, sy, sz, c);
+      structures.quad(p(px - w, g - 0.5, pz - w), p(px + w, g - 0.5, pz - w), p(px + w, y, pz - w), p(px - w, y, pz - w));
+      structures.quad(p(px + w, g - 0.5, pz + w), p(px - w, g - 0.5, pz + w), p(px - w, y, pz + w), p(px + w, y, pz + w));
+      structures.quad(p(px - w, g - 0.5, pz + w), p(px - w, g - 0.5, pz - w), p(px - w, y, pz - w), p(px - w, y, pz + w));
+      structures.quad(p(px + w, g - 0.5, pz - w), p(px + w, g - 0.5, pz + w), p(px + w, y, pz + w), p(px + w, y, pz - w));
+    }
+    // Cap beam under the deck, spanning the full width.
+    worldBox(structures, x, z, nx, nz, half + 0.6, 0.5, y - 0.6, y, CONCRETE_DARK);
+  }
+}
+
+/** A square-section steel member between two points. */
+function beam(m: Soup, a: [number, number, number], b: [number, number, number], r: number, color: THREE.Color) {
+  const dx = b[0] - a[0];
+  const dy = b[1] - a[1];
+  const dz = b[2] - a[2];
+  const len = Math.hypot(dx, dy, dz) || 1;
+  const ux = dx / len;
+  const uy = dy / len;
+  const uz = dz / len;
+  // A perpendicular that is never degenerate: use the world up unless the member is vertical.
+  let sx = -uz;
+  let sy = 0;
+  let sz = ux;
+  if (Math.hypot(sx, sz) < 1e-3) {
+    sx = 1;
+    sz = 0;
+  }
+  const sn = Math.hypot(sx, sy, sz);
+  sx /= sn;
+  sy /= sn;
+  sz /= sn;
+  const tx = uy * sz - uz * sy;
+  const ty = uz * sx - ux * sz;
+  const tz = ux * sy - uy * sx;
+  const corner = (p: [number, number, number], i: number, j: number) => m.vert(
+    p[0] + sx * r * i + tx * r * j,
+    p[1] + sy * r * i + ty * r * j,
+    p[2] + sz * r * i + tz * r * j,
+    color,
+  );
+  const quads: [number, number][] = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
+  for (let k = 0; k < 4; k++) {
+    const [i0, j0] = quads[k];
+    const [i1, j1] = quads[(k + 1) % 4];
+    m.quad(corner(a, i0, j0), corner(b, i0, j0), corner(b, i1, j1), corner(a, i1, j1));
+  }
+}
+
+/** Warren truss along the Ship Canal Bridge's sides. */
+function addTruss(road: RegRoad, structures: Soup) {
+  if (!road.name.includes('Ship Canal Bridge') || !road.bridge) return;
+  const half = road.width / 2 + 0.55;
+  const along = cumulative(road.pts);
+  const total = along[along.length - 1];
+  const PANEL = 12;
+  const height = road.ref.includes('Express') ? 4.6 : 6.4;
+  for (const side of [1, -1] as const) {
+    let prevBase: [number, number, number] | null = null;
+    let prevTop: [number, number, number] | null = null;
+    for (let s = 0; s <= total; s += PANEL) {
+      let i = 1;
+      while (i < road.pts.length - 1 && along[i] < s) i++;
+      const [x, z] = road.pts[i];
+      const [nx, nz] = stationNormal(road, i);
+      const y = road.heights[i];
+      const base: [number, number, number] = [x + nx * half * side, y + 0.1, z + nz * half * side];
+      const top: [number, number, number] = [base[0], y + height, base[2]];
+      beam(structures, base, top, 0.15, STEEL_DARK);
+      if (prevBase && prevTop) {
+        // Top chord and one diagonal per panel: a Warren truss reads at a glance.
+        beam(structures, prevTop, top, 0.13, STEEL);
+        beam(structures, prevBase, top, 0.11, STEEL);
+      }
+      prevBase = base;
+      prevTop = top;
+    }
+  }
+}
+
+
+/** The I-90 lid park near 20th Ave S: a green deck over the covered freeway, open at each end. */
+function addI90Lid(osm: RegOsm, roads: RegRoad[], structures: Soup, walls: Soup, grid: RegionGrid) {
+  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  let found = false;
+  for (const way of osm.ways) {
+    if (way.tags.man_made !== 'bridge' || way.pts.length < 3) continue;
+    const xs = way.pts.map((p) => p[0]);
+    const zs = way.pts.map((p) => p[1]);
+    const cx = (Math.min(...xs) + Math.max(...xs)) / 2;
+    const cz = (Math.min(...zs) + Math.max(...zs)) / 2;
+    if (cx < 1880 || cx > 2090 || cz < 2430 || cz > 2590) continue;
+    found = true;
+    minX = Math.min(minX, ...xs);
+    maxX = Math.max(maxX, ...xs);
+    minZ = Math.min(minZ, ...zs);
+    maxZ = Math.max(maxZ, ...zs);
+  }
+  if (!found) return;
+  let freeway = LAKE_LEVEL;
+  let best = Infinity;
+  for (const road of roads) {
+    if (!/^I 90$/.test((road.ref || '').replace(/-/g, ' ')) || !road.heights.length) continue;
+    for (let i = 0; i < road.pts.length; i++) {
+      const d = dist2(road.pts[i][0], road.pts[i][1], (minX + maxX) / 2, (minZ + maxZ) / 2);
+      if (d < best) {
+        best = d;
+        freeway = road.heights[i];
+      }
+    }
+  }
+  const top = freeway + 6.8;
+  const mx = (minX + maxX) / 2;
+  const mz = (minZ + maxZ) / 2;
+  const hx = (maxX - minX) / 2;
+  const hz = (maxZ - minZ) / 2;
+  worldBox(structures, mx, mz, 1, 0, hx, hz, top - 1.0, top, CONCRETE_DARK);
+  flatQuad(
+    structures,
+    [minX, top + 0.02, minZ], [maxX, top + 0.02, minZ], [maxX, top + 0.02, maxZ], [minX, top + 0.02, maxZ],
+    GREEN_GROUND,
+  );
+  for (const zEdge of [minZ, maxZ]) {
+    const ground = sampleRegion(grid, mx, zEdge);
+    worldBox(walls, mx, zEdge, 1, 0, hx, 0.7, ground - 1, top, CONCRETE);
+  }
+  for (const xEdge of [minX, maxX]) {
+    // A header over the freeway mouth: the car passes under it with 4 m to spare.
+    worldBox(walls, xEdge, mz, 0, 1, hz, 0.7, top - 2.6, top, CONCRETE_DARK);
+  }
+}
+
+/** A box in world space, for pier caps, pontoon hulls and portal wing walls. */
+function worldBox(m: Soup, cx: number, cz: number, ux: number, uz: number, hu: number, hv: number, y0: number, y1: number, color: THREE.Color) {
+  const p = (u: number, v: number, y: number) => m.vert(cx + ux * u - uz * v, y, cz + uz * u + ux * v, color);
+  m.quad(p(-hu, -hv, y0), p(hu, -hv, y0), p(hu, -hv, y1), p(-hu, -hv, y1));
+  m.quad(p(hu, hv, y0), p(-hu, hv, y0), p(-hu, hv, y1), p(hu, hv, y1));
+  m.quad(p(-hu, hv, y0), p(-hu, -hv, y0), p(-hu, -hv, y1), p(-hu, hv, y1));
+  m.quad(p(hu, -hv, y0), p(hu, hv, y0), p(hu, hv, y1), p(hu, -hv, y1));
+  m.quad(p(-hu, -hv, y1), p(hu, -hv, y1), p(hu, hv, y1), p(-hu, hv, y1));
+}
+
+/** Floating bridge: continuous concrete pontoons at the waterline, under the deck. */
+function addPontoons(road: RegRoad, structures: Soup) {
+  if (!road.floating) return;
+  const along = cumulative(road.pts);
+  const total = along[along.length - 1];
+  const half = road.width / 2 + 0.7;
+  for (let s = 0; s < total; s += 18) {
+    let i = 1;
+    while (i < road.pts.length - 1 && along[i] < s + 9) i++;
+    const [x, z] = road.pts[i];
+    const [nx, nz] = stationNormal(road, i);
+    // Pontoon top just at the deck underside; the freeboard is what a car sees from the shore.
+    worldBox(structures, x, z, nz, -nx, 9, half, LAKE_LEVEL - 1.4, LAKE_LEVEL + FLOAT_FREEBOARD - 0.55, PONTOON);
+    // Waterline lip: a pale band where the lake laps the concrete.
+    flatQuad(
+      structures,
+      [x - nx * (half + 0.05) - nz * 8.8, LAKE_LEVEL + FLOAT_FREEBOARD - 0.6, z - nz * (half + 0.05) + nx * 8.8],
+      [x - nx * (half + 0.05) + nz * 8.8, LAKE_LEVEL + FLOAT_FREEBOARD - 0.6, z - nz * (half + 0.05) - nx * 8.8],
+      [x - nx * (half + 0.05) + nz * 8.8, LAKE_LEVEL + FLOAT_FREEBOARD - 1.15, z - nz * (half + 0.05) - nx * 8.8],
+      [x - nx * (half + 0.05) - nz * 8.8, LAKE_LEVEL + FLOAT_FREEBOARD - 1.15, z - nz * (half + 0.05) + nx * 8.8],
+      WATERLINE,
+    );
+  }
+}
+
+// ---------- tunnels ----------
+/** A tunnel mouth where a bore's end meets a road on the surface. */
+interface Mouth { road: RegRoad; e: 0 | 1; x: number; z: number; dx: number; dz: number; half: number }
+
+function tunnelMouths(roads: RegRoad[]): Mouth[] {
+  const mouths: Mouth[] = [];
+  for (const road of roads) {
+    if (!road.tunnel) continue;
+    for (const e of [0, 1] as const) {
+      const i = e === 0 ? 0 : road.pts.length - 1;
+      const j = e === 0 ? Math.min(1, road.pts.length - 1) : Math.max(0, road.pts.length - 2);
+      const [x, z] = road.pts[i];
+      // A mouth is where the bore ends at a road that is not in the bore.
+      const joinsGround = roads.some((o) => o !== road && !o.tunnel && o.pts.some(([ox, oz]) => dist2(x, z, ox, oz) < 8));
+      if (!joinsGround) continue;
+      const len = dist2(x, z, road.pts[j][0], road.pts[j][1]) || 1;
+      // Direction into the bore.
+      const dx = e === 0 ? (x - road.pts[j][0]) / len : (road.pts[j][0] - x) / len;
+      const dz = e === 0 ? (z - road.pts[j][1]) / len : (road.pts[j][1] - z) / len;
+      mouths.push({ road, e, x, z, dx, dz, half: road.width / 2 });
+    }
+  }
+  return mouths;
+}
+
+function addTunnel(road: RegRoad, walls: Soup, glow: Soup) {
+  const half = road.width / 2 + 0.9;
+  const ceilingY = 5.7;
+  const st = road.pts.map(([x, z], i) => {
+    const [nx, nz] = stationNormal(road, i);
+    return { x, z, nx, nz, h: road.heights[i] };
+  });
+  for (let i = 1; i < st.length; i++) {
+    const a = st[i - 1];
+    const b = st[i];
+    // Ceiling.
+    flatQuad(
+      walls,
+      [a.x - a.nx * half, a.h + ceilingY, a.z - a.nz * half],
+      [b.x - b.nx * half, b.h + ceilingY, b.z - b.nz * half],
+      [b.x + b.nx * half, b.h + ceilingY, b.z + b.nz * half],
+      [a.x + a.nx * half, a.h + ceilingY, a.z + a.nz * half],
+      TUNNEL_CEILING,
+    );
+    for (const side of [1, -1] as const) {
+      const ax = a.x + a.nx * half * side;
+      const az = a.z + a.nz * half * side;
+      const bx = b.x + b.nx * half * side;
+      const bz = b.z + b.nz * half * side;
+      walls.quad(
+        walls.vert(ax, a.h - 0.4, az, TUNNEL_WALL), walls.vert(bx, b.h - 0.4, bz, TUNNEL_WALL),
+        walls.vert(bx, b.h + ceilingY, bz, TUNNEL_WALL), walls.vert(ax, a.h + ceilingY, az, TUNNEL_WALL),
+      );
+      // Lit cove strips at the ceiling edge and at shoulder height.
+      glow.quad(
+        glow.vert(ax, a.h + ceilingY - 0.06, az, TUNNEL_LIGHT), glow.vert(bx, b.h + ceilingY - 0.06, bz, TUNNEL_LIGHT),
+        glow.vert(bx, b.h + ceilingY - 0.28, bz, TUNNEL_LIGHT), glow.vert(ax, a.h + ceilingY - 0.28, az, TUNNEL_LIGHT),
+      );
+    }
+    // Lights down the bore.
+    if (i % 6 === 0) {
+      glow.quad(
+        glow.vert(a.x + a.nx * 0.9, a.h + ceilingY - 0.04, a.z + a.nz * 0.9, TUNNEL_LIGHT),
+        glow.vert(a.x - a.nx * 0.9, a.h + ceilingY - 0.04, a.z - a.nz * 0.9, TUNNEL_LIGHT),
+        glow.vert(b.x - b.nx * 0.9, b.h + ceilingY - 0.04, b.z - b.nz * 0.9, TUNNEL_LIGHT),
+        glow.vert(b.x + b.nx * 0.9, b.h + ceilingY - 0.04, b.z + b.nz * 0.9, TUNNEL_LIGHT),
+      );
+    }
+  }
+}
+
+function addPortal(mouth: Mouth, walls: Soup, grid: RegionGrid) {
+  const { road, e } = mouth;
+  const i = e === 0 ? 0 : road.pts.length - 1;
+  const h = road.heights[i];
+  const half = road.width / 2 + 0.9;
+  const face = 1.2;
+  // Ground over the bore just inside the mouth, across the headwall.
+  let cover = 0;
+  for (let s = -1; s <= 1; s += 0.25) {
+    cover = Math.max(cover, sampleRegion(grid, mouth.x + mouth.dx * 6 - mouth.dz * s * half, mouth.z + mouth.dz * 6 + mouth.dx * s * half));
+  }
+  const top = Math.max(cover, h + 5.7) + 0.9;
+  const ux = mouth.dx;
+  const uz = mouth.dz;
+  const f = -face;
+  const openHalf = half - 0.35;
+  const y0 = h - 1;
+  const y1 = h + 5.55;
+  // Side walls, lintel and a parapet band. The opening is the bore.
+  const section = (u0: number, u1: number, v0: number, v1: number, ya: number, yb: number) => {
+    const p = (u: number, v: number, y: number) => walls.vert(mouth.x + ux * u - uz * v, y, mouth.z + uz * u + ux * v, CONCRETE);
+    walls.quad(p(u0, v0, ya), p(u1, v0, ya), p(u1, v0, yb), p(u0, v0, yb));
+    walls.quad(p(u0, v1, ya), p(u0, v0, ya), p(u0, v0, yb), p(u0, v1, yb));
+    walls.quad(p(u1, v0, ya), p(u1, v1, ya), p(u1, v1, yb), p(u1, v0, yb));
+    walls.quad(p(u0, v1, yb), p(u0, v0, yb), p(u1, v0, yb), p(u1, v1, yb));
+  };
+  const reach = half + 3.5;
+  for (const side of [1, -1] as const) {
+    const v0 = side > 0 ? openHalf : -reach;
+    const v1 = side > 0 ? reach : -openHalf;
+    section(f, 1.6, v0, v1, y0, top);
+  }
+  section(f, 1.6, -openHalf, openHalf, y1, top);
+  // No reveal across the mouth: these portals are driven through, and a dark face 1.5 m inside
+  // the opening would stop the car dead on the threshold.
+}
+
+// ---------- exit signs and lamps ----------
+interface Junction { x: number; z: number; ref: string; dest: string }
+
+function addSigns(roads: RegRoad[], osm: RegOsm, signs: RegionSign[]) {
+  // Overhead signs at the junctions OSM numbers, with the ramp's destination underneath.
+  const junctions: Junction[] = [];
+  for (const [id, tags] of osm.nodeTags) {
+    if (tags.highway !== 'motorway_junction') continue;
+    const p = osm.nodes.get(id);
+    if (!p) continue;
+    junctions.push({ x: p[0], z: p[1], ref: tags.ref ?? '', dest: tags.destination ?? tags['destination:ref'] ?? '' });
+  }
+  const placed = new Set<string>();
+  for (const j of junctions) {
+    if (!j.ref) continue;
+    // The mainline point nearest the junction, and the ramp's destination near it.
+    let best: { road: RegRoad; i: number; d: number } | null = null;
+    let dest = j.dest;
+    for (const road of roads) {
+      if (road.kind !== 'freeway' || !road.heights.length) continue;
+      for (let i = 0; i < road.pts.length; i += 2) {
+        const d = dist2(j.x, j.z, road.pts[i][0], road.pts[i][1]);
+        if (!best || d < best.d) best = { road, i, d };
+      }
+    }
+    if (!best || best.d > 120) continue;
+    for (const road of roads) {
+      if (road.kind !== 'ramp' || !road.dest) continue;
+      if (dist2(road.pts[0][0], road.pts[0][1], j.x, j.z) < 180 || dist2(road.pts[road.pts.length - 1][0], road.pts[road.pts.length - 1][1], j.x, j.z) < 180) {
+        dest = road.dest;
+        break;
+      }
+    }
+    const [x, z] = best.road.pts[best.i];
+    const y = best.road.heights[best.i];
+    const key = `${j.ref}:${Math.round(x / 100)}:${Math.round(z / 100)}`;
+    if (placed.has(key)) continue;
+    placed.add(key);
+    const [nx, nz] = stationNormal(best.road, best.i);
+    // The sign sits on the right of travel; the yaw faces oncoming traffic.
+    const [dx, dz] = (() => {
+      const [ax, az] = best.road.pts[Math.max(0, best.i - 1)];
+      const [bx, bz] = best.road.pts[Math.min(best.road.pts.length - 1, best.i + 1)];
+      const len = Math.hypot(bx - ax, bz - az) || 1;
+      return [(bx - ax) / len, (bz - az) / len];
+    })();
+    signs.push({
+      x: x + nx * (best.road.width / 2 + 1.2),
+      y: y + 6.1,
+      z: z + nz * (best.road.width / 2 + 1.2),
+      yaw: Math.atan2(dx, dz),
+      lines: [`EXIT ${j.ref}`, ...(dest ? [dest.replace(/\b\w/g, (m) => m.toUpperCase())] : [])],
+      kind: 'overhead',
+    });
+  }
+  void signs;
+}
+
+function addLamps(roads: RegRoad[], lamps: RegionLamp[]) {
+  for (const road of roads) {
+    if (road.kind === 'street' || !road.heights.length) continue;
+    const along = cumulative(road.pts);
+    const total = along[along.length - 1];
+    let side = 1;
+    for (let s = 26; s < total - 12; s += 58) {
+      let i = 1;
+      while (i < road.pts.length - 1 && along[i] < s) i++;
+      const [nx, nz] = stationNormal(road, i);
+      const half = road.width / 2 + 1.6;
+      const x = road.pts[i][0] + nx * half * side;
+      const z = road.pts[i][1] + nz * half * side;
+      const [dx, dz] = stationNormal(road, i);
+      lamps.push({ x, y: road.heights[i], z, r: Math.atan2(dx, dz) });
+      side = -side;
+    }
+  }
+}
+
+// ---------- ground mesh ----------
+/** Distance from a point to the nearest ground-road centerline segment, capped for speed. */
+function makeRoadDistance(roads: RegRoad[]): (x: number, z: number) => number {
+  const CELLS = 120;
+  const cells = new Map<string, { x1: number; z1: number; x2: number; z2: number }[]>();
+  for (const road of roads) {
+    if (road.kind === 'street' && !road.bridge) {
+      // still a road: include
+    }
+    for (let i = 1; i < road.pts.length; i++) {
+      const [x1, z1] = road.pts[i - 1];
+      const [x2, z2] = road.pts[i];
+      const key = `${Math.floor(x1 / CELLS)},${Math.floor(z1 / CELLS)}`;
+      const list = cells.get(key);
+      const seg = { x1, z1, x2, z2 };
+      if (list) list.push(seg);
+      else cells.set(key, [seg]);
+    }
+  }
+  return (x: number, z: number) => {
+    const cx = Math.floor(x / CELLS);
+    const cz = Math.floor(z / CELLS);
+    let best = Infinity;
+    for (let dz = -1; dz <= 1; dz++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        for (const s of cells.get(`${cx + dx},${cz + dz}`) ?? []) {
+          const vx = s.x2 - s.x1;
+          const vz = s.z2 - s.z1;
+          const len2 = vx * vx + vz * vz || 1;
+          const t = clamp(((x - s.x1) * vx + (z - s.z1) * vz) / len2, 0, 1);
+          const d = Math.hypot(x - (s.x1 + vx * t), z - (s.z1 + vz * t));
+          if (d < best) best = d;
+        }
+      }
+    }
+    return best;
+  };
+}
+
+/** One ground tile (150 m) at a step chosen by how close the roads are, with a skirt. */
+function addGroundTile(soup: Soup, grid: RegionGrid, tileX: number, tileZ: number, step: number, mouths: Mouth[]) {
+  const size = 150;
+  const x0 = Math.max(REG_X0, tileX);
+  const x1 = Math.min(REG_X1, tileX + size);
+  const z0 = Math.max(REG_Z0, tileZ);
+  const z1 = Math.min(REG_Z1, tileZ + size);
+  const nx = Math.max(1, Math.round((x1 - x0) / step));
+  const nz = Math.max(1, Math.round((z1 - z0) / step));
+  const verts: number[][] = [];
+  const tint = new THREE.Color();
+  for (let r = 0; r <= nz; r++) {
+    for (let c = 0; c <= nx; c++) {
+      const x = x0 + (c * (x1 - x0)) / nx;
+      const z = z0 + (r * (z1 - z0)) / nz;
+      const h = sampleRegion(grid, x, z);
+      const slope = Math.hypot(sampleRegion(grid, x + 6, z) - sampleRegion(grid, x - 6, z), sampleRegion(grid, x, z + 6) - sampleRegion(grid, x, z - 6)) / 12;
+      const k = cellIndex(x, z);
+      let color: THREE.Color;
+      if (grid.water[k] || h <= SEABED + 0.3) color = SEABED_COLOR;
+      else if (slope > 0.42) color = GREEN_GROUND;
+      else color = tint.copy(LEAFY_GROUND).lerp(URBAN_GROUND, 0.55);
+      const v = soup.vert(x, h, z, color);
+      verts.push([v, h]);
+    }
+  }
+  const at = (r: number, c: number) => verts[r * (nx + 1) + c];
+  for (let r = 0; r < nz; r++) {
+    for (let c = 0; c < nx; c++) {
+      const xA = x0 + (c * (x1 - x0)) / nx;
+      const zA = z0 + (r * (z1 - z0)) / nz;
+      const xB = x0 + ((c + 1) * (x1 - x0)) / nx;
+      const zB = z0 + ((r + 1) * (z1 - z0)) / nz;
+      // The core's own terrain covers AREA: never draw region ground inside it. The core rim
+      // strip bridges the one-cell gap at the edge.
+      if (insideCore(xA, zA) || insideCore(xB, zA) || insideCore(xA, zB) || insideCore(xB, zB)) continue;
+      // A tunnel mouth is a hole in the ground surface: the portal headwall and the tube close it.
+      if (mouths.some((m) => mouthHole(m, xA, zA) || mouthHole(m, xB, zA) || mouthHole(m, xA, zB) || mouthHole(m, xB, zB))) continue;
+      const a = at(r, c)[0];
+      const b = at(r, c + 1)[0];
+      const d = at(r + 1, c)[0];
+      const e = at(r + 1, c + 1)[0];
+      soup.quadUp(a, b, e, d);
+    }
+  }
+  // Skirt: hides the crack where a coarser neighbour's cells do not line up.
+  const ring: number[] = [];
+  for (let c = 0; c <= nx; c++) ring.push(c);
+  for (let r = 1; r <= nz; r++) ring.push(r * (nx + 1) + nx);
+  for (let c = nx - 1; c >= 0; c--) ring.push(nz * (nx + 1) + c);
+  for (let r = nz - 1; r > 0; r--) ring.push(r * (nx + 1));
+  // `ring` holds indices into this tile's `verts` table; the soup wants its global vertex
+  // numbers. Using the local indices here would stitch the tile to the first vertices in the
+  // layer — one long ramp from the region's north edge across the whole map.
+  const ringVerts: number[] = [];
+  const skirt: number[] = [];
+  for (const idx of ring) {
+    const [v, h] = verts[idx];
+    ringVerts.push(v);
+    skirt.push(soup.vert(soup.pos[v * 3], h - 3.2, soup.pos[v * 3 + 2], SEABED_COLOR));
+  }
+  for (let i = 0; i < ringVerts.length; i++) {
+    const j = (i + 1) % ringVerts.length;
+    soup.quad(ringVerts[i], skirt[i], skirt[j], ringVerts[j]);
+    soup.quad(ringVerts[i], ringVerts[j], skirt[j], skirt[i]);
+  }
+}
+
+/** Is a point in the rectangle a tunnel mouth cuts out of the ground surface? */
+function mouthHole(mouth: Mouth, x: number, z: number): boolean {
+  const rx = x - mouth.x;
+  const rz = z - mouth.z;
+  const along = rx * mouth.dx + rz * mouth.dz;
+  const lateral = Math.abs(-rx * mouth.dz + rz * mouth.dx);
+  return along > -14 && along < 26 && lateral < mouth.half + 16;
+}
+
+/** Core rim: region ground above; the core's terrain edge below; a stitched fan, no seam. */
+function addCoreRim(soup: Soup, grid: RegionGrid, coreTerrain: Float32Array) {
+  const edges: { ax: number; az: number; bx: number; bz: number; nx: number; nz: number }[] = [
+    { ax: X0, az: Z0, bx: X1, bz: Z0, nx: 0, nz: -1 },
+    { ax: X1, az: Z0, bx: X1, bz: Z1, nx: 1, nz: 0 },
+    { ax: X1, az: Z1, bx: X0, bz: Z1, nx: 0, nz: 1 },
+    { ax: X0, az: Z1, bx: X0, bz: Z0, nx: -1, nz: 0 },
+  ];
+  const groundColor = new THREE.Color();
+  for (const edge of edges) {
+    const len = Math.hypot(edge.bx - edge.ax, edge.bz - edge.az);
+    const n = Math.round(len / CELL);
+    const outer: number[] = [];
+    const inner: number[] = [];
+    for (let i = 0; i <= n; i++) {
+      const f = i / n;
+      const x = edge.ax + (edge.bx - edge.ax) * f;
+      const z = edge.az + (edge.bz - edge.az) * f;
+      const h = sampleCore(coreTerrain, x, z);
+      inner.push(soup.vert(x, h, z, h <= SEABED + 0.3 ? SEABED_COLOR : groundColor.copy(URBAN_GROUND)));
+      const oh = sampleRegion(grid, x + edge.nx * 14, z + edge.nz * 14);
+      // A whisker above the region tiles so the overlap band has one winner, not z-fighting.
+      outer.push(soup.vert(x + edge.nx * 14, oh + 0.05, z + edge.nz * 14, oh <= SEABED + 0.3 ? SEABED_COLOR : groundColor.copy(URBAN_GROUND)));
+    }
+    for (let i = 0; i + 1 < inner.length; i++) {
+      soup.quadUp(inner[i], inner[i + 1], outer[i + 1], outer[i]);
+    }
+  }
+}
+
+// ---------- packing ----------
+const TILE = 300;
+
+/** Sort a soup's triangles into 300 m tiles: one buffer set plus a tile table. */
+function packLayer(name: string, soup: Soup, range: number, receiveShadow: boolean, collide: RegionLayer['collide']): { layer: RegionLayer & { pos: Float32Array; col: Uint8Array; idx: Uint32Array; tiles: Float32Array }; collideTiles: number[] } {
+  const p = soup.pos;
+  const byTile = new Map<string, number[]>();
+  for (let t = 0; t < soup.idx.length; t += 3) {
+    const [a, b, c] = [soup.idx[t] * 3, soup.idx[t + 1] * 3, soup.idx[t + 2] * 3];
+    const key = `${Math.floor((p[a] + p[b] + p[c]) / 3 / TILE)},${Math.floor((p[a + 2] + p[b + 2] + p[c + 2]) / 3 / TILE)}`;
+    const list = byTile.get(key);
+    if (list) list.push(t);
+    else byTile.set(key, [t]);
+  }
+  const idx = new Uint32Array(soup.idx.length);
+  const tiles: number[] = [];
+  const collideTiles: number[] = [];
+  let at = 0;
+  let tileIndex = 0;
+  for (const tris of byTile.values()) {
+    const start = at;
+    const min = [Infinity, Infinity, Infinity];
+    const max = [-Infinity, -Infinity, -Infinity];
+    for (const t of tris) {
+      for (let k = 0; k < 3; k++) {
+        const v = soup.idx[t + k];
+        idx[at++] = v;
+        for (let d = 0; d < 3; d++) {
+          min[d] = Math.min(min[d], p[v * 3 + d]);
+          max[d] = Math.max(max[d], p[v * 3 + d]);
+        }
+      }
+    }
+    tiles.push(start, at - start, min[0], min[1], min[2], max[0], max[1], max[2], range);
+    const hit = typeof collide === 'boolean' ? collide : collide(min[0], min[2], max[0], max[2]);
+    if (hit) collideTiles.push(tileIndex);
+    tileIndex++;
+  }
+  return {
+    layer: {
+      name,
+      soup,
+      range,
+      receiveShadow,
+      collide,
+      pos: new Float32Array(p),
+      col: new Uint8Array(soup.col),
+      idx,
+      tiles: new Float32Array(tiles),
+    },
+    collideTiles,
+  };
+}
+
+// ---------- the build ----------
+export interface RegionBuild {
+  layers: (RegionLayer & { pos: Float32Array; col: Uint8Array; idx: Uint32Array; tiles: Float32Array })[];
+  collideTiles: number[][];
+  lakes: Ring[];
+  lakeLevel: number;
+  lamps: RegionLamp[];
+  signs: RegionSign[];
+  streets: StreetNetwork;
+  /** Ground height at a point, after water and road carving: far buildings stand on it. */
+  groundAt(x: number, z: number): number;
+  /** Is a point inside REGION and outside the core grid? */
+  inside(x: number, z: number): boolean;
+  /** Is a point within `radius` of a drivable region road? */
+  nearRoad(x: number, z: number, radius: number): boolean;
+  summary: string;
+  debug: { roads: number; km: number; bridges: number; tunnels: number; barricaded: number; joined: number; nearCoreEnds: number };
+}
+
+export async function buildRegion(coreTerrain: Float32Array, coreRoads: Road[], coreLakes: Ring[]): Promise<RegionBuild> {
+  const t0 = performance.now();
+  const [osm, dem] = await Promise.all([loadRegionOsm(), loadRegionDem()]);
+  const water = regionLakes(osm, dem);
+  const lakeRings = [...coreLakes, ...water.features.flatMap((f) => f.outer), ...water.features.flatMap((f) => f.inner)];
+  const grid = buildRegionGrid(dem, coreTerrain, lakeRings);
+
+
+  const roads = selectRoads(osm);
+  // The floating span is the part of I-90's named floating bridges whose whole run sits over
+  // the lake mask. Its approach viaducts share the names but climb to the tunnel portals, so
+  // they stay ordinary bridges pinned to the floating level at their lake end.
+  for (const road of roads) {
+    if (!road.bridge || !/Murrow|Hadley/.test(road.name)) continue;
+    let wet = 0;
+    for (const [x, z] of road.pts) if (grid.water[cellIndex(x, z)]) wet++;
+    road.floating = wet >= road.pts.length * 0.85;
+  }
+  const joined = joinCore(roads, coreRoads);
+  solveGroundRoads(grid, roads);
+  blendPins(roads);
+  // Ground road profiles are pinned at their own endpoints; solveDecks fills deck and tunnel
+  // profiles and cuts the ground out beneath every deck.
+  solveDecks(grid, roads);
+  markBarricades(roads);
+  // An end this close to AREA that could not find its core continuation will strand the player
+  // at a barricade in sight of the city; say so rather than leaving it to be discovered.
+  for (const road of roads) {
+    for (const e of [0, 1] as const) {
+      const [x, z] = road.pts[e === 0 ? 0 : road.pts.length - 1];
+      if (x < X0 - 40 || x > X1 + 40 || z < Z0 - 40 || z > Z1 + 40) continue;
+      if (!road.joinCore[e]) console.log(`region core edge unresolved: ${road.label || road.name || road.way.tags.highway} way ${road.way.id} ${e ? 'end' : 'start'} at ${Math.round(x)},${Math.round(z)}`);
+    }
+  }
+  // fill any heights that the solve skipped (a road with a single point, or an ended run)
+  for (const road of roads) if (road.heights.length !== road.pts.length) road.heights = road.pts.map(([x, z]) => sampleRegion(grid, x, z));
+
+  const top = new Soup();
+  const marks = new Soup();
+  const structures = new Soup();
+  const walls = new Soup();
+  const glow = new Soup();
+  const ground = new Soup();
+  const signs: RegionSign[] = [];
+  const lamps: RegionLamp[] = [];
+  const mouths = tunnelMouths(roads);
+
+  // Road surfaces, barriers and markings. Barriers test the finished road index so ramps leave
+  // their merge gap open; the index has every deck by now.
+  const fullIndex = new RoadIndex();
+  roads.forEach((road, i) => fullIndex.add(road, i));
+  roads.forEach((road, roadIndex) => {
+    addRoadSurface(road, roadIndex, top, marks, structures, walls, fullIndex);
+    addPiers(road, structures, fullIndex, grid);
+    addTruss(road, structures);
+    addPontoons(road, structures);
+    if (road.tunnel) addTunnel(road, walls, glow);
+    if (road.kind !== 'street') addLamps([road], lamps);
+    for (const e of [0, 1] as const) if (road.barricade[e]) addBarricade(road, e, walls, signs);
+  });
+  for (const mouth of mouths) addPortal(mouth, walls, grid);
+  addI90Lid(osm, roads, structures, walls, grid);
+  addSigns(roads, osm, signs);
+
+  // Ground: 150 m tiles, fine near roads, coarser away, with skirts and the core rim.
+  const nearRoad = makeRoadDistance(roads);
+  const groundAt = (x: number, z: number) => sampleRegion(grid, x, z);
+  for (let tz = REG_Z0; tz < REG_Z1; tz += 150) {
+    for (let tx = REG_X0; tx < REG_X1; tx += 150) {
+      const mx = tx + 75;
+      const mz = tz + 75;
+      if (insideCorePad(mx, mz, 40)) continue;
+      const d = nearRoad(mx, mz);
+      const nearCore = tx < X1 + 60 && tx + 150 > X0 - 60 && tz < Z1 + 60 && tz + 150 > Z0 - 60;
+      const step = nearCore || d < 55 ? 10 : d < 230 ? 20 : 40;
+      addGroundTile(ground, grid, tx, tz, step, mouths);
+    }
+  }
+  addCoreRim(ground, grid, coreTerrain);
+
+  // Ground colliders only under tiles a road actually crosses: the car cannot leave the roads
+  // anywhere else (barriers and barricades close every run end).
+  const groundCollide = (minX: number, minZ: number, maxX: number, maxZ: number) => {
+    const cx = (minX + maxX) / 2;
+    const cz = (minZ + maxZ) / 2;
+    if (mouths.some((m) => dist2(cx, cz, m.x, m.z) < 70)) return false;
+    return nearRoad(cx, cz) < 250;
+  };
+  const layers = [
+    packLayer('ground', ground, 2800, true, groundCollide),
+    packLayer('roads', top, 2600, true, true),
+    packLayer('marks', marks, 2600, false, false),
+    packLayer('structures', structures, 2600, true, false),
+    packLayer('walls', walls, 2600, true, true),
+    packLayer('glow', glow, 1800, false, false),
+  ];
+
+  // Region street network: names for the HUD, wide simplification for cheap map JSON. Ranks are
+  // 1 so traffic (which needs k >= 2) stays on the core streets until the phase-4 freeway pass.
+  const streets = exportRegionStreets(roads);
+  let km = 0;
+  for (const road of roads) km += cumulative(road.pts)[road.pts.length - 1];
+  const barricaded = roads.reduce((n, r) => n + (r.barricade[0] ? 1 : 0) + (r.barricade[1] ? 1 : 0), 0);
+  const nearCoreEnds = roads.reduce((n, r) => {
+    let c = n;
+    for (const e of [0, 1] as const) {
+      const [x, z] = r.pts[e === 0 ? 0 : r.pts.length - 1];
+      if (x > X0 - 40 && x < X1 + 40 && z > Z0 - 40 && z < Z1 + 40) c++;
+    }
+    return c;
+  }, 0);
+  const lakeNames = water.features.map((f) => f.name || 'unnamed').join(', ');
+  const summary = `region: ${roads.length} roads (${(km / 1000).toFixed(1)} km, ${roads.filter((r) => r.bridge).length} bridges, `
+    + `${roads.filter((r) => r.tunnel).length} tunnels, ${roads.filter((r) => r.floating).length} floating), ${barricaded} barricades, `
+    + `${joined} joins to the core (${nearCoreEnds} road ends near the boundary), `
+    + `${water.features.length} lakes (${lakeNames}), ${signs.length} signs, ${lamps.length} lamps, `
+    + `${(ground.triCount / 1000).toFixed(0)}k ground tris, ${(top.triCount / 1000).toFixed(0)}k road tris, ${(walls.triCount / 1000).toFixed(0)}k wall tris `
+    + `in ${((performance.now() - t0) / 1000).toFixed(1)}s`;
+
+  return {
+    layers: layers.map((l) => l.layer),
+    collideTiles: layers.map((l) => l.collideTiles),
+    lakes: water.features.flatMap((f) => f.outer),
+    lakeLevel: water.lakeLevel,
+    lamps,
+    signs,
+    streets,
+    groundAt,
+    inside: (x, z) => insideRegion(x, z) && !insideCore(x, z),
+    nearRoad: (x, z, radius) => nearRoad(x, z) <= radius,
+    summary,
+    debug: {
+      roads: roads.length,
+      km,
+      bridges: roads.filter((r) => r.bridge).length,
+      tunnels: roads.filter((r) => r.tunnel).length,
+      barricaded,
+      joined,
+      nearCoreEnds,
+    },
+  };
+}
+
+// ---------- street network export ----------
+const ABBREV: [RegExp, string][] = [
+  [/\bNorth\b/g, 'N'], [/\bSouth\b/g, 'S'], [/\bEast\b/g, 'E'], [/\bWest\b/g, 'W'],
+  [/\bStreet\b/g, 'St'], [/\bAvenue\b/g, 'Ave'], [/\bPlace\b/g, 'Pl'], [/\bBoulevard\b/g, 'Blvd'],
+  [/\bDrive\b/g, 'Dr'], [/\bRoad\b/g, 'Rd'], [/\bNortheast\b/g, 'NE'], [/\bNorthwest\b/g, 'NW'],
+  [/\bSoutheast\b/g, 'SE'], [/\bSouthwest\b/g, 'SW'], [/\bMemorial\b/g, 'Mem'],
+];
+const signText = (name: string) => ABBREV.reduce((s, [re, sub]) => s.replace(re, sub), name);
+
+function exportRegionStreets(roads: RegRoad[]): StreetNetwork {
+  const names: string[] = [];
+  const index = new Map<string, number>();
+  const out: StreetNetwork['roads'] = [];
+  for (const road of roads) {
+    const raw = road.kind === 'street' ? road.name : road.label || road.name;
+    const label = raw ? signText(raw) : '';
+    let n = -1;
+    if (label) {
+      if (!index.has(label)) {
+        index.set(label, names.length);
+        names.push(label);
+      }
+      n = index.get(label)!;
+    }
+    const p: number[] = [];
+    for (let i = 0; i < road.pts.length; i++) {
+      if (i > 0 && i + 1 < road.pts.length) {
+        const [ax, az] = road.pts[i - 1];
+        const [bx, bz] = road.pts[i + 1];
+        const len = Math.hypot(bx - ax, bz - az) || 1;
+        const d = Math.abs((bx - ax) * (az - road.pts[i][1]) - (ax - road.pts[i][0]) * (bz - az)) / len;
+        if (d < 1.2 && i % 3 !== 0) continue;
+      }
+      p.push(Math.round(road.pts[i][0] * 10) / 10, Math.round(road.pts[i][1] * 10) / 10);
+    }
+    out.push({ n, k: 1, w: Math.round(road.width * 10) / 10, b: road.bridge ? 1 : 0, o: road.oneway ? 1 : 0, h: road.highway, p });
+  }
+  return { names, roads: out };
+}
+

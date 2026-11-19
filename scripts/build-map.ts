@@ -32,6 +32,8 @@ import { buildLandmarks, LANDMARK_BUILDING_NAMES, type PikeCorner } from './lib/
 import { buildRoutes } from './lib/routes.ts';
 import { buildSeawall, PROMENADE } from './lib/waterfront.ts';
 import { buildFarField, FAR_CACHE_FILES } from './lib/farfield.ts';
+import { buildRegion, type RegionBuild } from './lib/highways.ts';
+import type { StreetNetwork } from './lib/streets.ts';
 
 const enum Ground { Urban = 0, Park = 1, Water = 2 }
 
@@ -303,6 +305,15 @@ function packDeltas(values: Int16Array | Uint16Array | Uint32Array): { data: Uin
   return { data, packed: { width, count, signed: values instanceof Int16Array } };
 }
 
+/** Core and region street networks in one table, with the region's name indices shifted. */
+function mergeStreets(core: StreetNetwork, region: StreetNetwork): StreetNetwork {
+  const offset = core.names.length;
+  return {
+    names: [...core.names, ...region.names],
+    roads: [...core.roads, ...region.roads.map((road) => (road.n < 0 ? road : { ...road, n: road.n + offset }))],
+  };
+}
+
 /** Quantize a whole far-field layer to Int16 with one city-scale offset and scale. */
 function quantizeGlobal(pos: Float32Array): { data: Int16Array; min: number[]; scale: number[] } {
   const min = [Infinity, Infinity, Infinity];
@@ -394,9 +405,14 @@ async function main() {
   console.log(`landmarks: ${landmarks.names.join(', ')}`);
 
   const ground = classifyGround(parks, terrain, lids.mask);
+  // The highway region outside AREA: roads, bridges, the tunnel, the lakes and their ground.
+  // Built before the far field so far buildings inside REGION can stand on the region ground.
+  const regionReady = existsSync(new URL('region-osm.json', CACHE_DIR)) && existsSync(new URL('region-dem.json', CACHE_DIR));
+  const region: RegionBuild | null = regionReady ? await buildRegion(terrain, roads, lakes) : null;
+  console.log(region ? region.summary : 'region: SKIPPED, its data is not fetched (MAP_FETCH=region pnpm map:fetch)');
   // Low-detail land and building masses around the playable map, so no direction shows open sea.
   const farReady = FAR_CACHE_FILES.every((f) => existsSync(new URL(f, CACHE_DIR)));
-  const far = farReady ? await buildFarField(terrain, ground) : null;
+  const far = farReady ? await buildFarField(terrain, ground, region ?? undefined) : null;
   console.log(far ? far.summary : 'far field: SKIPPED, its data is not fetched (MAP_FETCH=far pnpm map:fetch)');
   const occupied = footprintRaster([...outlines, ...parts], true);
   const trees = placeTrees(osm, byId, roads, ground, occupied, streetIndex, terrain);
@@ -475,6 +491,25 @@ async function main() {
       receiveShadow,
     });
   }
+  // ---------- deferred highway region: own file, fetched with the far field ----------
+  const regionBin = new BinWriter();
+  const regionLayers: Record<string, unknown>[] = [];
+  for (let i = 0; i < (region?.layers.length ?? 0); i++) {
+    const layer = region!.layers[i];
+    const quantized = quantizeGlobal(layer.pos);
+    regionLayers.push({
+      name: layer.name,
+      pos: regionBin.add(`${layer.name}.pos`, quantized.data),
+      col: regionBin.add(`${layer.name}.col`, layer.col),
+      idx: regionBin.add(`${layer.name}.idx`, layer.idx),
+      tiles: regionBin.add(`${layer.name}.tiles`, layer.tiles),
+      min: quantized.min,
+      scale: quantized.scale,
+      range: layer.range,
+      receiveShadow: layer.receiveShadow,
+      collideTiles: region!.collideTiles[i],
+    });
+  }
   const layers: Record<string, unknown> = {};
   for (const [name, mesh] of [['buildings', buildings.mesh], ['marks', marks], ['decks', decks], ['landmarks', landmarks.mesh]] as const) {
     if (mesh.empty) continue;
@@ -510,12 +545,14 @@ async function main() {
   }
   const coreBytes = core.buffer();
   const farBytes = farBin.buffer();
+  const regionBytes = regionBin.buffer();
+  // Lake Union and Portage Bay from the core, then Lake Washington, the ship canal and the cut.
+  const allLakes = [...lakes, ...(region?.lakes ?? [])];
   const meta = {
     terrain: { cols: COLS, rows: ROWS, cell: CELL, x0: X0, z0: Z0, y0, yScale },
     bytes: coreBytes.length,
-    // Lake-level water surfaces (Lake Union and Portage Bay). Centimetre rounding keeps the
-    // polygon small; the lake plane is flat, so it cannot show the difference.
-    lakes: lakes.map((ring) => ring.map(([x, z]) => [Math.round(x * 10) / 10, Math.round(z * 10) / 10])),
+    // Centimetre rounding keeps the polygons small; every lake plane is flat, so it cannot show.
+    lakes: allLakes.map((ring) => ring.map(([x, z]) => [Math.round(x * 10) / 10, Math.round(z * 10) / 10])),
     lakeLevel: LAKE_LEVEL,
     // Raster sections only; tiled mesh sections are described by `layers`.
     buffers: Object.fromEntries(Object.entries(core.sections).filter(([name]) => !name.includes('.'))),
@@ -529,9 +566,13 @@ async function main() {
     lamps,
     hydrants,
     bins,
-    streets: exportStreets(roads),
+    streets: region ? mergeStreets(exportStreets(roads), region.streets) : exportStreets(roads),
     neighborhoods: NEIGHBORHOODS,
     monorail: landmarks.monorail,
+    // The deferred highway region: geometry layers plus the sparse props and collider boxes.
+    region: region
+      ? { layers: regionLayers, signs: region.signs, lamps: region.lamps, blocks: far?.blocks ?? [] }
+      : null,
     attribution: '© OpenStreetMap contributors (ODbL) · Elevation: USGS 3DEP',
   };
 
@@ -539,6 +580,7 @@ async function main() {
   const coreGz = gzipSync(coreBytes, { level: 9 });
   const jsonGz = gzipSync(json, { level: 9 });
   const farGz = gzipSync(farBytes, { level: 9 });
+  const regionGz = gzipSync(regionBytes, { level: 9 });
   await mkdir(OUT_DIR, { recursive: true });
   await writeFile(new URL('map.bin', OUT_DIR), coreBytes);
   await writeFile(new URL('map.bin.gz', OUT_DIR), coreGz);
@@ -550,6 +592,13 @@ async function main() {
   } else {
     await rm(new URL('far.bin', OUT_DIR), { force: true });
     await rm(new URL('far.bin.gz', OUT_DIR), { force: true });
+  }
+  if (region) {
+    await writeFile(new URL('region.bin', OUT_DIR), regionBytes);
+    await writeFile(new URL('region.bin.gz', OUT_DIR), regionGz);
+  } else {
+    await rm(new URL('region.bin', OUT_DIR), { force: true });
+    await rm(new URL('region.bin.gz', OUT_DIR), { force: true });
   }
 
   const mb = (n: number) => (n / 1e6).toFixed(2);
@@ -567,7 +616,8 @@ async function main() {
   console.log(`sizes layers ${layerSizes.join(' ')}${farLayers.length ? ' (far deferred)' : ''}`);
   console.log(
     `wrote map.bin ${mb(coreBytes.length)} MB raw / ${mb(coreGz.length)} MB gzip; map.json ${mb(json.length)} / ${mb(jsonGz.length)} gzip; ` +
-      `far.bin ${mb(farBytes.length)} / ${mb(farGz.length)} gzip; first drive ${mb(coreGz.length + jsonGz.length)} MB gzip in ${((performance.now() - t0) / 1000).toFixed(1)}s`,
+      `far.bin ${mb(farBytes.length)} / ${mb(farGz.length)} gzip; region.bin ${mb(regionBytes.length)} / ${mb(regionGz.length)} gzip; ` +
+      `first drive ${mb(coreGz.length + jsonGz.length)} MB gzip in ${((performance.now() - t0) / 1000).toFixed(1)}s`,
   );
 }
 

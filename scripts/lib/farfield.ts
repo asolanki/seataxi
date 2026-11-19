@@ -18,19 +18,24 @@
 import { readFile } from 'node:fs/promises';
 import { fromArrayBuffer } from 'geotiff';
 import * as THREE from 'three';
-import { AREA, CACHE_DIR } from '../area.ts';
+import { CACHE_DIR, REGION } from '../area.ts';
 import { CELL, COLS, hash01, M_PER_DEG_LAT, M_PER_DEG_LON, project, ROWS, SEABED, smoothstep, unproject, WATER_DEM, X0, Z0 } from './mapdata.ts';
+import { joinLines } from './rings.ts';
 
-/** How far the low-detail ring reaches past the playable map on every side. */
+/** How far the low-detail ring reaches past the highway region on every side. */
 const FAR_MARGIN = 7000;
 export const FAR_DEM_RES = 20; // meters per far-field DEM pixel
 /** Cache files written by `MAP_FETCH=far pnpm map:fetch`; the far field is built only when all exist. */
 export const FAR_CACHE_FILES = ['far-dem.json', 'far-osm.json', 'far-buildings.json'];
+/**
+ * The ring around the highway region, not just the playable map: the camera can be anywhere in
+ * REGION now (the I-5 and I-90 corridors), so the whole region's surroundings are in view.
+ */
 export const FAR_AREA = {
-  south: AREA.south - FAR_MARGIN / M_PER_DEG_LAT,
-  west: AREA.west - FAR_MARGIN / M_PER_DEG_LON,
-  north: AREA.north + FAR_MARGIN / M_PER_DEG_LAT,
-  east: AREA.east + FAR_MARGIN / M_PER_DEG_LON,
+  south: REGION.south - FAR_MARGIN / M_PER_DEG_LAT,
+  west: REGION.west - FAR_MARGIN / M_PER_DEG_LON,
+  north: REGION.north + FAR_MARGIN / M_PER_DEG_LAT,
+  east: REGION.east + FAR_MARGIN / M_PER_DEG_LON,
 };
 
 /** Ground grid spacing: NEAR_STEP next to the playable map, easing to FAR_STEP by FAR_MARGIN. */
@@ -50,8 +55,8 @@ const GROUND_RANGE = 2700;
 const BIG_RANGE = 2700;
 const SMALL_RANGE = 1500;
 /**
- * Far buildings farther than this past the playable map's edge are never drawn (the camera stays
- * on the map; tiles switch on within BIG_RANGE of their bounds), so they aren't fetched either.
+ * Far buildings farther than this past the highway region's edge are never drawn (the camera stays
+ * inside the region; tiles switch on within BIG_RANGE of their bounds), so they aren't fetched either.
  */
 export const FAR_BUILDING_REACH = BIG_RANGE + FAR_TILE;
 /** Footprints smaller than this are sheds and garages: not drawn. */
@@ -120,13 +125,20 @@ async function readOverpass(file: string): Promise<OverpassElement[]> {
 
 const toLine = (g: LatLon[]): [number, number][] => g.map((p) => project(p.lon, p.lat));
 
-/** Lines whose even-odd fill is the feature's area: a closed way, or a multipolygon's member ways. */
+/**
+ * Closed rings whose even-odd fill is the feature's area. Relation members are open way
+ * fragments, so they are joined end to end; a fragment that will not close is dropped rather
+ * than filled as if it were a ring.
+ */
 function featureLines(e: OverpassElement, role?: string): [number, number][][] {
   if (e.type === 'way') {
     const g = e.geometry;
-    return g && g.length >= 4 && g[0].lat === g[g.length - 1].lat && g[0].lon === g[g.length - 1].lon ? [toLine(g)] : [];
+    return g && g.length >= 4 && g[0].lat === g[g.length - 1].lat && g[0].lon === g[g.length - 1].lon ? [toLine(g).slice(0, -1)] : [];
   }
-  return (e.members ?? []).filter((m) => m.type === 'way' && m.geometry && (!role || m.role === role || m.role === '')).map((m) => toLine(m.geometry!));
+  const lines = (e.members ?? [])
+    .filter((m) => m.type === 'way' && m.geometry && (!role || m.role === role || m.role === ''))
+    .map((m) => toLine(m.geometry!));
+  return joinLines(lines);
 }
 
 async function loadFarDem() {
@@ -178,9 +190,9 @@ class Raster {
       const z = this.z0 + (r + 0.5) * this.res;
       xs.length = 0;
       for (const l of lines) {
-        for (let i = 0; i + 1 < l.length; i++) {
+        for (let i = 0; i < l.length; i++) {
           const [xa, za] = l[i];
-          const [xb, zb] = l[i + 1];
+          const [xb, zb] = l[(i + 1) % l.length];
           if (za > z !== zb > z) xs.push(xa + ((z - za) / (zb - za)) * (xb - xa));
         }
       }
@@ -399,9 +411,28 @@ function extrude(soup: Soup, ring: [number, number][], base: number, top: number
   for (const [a, b, c] of tris) soup.triUp(first + a, first + b, first + c);
 }
 
-function buildBuildings(elements: OverpassElement[], groundAt: (x: number, z: number) => number): { big: Soup; small: Soup; count: number } {
+/** What the highway region tells the far field: its ground, its bounds and its roads. */
+export interface FarRegion {
+  inside(x: number, z: number): boolean;
+  groundAt(x: number, z: number): number;
+  nearRoad(x: number, z: number, radius: number): boolean;
+}
+
+/** A simple box collider for a far building the taxi can reach from a region road. */
+export interface FarBlock {
+  x: number;
+  z: number;
+  y0: number;
+  y1: number;
+  hx: number;
+  hz: number;
+  yaw: number;
+}
+
+function buildBuildings(elements: OverpassElement[], groundAt: (x: number, z: number) => number, region?: FarRegion): { big: Soup; small: Soup; count: number; blocks: FarBlock[] } {
   const big = new Soup();
   const small = new Soup();
+  const blocks: FarBlock[] = [];
   const seen = new Set<string>();
   let count = 0;
   for (const e of elements) {
@@ -411,7 +442,7 @@ function buildBuildings(elements: OverpassElement[], groundAt: (x: number, z: nu
     const lines = featureLines(e, 'outer');
     if (!lines.length) continue;
     // Relations: the largest outer ring stands in for the whole building.
-    let ring = lines.reduce((a, b) => (Math.abs(ringArea(b)) > Math.abs(ringArea(a)) ? b : a)).slice(0, -1);
+    let ring = lines.reduce((a, b) => (Math.abs(ringArea(b)) > Math.abs(ringArea(a)) ? b : a));
     if (ring.length < 3 || ring.some(([x, z]) => inPlayable(x, z))) continue;
     const area = Math.abs(ringArea(ring));
     if (area < MIN_FOOTPRINT) continue;
@@ -420,14 +451,32 @@ function buildBuildings(elements: OverpassElement[], groundAt: (x: number, z: nu
     const box = orientedBox(ring);
     if (box.area / area < 1 / BOX_FILL || ring.length > 48) ring = box.corners;
     let base = Infinity;
-    for (const [x, z] of ring) base = Math.min(base, groundAt(x, z));
+    let inRegion = false;
+    for (const [x, z] of ring) {
+      if (region?.inside(x, z)) inRegion = true;
+      base = Math.min(base, region?.inside(x, z) ? region.groundAt(x, z) : groundAt(x, z));
+    }
     base = Math.max(base, 0) - 1; // houseboats and piers stand on the water, not the seabed
     const house = !tagged && area < BIG_FOOTPRINT && h < 12;
     const { wall, roof } = buildingColors(e.tags, h, house, seed);
     extrude(house ? small : big, ring, base, base + 1 + h, wall, roof);
+    // A building the car can reach from a highway gets a plain box collider. Far from a road it
+    // is scenery only: the car cannot get there.
+    if (region && inRegion && ring.some(([x, z]) => region.nearRoad(x, z, 80))) {
+      const collider = orientedBox(ring).corners;
+      const cx = collider.reduce((s, p) => s + p[0], 0) / 4;
+      const cz = collider.reduce((s, p) => s + p[1], 0) / 4;
+      const [ux, uz] = [collider[1][0] - collider[0][0], collider[1][1] - collider[0][1]];
+      const [vx, vz] = [collider[3][0] - collider[0][0], collider[3][1] - collider[0][1]];
+      blocks.push({
+        x: cx, z: cz, y0: base, y1: base + 1 + h,
+        hx: Math.hypot(ux, uz) / 2, hz: Math.hypot(vx, vz) / 2,
+        yaw: Math.atan2(ux, uz),
+      });
+    }
     count++;
   }
-  return { big, small, count };
+  return { big, small, count, blocks };
 }
 
 // ---------- packing ----------
@@ -477,7 +526,7 @@ function pack(layers: { soup: Soup; range: number }[]): FarLayer {
  * `terrain`/`ground`: the finished playable terrain grid and its ground classes; the far field's
  * inner edge copies them so the two meet exactly.
  */
-export async function buildFarField(terrain: Float32Array, ground: Uint8Array): Promise<{ ground: FarLayer; buildings: FarLayer; summary: string }> {
+export async function buildFarField(terrain: Float32Array, ground: Uint8Array, region?: FarRegion): Promise<{ ground: FarLayer; buildings: FarLayer; summary: string; blocks: FarBlock[] }> {
   const dem = await loadFarDem();
   const [fx0, fz0] = project(FAR_AREA.west, FAR_AREA.north);
   const [fx1, fz1] = project(FAR_AREA.east, FAR_AREA.south);
@@ -526,11 +575,11 @@ export async function buildFarField(terrain: Float32Array, ground: Uint8Array): 
   const groundSoup = buildGround(terrain, ground, height, color, bounds);
 
   const groundAt = (x: number, z: number) => (isWater(x, z) ? 0 : dem(x, z));
-  const { big, small, count } = buildBuildings(elements, groundAt);
+  const { big, small, count, blocks } = buildBuildings(elements, groundAt, region);
   const groundLayer = pack([{ soup: groundSoup, range: GROUND_RANGE }]);
   const buildingLayer = pack([{ soup: big, range: BIG_RANGE }, { soup: small, range: SMALL_RANGE }]);
   const summary = `far field: ground ${(groundLayer.idx.length / 3 / 1000).toFixed(0)}k tris, ${count} buildings `
     + `${(buildingLayer.idx.length / 3 / 1000).toFixed(0)}k tris (${(small.idx.length / 3 / 1000).toFixed(0)}k house-tier), `
     + `${groundLayer.tiles.length / 9 + buildingLayer.tiles.length / 9} tiles`;
-  return { ground: groundLayer, buildings: buildingLayer, summary };
+  return { ground: groundLayer, buildings: buildingLayer, summary, blocks };
 }

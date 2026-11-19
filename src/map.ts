@@ -6,6 +6,7 @@ import { buildSigns, type SignData } from './signs';
 import type { Neighborhood, StreetNetwork } from './streets';
 import { createWater, type Water } from './water';
 import { createFarField, type FarLayer } from './farfield';
+import { createRegion, type RegionMeta } from './highways';
 import type { Place, RouteGraph } from './routing';
 
 /** One typed-array slice inside map.bin (or far.bin for far layers). */
@@ -73,6 +74,8 @@ export interface MapMeta {
   layers: Partial<Record<LayerName, MeshLayerMeta>>;
   /** Present when the build had far-field data; fetched after the first frame. */
   far: FarLayerMeta[] | null;
+  /** The deferred highway region outside AREA; fetched with the far field. */
+  region: RegionMeta | null;
   spawn: { x: number; z: number; yaw: number };
   signs: SignData[];
   trees: { x: number; y: number; z: number; s: number; t: number; r: number }[];
@@ -430,21 +433,36 @@ export function buildMap(
   const far: { group: THREE.Group; update(camera: THREE.Vector3): void }[] = [];
   let farLoad: Promise<void> | null = null;
   const loadFarField = () => {
-    if (!meta.far) return Promise.resolve();
+    if (!meta.far && !meta.region) return Promise.resolve();
     farLoad ??= (async () => {
+      // Both deferred worlds are large; fetch them side by side and build one layer per frame.
+      const farBin = meta.far ? fetchPacked('/map/far.bin.gz', '/map/far.bin') : Promise.resolve(null);
+      const regionBin = meta.region ? fetchPacked('/map/region.bin.gz', '/map/region.bin') : Promise.resolve(null);
       try {
-        const bin = await fetchPacked('/map/far.bin.gz', '/map/far.bin');
-        for (const layerMeta of meta.far!) {
-          // One layer per frame: each normal pass covers every vertex of that layer.
-          await nextFrame();
-          const layer = decodeFarLayer(bin, layerMeta);
-          await nextFrame();
-          const part = createFarField([{ layer, receiveShadow: layerMeta.receiveShadow }], gradient);
-          scene.add(part.group);
-          far.push(part);
+        const bin = await farBin;
+        if (bin && meta.far) {
+          for (const layerMeta of meta.far) {
+            // One layer per frame: each normal pass covers every vertex of that layer.
+            await nextFrame();
+            const layer = decodeFarLayer(bin, layerMeta);
+            await nextFrame();
+            const part = createFarField([{ layer, receiveShadow: layerMeta.receiveShadow }], gradient);
+            scene.add(part.group);
+            far.push(part);
+          }
         }
       } catch (error) {
         console.warn('SeaTaxi: far field failed to load', error);
+      }
+      try {
+        const bin = await regionBin;
+        if (bin && meta.region) {
+          await nextFrame();
+          const part = createRegion(scene, physics, gradient, meta.region, bin, renderer.capabilities.getMaxAnisotropy());
+          far.push(part);
+        }
+      } catch (error) {
+        console.warn('SeaTaxi: highway region failed to load', error);
       }
     })();
     return farLoad;
