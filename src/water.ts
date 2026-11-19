@@ -2,8 +2,8 @@ import * as THREE from 'three';
 import { NIGHT } from './materials';
 
 /**
- * Elliott Bay: depth-tinted, toon-shaded water with animated shoreline foam and sun glints.
- * Depth comes from the terrain heightmap, so foam hugs the real seawall and pier line.
+ * Elliott Bay and the lakes: depth-tinted, toon-shaded water with animated shoreline foam and
+ * sun glints. Depth comes from the terrain heightmap, so foam hugs the real seawall and pier line.
  */
 
 export const WATER_LEVEL = 0.8;
@@ -11,15 +11,23 @@ export const WATER_LEVEL = 0.8;
 const SEABED_FLOOR = -3;
 
 export interface Water {
+  /** Elliott Bay, at sea level. */
   mesh: THREE.Mesh;
+  /** Lake Union and Portage Bay at lake level, when the map has lake polygons; null otherwise. */
+  lake: THREE.Mesh | null;
   update(time: number): void;
 }
+
+/** Rings of [x, z] meters, as the map build writes them into map.json. */
+export type LakeRing = readonly (readonly [number, number])[];
 
 export function createWater(
   heights: Float32Array,
   terrain: { cols: number; rows: number; cell: number; x0: number; z0: number },
   sunDir: THREE.Vector3,
   horizon: THREE.Color,
+  lakes: readonly LakeRing[] = [],
+  lakeLevel = 6.1,
 ): Water {
   const { cols, rows, cell, x0, z0 } = terrain;
   // Half-float so the heightmap is linearly filterable on every WebGL2 device.
@@ -29,14 +37,69 @@ export function createWater(
   tex.magFilter = tex.minFilter = THREE.LinearFilter;
   tex.needsUpdate = true;
 
+  const bounds = new THREE.Vector4(x0, z0, (cols - 1) * cell, (rows - 1) * cell);
+  const material = waterMaterial(tex, bounds, WATER_LEVEL, 1, sunDir, horizon);
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(24000, 24000).rotateX(-Math.PI / 2), material);
+  mesh.position.y = WATER_LEVEL;
+
+  // The lakes share the shader and height texture with the bay; only the level and the
+  // deep-water fallback differ. Their geometry is the OSM shoreline itself, so a lake that
+  // crosses the playable map's edge continues over the far field without a surface seam.
+  let lake: THREE.Mesh | null = null;
+  let lakeMaterial: THREE.ShaderMaterial | null = null;
+  if (lakes.length) {
+    lakeMaterial = waterMaterial(tex, bounds, lakeLevel, 0, sunDir, horizon);
+    lake = new THREE.Mesh(lakeGeometry(lakes, lakeLevel), lakeMaterial);
+  }
+
+  return {
+    mesh,
+    lake,
+    update(time) {
+      material.uniforms.time.value = time;
+      if (lakeMaterial) lakeMaterial.uniforms.time.value = time;
+    },
+  };
+}
+
+/** Triangulate each lake ring into one flat surface at `level` meters, facing up. */
+function lakeGeometry(rings: readonly LakeRing[], level: number): THREE.BufferGeometry {
+  const pos: number[] = [];
+  const idx: number[] = [];
+  for (const ring of rings) {
+    if (ring.length < 3) continue;
+    const base = pos.length / 3;
+    for (const [x, z] of ring) pos.push(x, level, z);
+    // ShapeUtils expects x/y; use z as y and reverse each triangle below to face +y.
+    const tris = THREE.ShapeUtils.triangulateShape(ring.map(([x, z]) => new THREE.Vector2(x, z)), []);
+    for (const [a, b, c] of tris) idx.push(base + a, base + c, base + b);
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geometry.setIndex(idx);
+  geometry.computeBoundingSphere();
+  return geometry;
+}
+
+function waterMaterial(
+  heightTex: THREE.DataTexture,
+  bounds: THREE.Vector4,
+  level: number,
+  ocean: number,
+  sunDir: THREE.Vector3,
+  horizon: THREE.Color,
+): THREE.ShaderMaterial {
   const material = new THREE.ShaderMaterial({
     fog: true,
+    // The sea plane always faces up; the triangles of an OSM lake ring may come either way round.
+    side: ocean ? THREE.FrontSide : THREE.DoubleSide,
     uniforms: THREE.UniformsUtils.merge([
       THREE.UniformsLib.fog,
       {
         tHeight: { value: null },
-        bounds: { value: new THREE.Vector4(x0, z0, (cols - 1) * cell, (rows - 1) * cell) },
-        level: { value: WATER_LEVEL },
+        bounds: { value: new THREE.Vector4() },
+        level: { value: level },
+        ocean: { value: ocean },
         time: { value: 0 },
         sunDir: { value: new THREE.Vector3() },
         horizon: { value: new THREE.Color() },
@@ -55,7 +118,7 @@ export function createWater(
     fragmentShader: /* glsl */ `
       uniform sampler2D tHeight;
       uniform vec4 bounds;
-      uniform float level, time;
+      uniform float level, ocean, time;
       uniform vec3 sunDir, horizon;
       uniform float night;
       varying vec3 vWorld;
@@ -76,7 +139,11 @@ export function createWater(
         // sits on it, the water is open Elliott Bay and reads deep, exactly like beyond the grid,
         // so the grid edge leaves no seam. Only real shore slopes get the shallow tint.
         float openBay = 1.0 - smoothstep(${SEABED_FLOOR.toFixed(1)} + 0.2, ${SEABED_FLOOR.toFixed(1)} + 1.2, ground);
-        float depth = mix(40.0, mix(level - ground, 40.0, openBay), inside);
+        float seaDepth = mix(40.0, mix(level - ground, 40.0, openBay), inside);
+        // Lake Union's surface sits ~5 m above the bay; its floor stand-in is deep, and beyond the
+        // core grid the height texture clamps, so far lake water keeps the same deep tone.
+        float lakeDepth = mix(9.0, max(level - ground, 0.0), inside);
+        float depth = mix(lakeDepth, seaDepth, ocean);
 
         // Wave normal from two scrolling noise layers.
         vec2 p = vWorld.xz * 0.03;
@@ -116,17 +183,10 @@ export function createWater(
         #include <fog_fragment>
       }`,
   });
-  material.uniforms.tHeight.value = tex;
+  material.uniforms.tHeight.value = heightTex;
+  material.uniforms.bounds.value.copy(bounds);
   material.uniforms.sunDir.value = sunDir;
   material.uniforms.horizon.value = horizon;
   material.uniforms.night = NIGHT; // shared by reference with the buildings and lamps
-
-  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(24000, 24000).rotateX(-Math.PI / 2), material);
-  mesh.position.y = WATER_LEVEL;
-  return {
-    mesh,
-    update(time) {
-      material.uniforms.time.value = time;
-    },
-  };
+  return material;
 }

@@ -2,13 +2,28 @@
  * The playable slice of Seattle: Pike Place and the waterfront, downtown,
  * First Hill, Pike/Pine up to 15th Ave and Cal Anderson — plus the northwest
  * out to Seattle Center so the Space Needle anchors the skyline, and south to
- * Smith Tower and Pioneer Square.
+ * Smith Tower and Pioneer Square. North it reaches the Lake Union shore:
+ * South Lake Union, Lake Union Park, MOHAI, the Westlake/Fairview waterfront
+ * and a strip of the lake itself.
  */
 export const AREA = {
   south: 47.6008,
   west: -122.357,
-  north: 47.6248,
+  north: 47.6315,
   east: -122.3105,
+};
+
+/**
+ * The highway region around the playable city: I-5 from the I-90 interchange north over the
+ * Ship Canal Bridge to NE 50th St, and I-90 from I-5 through the Mount Baker Ridge tunnel and
+ * across the floating bridge to Mercer Island, with every exit. Outside AREA only the
+ * highways, their ramps and the streets the ramps land on are drivable.
+ */
+export const REGION = {
+  south: 47.583,
+  west: -122.357,
+  north: 47.668,
+  east: -122.222,
 };
 
 export const CACHE_DIR = new URL('../data/cache/', import.meta.url);

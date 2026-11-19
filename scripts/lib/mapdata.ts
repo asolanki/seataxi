@@ -10,20 +10,38 @@ import { AREA, CACHE_DIR } from '../area.ts';
 export const CELL = 2;
 export const WATER_DEM = 0.2; // DEM at or below this is Elliott Bay
 export const SEABED = -3;
+/** Lake Union's surface, meters above NAVD88. The DEM is hydro-flattened at ~5 m there. */
+export const LAKE_LEVEL = 6.1;
+/** Water polygons whose DEM surface is below this are lake-level, not hilltop ponds. */
+export const LAKE_LEVEL_MAX = 12;
+/** Lakes smaller than this are ponds, fountains and marina basins: the bay plane still covers them. */
+const LAKE_MIN_AREA = 100_000;
 
-// ---------- projection: meters, origin at AREA center, +x east, +z south, +y up ----------
-export const LAT0 = (AREA.north + AREA.south) / 2;
-export const LON0 = (AREA.east + AREA.west) / 2;
+// ---------- projection: meters, origin pinned, +x east, +z south, +y up ----------
+/**
+ * The centre of the original city rectangle, frozen. Game positions are hard-coded in these
+ * meters throughout the code (district centres, the waterfront, encampments, landmarks, street
+ * tests), so growing AREA must never move the projection origin.
+ */
+export const LAT0 = (47.6248 + 47.6008) / 2;
+export const LON0 = (-122.3105 + -122.357) / 2;
 export const M_PER_DEG_LAT = 111_200;
 export const M_PER_DEG_LON = M_PER_DEG_LAT * Math.cos((LAT0 * Math.PI) / 180);
 export const project = (lon: number, lat: number): [number, number] => [(lon - LON0) * M_PER_DEG_LON, (LAT0 - lat) * M_PER_DEG_LAT];
 export const unproject = (x: number, z: number): [number, number] => [LON0 + x / M_PER_DEG_LON, LAT0 - z / M_PER_DEG_LAT];
 export const WIDTH = (AREA.east - AREA.west) * M_PER_DEG_LON;
 export const DEPTH = (AREA.north - AREA.south) * M_PER_DEG_LAT;
-export const COLS = Math.floor(WIDTH / CELL) + 1;
-export const ROWS = Math.floor(DEPTH / CELL) + 1;
-export const X0 = -((COLS - 1) * CELL) / 2;
-export const Z0 = -((ROWS - 1) * CELL) / 2;
+// The terrain grid is snapped out to AREA's projected corners on the 2 m lattice, not centred
+// on the origin: every old cell centre (even coordinates, old X0 -1742 / Z0 -1334) stays exactly
+// where it was, and the grown area is covered without moving the projection.
+const [westX, northZ] = project(AREA.west, AREA.north);
+const [eastX, southZ] = project(AREA.east, AREA.south);
+export const X0 = Math.floor(westX / CELL) * CELL;
+export const X1 = Math.ceil(eastX / CELL) * CELL;
+export const Z0 = Math.floor(northZ / CELL) * CELL;
+export const Z1 = Math.ceil(southZ / CELL) * CELL;
+export const COLS = Math.round((X1 - X0) / CELL) + 1;
+export const ROWS = Math.round((Z1 - Z0) / CELL) + 1;
 
 export const smoothstep = (a: number, b: number, x: number) => THREE.MathUtils.smoothstep(x, a, b);
 
@@ -234,6 +252,75 @@ export function ringBounds(ring: Ring) {
     minZ = Math.min(minZ, z); maxZ = Math.max(maxZ, z);
   }
   return { minX, minZ, maxX, maxZ };
+}
+
+/** Every closed OSM water polygon in the core download. */
+export function waterRings(osm: OsmData): Ring[] {
+  const byId = new Map(osm.ways.map((w) => [w.id, w]));
+  const rings: Ring[] = [];
+  for (const way of osm.ways) {
+    if (way.tags.natural !== 'water') continue;
+    const ring = wayRing(way, osm.nodes);
+    if (ring) rings.push(ring);
+  }
+  for (const rel of osm.relations) {
+    if (rel.tags.natural === 'water') rings.push(...relationRings(rel, byId, osm.nodes, 'outer'));
+  }
+  return rings;
+}
+
+/**
+ * Water polygons that sit at lake level rather than sea level. The DEM is hydro-flattened at
+ * ~5 m over Lake Union and the Ship Canal, while Elliott Bay is at 0 and hilltop ponds are much
+ * higher, so the mean terrain height around the shoreline separates them.
+ */
+export function lakeLevelRings(osm: OsmData, terrain: Float32Array): Ring[] {
+  return waterRings(osm).filter((ring) => {
+    if (Math.abs(signedArea(ring)) < LAKE_MIN_AREA) return false;
+    // Sample the ring outline rather than its interior: a lake's DEM surface is flat, so its
+    // shoreline is as representative as its middle and line tests are enormously cheaper. Only
+    // vertices inside the grid count; a lake that continues past the map edge (Lake Union does)
+    // would otherwise sample clamped border land and look like a hilltop pond.
+    const stride = Math.max(1, Math.floor(ring.length / 64));
+    let sum = 0;
+    let n = 0;
+    for (let i = 0; i < ring.length; i += stride) {
+      const [x, z] = ring[i];
+      if (x < X0 || x > X1 || z < Z0 || z > Z1) continue;
+      sum += sampleGrid(terrain, x, z);
+      n++;
+    }
+    const mean = sum / n;
+    return mean > WATER_DEM + 1 && mean < LAKE_LEVEL_MAX;
+  });
+}
+
+/** 0/1 raster of the terrain cells whose centre lies inside any of the rings. */
+export function ringMask(rings: Ring[]): Uint8Array {
+  const mask = new Uint8Array(ROWS * COLS);
+  const xs: number[] = [];
+  for (const ring of rings) {
+    const b = ringBounds(ring);
+    const r0 = Math.max(0, Math.ceil((b.minZ - Z0) / CELL));
+    const r1 = Math.min(ROWS - 1, Math.floor((b.maxZ - Z0) / CELL));
+    // Even-odd scanline fill: one intersection sweep per row, not one ring test per cell.
+    for (let r = r0; r <= r1; r++) {
+      const z = Z0 + r * CELL;
+      xs.length = 0;
+      for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+        const [xi, zi] = ring[i];
+        const [xj, zj] = ring[j];
+        if (zi > z !== zj > z) xs.push(xi + ((z - zi) / (zj - zi)) * (xj - xi));
+      }
+      xs.sort((a, b) => a - b);
+      for (let k = 0; k + 1 < xs.length; k += 2) {
+        const c0 = Math.max(0, Math.ceil((xs[k] - X0) / CELL));
+        const c1 = Math.min(COLS - 1, Math.floor((xs[k + 1] - X0) / CELL));
+        for (let c = c0; c <= c1; c++) mask[r * COLS + c] = 1;
+      }
+    }
+  }
+  return mask;
 }
 
 // ---------- vertex accumulator ----------

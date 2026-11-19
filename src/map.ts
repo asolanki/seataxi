@@ -13,6 +13,8 @@ export interface BufferView {
   offset: number;
   length: number;
   type: 'Int16Array' | 'Uint16Array' | 'Uint8Array' | 'Uint32Array' | 'Float32Array';
+  /** The payload is byte planes of cumulative 16/32-bit deltas, not the typed array itself. */
+  packed?: { width: 2 | 4; count: number; signed: boolean };
 }
 
 /** One 300 m map tile: vertex/index slices plus the tile-local dequantization frame. */
@@ -59,6 +61,10 @@ export type LayerName = 'buildings' | 'marks' | 'decks' | 'landmarks';
 export interface MapMeta {
   /** Heights are `y0 + u16 * yScale` on a cols x rows grid at `cell` m. */
   terrain: { cols: number; rows: number; cell: number; x0: number; z0: number; y0: number; yScale: number };
+  /** Lake-level water polygons (Lake Union, Portage Bay), projected meters, [x, z] pairs. */
+  lakes: [number, number][][];
+  /** Their surface height, meters above NAVD88. */
+  lakeLevel: number;
   /** Raw byte size of map.bin, so the loading screen can show real progress even when the host
    * serves the .gz file with Content-Encoding and the browser decodes it before we see it. */
   bytes: number;
@@ -253,6 +259,28 @@ function viewOf<T extends Int16Array | Uint16Array | Uint8Array | Uint32Array | 
   }
 }
 
+/**
+ * Undo the build's delta byte planes: each plane holds one byte of the difference from the
+ * previous element, so accumulations rebuild the exact Int16 positions or Uint16/Uint32 indices.
+ */
+function decodeDeltas(bin: ArrayBuffer, b: BufferView): Int16Array | Uint16Array | Uint32Array {
+  const { width, count, signed } = b.packed!;
+  const bytes = viewOf<Uint8Array>(bin, b);
+  const mask = width === 2 ? 0xffff : 0xffffffff;
+  const accumulate = (out: Uint16Array | Uint32Array | Int16Array) => {
+    let previous = 0;
+    for (let i = 0; i < count; i++) {
+      let delta = 0;
+      for (let k = 0; k < width; k++) delta |= bytes[k * count + i] << (8 * k);
+      previous = (previous + delta) & mask;
+      out[i] = previous;
+    }
+    return out;
+  };
+  if (signed) return accumulate(new Int16Array(count)) as Int16Array;
+  return width === 2 ? accumulate(new Uint16Array(count)) as Uint16Array : accumulate(new Uint32Array(count)) as Uint32Array;
+}
+
 /** Expand four 2-bit cells per byte. */
 function unpack2(packed: Uint8Array, n: number): Uint8Array {
   const out = new Uint8Array(n);
@@ -269,7 +297,8 @@ function unpack1(packed: Uint8Array, n: number): Uint8Array {
 
 /** Undo the row-major Uint16 delta encoding and scale the heights in one pass. */
 function decodeHeights(meta: MapMeta, bin: ArrayBuffer): Float32Array {
-  const q = viewOf<Uint16Array>(bin, meta.buffers.terrain);
+  const source = meta.buffers.terrain;
+  const q = source.packed ? decodeDeltas(bin, source) as Uint16Array : viewOf<Uint16Array>(bin, source);
   const { y0, yScale } = meta.terrain;
   const heights = new Float32Array(q.length);
   let prev = 0;
@@ -283,10 +312,12 @@ function decodeHeights(meta: MapMeta, bin: ArrayBuffer): Float32Array {
 /** Decode one tiled layer into the per-tile geometry arrays the renderer and Rapier use. */
 function decodeLayer(bin: ArrayBuffer, layer: MeshLayerMeta): MeshTile[] {
   // Positions are stored planar across the whole layer: tile `v` indexes each plane.
-  const q = viewOf<Int16Array>(bin, layer.pos);
+  const q = layer.pos.packed ? decodeDeltas(bin, layer.pos) as Int16Array : viewOf<Int16Array>(bin, layer.pos);
   const col = viewOf<Uint8Array>(bin, layer.col);
   const attr = layer.attr ? viewOf<Uint16Array>(bin, layer.attr) : undefined;
-  const idx = layer.idx.type === 'Uint32Array' ? viewOf<Uint32Array>(bin, layer.idx) : viewOf<Uint16Array>(bin, layer.idx);
+  const idx = layer.idx.packed
+    ? decodeDeltas(bin, layer.idx) as Uint16Array | Uint32Array
+    : layer.idx.type === 'Uint32Array' ? viewOf<Uint32Array>(bin, layer.idx) : viewOf<Uint16Array>(bin, layer.idx);
   const total = layer.tiles.reduce((sum, t) => sum + t.n, 0);
   return layer.tiles.map((t) => {
     const pos = new Float32Array(t.n * 3);
@@ -388,8 +419,9 @@ export function buildMap(
   addLayer('decks', flatMaterial(gradient, { side: THREE.DoubleSide }), true, true);
   addLayer('landmarks', flatMaterial(gradient), true, true);
 
-  const water = createWater(data.heights, meta.terrain, sunDir, horizon);
+  const water = createWater(data.heights, meta.terrain, sunDir, horizon, meta.lakes, meta.lakeLevel);
   scene.add(water.mesh);
+  if (water.lake) scene.add(water.lake);
   const props = scenery(meta, gradient);
   scene.add(props.group);
   scene.add(buildSigns(meta.signs, renderer.capabilities.getMaxAnisotropy()));

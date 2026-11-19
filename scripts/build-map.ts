@@ -13,7 +13,7 @@
  * each channel's own continuity. The far field lives in far.bin and is fetched after the first
  * frame, so the core download is what gates the first drive.
  *
- * Coordinates: meters, origin at the AREA center, +x east, +z south, +y up (NAVD88).
+ * Coordinates: meters, origin pinned at the original city centre, +x east, +z south, +y up (NAVD88).
  * Run: pnpm map:build (after pnpm map:fetch)
  */
 import { mkdir, rm, writeFile } from 'node:fs/promises';
@@ -22,7 +22,7 @@ import * as THREE from 'three';
 import { existsSync } from 'node:fs';
 import { CACHE_DIR, OUT_DIR } from './area.ts';
 import {
-  buildTerrain, CELL, COLS, DEPTH, MeshData, ROWS, sampleGrid, SEABED, WIDTH, X0, Z0, loadOsm,
+  buildTerrain, CELL, COLS, DEPTH, LAKE_LEVEL, lakeLevelRings, MeshData, ringMask, ROWS, sampleGrid, SEABED, WIDTH, X0, Z0, loadOsm,
   type Ring,
 } from './lib/mapdata.ts';
 import { buildRoads, buildStreetMesh, carveRoads, exportStreets, groundBridges, parkRings, placeFurniture, roadRoughness, SegmentIndex, type Road } from './lib/streets.ts';
@@ -109,10 +109,18 @@ function spawnPoint(roads: Road[], pike: PikeCorner) {
   return { x: best[0], z: best[1], yaw: Math.atan2(pike.x - best[0], pike.z - best[1]) };
 }
 
+/** Byte planes of cumulative integer deltas: gzip sees smooth high bytes instead of noise. */
+interface PackedDelta {
+  width: 2 | 4;
+  count: number;
+  signed: boolean;
+}
+
 interface Section {
   offset: number;
   length: number;
   type: string;
+  packed?: PackedDelta;
 }
 
 /** Collects named typed-array sections into one binary, 4-byte aligned. */
@@ -121,10 +129,10 @@ class BinWriter {
   private readonly chunks: Buffer[] = [];
   private offset = 0;
 
-  add(name: string, array: Float32Array | Int32Array | Int16Array | Uint32Array | Uint16Array | Uint8Array): Section {
+  add(name: string, array: Float32Array | Int32Array | Int16Array | Uint32Array | Uint16Array | Uint8Array, packed?: PackedDelta): Section {
     const bytes = Buffer.from(array.buffer, array.byteOffset, array.byteLength);
     const pad = (4 - (bytes.length % 4)) % 4;
-    const section = { offset: this.offset, length: array.length, type: array.constructor.name };
+    const section = { offset: this.offset, length: array.length, type: array.constructor.name, ...(packed ? { packed } : {}) };
     this.sections[name] = section;
     this.chunks.push(bytes, Buffer.alloc(pad));
     this.offset += bytes.length + pad;
@@ -275,6 +283,26 @@ function packLayer(m: MeshData, facade: boolean): PackedLayer {
   };
 }
 
+/**
+ * Byte-plane the cumulative deltas of an integer array: each output plane holds one byte of
+ * the difference from the previous element. Position and index arrays are locally continuous,
+ * so their high bytes become almost constant and gzip shrinks the core roughly by a third.
+ */
+function packDeltas(values: Int16Array | Uint16Array | Uint32Array): { data: Uint8Array; packed: PackedDelta } {
+  const width = values instanceof Uint32Array ? 4 : 2;
+  const mask = width === 2 ? 0xffff : 0xffffffff;
+  const count = values.length;
+  const data = new Uint8Array(count * width);
+  let previous = 0;
+  for (let i = 0; i < count; i++) {
+    const raw = (width === 2 ? values[i] & 0xffff : values[i] >>> 0) >>> 0;
+    const delta = (raw - previous) & mask;
+    previous = raw;
+    for (let b = 0; b < width; b++) data[b * count + i] = (delta >>> (8 * b)) & 0xff;
+  }
+  return { data, packed: { width, count, signed: values instanceof Int16Array } };
+}
+
 /** Quantize a whole far-field layer to Int16 with one city-scale offset and scale. */
 function quantizeGlobal(pos: Float32Array): { data: Int16Array; min: number[]; scale: number[] } {
   const min = [Infinity, Infinity, Infinity];
@@ -298,6 +326,19 @@ async function main() {
   const osm = await loadOsm();
   const terrain = await buildTerrain();
   console.log(`terrain: ${COLS}x${ROWS} @ ${CELL} m (${WIDTH.toFixed(0)} x ${DEPTH.toFixed(0)} m) in ${((performance.now() - t0) / 1000).toFixed(1)}s`);
+
+  // Lake Union and the Ship Canal are hydro-flattened in 3DEP at ~5 m, so without this they read
+  // as land. Drop their cells to the bay floor and give the runtime the polygons; it raises a
+  // second water surface over them at LAKE_LEVEL.
+  const lakes = lakeLevelRings(osm, terrain);
+  const lakeCells = ringMask(lakes);
+  let lakeArea = 0;
+  for (let k = 0; k < terrain.length; k++) {
+    if (!lakeCells[k]) continue;
+    terrain[k] = SEABED;
+    lakeArea++;
+  }
+  console.log(`lakes: ${lakes.length} lake-level polygons, ${lakeArea} cells dropped to the lake bed`);
 
   const byId = new Map(osm.ways.map((w) => [w.id, w]));
   const parks = parkRings(osm.ways, osm.relations, byId, osm.nodes);
@@ -393,7 +434,8 @@ async function main() {
     terrainDeltas[i] = (height - previous) & 0xffff;
     previous = height;
   }
-  core.add('terrain', terrainDeltas);
+  const terrainPacked = packDeltas(terrainDeltas);
+  core.add('terrain', terrainPacked.data, terrainPacked.packed);
   core.add('ground', packBits(ground, 2));
   // Street field: planar distance, distance, cos 2θ, sin 2θ. Each channel compresses far better
   // beside its own rows than interleaved with three unrelated channels.
@@ -437,11 +479,13 @@ async function main() {
   for (const [name, mesh] of [['buildings', buildings.mesh], ['marks', marks], ['decks', decks], ['landmarks', landmarks.mesh]] as const) {
     if (mesh.empty) continue;
     const packed = packLayer(mesh, name === 'buildings');
+    const pos = packDeltas(packed.pos);
+    const idx = packDeltas(packed.idx);
     layers[name] = {
-      pos: core.add(`${name}.pos`, packed.pos),
+      pos: core.add(`${name}.pos`, pos.data, pos.packed),
       col: core.add(`${name}.col`, packed.col),
       ...(packed.attr ? { attr: core.add(`${name}.attr`, packed.attr) } : {}),
-      idx: core.add(`${name}.idx`, packed.idx),
+      idx: core.add(`${name}.idx`, idx.data, idx.packed),
       tiles: packed.tiles,
     };
   }
@@ -469,6 +513,10 @@ async function main() {
   const meta = {
     terrain: { cols: COLS, rows: ROWS, cell: CELL, x0: X0, z0: Z0, y0, yScale },
     bytes: coreBytes.length,
+    // Lake-level water surfaces (Lake Union and Portage Bay). Centimetre rounding keeps the
+    // polygon small; the lake plane is flat, so it cannot show the difference.
+    lakes: lakes.map((ring) => ring.map(([x, z]) => [Math.round(x * 10) / 10, Math.round(z * 10) / 10])),
+    lakeLevel: LAKE_LEVEL,
     // Raster sections only; tiled mesh sections are described by `layers`.
     buffers: Object.fromEntries(Object.entries(core.sections).filter(([name]) => !name.includes('.'))),
     layers,
