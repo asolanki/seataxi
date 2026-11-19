@@ -31,7 +31,7 @@ import { buildBuildings, collectFootprints, footprintRaster, NEIGHBORHOODS, plac
 import { buildLandmarks, LANDMARK_BUILDING_NAMES, type PikeCorner } from './lib/landmarks.ts';
 import { buildRoutes } from './lib/routes.ts';
 import { buildSeawall, PROMENADE } from './lib/waterfront.ts';
-import { buildFarField, FAR_CACHE_FILES } from './lib/farfield.ts';
+import { buildFarField, FAR_CACHE_FILES, type FarBlock } from './lib/farfield.ts';
 import { buildRegion, type RegionBuild } from './lib/highways.ts';
 import type { StreetNetwork } from './lib/streets.ts';
 
@@ -332,6 +332,36 @@ function quantizeGlobal(pos: Float32Array): { data: Int16Array; min: number[]; s
   return { data, min, scale };
 }
 
+
+/**
+ * A far building's box collider may not reach onto a drivable road. OSM footprints near a tunnel
+ * portal can stand on the ridge while their box dips through the bore; a car inside must never
+ * find an invisible building wall in the tube.
+ */
+function farBlocksClearOfRoads(blocks: FarBlock[], roads: RegionBuild['roads']): FarBlock[] {
+  const boxes = roads.map((r) => {
+    let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+    for (const [x, z] of r.pts) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); z0 = Math.min(z0, z); z1 = Math.max(z1, z); }
+    return { r, x0, x1, z0, z1 };
+  });
+  return blocks.filter((b) => {
+    const rad = Math.hypot(b.hx, b.hz) + 1.5;
+    for (const { r, x0, x1, z0, z1 } of boxes) {
+      if (b.x < x0 - rad || b.x > x1 + rad || b.z < z0 - rad || b.z > z1 + rad) continue;
+      const reach = r.width / 2 + rad;
+      for (let i = 1; i < r.pts.length; i++) {
+        const [ax, az] = r.pts[i - 1];
+        const [bx, bz] = r.pts[i];
+        const dx = bx - ax, dz = bz - az;
+        const len = dx * dx + dz * dz;
+        const t = len ? Math.max(0, Math.min(1, ((b.x - ax) * dx + (b.z - az) * dz) / len)) : 0;
+        if (Math.hypot(ax + dx * t - b.x, az + dz * t - b.z) < reach) return false;
+      }
+    }
+    return true;
+  });
+}
+
 async function main() {
   const t0 = performance.now();
   const osm = await loadOsm();
@@ -571,7 +601,7 @@ async function main() {
     monorail: landmarks.monorail,
     // The deferred highway region: geometry layers plus the sparse props and collider boxes.
     region: region
-      ? { layers: regionLayers, signs: region.signs, lamps: region.lamps, blocks: far?.blocks ?? [] }
+      ? { layers: regionLayers, signs: region.signs, lamps: region.lamps, blocks: far ? farBlocksClearOfRoads(far.blocks, region.roads) : [] }
       : null,
     attribution: '© OpenStreetMap contributors (ODbL) · Elevation: USGS 3DEP',
   };

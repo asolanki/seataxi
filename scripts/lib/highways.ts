@@ -129,6 +129,11 @@ class Soup {
   readonly pos: number[] = [];
   readonly col: number[] = [];
   readonly idx: number[] = [];
+  /** Debug/audit tags: which generator emitted each triangle and for which road. */
+  kind = '';
+  road = -1;
+  readonly triKinds: string[] = [];
+  readonly triRoads: number[] = [];
 
   vert(x: number, y: number, z: number, c: THREE.Color): number {
     this.pos.push(x, y, z);
@@ -138,10 +143,14 @@ class Soup {
 
   tri(a: number, b: number, c: number) {
     this.idx.push(a, b, c);
+    this.triKinds.push(this.kind);
+    this.triRoads.push(this.road);
   }
 
   quad(a: number, b: number, c: number, d: number) {
     this.idx.push(a, b, c, a, c, d);
+    this.triKinds.push(this.kind, this.kind);
+    this.triRoads.push(this.road, this.road);
   }
 
   /** A triangle wound to face up (+y), whatever order its corners come in. */
@@ -150,6 +159,8 @@ class Soup {
     const cross = (p[b * 3 + 2] - p[a * 3 + 2]) * (p[c * 3] - p[a * 3]) - (p[b * 3] - p[a * 3]) * (p[c * 3 + 2] - p[a * 3 + 2]);
     if (cross >= 0) this.idx.push(a, b, c);
     else this.idx.push(a, c, b);
+    this.triKinds.push(this.kind);
+    this.triRoads.push(this.road);
   }
 
   quadUp(a: number, b: number, c: number, d: number) {
@@ -1190,6 +1201,8 @@ function protectLowerNeighbourEdges(roads: RegRoad[], index: RoadIndex, walls: S
   let protectedStations = 0;
   roads.forEach((road, roadIndex) => {
     if (!road.bridge || road.floating || road.tunnel || !road.heights.length) return;
+    walls.kind = 'rail';
+    walls.road = roadIndex;
     for (let i = 1; i < road.pts.length; i++) {
       const [x, z] = road.pts[i];
       const h = road.heights[i];
@@ -1197,8 +1210,12 @@ function protectLowerNeighbourEdges(roads: RegRoad[], index: RoadIndex, walls: S
       for (const side of [1, -1] as const) {
         const px = x + nx * (road.width / 2 + 0.25) * side;
         const pz = z + nz * (road.width / 2 + 0.25) * side;
-        const lower = index.near(px, pz, roadIndex, road.width / 2 + 14).some((o) => o.h < h - 1.2 && o.distance < road.width / 2 + o.half + 2.5);
+        const neighbours = index.near(px, pz, roadIndex, road.width / 2 + 14);
+        const lower = neighbours.some((o) => o.h < h - 1.2 && o.distance < road.width / 2 + o.half + 2.5);
         if (!lower) continue;
+        // Never put the rail inside another road's live lane: at a split that is a wall across
+        // traffic, and it was the low invisible blocker at interchanges.
+        if (neighbours.some((o) => o.distance < o.half - 1.2 && Math.abs(o.h - h) < 3)) continue;
         // A lower carriageway alongside: a merge mouth at a shared end is not a drop.
         if (ends.some((e) => e.road !== roadIndex && Math.hypot(px - e.x, pz - e.z) < 10)) continue;
         const a = [x + nx * (road.width / 2 + 0.3) * side, h, z + nz * (road.width / 2 + 0.3) * side];
@@ -1619,6 +1636,7 @@ function barrierRun(walls: Soup, road: RegRoad, i0: number, i1: number, side: 1 
   const az = a[1] + dirA[1] * half * side;
   const bx = b[0] + dirB[0] * half * side;
   const bz = b[1] + dirB[1] * half * side;
+  if (gap(ax, az, ha) || gap(bx, bz, hb)) return;
   // A ramp merging here leaves the barrier open; the roadway below is continuous.
   if (gap((ax + bx) / 2, (az + bz) / 2, (ha + hb) / 2)) return;
   const w = 0.34;
@@ -1745,14 +1763,18 @@ function addRoadSurface(road: RegRoad, self: number, top: Soup, marks: Soup, str
   // Barriers on every freeway and ramp edge: the car cannot leave the roadway. Streets are
   // open to their sidewalks; only stubs get a barricade.
   if (road.kind !== 'street') {
+    walls.kind = 'barrier';
+    walls.road = self;
     const gap = (x: number, z: number, h: number) => {
       for (const hit of index.hits(x, z, self)) if (Math.abs(hit.h - h) < 1.2) return true;
+      // A barrier may not stand inside another road's lane box either.
+      for (const o of index.near(x, z, self, 22)) {
+        if (o.distance < o.half - 1.2 && Math.abs(o.h - h) < 2.5) return true;
+      }
       // A ramp that ends at this edge leaves a merge mouth even when its asphalt does not quite
       // overlap: its endpoint is the gore, and a barrier there would close the exit.
       for (const e of ends) {
         if (e.road === self) continue;
-        // A ramp's merge mouth runs tens of meters along the mainline before its gore point;
-        // close the barrier over that whole stretch, not just at the endpoint.
         if (Math.hypot(x - e.x, z - e.z) < e.r + 45) return true;
       }
       return false;
@@ -1767,6 +1789,8 @@ function addRoadSurface(road: RegRoad, self: number, top: Soup, marks: Soup, str
 
 /** Striped barricade across a run end, plus its ROAD CLOSED panel. */
 function addBarricade(road: RegRoad, e: 0 | 1, walls: Soup, signs: RegionSign[]) {
+  walls.kind = 'barricade';
+  walls.road = -1;
   const i = e === 0 ? 0 : road.pts.length - 1;
   const j = e === 0 ? Math.min(1, road.pts.length - 1) : Math.max(0, road.pts.length - 2);
   const [x, z] = road.pts[i];
@@ -1907,6 +1931,8 @@ function addTruss(road: RegRoad, structures: Soup) {
 
 /** The I-90 lid park near 20th Ave S: a green deck over the covered freeway, open at each end. */
 function addI90Lid(osm: RegOsm, roads: RegRoad[], structures: Soup, walls: Soup) {
+  walls.kind = 'lid';
+  walls.road = -1;
   let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
   let found = false;
   for (const way of osm.ways) {
@@ -1991,7 +2017,7 @@ function addPontoons(road: RegRoad, structures: Soup) {
 
 // ---------- tunnels ----------
 /** A tunnel mouth where a bore's end meets a road on the surface. */
-interface Mouth { road: RegRoad; e: 0 | 1; x: number; z: number; dx: number; dz: number; half: number }
+interface Mouth { road: RegRoad; index: number; e: 0 | 1; x: number; z: number; dx: number; dz: number; half: number }
 
 function tunnelMouths(roads: RegRoad[]): Mouth[] {
   const mouths: Mouth[] = [];
@@ -2006,11 +2032,16 @@ function tunnelMouths(roads: RegRoad[]): Mouth[] {
       // A mouth is where the bore ends at a road that is not in the bore.
       const joinsGround = roads.some((o) => o !== road && !o.tunnel && o.pts.some(([ox, oz]) => dist2(x, z, ox, oz) < 8));
       if (!joinsGround) continue;
+      // An interior joint between OSM tunnel ways is not a portal. Only an end where no other
+      // bore continues within 20 m gets a headwall, otherwise a mid-bore wall crosses traffic.
+      const continues = roads.some((o) => o !== road && o.tunnel && o.layer <= -2
+        && (dist2(x, z, o.pts[0][0], o.pts[0][1]) < 20 || dist2(x, z, o.pts[o.pts.length - 1][0], o.pts[o.pts.length - 1][1]) < 20));
+      if (continues) continue;
       const len = dist2(x, z, road.pts[j][0], road.pts[j][1]) || 1;
       // Direction into the bore.
       const dx = e === 0 ? (x - road.pts[j][0]) / len : (road.pts[j][0] - x) / len;
       const dz = e === 0 ? (z - road.pts[j][1]) / len : (road.pts[j][1] - z) / len;
-      mouths.push({ road, e, x, z, dx, dz, half: road.width / 2 });
+      mouths.push({ road, index: roads.indexOf(road), e, x, z, dx, dz, half: road.width / 2 });
     }
   }
   return mouths;
@@ -2064,6 +2095,8 @@ function addTunnel(road: RegRoad, walls: Soup, glow: Soup) {
 
 function addPortal(mouth: Mouth, walls: Soup, grid: RegionGrid) {
   const { road, e } = mouth;
+  walls.kind = 'portal';
+  walls.road = mouth.index;
   const i = e === 0 ? 0 : road.pts.length - 1;
   const h = road.heights[i];
   const half = road.width / 2 + 0.9;
@@ -2495,6 +2528,158 @@ function mouthHole(mouth: Mouth, x: number, z: number): boolean {
   return along > -14 && along < 26 && lateral < mouth.half + 16;
 }
 
+
+/** Build-time sweep audit: no wall/slab/rail triangle may sit inside a lane's 0.15..2.2 m box. */
+function auditLaneClearance(roads: RegRoad[], walls: Soup): { counts: Record<string, number>; samples: string[] } {
+  const CELL = 24;
+  const grid = new Map<string, number[]>();
+  interface Sweep { x0: number; z0: number; x1: number; z1: number; y0: number; y1: number; road: number }
+  const sweeps: Sweep[] = [];
+  const add = (x0: number, z0: number, x1: number, z1: number, y0: number, y1: number, road: number) => {
+    const id = sweeps.push({ x0: Math.min(x0, x1) - 0.1, z0: Math.min(z0, z1) - 0.1, x1: Math.max(x0, x1) + 0.1, z1: Math.max(z0, z1) + 0.1, y0, y1, road }) - 1;
+    for (let x = Math.floor(sweeps[id].x0 / CELL); x <= Math.floor(sweeps[id].x1 / CELL); x++) {
+      for (let z = Math.floor(sweeps[id].z0 / CELL); z <= Math.floor(sweeps[id].z1 / CELL); z++) {
+        const k = `${x},${z}`;
+        const list = grid.get(k);
+        if (list) list.push(id);
+        else grid.set(k, [id]);
+      }
+    }
+  };
+  roads.forEach((road, ri) => {
+    if (!road.heights.length) return;
+    const half = Math.max(0.5, road.width / 2 - 1.4);
+    const step = 1.0;
+    for (let i = 1; i < road.pts.length; i++) {
+      const [ax, az] = road.pts[i - 1];
+      const [bx, bz] = road.pts[i];
+      const ha = road.heights[i - 1];
+      const hb = road.heights[i];
+      const dx = bx - ax;
+      const dz = bz - az;
+      const len = Math.hypot(dx, dz) || 1;
+      const nx = -dz / len;
+      const nz = dx / len;
+      for (let o = -half; o <= half + 0.01; o += step) {
+        add(ax + nx * o, az + nz * o, bx + nx * o, bz + nz * o, Math.min(ha, hb) + 0.15, Math.max(ha, hb) + 2.2, ri);
+      }
+    }
+  });
+  const counts: Record<string, number> = {};
+  const samples: string[] = [];
+  for (let t = 0; t < walls.idx.length; t += 3) {
+    const kind = walls.triKinds[t / 3] || 'wall';
+    if (kind === 'barricade') continue;
+    const road = walls.triRoads[t / 3] ?? -1;
+    const a = walls.idx[t] * 3, b = walls.idx[t + 1] * 3, c = walls.idx[t + 2] * 3;
+    const x0 = Math.min(walls.pos[a], walls.pos[b], walls.pos[c]);
+    const x1 = Math.max(walls.pos[a], walls.pos[b], walls.pos[c]);
+    const z0 = Math.min(walls.pos[a + 2], walls.pos[b + 2], walls.pos[c + 2]);
+    const z1 = Math.max(walls.pos[a + 2], walls.pos[b + 2], walls.pos[c + 2]);
+    const y0 = Math.min(walls.pos[a + 1], walls.pos[b + 1], walls.pos[c + 1]);
+    const y1 = Math.max(walls.pos[a + 1], walls.pos[b + 1], walls.pos[c + 1]);
+    let hit = false;
+    let hitRoad = -1;
+    // Point samples (corners, edge midpoints, centroid) avoid flagging diagonal fascia whose
+    // bounding box merely clips a lane.
+    const pts: [number, number, number][] = [
+      [walls.pos[a], walls.pos[a + 1], walls.pos[a + 2]],
+      [walls.pos[b], walls.pos[b + 1], walls.pos[b + 2]],
+      [walls.pos[c], walls.pos[c + 1], walls.pos[c + 2]],
+      [(walls.pos[a] + walls.pos[b]) / 2, (walls.pos[a + 1] + walls.pos[b + 1]) / 2, (walls.pos[a + 2] + walls.pos[b + 2]) / 2],
+      [(walls.pos[b] + walls.pos[c]) / 2, (walls.pos[b + 1] + walls.pos[c + 1]) / 2, (walls.pos[b + 2] + walls.pos[c + 2]) / 2],
+      [(walls.pos[c] + walls.pos[a]) / 2, (walls.pos[c + 1] + walls.pos[a + 1]) / 2, (walls.pos[c + 2] + walls.pos[a + 2]) / 2],
+      [(walls.pos[a] + walls.pos[b] + walls.pos[c]) / 3, (walls.pos[a + 1] + walls.pos[b + 1] + walls.pos[c + 1]) / 3, (walls.pos[a + 2] + walls.pos[b + 2] + walls.pos[c + 2]) / 3],
+    ];
+    for (const [px, py, pz] of pts) {
+      for (let gx = Math.floor(px / CELL); gx <= Math.floor(px / CELL) && !hit; gx++) {
+        for (let gz = Math.floor(pz / CELL); gz <= Math.floor(pz / CELL) && !hit; gz++) {
+          for (const id of grid.get(`${gx},${gz}`) ?? []) {
+            const sw = sweeps[id];
+            if (sw.road === road) continue;
+            if (py < sw.y0 || py > sw.y1) continue;
+            if (px < sw.x0 || px > sw.x1 || pz < sw.z0 || pz > sw.z1) continue;
+            hit = true;
+            hitRoad = sw.road;
+            break;
+          }
+        }
+      }
+    }
+    if (!hit) continue;
+    counts[kind] = (counts[kind] ?? 0) + 1;
+    if (samples.filter((s) => s.startsWith(kind + ' ')).length < 2) samples.push(`${kind} road ${road} vs ${hitRoad} at ${Math.round((x0 + x1) / 2)},${Math.round(y0)}-${Math.round(y1)},${Math.round((z0 + z1) / 2)}`);
+  }
+  return { counts, samples };
+}
+
+
+/** Remove the terrain roof over a tunnel bore so the mouth is an opening, not a ramp onto the lid. */
+function carveTunnelGround(ground: Soup, roads: RegRoad[]): number {
+  const CELL = 10;
+  const cells = new Map<string, { x: number; z: number; h: number; r: number }[]>();
+  for (const road of roads) {
+    if (!road.tunnel || road.layer > -2 || !road.heights.length) continue;
+    const r = road.width / 2 + 4;
+    for (let i = 0; i < road.pts.length; i++) {
+      const [x, z] = road.pts[i];
+      const k = `${Math.floor(x / CELL)},${Math.floor(z / CELL)}`;
+      const list = cells.get(k);
+      const item = { x, z, h: road.heights[i], r };
+      if (list) list.push(item);
+      else cells.set(k, [item]);
+    }
+  }
+  const keep: number[] = [];
+  let removed = 0;
+  for (let t = 0; t < ground.idx.length; t += 3) {
+    const a = ground.idx[t] * 3, b = ground.idx[t + 1] * 3, c = ground.idx[t + 2] * 3;
+    const x = (ground.pos[a] + ground.pos[b] + ground.pos[c]) / 3;
+    const y = (ground.pos[a + 1] + ground.pos[b + 1] + ground.pos[c + 1]) / 3;
+    const z = (ground.pos[a + 2] + ground.pos[b + 2] + ground.pos[c + 2]) / 3;
+    let cut = false;
+    for (let gx = Math.floor((x - 12) / CELL); gx <= Math.floor((x + 12) / CELL) && !cut; gx++) {
+      for (let gz = Math.floor((z - 12) / CELL); gz <= Math.floor((z + 12) / CELL) && !cut; gz++) {
+        for (const p of cells.get(`${gx},${gz}`) ?? []) {
+          if (y > p.h - 6 && Math.hypot(x - p.x, z - p.z) < p.r) { cut = true; break; }
+        }
+      }
+    }
+    if (cut) removed++;
+    else keep.push(ground.idx[t], ground.idx[t + 1], ground.idx[t + 2]);
+  }
+  ground.idx.length = 0;
+  for (const i of keep) ground.idx.push(i);
+  return removed;
+}
+
+
+/** Re-home tunnel shell triangles into the visual-only structures layer: the bore stays lit and
+ *  concrete, but a Rapier tile-edge artefact inside a 10 m bore can never wall off traffic. */
+function moveVisualKind(src: Soup, dst: Soup, kind: string): number {
+  const keep: number[] = [];
+  let moved = 0;
+  const c = new THREE.Color();
+  for (let t = 0; t < src.idx.length; t += 3) {
+    if (src.triKinds[t / 3] !== kind) {
+      keep.push(src.idx[t], src.idx[t + 1], src.idx[t + 2]);
+      continue;
+    }
+    const ids: number[] = [];
+    for (let k = 0; k < 3; k++) {
+      const v = src.idx[t + k];
+      const r = src.col[v * 3] / 255, g = src.col[v * 3 + 1] / 255, b = src.col[v * 3 + 2] / 255;
+      c.setRGB(r, g, b);
+      ids.push(dst.vert(src.pos[v * 3], src.pos[v * 3 + 1], src.pos[v * 3 + 2], c));
+    }
+    dst.tri(ids[0], ids[1], ids[2]);
+    moved++;
+  }
+  src.idx.length = 0;
+  for (const i of keep) src.idx.push(i);
+  return moved;
+}
+
 /** Core rim: region ground above; the core's terrain edge below; a stitched fan, no seam. */
 function addCoreRim(soup: Soup, grid: RegionGrid, coreTerrain: Float32Array, coreGround: Uint8Array, tintAt: (x: number, z: number, h: number, slope: number) => THREE.Color) {
   const edges: { ax: number; az: number; bx: number; bz: number; nx: number; nz: number }[] = [
@@ -2601,6 +2786,7 @@ export interface RegionBuild {
   /** Ground tint at a point, for stitching the far field's underlap to the region. */
   colorAt(x: number, z: number, h: number): THREE.Color;
   summary: string;
+  roads: RegRoad[];
   debug: { roads: number; km: number; bridges: number; tunnels: number; barricaded: number; joined: number; nearCoreEnds: number };
 }
 
@@ -2652,6 +2838,25 @@ export async function buildRegion(coreTerrain: Float32Array, coreRoads: Road[], 
   const signs: RegionSign[] = [];
   const lamps: RegionLamp[] = [];
   const mouths = tunnelMouths(roads);
+  // OSM splits the long bores into short ways, so the joins-ground heuristic misses the real
+  // Mount Baker headwalls. Place them at the two extremes of the named tunnel run.
+  for (const road of roads) {
+    if (!road.tunnel || !/Mount Baker Ridge Tunnel/.test(road.name)) continue;
+    for (const e of [0, 1] as const) {
+      const i = e === 0 ? 0 : road.pts.length - 1;
+      const [x, z] = road.pts[i];
+      if (x > 2400 && x < 3300) continue;
+      if (mouths.some((m) => dist2(m.x, m.z, x, z) < 12)) continue;
+      const j = e === 0 ? Math.min(1, road.pts.length - 1) : Math.max(0, road.pts.length - 2);
+      const len = dist2(x, z, road.pts[j][0], road.pts[j][1]) || 1;
+      mouths.push({
+        road, index: roads.indexOf(road), e, x, z,
+        dx: e === 0 ? (x - road.pts[j][0]) / len : (road.pts[j][0] - x) / len,
+        dz: e === 0 ? (z - road.pts[j][1]) / len : (road.pts[j][1] - z) / len,
+        half: road.width / 2,
+      });
+    }
+  }
 
   // Road surfaces, barriers and markings. Barriers test the finished road index so ramps leave
   // their merge gap open; the index has every deck by now.
@@ -2667,7 +2872,7 @@ export async function buildRegion(coreTerrain: Float32Array, coreRoads: Road[], 
     addPiers(road, structures, fullIndex, grid);
     addTruss(road, structures);
     addPontoons(road, structures);
-    if (road.tunnel && road.layer <= -2) addTunnel(road, walls, glow);
+    if (road.tunnel && road.layer <= -2) { walls.kind = 'tunnel'; walls.road = roadIndex; addTunnel(road, walls, glow); }
     if (road.kind !== 'street') addLamps([road], lamps);
     for (const e of [0, 1] as const) if (road.barricade[e]) addBarricade(road, e, walls, signs);
   });
@@ -2691,6 +2896,8 @@ export async function buildRegion(coreTerrain: Float32Array, coreRoads: Road[], 
     }
   }
   addCoreRim(ground, grid, coreTerrain, coreGround, tintAt);
+  const carvedTunnel = carveTunnelGround(ground, roads);
+  console.log(`region tunnel ground carved: ${carvedTunnel} tris`);
 
   // Ground colliders only under tiles a road actually crosses: the car cannot leave the roads
   // anywhere else (barriers and barricades close every run end).
@@ -2700,12 +2907,29 @@ export async function buildRegion(coreTerrain: Float32Array, coreRoads: Road[], 
     if (mouths.some((m) => dist2(cx, cz, m.x, m.z) < 70)) return false;
     return nearRoad(cx, cz) < 250;
   };
+  // The bore shell is drawn from the structures layer; wall-tile colliders near a tunnel are
+  // turned off because a trimesh tile boundary inside a 10 m tube can otherwise form a phantom
+  // cross-wall. Barriers outside the bore keep their colliders.
+  const tunnelBoxes = roads
+    .filter((r) => r.tunnel && r.layer <= -2)
+    .map((r) => {
+      let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+      for (const [x, z] of r.pts) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); z0 = Math.min(z0, z); z1 = Math.max(z1, z); }
+      const pad = r.width / 2 + 4;
+      return { x0: x0 - pad, x1: x1 + pad, z0: z0 - pad, z1: z1 + pad };
+    });
+  const tileTouchesTunnel = (x0: number, z0: number, x1: number, z1: number) =>
+    tunnelBoxes.some((b) => x1 >= b.x0 && x0 <= b.x1 && z1 >= b.z0 && z0 <= b.z1);
+  const laneAudit = auditLaneClearance(roads, walls);
+  console.log(`region lane audit: ${Object.entries(laneAudit.counts).map(([k, v]) => `${k} ${v}`).join(', ') || 'clear'}${laneAudit.samples.length ? ` — ${laneAudit.samples.join(' | ')}` : ''}`);
+  const tunnelMoved = moveVisualKind(walls, structures, 'tunnel');
+  console.log(`region tunnel shell visualised: ${tunnelMoved} tris`);
   const layers = [
     packLayer('ground', ground, 2800, true, groundCollide),
     packLayer('roads', top, 2600, true, true),
     packLayer('marks', marks, 2600, false, false),
     packLayer('structures', structures, 2600, true, false),
-    packLayer('walls', walls, 2600, true, true),
+    packLayer('walls', walls, 2600, true, (x0, z0, x1, z1) => !tileTouchesTunnel(x0, z0, x1, z1)),
     packLayer('glow', glow, 1800, false, false),
   ];
 
@@ -2746,6 +2970,7 @@ export async function buildRegion(coreTerrain: Float32Array, coreRoads: Road[], 
     nearRoad: (x, z, radius) => nearRoad(x, z) <= radius,
     colorAt: (x, z, h) => tintAt(x, z, h, 0),
     summary,
+    roads,
     debug: {
       roads: roads.length,
       km,
