@@ -261,8 +261,10 @@ interface Heights { top: number; base: number; estimated: boolean; roof: Roof }
  */
 function buildingHeight(f: Footprint, area: number, district: District, frame: RoofFrame): Heights {
   const t = f.tags;
+  // A hand-checked look stands in for the tags OSM leaves out (Sutton Place has no height at all).
+  const look = BUILDING_LOOKS[f.id];
   const minLevel = parseFloat(t['building:min_level'] ?? '') || 0;
-  const levelTag = parseFloat(t['building:levels'] ?? '');
+  const levelTag = look?.levels ?? parseFloat(t['building:levels'] ?? '');
   // building:levels counts from the ground; a part that tags fewer levels than its min_level
   // means the levels above it (Hillclimb Court: min_level 4, levels 3).
   const levels = levelTag > 0 ? (levelTag <= minLevel ? minLevel + levelTag : levelTag) : null;
@@ -338,7 +340,40 @@ export const enum Facade {
   Plain = 5, // awnings, rooftop units
   Garage = 6, // open parking decks
   Diagrid = 7, // glass skin behind a diamond steel net (Central Library)
+  Tiled = 8, // fine mosaic cladding (Sutton Place's lavender tile) under a ribbon window grid
 }
+
+/**
+ * Buildings OSM under-describes, keyed by the OSM way or relation id that carries the footprint:
+ * the real storey count, wall colour and facade kind. An entry's own comment must cite where its
+ * numbers and description come from.
+ */
+interface BuildingLook {
+  /** Storeys above ground, in the same 3.6 m convention as `building:levels`. */
+  levels?: number;
+  /** Wall colour, `#rrggbb`. */
+  wall?: string;
+  /** Facade kind for the walls (the roof, parapet and rooftop kit keep their usual kinds). */
+  facade?: Facade;
+  /** Source for the dimensions and the description. */
+  source: string;
+}
+
+const BUILDING_LOOKS: Record<number, BuildingLook> = {
+  // Sutton Place ("the Purple Palace"), 1221 Minor Ave on First Hill: Donald N. McDonald's 1960
+  // ten-storey slab, "an International Style composition of glass, aluminum and tile" clad in
+  // variegated lavender mosaic with a ribbon-window grid. OSM carries the address and the
+  // footprint but no height, so the extruder guessed five storeys of brown brick.
+  // Height in the game comes from the levels convention (10 x 3.6 m + roof slab). The tile is a
+  // light variegated lavender (#cbb2cb sits between the photo's shaded #a69fa3 and its lit
+  // highlights) so the shaded Minor Avenue frontage still reads purple, not steel blue.
+  3185544: {
+    levels: 10,
+    wall: '#cbb2cb',
+    facade: Facade.Tiled,
+    source: 'https://historylink.tours/stop/sutton-place-apartments/',
+  },
+};
 
 interface Style { wall: THREE.Color; roof: THREE.Color; seed: number; facade: Facade; awning: THREE.Color | null }
 
@@ -390,26 +425,29 @@ function styleFor(f: Footprint, height: number, district: District): Style {
     if (tower) wall.lerp(new THREE.Color('#8f9aa2'), 0.45);
   }
   wall.offsetHSL((seed - 0.5) * 0.02, 0, (seed - 0.5) * 0.05);
+  // A hand-checked look (BUILDING_LOOKS) sets the wall outright, after the district jitter.
+  const look = BUILDING_LOOKS[f.id];
+  if (look?.wall) wall = new THREE.Color(look.wall);
 
   const roofMaterial = ROOF_MATERIAL[(t['roof:material'] ?? '').toLowerCase()];
   const roof = parseColour(t['roof:colour']) ?? (roofMaterial ? new THREE.Color(roofMaterial) : wall.clone().lerp(ROOF_DARK, 0.6));
 
-  const facade =
+  const facade = look?.facade ?? (
     type === 'parking' || type === 'garage' || t.amenity === 'parking' ? Facade.Garage
     : windowless ? Facade.Plain
     : glassy ? Facade.Curtain
     : height < 16 && palette.awnings ? Facade.Storefront
-    : Facade.Punched;
+    : Facade.Punched);
 
-  const awning = palette.awnings && facade !== Facade.Garage && height < 40 && hash01(f.id + 11) < 0.7 ? new THREE.Color(pick(palette.awnings, hash01(f.id + 5))) : null;
+  const awning = palette.awnings && facade !== Facade.Garage && facade !== Facade.Tiled && height < 40 && hash01(f.id + 11) < 0.7 ? new THREE.Color(pick(palette.awnings, hash01(f.id + 5))) : null;
   return { wall, roof, seed, facade, awning };
 }
 
 // ---------- extrusion ----------
 const orient = (ring: Ring, wantNegative: boolean) => (signedArea(ring) < 0 === wantNegative ? ring : ring.slice().reverse());
 
-/** Facade attribute w: kind in the low 3 bits, wall top (m above street, or parapet height) above. */
-const facadeW = (kind: Facade, wallHeight: number) => kind + 8 * Math.round(wallHeight);
+/** Facade attribute w: kind in the low 4 bits, wall top (m above street, or parapet height) above. */
+const facadeW = (kind: Facade, wallHeight: number) => kind + 16 * Math.round(wallHeight);
 
 export interface StreetProbe {
   /** Meters between (x, z) and the nearest road edge (negative: on the road). */

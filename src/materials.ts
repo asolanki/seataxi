@@ -27,12 +27,12 @@ export const WET_SKY = { value: new THREE.Color('#c8d4de') };
 
 /**
  * Facade shader. Per-vertex aFacade = (u, v, seed, w) where u/v are meters along the wall
- * and above street level, and w packs the facade kind (low 3 bits) and the wall height.
+ * and above street level, and w packs the facade kind (low 4 bits) and the wall height.
  * Kinds mirror `Facade` in scripts/lib/city.ts.
  */
 const FACADE_GLSL = /* glsl */ `
-  float kind = mod(vFacade.w, 8.0);
-  float wallH = floor(vFacade.w / 8.0 + 0.01); // wall top, meters above street
+  float kind = mod(vFacade.w, 16.0);
+  float wallH = floor(vFacade.w / 16.0 + 0.01); // wall top, meters above street
   float u = vFacade.x;
   float v = vFacade.y;
   float seed = vFacade.z;
@@ -103,7 +103,50 @@ const FACADE_GLSL = /* glsl */ `
   } else if (kind > 3.5 && kind < 4.5) {
     // ---- parapet: plain, with a light coping on top ----
     diffuseColor.rgb = mix(base, base * 1.25, smoothstep(wallH - 0.2, wallH - 0.15, v));
-  } else if (kind > 6.5) {
+  } else if (kind > 7.5) {
+    // ---- tiled: fine mosaic cladding under a ribbon-window grid (Sutton Place's lavender tile) ----
+    float bay = mix(2.9, 3.2, fract(seed * 7.31));
+    float floorH = mix(3.0, 3.2, fract(seed * 3.37));
+    float gf = 4.2; // to the top of the taller ground floor
+    vec2 g = vec2(u / bay, (v - gf) / floorH);
+    vec2 f = fract(g);
+    vec2 id = floor(g);
+    vec2 aa = fwidth(g) * 1.2 + 0.012;
+    float detail = 1.0 - smoothstep(0.2, 0.75, max(aa.x, aa.y));
+
+    // Mosaic: 14 cm squares, each a shade off the wall colour, with thin darker joints. Once a
+    // tile falls below a pixel the field averages back to the wall colour instead of shimmering.
+    vec2 t = vec2(u, v) / 0.14;
+    vec2 ta = fwidth(t) + 0.0015;
+    vec2 tf = abs(fract(t) - 0.5) * 2.0;
+    float joint = smoothstep(0.86, 0.98, max(tf.x, tf.y) + (ta.x + ta.y) * 2.0);
+    vec3 mosaic = base * mix(0.9, 1.1, h21(floor(t) + seed * 41.0));
+    mosaic = mix(mosaic, base * 0.82, joint);
+    mosaic = mix(base, mosaic, 1.0 - smoothstep(0.35, 0.9, max(ta.x, ta.y)));
+
+    // Ribbon windows: pale aluminium frames and mullions, drawn blinds in some panes, and the
+    // dark spandrel panels that band every floor.
+    float upper = step(gf, v) * step(v, wallH - 0.35);
+    float win = box1(f.x, 0.24, 0.94, aa.x) * box1(f.y, 0.1, 0.9, aa.y);
+    float mull = max(max(box1(f.x, 0.445, 0.465, aa.x), box1(f.x, 0.705, 0.725, aa.x)), box1(f.y, 0.56, 0.575, aa.y));
+    float band = box1(f.y, 0.9, 1.1, aa.y);
+    float pane = h21(id + seed * 17.0);
+    vec3 glass = mix(darkGlass, skyGlass, clamp(f.y * 0.7 + 0.2, 0.0, 1.0)) * mix(0.8, 1.1, pane);
+    glass = mix(glass, vec3(0.84, 0.84, 0.8), step(0.78, pane) * 0.55);
+    vec3 panel = mix(base, vec3(0.34, 0.3, 0.31), 0.7) * mix(0.9, 1.06, pane);
+    vec3 col = mosaic;
+    col = mix(col, panel, band * upper);
+    col = mix(col, glass, win * upper);
+    col = mix(col, vec3(0.84, 0.84, 0.82), win * mull * upper);
+    // Ground floor: dark lobby glass between tile piers.
+    float lobby = box1(v, 0.6, gf - 0.7, fwidth(v) + 0.02) * box1(fract(u / 3.4), 0.07, 0.93, fwidth(u / 3.4) + 0.02);
+    col = mix(col, mix(darkGlass, vec3(0.3, 0.32, 0.31), 0.3), lobby * 0.9);
+    // Far away the grid averages into the wall: mosaic with a share of glass and spandrel.
+    col = mix(mix(mix(mosaic, panel, 0.22 * upper), glass, 0.62 * upper), col, detail);
+    glow = mix(0.12, win * step(0.55, h21(id * 1.3 + seed * 9.0)), detail) * upper;
+    glow = max(glow, lobby * 0.5 * step(0.5, h21(vec2(floor(u / 3.4), seed * 3.1))));
+    diffuseColor.rgb = col;
+  } else if (kind > 6.5 && kind < 7.5) {
     // ---- diagrid: blue-green glass behind a light-grey diamond steel net ----
     vec2 d = vec2(u + v, u - v) / 6.0;
     vec2 dl = abs(fract(d) - 0.5);
@@ -122,7 +165,7 @@ const FACADE_GLSL = /* glsl */ `
   }
 
   // Grime toward the sidewalk keeps walls grounded.
-  if (kind > 0.5 && kind < 4.5) diffuseColor.rgb *= mix(0.84, 1.0, smoothstep(0.0, 5.0, v));
+  if ((kind > 0.5 && kind < 4.5) || kind > 7.5) diffuseColor.rgb *= mix(0.84, 1.0, smoothstep(0.0, 5.0, v));
   // Night: some windows (and the shopfronts) are lit, warm.
   totalEmissiveRadiance += vec3(1.0, 0.74, 0.4) * glow * night * WINDOW_GLOW;
 `;
@@ -148,7 +191,8 @@ export function buildingMaterial(gradient: THREE.Texture) {
     );
     shader.fragmentShader = `${FACADE_HELPERS}\n${shader.fragmentShader}`.replace('#include <color_fragment>', `#include <color_fragment>\n${FACADE_GLSL}`);
   };
-  material.customProgramCacheKey = () => 'seataxi-facade-v4';
+  // Cache key changes whenever FACADE_GLSL does; the shader is patched in, so three.js can't tell.
+  material.customProgramCacheKey = () => 'seataxi-facade-v5';
   return material;
 }
 
