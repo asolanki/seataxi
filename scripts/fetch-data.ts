@@ -6,19 +6,20 @@
  *              float32 meters (NAVD88), in a 2x2 tile grid (the export endpoint
  *              clamps very large requests, so we tile).
  *  - far-dem.tif + far-dem.json, far-osm.json, far-buildings.json: the low-detail ring
- *              around the playable map out to FAR_AREA (scripts/lib/farfield.ts): ~20 m
- *              3DEP elevation, OSM water and green polygons, and OSM building footprints.
+ *              around the highway region out to FAR_AREA (scripts/lib/farfield.ts): ~20 m
+ *              3DEP elevation, OSM water and green polygons (bodies, so lake relations carry
+ *              their member geometry), and OSM building footprints out to drawing reach.
  *  - region-osm.json, region-dem-{j}{i}.tif + region-dem.json: the highway region (REGION in
  *              scripts/area.ts): every motorway/trunk/primary/secondary/tertiary way (+links),
  *              motorway_junction exit nodes, man_made=bridge outlines and lake water polygons,
  *              with ~4 m 3DEP elevation. region-osm.json is the merged per-tile Overpass results
  *              as { elements } in `out body geom` shape — ways carry `nodes` (node ids) and
  *              `geometry` (a lat/lon per node), relations carry `members[].geometry` for their way
- *              members, nodes carry `lat`/`lon`. (`out tags geom`, which the far field uses, drops
- *              the relation member list, so a lake multipolygon would arrive empty.)
+ *              members, nodes carry `lat`/`lon`. (`out tags geom`, which the building fetch uses,
+ *              drops the relation member list, so a lake multipolygon would arrive empty.)
  * Run: pnpm map:fetch (MAP_FETCH=osm|dem|far|region fetches just one part)
  */
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { fromArrayBuffer } from 'geotiff';
 import { AREA, CACHE_DIR, REGION } from './area.ts';
@@ -86,36 +87,65 @@ async function fetchDem(): Promise<void> {
   await writeFile(new URL('dem.json', CACHE_DIR), JSON.stringify({ tiles }));
 }
 
-/** The main Overpass server first; public mirrors when it is at capacity. */
+/**
+ * The main Overpass server first; public mirrors when it is at capacity. One entry per server:
+ * overpass.kumi.systems is a CNAME for overpass.private.coffee, so listing both only doubles the
+ * wait when that host hangs.
+ */
 const OVERPASS_ENDPOINTS = [
   'https://overpass-api.de/api/interpreter',
   'https://overpass.private.coffee/api/interpreter',
   'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
-  'https://overpass.kumi.systems/api/interpreter',
 ];
-/** The far-field building fetch is split into this many tiles per side. */
-const FAR_BUILDING_TILES = 6;
-/** A failing far-building tile is split in four, at most this many times. */
-const FAR_SPLIT_DEPTH = 2;
+/** One attempt may spend this long on its endpoints in total: one hung mirror must not eat the rest. */
+const OVERPASS_ATTEMPT_MS = 400_000;
+/**
+ * Hosts that failed to answer at all this run. A wedged mirror costs the full abort timeout on
+ * every attempt, and a whole run is thousands of attempts, so one that just hangs is skipped
+ * until the next run instead of stalling the fetch (Overpass capacity errors are fast, by contrast,
+ * and are worth retrying).
+ */
+const wedged = new Set<string>();
+/** The far-field areas and buildings are fetched in this many tiles per side. */
+const FAR_OSM_TILES = 3;
+const FAR_BUILDING_TILES = 8;
+/** A tile that keeps failing is split in four, at most this many times. */
+const SPLIT_DEPTH = 2;
 
 async function overpass(query: string): Promise<string> {
   const errors: string[] = [];
+  const deadline = Date.now() + OVERPASS_ATTEMPT_MS;
   for (const url of OVERPASS_ENDPOINTS) {
+    const host = new URL(url).host;
+    if (wedged.has(host)) continue;
+    const left = deadline - Date.now();
+    if (left < 30_000) {
+      errors.push(`${host}: no time left this attempt`);
+      continue;
+    }
     // A busy server can hold the connection open forever; bound it just above Overpass's own limit
-    // so a wedged request becomes a retry instead of a stalled fetch.
+    // so a wedged request becomes a retry instead of a stalled fetch, and never past this attempt's
+    // own budget. The signal covers the body read too, not just the response headers.
     const res = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': 'seataxi-map-builder/0.2' },
       body: new URLSearchParams({ data: query }),
-      signal: AbortSignal.timeout(300_000),
+      signal: AbortSignal.timeout(Math.min(300_000, left)),
     }).catch((err: Error) => err);
-    if (res instanceof Error) errors.push(`${new URL(url).host}: ${res.message}`);
-    else if (!res.ok) errors.push(`${new URL(url).host} ${res.status}: ${(await res.text()).slice(0, 120)}`);
+    const fail = (why: string) => {
+      errors.push(`${host}: ${why}`);
+      // One line per failure: a retry ladder spans minutes, and silence looks like a hang.
+      console.log(`overpass ${host}: ${why}`);
+    };
+    if (res instanceof Error) {
+      wedged.add(host);
+      fail(res.message);
+    } else if (!res.ok) fail(`${res.status} ${(await res.text()).slice(0, 120)}`);
     else {
       // A query that hits its time or memory limit still returns 200, with truncated data and a remark.
       const text = await res.text();
       const remark = /"remark":\s*"([^"]*)"/.exec(text)?.[1];
-      if (remark && /error|timed out|out of memory/i.test(remark)) errors.push(`${new URL(url).host}: ${remark.slice(0, 120)}`);
+      if (remark && /error|timed out|out of memory/i.test(remark)) fail(remark.slice(0, 120));
       else return text;
     }
   }
@@ -160,22 +190,12 @@ async function withRetry<T>(what: string, fn: () => Promise<T>, attempts = 6): P
 }
 
 /**
- * The far-field ring: coarse DEM, water + green polygons, and building footprints (in 2x2
- * tiles). Overpass requests run one at a time: the public server refuses parallel ones.
+ * Water and green polygons around the highway region, for the far field's lake-level masks.
+ * `out body geom` (not `tags geom`) because relation members — and so Lake Washington's and Lake
+ * Union's multipolygon geometry — are only printed in body mode, which `tags geom` drops.
  */
-async function fetchFar(): Promise<void> {
-  const { west, south, east, north } = FAR_AREA;
-  const w = Math.round(((east - west) * M_PER_DEG_LON) / FAR_DEM_RES);
-  const h = Math.round(((north - south) * M_PER_DEG_LAT) / FAR_DEM_RES);
-  const cached = (file: string) => existsSync(new URL(file, CACHE_DIR));
-  const dem = cached('far-dem.json') ? Promise.resolve() : withRetry('far-dem.tif', async () => {
-    await writeFile(new URL('far-dem.tif', CACHE_DIR), await export3dep([west, south, east, north], w, h));
-    await writeFile(new URL('far-dem.json', CACHE_DIR), JSON.stringify({ file: 'far-dem.tif', bbox: [west, south, east, north] }));
-    console.log(`far-dem.tif: ${w}x${h} @ ${FAR_DEM_RES} m`);
-  });
-  const bbox = `${south},${west},${north},${east}`;
-  if (!cached('far-osm.json')) {
-    const areas = await withRetry('far-osm', () => overpass(`[out:json][timeout:300];
+function farAreasQuery(bbox: string): string {
+  return `[out:json][timeout:240];
 (
   way["natural"~"^(water|coastline|wood|scrub|wetland)$"](${bbox});
   relation["natural"~"^(water|wood)$"](${bbox});
@@ -186,56 +206,124 @@ async function fetchFar(): Promise<void> {
   way["landuse"~"^(forest|cemetery|grass|meadow|recreation_ground|village_green)$"](${bbox});
   relation["landuse"~"^(forest|cemetery)$"](${bbox});
 );
-out tags geom qt;`));
-    await writeFile(new URL('far-osm.json', CACHE_DIR), areas);
-    console.log(`far-osm.json: ${(areas.length / 1e6).toFixed(1)} MB, ${JSON.parse(areas).elements.length} elements`);
-  }
-  // ~150k footprints: small tiles so no single Overpass request runs into its time or memory
-  // limit, each cached on its own so a failed run resumes where it stopped. A tile that keeps
-  // failing is split in four. The playable map's buildings come from osm.json, so they're left out.
+out body geom qt;`;
+}
+
+/** Footprints outside the playable map: the core draws its own, so they are subtracted here. */
+function farBuildingsQuery(bbox: string): string {
   const playable = `${AREA.south},${AREA.west},${AREA.north},${AREA.east}`;
-  const fetchTile = async (name: string, s0: number, w0: number, s1: number, w1: number, depth: number): Promise<unknown[]> => {
-    const file = `far-buildings-${name}.json`;
-    const split = async () => {
-      const sm = (s0 + s1) / 2, wm = (w0 + w1) / 2;
-      const quads = [[s0, w0, sm, wm], [s0, wm, sm, w1], [sm, w0, s1, wm], [sm, wm, s1, w1]];
-      // One quadrant at a time: Overpass servers throttle parallel requests from one client.
-      const out: unknown[] = [];
-      for (const [q, [a, b, c, d]] of quads.entries()) out.push(...await fetchTile(`${name}.${q}`, a, b, c, d, depth + 1));
-      return out;
-    };
-    if (!cached(file) && cached(`far-buildings-${name}.0.json`)) return split();
-    if (!cached(file)) {
-      const query = `[out:json][timeout:180];
-(way["building"](${s0},${w0},${s1},${w1}); relation["building"](${s0},${w0},${s1},${w1});)->.all;
+  return `[out:json][timeout:180];
+(way["building"](${bbox}); relation["building"](${bbox});)->.all;
 (way["building"](${playable}); relation["building"](${playable});)->.near;
 (.all; - .near;);
 out tags geom qt;`;
-      const canSplit = depth < FAR_SPLIT_DEPTH;
+}
+
+/**
+ * One tiled Overpass fetch, cached tile by tile (`<name>-<j>-<i>.json`) so an interrupted run
+ * resumes where it stopped, then merged into `<name>.json` (which, existing, means done). Tiling
+ * matters twice over: a whole-area query runs into Overpass's time/memory limits, and the servers
+ * refuse parallel requests, so tiles are fetched one at a time. A tile that keeps failing is split
+ * in four. Elements straddle tile borders and appear in several tiles, so they are deduplicated.
+ * Some tiles are skipped (buildings beyond drawing reach); returns null when already cached.
+ */
+async function fetchTiles(
+  name: string,
+  bounds: { south: number; west: number; north: number; east: number },
+  tiles: number,
+  query: (bbox: string) => string,
+  keep: (el: OsmElement) => boolean = () => true,
+  skipTile?: (s0: number, w0: number, s1: number, w1: number) => boolean,
+): Promise<OsmElement[] | null> {
+  const merged = new URL(`${name}.json`, CACHE_DIR);
+  if (existsSync(merged)) return null;
+  const cached = (file: string) => existsSync(new URL(file, CACHE_DIR));
+  const seen = new Set<string>();
+  const elements: OsmElement[] = [];
+  const fetchTile = async (tile: string, s0: number, w0: number, s1: number, w1: number, depth: number): Promise<void> => {
+    const file = `${name}-${tile}.json`;
+    // A split tile has no file of its own; its quadrants do.
+    if (!cached(file) && cached(`${name}-${tile}.0.json`)) return split(tile, s0, w0, s1, w1, depth);
+    let list: OsmElement[];
+    if (cached(file)) list = overpassElements(await readFile(new URL(file, CACHE_DIR), 'utf8'));
+    else {
+      const canSplit = depth < SPLIT_DEPTH;
       try {
-        await writeFile(new URL(file, CACHE_DIR), await withRetry(`far-buildings ${name}`, () => overpass(query), canSplit ? 2 : 6));
+        const text = await withRetry(`${name} ${tile}`, () => overpass(query(`${s0},${w0},${s1},${w1}`)), canSplit ? 2 : 6);
+        await writeFile(new URL(file, CACHE_DIR), text);
+        list = overpassElements(text);
       } catch (err) {
         if (!canSplit) throw err;
-        console.log(`far-buildings ${name}: splitting`);
-        return split();
+        console.log(`${name} ${tile}: splitting`);
+        return split(tile, s0, w0, s1, w1, depth);
       }
     }
-    return JSON.parse(await readFile(new URL(file, CACHE_DIR), 'utf8')).elements;
+    for (const el of list) {
+      const key = `${el.type}/${el.id}`;
+      if (seen.has(key) || !keep(el)) continue;
+      seen.add(key);
+      elements.push(el);
+    }
   };
-  const elements: unknown[] = [];
-  for (let j = 0; j < FAR_BUILDING_TILES; j++) {
-    for (let i = 0; i < FAR_BUILDING_TILES; i++) {
-      const s0 = south + ((north - south) * j) / FAR_BUILDING_TILES, s1 = south + ((north - south) * (j + 1)) / FAR_BUILDING_TILES;
-      const w0 = west + ((east - west) * i) / FAR_BUILDING_TILES, w1 = west + ((east - west) * (i + 1)) / FAR_BUILDING_TILES;
-      // Tiles wholly beyond drawing reach of the playable map are skipped.
-      const dLat = FAR_BUILDING_REACH / M_PER_DEG_LAT, dLon = FAR_BUILDING_REACH / M_PER_DEG_LON;
-      if (s1 < AREA.south - dLat || s0 > AREA.north + dLat || w1 < AREA.west - dLon || w0 > AREA.east + dLon) continue;
-      elements.push(...await fetchTile(`${j}-${i}`, s0, w0, s1, w1, 0));
+  const split = async (tile: string, s0: number, w0: number, s1: number, w1: number, depth: number): Promise<void> => {
+    const sm = (s0 + s1) / 2, wm = (w0 + w1) / 2;
+    const quads = [[s0, w0, sm, wm], [s0, wm, sm, w1], [sm, w0, s1, wm], [sm, wm, s1, w1]];
+    for (const [q, [a, b, c, d]] of quads.entries()) await fetchTile(`${tile}.${q}`, a, b, c, d, depth + 1);
+  };
+  for (let j = 0; j < tiles; j++) {
+    for (let i = 0; i < tiles; i++) {
+      const s0 = bounds.south + ((bounds.north - bounds.south) * j) / tiles;
+      const s1 = bounds.south + ((bounds.north - bounds.south) * (j + 1)) / tiles;
+      const w0 = bounds.west + ((bounds.east - bounds.west) * i) / tiles;
+      const w1 = bounds.west + ((bounds.east - bounds.west) * (i + 1)) / tiles;
+      if (skipTile?.(s0, w0, s1, w1)) continue;
+      await fetchTile(`${j}-${i}`, s0, w0, s1, w1, 0);
     }
   }
-  const text = JSON.stringify({ elements });
-  await writeFile(new URL('far-buildings.json', CACHE_DIR), text);
-  console.log(`far-buildings.json: ${(text.length / 1e6).toFixed(1)} MB, ${elements.length} elements`);
+  await writeFile(merged, JSON.stringify({ elements }));
+  return elements;
+}
+
+/**
+ * The far-field ring around the highway region: coarse DEM, water + green polygons, and building
+ * footprints. Overpass work is tiled, serial and resumable; the 3DEP download runs alongside it.
+ */
+async function fetchFar(): Promise<void> {
+  const { west, south, east, north } = FAR_AREA;
+  const w = Math.round(((east - west) * M_PER_DEG_LON) / FAR_DEM_RES);
+  const h = Math.round(((north - south) * M_PER_DEG_LAT) / FAR_DEM_RES);
+  const cached = (file: string) => existsSync(new URL(file, CACHE_DIR));
+  const dem = cached('far-dem.json') ? Promise.resolve() : withRetry('far-dem.tif', async () => {
+    const buf = await export3dep([west, south, east, north], w, h);
+    // The service silently clamps oversized exports; a clamped raster would quietly stretch the
+    // far field over the wrong box, so check the pixel count. (adjustAspectRatio may grow the bbox.)
+    const img = await (await fromArrayBuffer(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer)).getImage();
+    if (img.getWidth() !== w || img.getHeight() !== h) throw new Error(`far-dem.tif: got ${img.getWidth()}x${img.getHeight()}, wanted ${w}x${h}`);
+    await writeFile(new URL('far-dem.tif', CACHE_DIR), buf);
+    await writeFile(new URL('far-dem.json', CACHE_DIR), JSON.stringify({ file: 'far-dem.tif', bbox: [west, south, east, north] }));
+    console.log(`far-dem.tif: ${w}x${h} @ ${FAR_DEM_RES} m`);
+  });
+  const areas = await fetchTiles('far-osm', FAR_AREA, FAR_OSM_TILES, farAreasQuery);
+  if (areas) {
+    const relations = areas.filter((el) => el.type === 'relation').length;
+    console.log(`far-osm.json: ${(statSync(new URL('far-osm.json', CACHE_DIR)).size / 1e6).toFixed(1)} MB, ${areas.length} elements (${relations} relations)`);
+  } else console.log('far-osm.json: cached');
+  // ~150k footprints: small tiles so no single Overpass request runs into its time or memory
+  // limit. Buildings farther than drawing reach past the region are never seen, so those tiles
+  // are skipped.
+  const dLat = FAR_BUILDING_REACH / M_PER_DEG_LAT, dLon = FAR_BUILDING_REACH / M_PER_DEG_LON;
+  const buildings = await fetchTiles(
+    'far-buildings',
+    FAR_AREA,
+    FAR_BUILDING_TILES,
+    farBuildingsQuery,
+    undefined,
+    (s0, w0, s1, w1) => s1 < REGION.south - dLat || s0 > REGION.north + dLat || w1 < REGION.west - dLon || w0 > REGION.east + dLon,
+  );
+  if (buildings) {
+    const footprints = buildings.filter((el) => el.type === 'way').length;
+    console.log(`far-buildings.json: ${(statSync(new URL('far-buildings.json', CACHE_DIR)).size / 1e6).toFixed(1)} MB, ${footprints} footprints, ${buildings.length - footprints} relations`);
+  } else console.log('far-buildings.json: cached');
   await dem;
 }
 
@@ -245,8 +333,6 @@ const REGION_DEM_RES = 4;
 const REGION_DEM_TILES = 2;
 /** The region's road/water fetch is split into this many tiles per side (rows count from the south). */
 const REGION_OSM_TILES = 3;
-/** A failing region tile is split in four, at most this many times. */
-const REGION_SPLIT_DEPTH = 2;
 const regionW = (REGION.east - REGION.west) * M_PER_DEG_LON;
 const regionH = (REGION.north - REGION.south) * M_PER_DEG_LAT;
 
@@ -305,68 +391,21 @@ out body geom qt;`;
 }
 
 /**
- * The highway region's OSM data. Tiled: a whole-region query is close to Overpass's time/memory
- * limit, and tiles are cached on their own so an interrupted run resumes where it stopped. A tile
- * that keeps failing is split in four (same scheme as the far-field buildings). Requests run one
- * at a time; Overpass throttles parallel clients.
+ * The highway region's OSM data. Tiled like the far field's (same resumable scheme) because a
+ * whole-region query is close to Overpass's time/memory limit.
  */
 async function fetchRegionOsm(): Promise<void> {
-  const merged = new URL('region-osm.json', CACHE_DIR);
-  if (existsSync(merged)) {
+  const elements = await fetchTiles('region-osm', REGION, REGION_OSM_TILES, regionQuery, (el) =>
+    // waterway=canal lines are centrelines; only closed ones (or explicit areas) are water.
+    el.type !== 'way' || el.tags?.waterway !== 'canal' || !!el.tags.natural || !!el.tags.water || el.tags.area === 'yes' || closedWay(el),
+  );
+  if (!elements) {
     console.log('region-osm.json: cached');
     return;
   }
-  const cached = (file: string) => existsSync(new URL(file, CACHE_DIR));
-  const seen = new Set<string>();
-  const elements: OsmElement[] = [];
-  const fetchTile = async (name: string, s0: number, w0: number, s1: number, w1: number, depth: number): Promise<OsmElement[]> => {
-    const file = `region-osm-${name}.json`;
-    const split = async (): Promise<OsmElement[]> => {
-      const sm = (s0 + s1) / 2, wm = (w0 + w1) / 2;
-      const quads = [[s0, w0, sm, wm], [s0, wm, sm, w1], [sm, w0, s1, wm], [sm, wm, s1, w1]];
-      // One quadrant at a time: Overpass servers throttle parallel requests from one client.
-      const out: OsmElement[] = [];
-      for (const [q, [a, b, c, d]] of quads.entries()) out.push(...await fetchTile(`${name}.${q}`, a, b, c, d, depth + 1));
-      return out;
-    };
-    // A split tile has no file of its own; its quadrants do.
-    if (!cached(file) && cached(`region-osm-${name}.0.json`)) return split();
-    if (!cached(file)) {
-      const canSplit = depth < REGION_SPLIT_DEPTH;
-      try {
-        const text = await withRetry(`region-osm ${name}`, () => overpass(regionQuery(`${s0},${w0},${s1},${w1}`)), canSplit ? 2 : 6);
-        await writeFile(new URL(file, CACHE_DIR), text);
-        return overpassElements(text);
-      } catch (err) {
-        if (!canSplit) throw err;
-        console.log(`region-osm ${name}: splitting`);
-        return split();
-      }
-    }
-    return overpassElements(await readFile(new URL(file, CACHE_DIR), 'utf8'));
-  };
-  for (let j = 0; j < REGION_OSM_TILES; j++) {
-    for (let i = 0; i < REGION_OSM_TILES; i++) {
-      const s0 = REGION.south + ((REGION.north - REGION.south) * j) / REGION_OSM_TILES;
-      const s1 = REGION.south + ((REGION.north - REGION.south) * (j + 1)) / REGION_OSM_TILES;
-      const w0 = REGION.west + ((REGION.east - REGION.west) * i) / REGION_OSM_TILES;
-      const w1 = REGION.west + ((REGION.east - REGION.west) * (i + 1)) / REGION_OSM_TILES;
-      for (const el of await fetchTile(`${j}-${i}`, s0, w0, s1, w1, 0)) {
-        // Ways straddle tile borders and appear in several tiles verbatim.
-        const key = `${el.type}/${el.id}`;
-        if (seen.has(key)) continue;
-        // waterway=canal lines are centrelines; only closed ones (or explicit areas) are water.
-        if (el.type === 'way' && el.tags?.waterway === 'canal' && !el.tags.natural && !el.tags.water && el.tags.area !== 'yes' && !closedWay(el)) continue;
-        seen.add(key);
-        elements.push(el);
-      }
-    }
-  }
-  const text = JSON.stringify({ elements });
-  await writeFile(merged, text);
   const count = (pred: (el: OsmElement) => boolean) => elements.filter(pred).length;
   console.log(
-    `region-osm.json: ${(text.length / 1e6).toFixed(1)} MB, ${elements.length} elements ` +
+    `region-osm.json: ${(statSync(new URL('region-osm.json', CACHE_DIR)).size / 1e6).toFixed(1)} MB, ${elements.length} elements ` +
     `(${count((el) => !!el.tags?.highway && el.type === 'way')} highway ways, ` +
     `${count((el) => el.tags?.highway === 'motorway_junction')} junctions, ` +
     `${count((el) => el.tags?.man_made === 'bridge')} bridges, ` +
