@@ -2,9 +2,10 @@ import { DRIVER_COSTS } from './lore';
 import { BOUNTIES, MAX_MULTIPLIER, STREAK_WINDOW } from './stunts';
 
 /**
- * Pause menu: resume, graphics quality, volume, how bounties work, controls and credits. Esc
- * (or the Menu button) toggles it; the game is paused while it's open. Settings persist in
- * localStorage.
+ * Pause menu, like a game's: a short list (Resume, Settings, What pays, What it costs you,
+ * Controls, Credits, and Clock out during a shift); each item opens one panel. Esc (or the Menu
+ * button) opens it and closes it; inside a panel Esc goes back to the list. Arrow keys move
+ * between items. The game is paused while it's open. Settings persist in localStorage.
  */
 
 export type Quality = 'auto' | 'high' | 'balanced' | 'low';
@@ -42,6 +43,12 @@ export class Menu {
   onChange?: (settings: Settings) => void;
   private readonly root = document.getElementById('menu')!;
   private readonly button = document.getElementById('menu-toggle') as HTMLButtonElement;
+  private readonly title = this.root.querySelector('#menu-title')!;
+  private readonly back = this.root.querySelector<HTMLButtonElement>('.menu-back')!;
+  private readonly list = this.root.querySelector<HTMLElement>('.menu-list')!;
+  private readonly panels = [...this.root.querySelectorAll<HTMLElement>('.menu-panel')];
+  /** The item whose panel is open, to return focus to it on Back. */
+  private from: HTMLButtonElement | null = null;
 
   /** `blocked()` is true while something else owns Esc (the full map). */
   constructor(private readonly blocked: () => boolean) {
@@ -55,13 +62,28 @@ export class Menu {
     volume.addEventListener('input', () => this.set({ volume: Number(volume.value) / 100 }));
 
     this.root.querySelector('#resume')!.addEventListener('click', () => this.close());
-    this.renderRules();
+    for (const item of this.list.querySelectorAll<HTMLButtonElement>('[data-open]')) {
+      item.addEventListener('click', () => this.openPanel(item));
+    }
+    this.back.addEventListener('click', () => this.closePanel());
+    this.renderPriceLists();
     this.button.addEventListener('click', () => this.toggle());
-    // Capture phase: runs before the full map's own Esc handler can close it and free the key.
+    // Capture phase: runs before the full map's own Esc handler can close it and free the key,
+    // and keeps menu keys (arrows, Space, Enter, WASD) away from the car's input while paused.
     addEventListener('keydown', (e) => {
-      if (e.code !== 'Escape' || e.repeat || this.blocked()) return;
-      e.preventDefault();
-      this.toggle();
+      if (e.code === 'Escape') {
+        if (e.repeat || this.blocked()) return;
+        e.preventDefault();
+        if (this.open && this.list.hidden) this.closePanel();
+        else this.toggle();
+        return;
+      }
+      if (!this.open) return;
+      if (e.code === 'ArrowDown' || e.code === 'ArrowUp') {
+        e.preventDefault();
+        this.step(e.code === 'ArrowDown' ? 1 : -1);
+      }
+      if (/^(Arrow|Space|Enter|Key[WASDRE])/.test(e.code)) e.stopPropagation();
     }, { capture: true });
   }
 
@@ -73,6 +95,7 @@ export class Menu {
     if (this.open) this.close();
     else {
       this.root.hidden = false;
+      this.showList();
       this.button.setAttribute('aria-expanded', 'true');
       this.root.querySelector<HTMLButtonElement>('#resume')!.focus();
     }
@@ -84,25 +107,64 @@ export class Menu {
     this.button.blur();
   }
 
+  private showList() {
+    this.list.hidden = false;
+    for (const panel of this.panels) panel.hidden = true;
+    this.back.hidden = true;
+    this.title.textContent = 'Paused';
+    this.root.classList.remove('wide');
+  }
+
+  private openPanel(item: HTMLButtonElement) {
+    const panel = this.panels.find((p) => p.dataset.panel === item.dataset.open);
+    if (!panel) return;
+    this.from = item;
+    this.list.hidden = true;
+    panel.hidden = false;
+    this.back.hidden = false;
+    this.title.textContent = panel.dataset.title ?? '';
+    this.root.classList.toggle('wide', panel.dataset.panel !== 'settings');
+    (panel.querySelector<HTMLElement>('select, input, a') ?? this.back).focus();
+  }
+
+  private closePanel() {
+    this.showList();
+    (this.from ?? this.root.querySelector<HTMLButtonElement>('#resume')!).focus();
+  }
+
+  /** Arrow keys: move focus to the next/previous visible item (list) or control (panel). */
+  private step(dir: 1 | -1) {
+    const scope = this.list.hidden ? this.root : this.list;
+    const items = [...scope.querySelectorAll<HTMLElement>('button, select, input, a')]
+      .filter((el) => el.offsetParent !== null);
+    if (!items.length) return;
+    const i = items.indexOf(document.activeElement as HTMLElement);
+    items[(i + dir + items.length) % items.length].focus();
+  }
+
   private set(patch: Partial<Settings>) {
     Object.assign(this.settings, patch);
     localStorage.setItem(STORAGE_KEY, JSON.stringify(this.settings));
     this.onChange?.(this.settings);
   }
 
-  /** The bounty rules, written out from the same table the tracker prices with. */
-  private renderRules() {
-    const rules = this.root.querySelector('#rules')!;
-    const rows = Object.values(BOUNTIES).map((r) =>
-      `<tr><th>${r.label}</th><td>${r.what}</td><td>$${r.rate.toFixed(2)}${r.continuous ? '/s' : ''}</td></tr>`).join('');
+  /** What pays and what it costs, written out from the same tables the game prices with. */
+  private renderPriceLists() {
+    const row = (name: string, what: string, amount: string) => `<tr><td><b>${name}</b><span>${what}</span></td><td>${amount}</td></tr>`;
+    const pays = Object.values(BOUNTIES).map((r) => row(r.label, r.what, `$${r.rate.toFixed(2)}${r.continuous ? '/s' : ''}`)).join('');
+    this.root.querySelector('#rules')!.innerHTML =
+      `<p>SeaTaxi buys every risky clip as training data, at the rate below × your speed² (quoted at 45 mph; nothing under 18 mph). ` +
+      `Sell the next within ${STREAK_WINDOW} s for ×2 … ×${MAX_MULTIPLIER}.</p><table class="menu-table">${pays}</table>`;
     const c = DRIVER_COSTS;
-    rules.innerHTML =
-      `<p>SeaTaxi buys every risky clip as training data. Each pays its rate at 45 mph × your speed², so half the speed pays a quarter and nothing under 18 mph counts. ` +
-      `Ongoing ones pay when they end. Sell the next within ${STREAK_WINDOW} s for ×2, ×3 … ×${MAX_MULTIPLIER}; ` +
-      `the clock holds while one is building. A crash or someone jumping out of your way ends the streak.</p>` +
-      `<table>${rows}</table>` +
-      `<p class="costs">What it costs you: a crash is $${c.DAMAGE_PER_IMPACT} of damage per m/s of impact (the autopilot always disengages first, so it's yours). ` +
-      `Anyone who has to jump out of your way is an incident report and a $${c.INCIDENT_DEDUCTIBLE} deductible, on the spot. A rattled rider leaves a $${c.CLEANING_FEE} cleaning fee. ` +
-      `Lease ($${c.LEASE_PER_HOUR}/h), insurance ($${c.INSURANCE_PER_HOUR}/h) and charging come out at the end of the shift.</p>`;
+    const costs = [
+      row('Crash damage', 'The autopilot always disengages first, so every crash is yours.', `$${c.DAMAGE_PER_IMPACT} per m/s`),
+      row('Near miss with a person', 'They jump clear. SeaTaxi gets the training data; you get fined.', `$${c.INCIDENT_FINE} fine`),
+      row('Cleaning fee', `A rider who ends below ${c.CLEANING_COMFORT}% comfort.`, `$${c.CLEANING_FEE}`),
+      row('Vehicle lease', 'Billed per hour on the shift clock.', `$${c.LEASE_PER_HOUR}/h`),
+      row('Insurance', 'Commercial rideshare policy.', `$${c.INSURANCE_PER_HOUR.toFixed(2)}/h`),
+      row('Charging', 'Per km driven, plus every second of boost.', `$${c.CHARGING_PER_KM.toFixed(2)}/km`),
+    ].join('');
+    this.root.querySelector('#costs')!.innerHTML =
+      `<p>Fines come out of your cut on the spot. The rest is billed on your shift statement.</p><table class="menu-table">${costs}</table>`;
   }
 }

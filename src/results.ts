@@ -22,9 +22,9 @@ export interface ShiftStats {
   bestStreak: number;
   /** SeaTaxi's share of fares plus its fees. */
   kept: number;
-  /** People who had to jump out of your way. */
+  /** Near misses with people (they had to jump out of your way); each one is fined. */
   incidents: number;
-  /** What SeaTaxi sold those incident clips for. */
+  /** Training data those near misses generated for SeaTaxi. */
   incidentData: number;
   crashes: number;
   costs: ShiftCosts;
@@ -832,7 +832,7 @@ export class ResultsScreen {
                 </div>
                 <div class="st-line" data-row="deductibles" data-cost="1" hidden>
                   <div class="st-row">
-                    <span class="st-key">Incident deductibles</span>
+                    <span class="st-key">Incident fines</span>
                     <span class="st-lead"></span>
                     <span class="st-val"><b class="st-num">−$0.00</b></span>
                   </div>
@@ -999,7 +999,7 @@ export class ResultsScreen {
     const lease = positive(stats.costs?.lease);
     const charging = positive(stats.costs?.charging);
     const insurance = positive(stats.costs?.insurance);
-    const deductibles = positive(stats.costs?.deductibles);
+    const deductibles = positive(stats.costs?.fines);
     const cleaning = positive(stats.costs?.cleaning);
     const damage = positive(stats.costs?.damage);
 
@@ -1068,7 +1068,7 @@ export class ResultsScreen {
       training: clips > 0
         ? `${plural(clips, 'clip', 'clips')}${bestStreak > 1 ? ` · best streak ×${bestStreak}` : ''}`
         : 'no clips sold',
-      deductibles: incidents > 0 ? plural(incidents, 'incident report', 'incident reports') : '',
+      deductibles: incidents > 0 ? plural(incidents, 'near miss with a person', 'near misses with people') : '',
       damage: crashes > 0 ? plural(crashes, 'crash', 'crashes') : '',
     };
 
@@ -1367,7 +1367,7 @@ export class ResultsScreen {
     this.incidentsEl.hidden = incidents <= 0 && crashes <= 0;
     const parts: string[] = [];
     if (incidents > 0) {
-      parts.push(`SeaTaxi sold ${plural(incidents, 'incident clip', 'incident clips')} for <b>${money(incidentData)}</b>`);
+      parts.push(`Your ${plural(incidents, 'near miss with a person', 'near misses with people')} generated <b>${money(incidentData)}</b> of training data for SeaTaxi`);
     }
     if (crashes > 0) parts.push(`${plural(crashes, 'crash', 'crashes')} on the record`);
     this.incidentsEl.innerHTML = parts.join(' · ');

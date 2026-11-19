@@ -79,8 +79,8 @@ export interface ShiftCosts {
   charging: number;
   /** Commercial rideshare insurance, per hour. */
   insurance: number;
-  /** Incident deductibles (already taken from your cut when they happened). */
-  deductibles: number;
+  /** Fines for near misses with people (already taken from your cut when they happened). */
+  fines: number;
   /** Cleaning fees for rides that ended with a rattled rider. */
   cleaning: number;
   /** Body work after crashes. */
@@ -183,7 +183,7 @@ export class FareGame {
   private boostSeconds = 0;
   private lastX = NaN;
   private lastZ = NaN;
-  private deductibles = 0;
+  private fines = 0;
   private cleaning = 0;
   private damage = 0;
   private readonly byName: Map<string, Place>;
@@ -211,7 +211,7 @@ export class FareGame {
       lease: cents(this.hours * DRIVER_COSTS.LEASE_PER_HOUR),
       charging: cents(km * DRIVER_COSTS.CHARGING_PER_KM + this.boostSeconds * DRIVER_COSTS.CHARGING_PER_BOOST_SECOND),
       insurance: cents(this.hours * DRIVER_COSTS.INSURANCE_PER_HOUR),
-      deductibles: this.deductibles,
+      fines: this.fines,
       cleaning: this.cleaning,
       damage: this.damage,
     };
@@ -229,7 +229,7 @@ export class FareGame {
     this.slot = slot ?? this.pick(SLOTS.filter((s) => s !== this.slot));
     this.timeLeft = SHIFT_SECONDS; this.elapsed = 0; this.earnings = this.completed = 0; this.comfort = 100;
     this.fares = this.tips = this.trainingData = this.kept = this.clips = this.incidents = this.incidentData = this.crashes = 0; this.bestStreak = 1; this.ratings = [];
-    this.odometer = this.boostSeconds = this.deductibles = this.cleaning = this.damage = 0; this.lastX = this.lastZ = NaN;
+    this.odometer = this.boostSeconds = this.fines = this.cleaning = this.damage = 0; this.lastX = this.lastZ = NaN;
     this.autonomy = null; this.lastRide = null; this.lastPlace = null; this.warned = false; this.chatCooldown = 0;
     this.offers = []; this.focused = null; this.manualFocus = false;
     this.bountyRate = bountyRate(loadAutonomy());
@@ -300,24 +300,25 @@ export class FareGame {
   }
 
   /**
-   * Someone had to jump out of the taxi's way. You pay the deductible from your cut on the spot;
-   * SeaTaxi sells the clip; the rider gets a story and the ride loses a star. Returns the deductible.
+   * A near miss with a person: they had to jump out of the taxi's way. It generates training data
+   * (for SeaTaxi, not you), you're fined for the incident on the spot, the rider gets a story and
+   * the ride loses a star. Returns the fine.
    */
   incident(label: string, dataValue: number): number {
     if (this.phase !== 'pickup' && this.phase !== 'dropoff') return 0;
-    const deductible = DRIVER_COSTS.INCIDENT_DEDUCTIBLE;
+    const fine = DRIVER_COSTS.INCIDENT_FINE;
     this.incidents++;
     this.incidentData = Math.round((this.incidentData + dataValue) * 100) / 100;
-    this.earnings = Math.round((this.earnings - deductible) * 100) / 100;
-    this.deductibles += deductible;
-    this.notify(`Incident report: a ${label} had to jump out of your way. Your deductible: $${deductible}. SeaTaxi sold the clip for $${dataValue.toFixed(2)}.`, 'alert');
+    this.earnings = Math.round((this.earnings - fine) * 100) / 100;
+    this.fines += fine;
+    this.notify(`Near miss with a ${label}: it generated $${dataValue.toFixed(2)} of training data for SeaTaxi. However, you're fined $${fine} for the incident.`, 'alert');
     if (this.phase === 'dropoff') {
       this.rideIncidents++;
       this.comfort = Math.max(0, this.comfort - INCIDENT_COMFORT);
       this.say(INCIDENT_LINES);
     }
     this.chatCooldown = 5;
-    return deductible;
+    return fine;
   }
 
   /**

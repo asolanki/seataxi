@@ -216,22 +216,36 @@
       #map-overlay p { margin: 6px 0 0; font: 700 12px/1.3 var(--sign-font); zoom: var(--ui); text-shadow: 0 1px 3px #000; }
       #full-map { width: 100%; flex: 1; min-height: 0; }
 
-      /* Pause menu: the meter housing, LED title, arcade resume button. */
-      #menu { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); zoom: var(--ui); width: min(480px, calc((100vw - 32px) / var(--ui))); max-height: calc((100vh - 48px) / var(--ui)); overflow: auto; padding: 18px 20px; box-sizing: border-box; border-radius: 16px; background: linear-gradient(#232327, #0e0e11); box-shadow: 0 10px 0 #000b, inset 0 0 0 2px #38383d; color: #eceae4; font: 600 13px/1.45 var(--sign-font); z-index: 5; }
-      #menu h2 { margin: 0 0 12px; font: 900 28px/1 var(--led-font); color: var(--amber); text-shadow: 0 0 8px #ff8a00; letter-spacing: 0.08em; }
-      #menu h3 { margin: 16px 0 4px; font: 900 12px/1 var(--sign-font); letter-spacing: 0.12em; text-transform: uppercase; color: var(--arcade); }
-      #menu p { margin: 0; opacity: 0.9; }
+      /* Pause menu: a short arcade list in the meter housing; each item opens one panel. */
+      #menu { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); zoom: var(--ui); width: min(400px, calc((100vw - 32px) / var(--ui))); max-height: calc((100vh - 48px) / var(--ui)); display: flex; flex-direction: column; padding: 18px 20px 14px; box-sizing: border-box; border-radius: 16px; background: linear-gradient(#232327, #0e0e11); box-shadow: 0 10px 0 #000b, inset 0 0 0 2px #38383d; color: #eceae4; font: 600 14px/1.5 var(--sign-font); z-index: 5; }
+      #menu.wide { width: min(520px, calc((100vw - 32px) / var(--ui))); }
+      .menu-head { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+      #menu h2 { margin: 0; font: 900 30px/1 var(--led-font); color: var(--amber); text-shadow: 0 0 8px #ff8a00; letter-spacing: 0.08em; text-transform: uppercase; }
+      .menu-back { padding: 6px 10px 4px; font-size: 13px; }
+      .menu-list { display: flex; flex-direction: column; gap: 9px; }
+      .menu-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; padding: 13px 16px 11px; font: italic 900 20px/1 var(--arcade-font); text-transform: uppercase; text-align: left; color: #eceae4; background: #1b1b20; border: 3px solid #000; border-radius: 12px; box-shadow: 0 4px 0 #000; transition: transform 0.08s, background 0.08s; }
+      .menu-item small { font: 700 12px/1 var(--sign-font); text-transform: none; opacity: 0.7; }
+      .menu-item kbd { font-style: normal; }
+      .menu-item:hover, .menu-item:focus-visible { outline: none; color: #000; background: var(--arcade); transform: translateX(5px); }
+      .menu-item:hover small, .menu-item:focus-visible small { opacity: 0.85; }
+      .menu-item.danger { color: #ff7a6e; }
+      .menu-item.danger:hover, .menu-item.danger:focus-visible { color: #000; background: #ff5a4a; }
+      .menu-panel { overflow: auto; min-height: 0; padding-right: 4px; }
+      .menu-panel > p { margin: 0 0 10px; opacity: 0.9; }
+      .menu-hint { margin: 14px 0 0; font: 700 12px/1 var(--sign-font); opacity: 0.6; text-align: center; }
       #menu a { color: var(--arcade); }
-      #menu label { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 10px; font-weight: 800; }
-      #menu select, #menu input { flex: 0 0 60%; font: inherit; accent-color: var(--amber); }
-      #menu select { padding: 5px 8px 3px; color: #eceae4; background: #16161a; border: 2px solid #38383d; border-radius: 6px; }
-      #resume { width: 100%; padding: 12px; font: italic 900 20px/1 var(--arcade-font); text-transform: uppercase; color: #000; background: var(--arcade); border: 3px solid #000; border-radius: 12px; box-shadow: 0 4px 0 #000; }
-      #menu-clock-out { width: 100%; margin-top: 8px; padding: 9px; }
-      #rules table { width: 100%; border-collapse: collapse; margin-top: 6px; font-size: 12px; }
-      #rules th { text-align: left; white-space: nowrap; padding: 3px 8px 3px 0; color: var(--amber); font-weight: 900; vertical-align: top; }
-      #rules td { padding: 3px 6px 3px 0; opacity: 0.9; vertical-align: top; }
-      #rules td:last-child { text-align: right; white-space: nowrap; font-weight: 900; color: var(--led-green); }
-      #rules .costs { margin-top: 8px; color: #ff9a8f; }
+      #menu label { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 12px; font-weight: 800; font-size: 16px; }
+      #menu select, #menu input { flex: 0 0 60%; font: inherit; font-size: 14px; accent-color: var(--amber); }
+      #menu select { padding: 6px 8px 4px; color: #eceae4; background: #16161a; border: 2px solid #38383d; border-radius: 6px; }
+      /* Price lists: name on the left, a plain line under it, the amount on the right. */
+      .menu-table { width: 100%; border-collapse: collapse; }
+      .menu-table td { padding: 7px 0; border-bottom: 1px dashed #38383d; vertical-align: top; }
+      .menu-table b { display: block; color: var(--amber); font-weight: 900; font-size: 15px; }
+      .menu-table span { display: block; font-size: 12.5px; opacity: 0.8; }
+      .menu-table td:last-child { padding-left: 12px; text-align: right; white-space: nowrap; font-weight: 900; font-size: 15px; color: var(--led-green); }
+      #costs .menu-table td:last-child { color: #ff7a6e; }
+      .menu-controls td:first-child { font-weight: 800; }
+      .menu-controls td:last-child { color: #eceae4; font-weight: 600; font-size: 13px; }
 
       @media (prefers-reduced-motion: reduce) {
         #hud *, #receipt, #phone { animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition: none !important; }
@@ -325,17 +339,40 @@
       <p>Teal: route / your taxi · Gold: destination · Live while you drive · M toggles, hold Shift to peek, Esc closes</p>
     </div>
     <div id="menu" role="dialog" aria-labelledby="menu-title" hidden>
-      <h2 id="menu-title">PAUSED</h2>
-      <button id="resume">Resume · Esc</button>
-      <button id="menu-clock-out" hidden>Clock out · end the shift now</button>
-      <label>Graphics <select id="quality"></select></label>
-      <label>Volume <input id="volume" type="range" min="0" max="100" step="1" /></label>
-      <h3>Training data: what pays</h3>
-      <div id="rules"></div>
-      <h3>Controls</h3>
-      <p><kbd>W</kbd>/<kbd>S</kbd> drive · <kbd>A</kbd>/<kbd>D</kbd> steer · <kbd>Space</kbd> drift · <kbd>E</kbd> boost · <kbd>Tab</kbd> pick rider · <kbd>R</kbd> reset · <kbd>Enter</kbd> go online · <kbd>M</kbd> / hold <kbd>Shift</kbd> map<br />Mouse: drag to look around · wheel to zoom · double-click to recenter<br />Gamepad: RT/LT drive · stick steer · A drift · B boost · Y reset</p>
-      <h3>Credits</h3>
-      <p>Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a> (ODbL). Elevation: USGS 3D Elevation Program (public domain).<br />SeaTaxi is a parody. Companies mentioned are not involved, and would not approve. No pedestrians were harmed; several were inconvenienced.</p>
+      <div class="menu-head"><button class="menu-back" hidden aria-label="Back">◀ Back</button><h2 id="menu-title">Paused</h2></div>
+      <nav class="menu-list">
+        <button id="resume" class="menu-item">Resume <kbd>Esc</kbd></button>
+        <button class="menu-item" data-open="settings">Settings</button>
+        <button class="menu-item" data-open="pays">What pays <small>training data</small></button>
+        <button class="menu-item" data-open="costs">What it costs you</button>
+        <button class="menu-item" data-open="controls">Controls</button>
+        <button class="menu-item" data-open="credits">Credits</button>
+        <button id="menu-clock-out" class="menu-item danger" hidden>Clock out <small>end the shift now</small></button>
+      </nav>
+      <section class="menu-panel" data-panel="settings" data-title="Settings" hidden>
+        <label>Graphics <select id="quality"></select></label>
+        <label>Volume <input id="volume" type="range" min="0" max="100" step="1" /></label>
+      </section>
+      <section class="menu-panel" data-panel="pays" data-title="What pays" hidden><div id="rules"></div></section>
+      <section class="menu-panel" data-panel="costs" data-title="What it costs" hidden><div id="costs"></div></section>
+      <section class="menu-panel" data-panel="controls" data-title="Controls" hidden>
+        <table class="menu-table menu-controls">
+          <tr><td>Drive</td><td><kbd>W</kbd> <kbd>S</kbd> · pad RT / LT</td></tr>
+          <tr><td>Steer</td><td><kbd>A</kbd> <kbd>D</kbd> · left stick</td></tr>
+          <tr><td>Drift</td><td><kbd>Space</kbd> · pad A</td></tr>
+          <tr><td>Boost</td><td><kbd>E</kbd> · pad B</td></tr>
+          <tr><td>Pick a rider</td><td><kbd>Tab</kbd></td></tr>
+          <tr><td>Reset</td><td><kbd>R</kbd> · pad Y</td></tr>
+          <tr><td>Go online</td><td><kbd>Enter</kbd></td></tr>
+          <tr><td>Map</td><td><kbd>M</kbd> · hold <kbd>Shift</kbd></td></tr>
+          <tr><td>Look around</td><td>drag · wheel zooms · double-click recenters</td></tr>
+        </table>
+      </section>
+      <section class="menu-panel" data-panel="credits" data-title="Credits" hidden>
+        <p>Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a> (ODbL). Elevation: USGS 3D Elevation Program (public domain).</p>
+        <p>SeaTaxi is a parody. Companies mentioned are not involved, and would not approve. No pedestrians were harmed; several were inconvenienced.</p>
+      </section>
+      <p class="menu-hint">↑ ↓ choose · Enter select · Esc back</p>
     </div>
     <script type="module" src="/src/main.ts"></script>
   </body>

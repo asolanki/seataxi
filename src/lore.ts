@@ -441,7 +441,7 @@ export const DRIVER_COSTS = {
   /** Body work, $ per m/s of crash impact. */
   DAMAGE_PER_IMPACT: 3,
   /** Taken from your cut on the spot every time someone has to jump out of your way. */
-  INCIDENT_DEDUCTIBLE: 25,
+  INCIDENT_FINE: 25,
 };
 /** Seattle's minimum wage in 2026 ($/h); the shift statement compares your take-home to it. */
 export const SEATTLE_MINIMUM_WAGE = 21.3;

@@ -115,8 +115,8 @@ export class StuntTracker {
   /** Every crash: its impact (m/s), the streak it ended (1 if none) and any clip it voided. */
   onCrash?: (impact: number, lostStreak: number, voided: StuntKind | null) => void;
   /**
-   * Someone had to leap clear: SeaTaxi sells the clip for `dataValue`, the driver gets the
-   * incident report and loses any streak (`lostStreak` > 1).
+   * A near miss with a person (they had to leap clear): it generates `dataValue` of training
+   * data for SeaTaxi, the driver is fined and loses any streak (`lostStreak` > 1).
    */
   onIncident?: (label: string, dataValue: number, lostStreak: number) => void;
 

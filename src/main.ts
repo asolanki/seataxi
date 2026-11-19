@@ -194,10 +194,11 @@ stunts.onCrash = (impact, lostStreak, voided) => {
   feedLine(`Crash!${damage ? ` <b>−$${damage}</b> damage` : ''}${lost ? `<small>${lost}</small>` : ''}`, 'crash');
   audio.chime('disengage');
 };
+// A near miss with a person: training data for SeaTaxi, a fine for you.
 stunts.onIncident = (label, dataValue, lostStreak) => {
-  const deductible = game.incident(label, dataValue);
-  const lost = lostStreak > 1 ? `<small>×${lostStreak} streak lost</small>` : '';
-  feedLine(`Incident report · ${label}${deductible ? ` <b>−$${deductible}</b> deductible` : ''}${lost}`, 'lost');
+  const fine = game.incident(label, dataValue);
+  const note = [fine ? `+$${dataValue.toFixed(2)} training data for SeaTaxi` : '', lostStreak > 1 ? `×${lostStreak} streak lost` : ''].filter(Boolean).join(' · ');
+  feedLine(`Near miss · ${label}${fine ? ` <b>−$${fine}</b> fine` : ''}${note ? `<small>${note}</small>` : ''}`, 'lost');
   audio.chime('disengage');
 };
 const startButton = document.getElementById('start-shift') as HTMLButtonElement;
