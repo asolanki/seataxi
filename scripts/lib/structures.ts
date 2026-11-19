@@ -46,6 +46,16 @@ const PORTAL_BACK = 1.5;
 const PORTAL_RECESS = 0.8;
 const PORTAL_PARAPET = 1.1;
 
+/** Headroom in a building passage: enough for a truck, low enough to read as a ceiling. */
+const PASSAGE_CLEARANCE = 5.4;
+const PASSAGE_MARGIN = 0.5;
+const PASSAGE_LAMP_SPACING = 8;
+const PASSAGE_FACE_HEIGHT = 1;
+const PASSAGE_CEILING_COLOR = new THREE.Color('#f2f4f1');
+const PASSAGE_COVE = new THREE.Color('#fff8e2');
+const PASSAGE_FACE = new THREE.Color('#cfc6b1');
+const PASSAGE_LAMP = new THREE.Color('#fffbe8');
+
 const PIER_SPACING = 26;
 /** Deck underside (fascia bottom) above ground before a pier is needed. */
 const PIER_MIN_GAP = 3;
@@ -311,6 +321,117 @@ export function buildPortals(portals: Portal[], terrain: Float32Array, decks: Me
     box(decks, p.x, p.z, p.dx, p.dz, f + PORTAL_RECESS, PORTAL_BACK, -open, open, y0, y1, TUNNEL_DARK);
     // A darker band where the face meets the lid reads as the parapet coping.
     box(decks, p.x, p.z, p.dx, p.dz, f - 0.15, f + 0.6, -p.reach - 0.15, p.reach + 0.15, top - 0.35, top, CONCRETE_DARK);
+    n++;
+  }
+  return n;
+}
+
+/**
+ * Ceilings for drivable building passages. Where a street runs under a building, the only
+ * geometry overhead is the building's dark underside: the Convention Center passage reads as a
+ * black void. One ceiling, a row of lights and a lit portal face at each mouth — all in the
+ * existing deck mesh, so no extra draw call — make it read as a passage. Tunnels through rock
+ * are skipped: the DEM is the drivable surface only where the passage is open at street level.
+ * Returns how many passages were lit.
+ */
+export function buildPassages(tubes: Tube[], terrain: Float32Array, decks: MeshData): number {
+  let n = 0;
+  for (const tube of tubes) {
+    if (tube.lid || FREEWAY.test(tube.way.tags.highway) || !isRoadway(tube.way.tags) || !isTunnel(tube.way.tags)) continue;
+    if (tube.pts.length < 4) continue;
+    let shallow = true;
+    for (let i = 0; i < tube.pts.length; i++) {
+      if (Math.abs(sampleGrid(terrain, tube.pts[i][0], tube.pts[i][1]) - tube.heights[i]) > 4) {
+        shallow = false;
+        break;
+      }
+    }
+    if (!shallow) continue;
+
+    const last = tube.pts.length - 1;
+    const half = tube.width / 2 + PASSAGE_MARGIN;
+    const along = new Float64Array(tube.pts.length);
+    for (let i = 1; i <= last; i++) along[i] = along[i - 1] + Math.hypot(tube.pts[i][0] - tube.pts[i - 1][0], tube.pts[i][1] - tube.pts[i - 1][1]);
+    const ceiling = tube.pts.map(([x, z]) => sampleGrid(terrain, x, z) + PASSAGE_CLEARANCE);
+    const normalAt = (i: number): [number, number] => {
+      const [ax, az] = tube.pts[Math.max(0, i - 1)];
+      const [bx, bz] = tube.pts[Math.min(last, i + 1)];
+      const len = Math.hypot(bx - ax, bz - az) || 1;
+      return [-(bz - az) / len, (bx - ax) / len];
+    };
+
+    // The ceiling itself: a strip over the roadway, its underside the lighter colour, with a
+    // warm cove strip down each edge so the passage is lit without a light for every metre.
+    for (let i = 1; i <= last; i++) {
+      const [ax, az] = tube.pts[i - 1];
+      const [bx, bz] = tube.pts[i];
+      const [nax, naz] = normalAt(i - 1);
+      const [nbx, nbz] = normalAt(i);
+      decks.quad(
+        decks.vert(ax + nax * half, ceiling[i - 1], az + naz * half, PASSAGE_CEILING_COLOR),
+        decks.vert(bx + nbx * half, ceiling[i], bz + nbz * half, PASSAGE_CEILING_COLOR),
+        decks.vert(bx - nbx * half, ceiling[i], bz - nbz * half, PASSAGE_CEILING_COLOR),
+        decks.vert(ax - nax * half, ceiling[i - 1], az - naz * half, PASSAGE_CEILING_COLOR),
+      );
+      for (const side of [1, -1]) {
+        decks.quad(
+          decks.vert(ax + nax * half * side, ceiling[i - 1], az + naz * half * side, PASSAGE_COVE),
+          decks.vert(bx + nbx * half * side, ceiling[i], bz + nbz * half * side, PASSAGE_COVE),
+          decks.vert(bx + nbx * half * side, ceiling[i] - 0.35, bz + nbz * half * side, PASSAGE_COVE),
+          decks.vert(ax + nax * half * side, ceiling[i - 1] - 0.35, az + naz * half * side, PASSAGE_COVE),
+        );
+        // A second band at shoulder height on the wall: two bright lines read as a lit passage.
+        decks.quad(
+          decks.vert(ax + nax * half * side, ceiling[i - 1] - 1.7, az + naz * half * side, PASSAGE_COVE),
+          decks.vert(bx + nbx * half * side, ceiling[i] - 1.7, bz + nbz * half * side, PASSAGE_COVE),
+          decks.vert(bx + nbx * half * side, ceiling[i] - 2, bz + nbz * half * side, PASSAGE_COVE),
+          decks.vert(ax + nax * half * side, ceiling[i - 1] - 2, az + naz * half * side, PASSAGE_COVE),
+        );
+      }
+    }
+
+    // A row of warm lights down the middle, just under it.
+    for (let lamp = PASSAGE_LAMP_SPACING; lamp < along[last]; lamp += PASSAGE_LAMP_SPACING) {
+      let i = 1;
+      while (i < last && along[i] < lamp) i++;
+      const [nx, nz] = normalAt(i);
+      const [ux, uz] = [nz, -nx];
+      const [x, z] = tube.pts[i];
+      const y = ceiling[i] - 0.03;
+      const a = 0.8;
+      const b = 0.35;
+      decks.quad(
+        decks.vert(x + ux * a + nx * b, y, z + uz * a + nz * b, PASSAGE_LAMP),
+        decks.vert(x + ux * a - nx * b, y, z + uz * a - nz * b, PASSAGE_LAMP),
+        decks.vert(x - ux * a - nx * b, y, z - uz * a - nz * b, PASSAGE_LAMP),
+        decks.vert(x - ux * a + nx * b, y, z - uz * a + nz * b, PASSAGE_LAMP),
+      );
+    }
+
+    // A lit header across each mouth, so the opening reads as a portal from outside and in.
+    for (const end of [0, last] as const) {
+      const [x, z] = tube.pts[end];
+      const [nx, nz] = normalAt(end);
+      const [ux, uz] = end === 0 ? [nz, -nx] : [-nz, nx]; // inward along the passage
+      const w = half + 0.6;
+      const base = ceiling[end];
+      face(
+        decks,
+        new THREE.Vector3(x - nx * w, base, z - nz * w),
+        new THREE.Vector3(x + nx * w, base, z + nz * w),
+        new THREE.Vector3(x + nx * w, base + PASSAGE_FACE_HEIGHT, z + nz * w),
+        new THREE.Vector3(x - nx * w, base + PASSAGE_FACE_HEIGHT, z - nz * w),
+        PASSAGE_FACE,
+      );
+      face(
+        decks,
+        new THREE.Vector3(x + ux * 0.04 - nx * (w - 0.25), base + 0.06, z + uz * 0.04 - nz * (w - 0.25)),
+        new THREE.Vector3(x + ux * 0.04 + nx * (w - 0.25), base + 0.06, z + uz * 0.04 + nz * (w - 0.25)),
+        new THREE.Vector3(x + ux * 0.04 + nx * (w - 0.25), base + 0.36, z + uz * 0.04 + nz * (w - 0.25)),
+        new THREE.Vector3(x + ux * 0.04 - nx * (w - 0.25), base + 0.36, z + uz * 0.04 - nz * (w - 0.25)),
+        PASSAGE_LAMP,
+      );
+    }
     n++;
   }
   return n;

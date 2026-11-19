@@ -26,7 +26,7 @@ import {
   type Ring,
 } from './lib/mapdata.ts';
 import { buildRoads, buildStreetMesh, carveRoads, exportStreets, groundBridges, parkRings, placeFurniture, roadRoughness, SegmentIndex, type Road } from './lib/streets.ts';
-import { buildPiers, buildPortals, buildTubes, raiseLids } from './lib/structures.ts';
+import { buildPassages, buildPiers, buildPortals, buildTubes, raiseLids } from './lib/structures.ts';
 import { buildBuildings, collectFootprints, footprintRaster, NEIGHBORHOODS, placeTrees, StreetPoints } from './lib/city.ts';
 import { buildLandmarks, LANDMARK_BUILDING_NAMES, type PikeCorner } from './lib/landmarks.ts';
 import { buildRoutes } from './lib/routes.ts';
@@ -308,16 +308,17 @@ async function main() {
   console.log(`tunnels: ${lids.tubes.length} tubes (${lids.tubes.filter((t) => t.lid).length} lidded), ${lids.cells} lid cells, raised up to ${lids.maxRaise.toFixed(1)} m, ${lids.portals.length} mouths`);
   const grounded = groundBridges(roads, terrain);
   const rough = roadRoughness(roads, terrain);
-  const streetField = carveRoads(terrain, roads, lids.locked);
+  const streetField = carveRoads(terrain, roads, lids.locked, lids.tubes);
   console.log(`street surface roughness: natural ${rough} → carved ${roadRoughness(roads, terrain)}`);
   console.log(`roads: ${roads.length} ways (${roads.filter((r) => r.bridge).length} bridges, ${grounded} OSM bridges on the ground), ${parks.length} parks`);
 
   const marks = new MeshData();
   const decks = new MeshData();
-  buildStreetMesh(roads, marks, decks);
+  const deckGaps = buildStreetMesh(roads, marks, decks);
   const streetIndex = new SegmentIndex();
   for (const r of roads) streetIndex.add(r);
   const portalCount = buildPortals(lids.portals, terrain, decks);
+  const passageCount = buildPassages(lids.tubes, terrain, decks);
   const pierCount = buildPiers(roads, terrain, streetIndex, decks);
   const piers = osm.ways
     .filter((w) => w.tags.man_made === 'pier' || w.tags.man_made === 'breakwater')
@@ -325,7 +326,7 @@ async function main() {
     .filter((p) => p.ring.length >= 3);
   const seawall = buildSeawall(terrain, osm.ways, osm.nodes, decks, piers.map((p) => p.ring));
   console.log(`seawall: ${seawall.toFixed(0)} m`);
-  console.log(`markings ${(marks.idx.length / 3 / 1000).toFixed(0)}k tris, decks ${(decks.idx.length / 3 / 1000).toFixed(1)}k tris (${portalCount} portals, ${pierCount} bridge piers)`);
+  console.log(`markings ${(marks.idx.length / 3 / 1000).toFixed(0)}k tris, decks ${(decks.idx.length / 3 / 1000).toFixed(1)}k tris (${portalCount} portals, ${passageCount} lit passages, ${pierCount} bridge piers, ${deckGaps.openings} deck junction openings on ${deckGaps.runs} runs)`);
 
   const { outlines, parts } = collectFootprints(osm.ways, osm.relations, osm.nodes, byId);
   const skip = new Set(LANDMARK_BUILDING_NAMES);
