@@ -510,7 +510,11 @@ const OVERCAST = {
 /** Under full overcast: diffuse sky light up, direct sun mostly gone, haze closer. */
 const OVERCAST_HEMI_GAIN = 0.3;
 const OVERCAST_SUN_LOSS = 0.82;
-const FOG = { near: 480, far: 2500, overcastNear: 220, overcastFar: 1700 };
+/**
+ * Haze. Long enough that Lake Washington has a far shore from the floating bridge (Mercer Island
+ * is 2.5 km out); the far field draws ground and big buildings out to the fog's far edge.
+ */
+const FOG = { near: 700, far: 4800, overcastNear: 360, overcastFar: 3400 };
 let nightLevel = 0;
 const tint = new THREE.Color();
 const overcastTint = (pair: THREE.Color[]) => tint.lerpColors(pair[0], pair[1], nightLevel);
