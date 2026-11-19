@@ -557,7 +557,9 @@ async function main() {
 
 
   const spawn = spawnPoint(roads, pike);
-  const routes = buildRoutes(roads, osm, spawn);
+  // The region's roads are not in `roads` (they are built and packed separately); the route graph
+  // reads them so the freeways, ramps and exit stubs join the city at the 11 joinCore ends.
+  const routes = buildRoutes(roads, osm, spawn, region?.roads ?? []);
   // Three decimals on graph heights and tree sizes is finer than anything procedural uses, and
   // whole-centimetre coordinates stop JSON.stringify from writing 16 digits per road node.
   const round = (v: number, places: number) => Math.round(v * places) / places;
@@ -566,6 +568,7 @@ async function main() {
     node[1] = round(node[1], 100);
     node[2] = round(node[2], 100);
   }
+  if (routes.graph.speed) routes.graph.speed = routes.graph.speed.map((v) => round(v, 10));
   for (const tree of trees) {
     tree.x = round(tree.x, 100);
     tree.y = round(tree.y, 100);

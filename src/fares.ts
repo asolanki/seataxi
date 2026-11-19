@@ -414,10 +414,20 @@ export class FareGame {
   private dispatch(x: number, z: number) {
     this.from = this.router.nearest(x, z);
     this.fillOffers(this.from);
-    if (!this.offers.length) { this.end('No reachable pickup from here. Return to a city street and restart.'); return; }
     this.phase = 'pickup';
-    this.routeTimer = this.dwell = 0;
+    this.dwell = 0;
     this.manualFocus = false;
+    if (!this.offers.length) {
+      // At the edge of the service area (or after a reset) no rider is reachable from here.
+      // Stay online: the shift clock keeps running and dispatch retries as the taxi drives back.
+      this.target = null;
+      this.route = [];
+      this.focused = null;
+      this.routeTimer = 0.8;
+      this.notify('No riders reachable from here. Drive back onto the map and dispatch will find you.');
+      return;
+    }
+    this.routeTimer = 0;
     this.refocus();
     if (!this.completed) this.notify(`Dispatch: ${this.offers.length} riders waiting. Stop in any ring. Tab picks which one the route leads to.`);
   }
@@ -489,8 +499,15 @@ export class FareGame {
       const from = this.router.nearest(x, z);
       const moved = from !== this.from;
       this.from = from;
-      if (this.phase === 'pickup') this.refocus();
-      else if (moved && this.target) this.route = this.router.route(from, this.target.node);
+      if (this.phase === 'pickup') {
+        if (!this.offers.length) {
+          // Off the mapped network (the barricades, a reset): riders appear again only once the
+          // taxi is back on it, so keep trying instead of ending the shift at the edge.
+          this.fillOffers(from);
+          if (this.offers.length) this.notify(`Dispatch: ${this.offers.length} riders waiting. Stop in any ring. Tab picks which one the route leads to.`);
+        }
+        this.refocus();
+      } else if (moved && this.target) this.route = this.router.route(from, this.target.node);
     }
     if (this.phase === 'pickup') {
       // Any waiting rider can be picked up, not just the one the route leads to.

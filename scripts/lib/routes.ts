@@ -30,16 +30,92 @@ const VENUES: { name: string; lon: number; lat: number; address: string }[] = [
   { name: 'KEXP', lon: -122.35546, lat: 47.62262, address: '472 1st Ave N' },
   { name: 'Seattle Central College', lon: -122.3214, lat: 47.6163, address: '1701 Broadway' },
 ];
+/**
+ * The far side of the service area. Each is a real named place at the end of an exit stub, just
+ * inside its ROAD CLOSED barricade; the build snaps it to that barricade's last street node.
+ */
+const REGION_PLACES: { name: string; lon: number; lat: number }[] = [
+  // I-90 exit 6 (West Mercer Way), the first Mercer Island exit: a real island address, and the
+  // one stub out there whose on-ramp is in the graph, so a fare can leave after dropping off.
+  { name: 'Mercer Island', lon: -122.24783, lat: 47.5907 },
+  // I-5 exit 169 (NE 45th St), east stub: the U District's west edge, a block off campus.
+  { name: 'U District', lon: -122.31759, lat: 47.6613 },
+  // I-90 exit 3 (Rainier Ave S), south stub: Beacon Hill at Rainier Ave S & S Genesee St.
+  { name: 'Beacon Hill', lon: -122.30463, lat: 47.58682 },
+];
+/** The drivable highway region, structurally the subset of highways.ts' RegRoad the router reads. */
+export interface RegionRoad {
+  name: string;
+  kind: 'freeway' | 'ramp' | 'street';
+  oneway: boolean;
+  bridge: boolean;
+  highway: string;
+  pts: [number, number][];
+  heights: number[];
+  barricade: [boolean, boolean];
+  joinCore: [boolean, boolean];
+}
+/** Typical speeds (m/s) the router costs hops by: a long trip takes the freeway the way a driver would. */
+const FREEWAY_SPEED = 29; // ~65 mph, the posted limit on I-5 and I-90
+const EXPRESS_SPEED = 27; // the reversible express lanes, one deck below the mainline
+const RAMP_SPEED = 17; // ~38 mph through a ramp curve
+const ARTERIAL_SPEED = 12; // ~27 mph, a signal every block
+const STREET_SPEED = 9.5; // downtown grid: parked cars, people, one-way pairs
 const PLACE_SNAP = 200;
+/** Stub ends sit up to 260 m from their named place; a core venue's 200 m is too tight there. */
+const REGION_PLACE_SNAP = 260;
+/** One route node per this many metres of region road, plus every corner sharper than ~7°. */
+const ROUTE_STEP = 8;
+const CORNER = 0.12;
+/** Junction keys are 0.1 m buckets of plan position; decks stacked closer than STACK_GAP stay apart. */
+const PLAN_GRID = 10;
+const STACK_GAP = 2.5;
+/** A region end marked joinCore was snapped onto a core endpoint; connect them within this. */
+const CORE_SNAP = 8;
 const key = (x: number, z: number) => `${x.toFixed(4)},${z.toFixed(4)}`;
 
-export function buildRoutes(roads: Road[], osm: OsmData, spawn: { x: number; z: number }) {
+/** Node indices to keep along a region centreline: the ends, regular steps, and real corners. */
+function routeStations(pts: [number, number][]): number[] {
+  if (pts.length < 3) return pts.map((_, i) => i);
+  const out = [0];
+  let since = 0;
+  for (let i = 1; i < pts.length - 1; i++) {
+    since += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+    const [ax, az] = pts[i - 1];
+    const [bx, bz] = pts[i + 1];
+    const heading = Math.atan2(pts[i][0] - ax, pts[i][1] - az);
+    const onward = Math.atan2(bx - pts[i][0], bz - pts[i][1]);
+    const bend = Math.abs(Math.atan2(Math.sin(onward - heading), Math.cos(onward - heading)));
+    if (since >= ROUTE_STEP || bend > CORNER) {
+      out.push(i);
+      since = 0;
+    }
+  }
+  out.push(pts.length - 1);
+  return out;
+}
+
+export function buildRoutes(roads: Road[], osm: OsmData, spawn: { x: number; z: number }, regionRoads: readonly RegionRoad[] = []) {
   const graph: RouteGraph = { nodes: [], edges: [] };
+  const speed: number[] = [];
   const shared = new Map<number, number>();
   const pickupNodes = new Set<number>();
+  const addNode = (x: number, y: number, z: number, typical: number) => {
+    const id = graph.nodes.length;
+    graph.nodes.push([x, y, z]);
+    speed.push(typical);
+    return id;
+  };
   for (const road of roads) {
-    // Keep navigation on city streets; freeways and alleys remain available for free driving.
-    if (road.rank < 1 || road.rank >= 6 || road.way.tags.highway === 'pedestrian') continue;
+    if (road.rank < 1 || road.way.tags.highway === 'pedestrian') continue;
+    const cls = road.way.tags.highway ?? '';
+    const freeway = /^(motorway|trunk)$/.test(cls);
+    const ramp = /^(motorway_link|trunk_link)$/.test(cls);
+    const express = /express/i.test(road.name);
+    // A freeway or ramp tagged one-way is driven one way; the express lanes are reversible, and
+    // surface one-ways stay open both ways because the arcade rules allow it.
+    const directed = (freeway || ramp) && road.oneway && !express;
+    const typical = freeway ? (express ? EXPRESS_SPEED : FREEWAY_SPEED) : ramp ? RAMP_SPEED : road.rank >= 5 ? ARTERIAL_SPEED : STREET_SPEED;
     const originals = new Map<string, number>();
     for (const id of road.way.nodes) {
       const p = osm.nodes.get(id);
@@ -52,17 +128,81 @@ export function buildRoutes(roads: Road[], osm: OsmData, spawn: { x: number; z: 
       if (osmId === undefined && i % 4 !== 0 && i !== road.pts.length - 1) continue;
       let id = osmId === undefined ? undefined : shared.get(osmId);
       if (id === undefined) {
-        id = graph.nodes.length;
-        graph.nodes.push([x, road.heights[i], z]);
+        id = addNode(x, road.heights[i], z, typical);
         if (osmId !== undefined) shared.set(osmId, id);
+      } else {
+        speed[id] = Math.max(speed[id], typical);
       }
-      if (!road.bridge && road.name) pickupNodes.add(id);
+      // Riders never wait on a freeway or a bridge, and never on a ramp.
+      if (!road.bridge && road.name && !freeway && !ramp) pickupNodes.add(id);
       if (previous !== -1 && previous !== id) {
-        // Arcade rules allow both directions; OSM junction topology is still authoritative.
-        graph.edges.push([previous, id], [id, previous]);
+        graph.edges.push([previous, id]);
+        if (!directed) graph.edges.push([id, previous]);
       }
       previous = id;
     }
+  }
+  const coreNodes = graph.nodes.length;
+  // Region junctions are shared OSM nodes: same plan position, same deck. A lower deck of the
+  // Ship Canal express lanes sits within STACK_GAP metres below the mainline, so height splits them.
+  const plan = new Map<string, number[]>();
+  const regionNode = (x: number, y: number, z: number, typical: number) => {
+    const k = `${Math.round(x * PLAN_GRID)},${Math.round(z * PLAN_GRID)}`;
+    const near = plan.get(k);
+    if (near) {
+      for (const id of near) {
+        if (Math.abs(graph.nodes[id][1] - y) > STACK_GAP) continue;
+        speed[id] = Math.max(speed[id], typical);
+        return id;
+      }
+    }
+    const id = addNode(x, y, z, typical);
+    if (near) near.push(id);
+    else plan.set(k, [id]);
+    return id;
+  };
+  const ends: { node: number; joinCore: boolean; barricaded: boolean; street: string; x: number; z: number }[] = [];
+  for (const road of regionRoads) {
+    if (road.pts.length < 2) continue;
+    const express = /express/i.test(road.name);
+    const typical = road.kind === 'freeway' ? (express ? EXPRESS_SPEED : FREEWAY_SPEED) : road.kind === 'ramp' ? RAMP_SPEED : STREET_SPEED;
+    // The express lanes are reversible, so gameplay takes them both ways; every other one-way
+    // freeway or ramp is driven the way OSM tags it.
+    const directed = road.kind !== 'street' && road.oneway && !express;
+    const stations = routeStations(road.pts);
+    let previous = -1;
+    for (let s = 0; s < stations.length; s++) {
+      const i = stations[s];
+      const id = regionNode(road.pts[i][0], road.heights[i], road.pts[i][1], typical);
+      if (previous !== -1 && previous !== id) {
+        graph.edges.push([previous, id]);
+        if (!directed) graph.edges.push([id, previous]);
+      }
+      previous = id;
+      if (s === 0 || s === stations.length - 1) {
+        const end = s === 0 ? 0 : 1;
+        ends.push({
+          node: id, joinCore: road.joinCore[end], barricaded: road.barricade[end],
+          street: road.kind === 'street' ? road.name : '', x: road.pts[i][0], z: road.pts[i][1],
+        });
+      }
+    }
+  }
+  // joinCore snapped each of these ends onto the core road endpoint it continues as. Connect the
+  // two graphs there so a fare can leave downtown onto I-5 or I-90 and come back.
+  let joined = 0;
+  for (const end of ends) {
+    if (!end.joinCore) continue;
+    let best = -1;
+    let distance = CORE_SNAP;
+    for (let i = 0; i < coreNodes; i++) {
+      const p = graph.nodes[i];
+      const d = Math.hypot(p[0] - end.x, p[2] - end.z);
+      if (d < distance) { distance = d; best = i; }
+    }
+    if (best < 0) continue;
+    graph.edges.push([end.node, best], [best, end.node]);
+    joined++;
   }
   const router = new Router(graph);
   const root = router.nearest(spawn.x, spawn.z);
@@ -75,8 +215,10 @@ export function buildRoutes(roads: Road[], osm: OsmData, spawn: { x: number; z: 
   }
   // Drop disconnected street islands so nearest() can never strand a fare on one.
   const remap = new Map<number, number>();
-  const connected: RouteGraph = { nodes: [], edges: [] };
-  for (const id of reached) { remap.set(id, connected.nodes.length); connected.nodes.push(graph.nodes[id]); }
+  const connectedNodes: [number, number, number][] = [];
+  const connectedSpeed: number[] = [];
+  for (const id of reached) { remap.set(id, connectedNodes.length); connectedNodes.push(graph.nodes[id]); connectedSpeed.push(speed[id]); }
+  const connected: RouteGraph = { nodes: connectedNodes, edges: [], speed: connectedSpeed };
   for (const [a, b] of graph.edges) if (reached.has(a) && reached.has(b)) connected.edges.push([remap.get(a)!, remap.get(b)!]);
   const candidates = new Map<string, [number, number]>();
   for (const [id, tags] of osm.nodeTags) {
@@ -92,6 +234,26 @@ export function buildRoutes(roads: Road[], osm: OsmData, spawn: { x: number; z: 
   for (const v of VENUES) candidates.set(v.name, project(v.lon, v.lat));
   const places: Place[] = [];
   const taken = new Set<number>();
+  // Stub ends are the only spots out there a rider can stand: just inside a ROAD CLOSED barricade.
+  const stubEnds: { node: number; x: number; z: number; street: string }[] = [];
+  for (const end of ends) {
+    const node = remap.get(end.node);
+    if (node !== undefined && end.barricaded && end.street) stubEnds.push({ node, x: end.x, z: end.z, street: end.street });
+  }
+  for (const p of REGION_PLACES) {
+    const [x, z] = project(p.lon, p.lat);
+    let best: { node: number; x: number; z: number; street: string } | null = null;
+    let distance = REGION_PLACE_SNAP;
+    for (const end of stubEnds) {
+      if (taken.has(end.node)) continue;
+      const d = Math.hypot(end.x - x, end.z - z);
+      if (d < distance) { distance = d; best = end; }
+    }
+    if (!best) { console.log(`routing: no barricaded stub within ${REGION_PLACE_SNAP} m of ${p.name}`); continue; }
+    taken.add(best.node);
+    places.push({ name: p.name, node: best.node });
+    console.log(`routing: ${p.name} at the ${best.street} barricade (${distance.toFixed(0)} m from its address)`);
+  }
   for (const [name, [x, z]] of candidates) {
     // The nearest named-street node not already some other place's stop.
     let best = -1, distance = Infinity;
@@ -107,6 +269,12 @@ export function buildRoutes(roads: Road[], osm: OsmData, spawn: { x: number; z: 
     places.push({ name, node: best });
   }
   if (places.length < 2) throw new Error('Fares need at least two reachable mapped places');
-  console.log(`routing: ${connected.nodes.length} nodes, ${connected.edges.length} edges, ${places.length} reachable places`);
+  const regionReached = [...reached].filter((id) => id >= coreNodes).length;
+  console.log(
+    `routing: ${connected.nodes.length} nodes, ${connected.edges.length} edges, ${places.length} reachable places; ` +
+      `${regionRoads.length} region roads, ${joined}/${ends.filter((e) => e.joinCore).length} core joins, ` +
+      `${stubEnds.length} stub ends, ${regionReached} region nodes reached`,
+  );
+  if (regionRoads.length && !regionReached) console.log('routing: WARNING the region did not join the core graph');
   return { graph: connected, places };
 }

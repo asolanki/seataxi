@@ -415,6 +415,87 @@ export const SCENARIOS: Scenario[] = [
     crash: ['I want my mom.', 'Is the car okay? Am I okay?'],
     thanks: ['That was… fine? Is it always like that?'],
   },
+  {
+    label: 'Mercer Island PM, bridge loyalist', slots: ['mon'], weight: 2.2, comfortRouting: true,
+    profile: {
+      look: { outfit: '#3d4f63', accessory: 'lanyard', bg: '#f2b33d' }, age: [33, 46],
+      bios: [
+        'Bought on Mercer for the schools. The schools are fine. The commute is the personality.',
+        'Manages nine people and one bridge that has been two years from done for two years.',
+        'Lives past the first Mercer exit. Considers the second exit "town."',
+      ],
+    },
+    from: ['Amazon Day 1', 'Mercer Island'], to: ['Mercer Island', 'Amazon Day 1'], temperament: COMMUTER,
+    hello: [
+      '{place}. Take the floating bridge. I don\'t do the surface streets.',
+      '{place}. The express lanes are open? They\'re always "open."',
+      '{place}. If we\'re not on the bridge in four minutes I\'m writing a post about it.',
+    ],
+    cheer: ['This is the only part of the day I like.', 'The lake looks expensive today.', 'Mercer is the edge of the service area. Literally.'],
+    crash: ['That\'s coming out of someone\'s Azure budget.'],
+    thanks: ['Good. My 9:30 could have been an email.'],
+  },
+  {
+    label: 'Bellevue tech bro, out of range', slots: ['fri', 'sun'], weight: 1.6,
+    profile: {
+      look: { outfit: '#2e3440', accessory: 'vest', bg: '#e8e2d0' }, age: [24, 34],
+      bios: [
+        'Lives in Bellevue, works in South Lake Union, tells people he lives in Seattle.',
+        'Wanted Bellevue in the app. The app offered Mercer Island and a growth opportunity.',
+        'Calls the edge of the service area "a moat."',
+      ],
+    },
+    from: ['Pike Place Market', 'Amazon Spheres', 'Pacific Place'], to: ['Mercer Island'], temperament: INSIDER,
+    hello: [
+      '{place}. Yeah, Mercer is fine. Bellevue\'s like ten more minutes, right?',
+      '{place}. The app won\'t take Bellevue. That\'s a growth opportunity, buddy.',
+      '{place}. I\'m meeting my co-founder at the Mercer QFC. Long story.',
+    ],
+    cheer: ['This car is going to be huge.', 'Do you have a referral code? For the car?'],
+    crash: ['I\'m going to tweet about this. Positively!'],
+    thanks: ['Mercer. Close enough. Tell your product team I said "moat."'],
+  },
+  {
+    label: 'UW grad student, defense at 3', slots: ['mon', 'sat'], weight: 1.8,
+    profile: {
+      look: { outfit: '#4a5560', accessory: 'hoodie', bg: '#9fb4c7' }, age: [25, 34],
+      bios: [
+        'Six years into a PhD on kelp. The committee is meeting for the third time. The kelp is fine.',
+        'TAs two sections, delivers for an app, and has not slept since the last committee meeting.',
+        'Her defense is at 3. It is 2:47, and the slides still say "draft."',
+      ],
+    },
+    from: ['Capitol Hill Station', 'U District'], to: ['U District', 'Capitol Hill Station'],
+    temperament: { ...COMMUTER, urgency: 2.2, comfortLoss: 0.7 },
+    hello: [
+      '{place}. I have twenty minutes and one slide about kelp.',
+      '{place}. If I\'m late they meet without me and I get a fourth year.',
+      '{place}. Please. I rehearsed this talk in a bus tunnel.',
+    ],
+    cheer: ['I\'m putting this in the acknowledgements.', 'Faster than the 44.', 'The committee is going to ask about this.'],
+    crash: ['That\'s an appendix now.'],
+    thanks: ['Thank you. If they ask about the bridge, I\'m citing you.'],
+  },
+  {
+    label: 'Beacon Hill homeowner, priced in', slots: ['mon', 'sun'], weight: 1.5,
+    profile: {
+      look: { outfit: '#8a3b2e', accessory: 'flannel', bg: '#b7b49a' }, age: [34, 56],
+      bios: [
+        'Her parents bought the house on Beacon Hill in 1989 for $87,000. Zillow says $1.4 million. She still lives in it.',
+        'Works for the county. Takes the light rail. Tonight the light rail is single-tracking.',
+        'Has been to nine meetings about a bike lane and one about her mother\'s care.',
+      ],
+    },
+    from: ['City Hall', 'Beacon Hill'], to: ['Beacon Hill', 'City Hall'], temperament: COMMUTER,
+    hello: [
+      '{place}. Rainier, not the freeway. Okay, the freeway is fine. It\'s faster.',
+      '{place}. My mom\'s house. I\'m not selling it. Everyone asks.',
+      '{place}. The light rail was supposed to change everything. It changed the rent.',
+    ],
+    cheer: ['This is the only fast thing left in this city.', 'From the top of the hill you can see both skylines. You can\'t afford either.'],
+    crash: ['That\'s a pothole with a brand.'],
+    thanks: ['Thanks. Tell the algorithm my mom says hi.'],
+  },
 ];
 
 /** Share of the fare (fare + speed bonus) that reaches the driver; tips and bounties are kept in full. */
