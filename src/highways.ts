@@ -173,7 +173,9 @@ function signGroup(signs: RegionSignData[], anisotropy: number): THREE.Group {
   geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
   geo.setIndex(idx);
-  group.add(new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ map: texture, side: THREE.DoubleSide })));
+  // FrontSide only: a DoubleSide board shows the back of the far face through the near one,
+  // which reads as mirrored text from every approach.
+  group.add(new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ map: texture, side: THREE.FrontSide })));
   if (postPos.length) {
     const postGeo = new THREE.BufferGeometry();
     postGeo.setAttribute('position', new THREE.Float32BufferAttribute(postPos, 3));

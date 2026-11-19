@@ -49,18 +49,20 @@ const GREENBELT_SLOPE = 0.42;
 const MASK_RES = 20;
 const DENSITY_RES = 80;
 /** Triangles are grouped into squares of this size for culling. */
-const FAR_TILE = 1000;
+const FAR_TILE = 1500;
 /** Draw distances: ground and big buildings until the fog has swallowed them; houses closer in. */
 const GROUND_RANGE = 2700;
 const BIG_RANGE = 2700;
-const SMALL_RANGE = 1500;
+/** Across open water the shore must stay visible past the fog's old reach; only lake tiles pay. */
+const LAKE_RANGE = 4600;
+const SMALL_RANGE = 500;
 /**
  * Far buildings farther than this past the highway region's edge are never drawn (the camera stays
  * inside the region; tiles switch on within BIG_RANGE of their bounds), so they aren't fetched either.
  */
 export const FAR_BUILDING_REACH = BIG_RANGE + FAR_TILE;
 /** Footprints smaller than this are sheds and garages: not drawn. */
-const MIN_FOOTPRINT = 45;
+const MIN_FOOTPRINT = 55;
 /** Below this footprint, and with no height or levels, a building is a house-tier mass. */
 const BIG_FOOTPRINT = 600;
 /** Outlines fill at least this share of their oriented box are drawn as that box. */
@@ -251,6 +253,56 @@ function axis(r0: number, r1: number, f0: number, f1: number): { v: number[]; i0
   return { v, i0: before.length, i1: before.length + inner.length };
 }
 
+
+/**
+ * The far field's ground around the highway region: a ring from REGION's outer rectangle to
+ * FAR_AREA. Its inner edge underlaps the region's own ground by a few meters and takes the
+ * region's height (and tint where available), so the two surfaces share one continuous edge
+ * instead of the far field running underneath the whole region.
+ */
+function buildRegionOuterGround(
+  region: FarRegion,
+  height: (x: number, z: number) => number,
+  color: (x: number, z: number, h: number) => THREE.Color,
+  bounds: { x0: number; z0: number; x1: number; z1: number },
+): Soup {
+  const [rx0, rz0] = project(REGION.west, REGION.north);
+  const [rx1, rz1] = project(REGION.east, REGION.south);
+  const pad = 6;
+  const ax = axis(rx0 - pad, rx1 + pad, bounds.x0, bounds.x1);
+  const az = axis(rz0 - pad, rz1 + pad, bounds.z0, bounds.z1);
+  const nx = ax.v.length;
+  const soup = new Soup();
+  const grid = new Int32Array(nx * az.v.length).fill(-1);
+  const at = (i: number, j: number) => {
+    const g = j * nx + i;
+    if (grid[g] >= 0) return grid[g];
+    const x = ax.v[i];
+    const z = az.v[j];
+    const inside = x >= rx0 - pad && x <= rx1 + pad && z >= rz0 - pad && z <= rz1 + pad;
+    const h = inside ? region.groundAt(x, z) : height(x, z);
+    const tint = inside && region.colorAt ? region.colorAt(x, z, h) : color(x, z, h);
+    grid[g] = soup.vert(x, h, z, tint);
+    return grid[g];
+  };
+  for (let j = 0; j + 1 < az.v.length; j++) {
+    for (let i = 0; i + 1 < nx; i++) {
+      // No far ground inside the region: it has its own, finer surface. Only the underlap band
+      // beside the boundary is kept so the two meshes share one edge.
+      const cx = (ax.v[i] + ax.v[i + 1]) / 2;
+      const cz = (az.v[j] + az.v[j + 1]) / 2;
+      if (cx > rx0 && cx < rx1 && cz > rz0 && cz < rz1) continue;
+      const a = at(i, j);
+      const b = at(i + 1, j);
+      const c = at(i + 1, j + 1);
+      const d = at(i, j + 1);
+      soup.triUp(a, b, c);
+      soup.triUp(a, c, d);
+    }
+  }
+  return soup;
+}
+
 function buildGround(
   terrain: Float32Array,
   ground: Uint8Array,
@@ -416,6 +468,8 @@ export interface FarRegion {
   inside(x: number, z: number): boolean;
   groundAt(x: number, z: number): number;
   nearRoad(x: number, z: number, radius: number): boolean;
+  /** The region's ground tint, so the underlap band matches its own palette. */
+  colorAt?(x: number, z: number, h: number): THREE.Color;
 }
 
 /** A simple box collider for a far building the taxi can reach from a region road. */
@@ -481,7 +535,7 @@ function buildBuildings(elements: OverpassElement[], groundAt: (x: number, z: nu
 
 // ---------- packing ----------
 /** Sort triangles into FAR_TILE squares and emit one buffer set plus the tile table. */
-function pack(layers: { soup: Soup; range: number }[]): FarLayer {
+function pack(layers: { soup: Soup; range: number | ((minX: number, minZ: number, maxX: number, maxZ: number) => number) }[]): FarLayer {
   const verts = layers.reduce((n, l) => n + l.soup.pos.length / 3, 0);
   const pos = new Float32Array(verts * 3);
   const col = new Uint8Array(verts * 3);
@@ -515,7 +569,8 @@ function pack(layers: { soup: Soup; range: number }[]): FarLayer {
           }
         }
       }
-      tiles.push(start, at - start, min[0], min[1], min[2], max[0], max[1], max[2], range);
+      const rangeAt = typeof range === 'number' ? range : range(min[0], min[2], max[0], max[2]);
+      tiles.push(start, at - start, min[0], min[1], min[2], max[0], max[1], max[2], rangeAt);
     }
     base += p.length / 3;
   }
@@ -572,12 +627,18 @@ export async function buildFarField(terrain: Float32Array, ground: Uint8Array, r
     const built = smoothstep(0.12, 0.35, density.mean(x, z, DENSITY_RES) / 255);
     return out.copy(GROUND_LEAFY).lerp(GROUND_URBAN, built).lerp(GROUND_GREEN, g);
   };
-  const groundSoup = buildGround(terrain, ground, height, color, bounds);
+  const groundSoup = region
+    ? buildRegionOuterGround(region, height, color, bounds)
+    : buildGround(terrain, ground, height, color, bounds);
 
   const groundAt = (x: number, z: number) => (isWater(x, z) ? 0 : dem(x, z));
   const { big, small, count, blocks } = buildBuildings(elements, groundAt, region);
-  const groundLayer = pack([{ soup: groundSoup, range: GROUND_RANGE }]);
-  const buildingLayer = pack([{ soup: big, range: BIG_RANGE }, { soup: small, range: SMALL_RANGE }]);
+  const lakeRange = (_minX: number, _minZ: number, maxX: number) => (maxX > 5200 ? LAKE_RANGE : GROUND_RANGE);
+  const groundLayer = pack([{ soup: groundSoup, range: lakeRange }]);
+  const buildingLayer = pack([
+    { soup: big, range: (_minX: number, _minZ: number, maxX: number) => (maxX > 5200 ? LAKE_RANGE : BIG_RANGE) },
+    { soup: small, range: SMALL_RANGE },
+  ]);
   const summary = `far field: ground ${(groundLayer.idx.length / 3 / 1000).toFixed(0)}k tris, ${count} buildings `
     + `${(buildingLayer.idx.length / 3 / 1000).toFixed(0)}k tris (${(small.idx.length / 3 / 1000).toFixed(0)}k house-tier), `
     + `${groundLayer.tiles.length / 9 + buildingLayer.tiles.length / 9} tiles`;
