@@ -63,12 +63,22 @@ const SHOULDER = 7;
 /** Run ends this close to a road are junctions, not dead ends; heights must agree too. */
 const JUNCTION_MERGE = 12;
 const JUNCTION_HEIGHT = 2.5;
-/** Street extensions run this far from the ramp terminal, then a barricade. */
+/** Street extensions run this far each way from the ramp terminal, then a barricade. */
 const STREET_REACH = 250;
 /** Ramps to another freeway continue this far onto it, then a barricade. */
 const FREEWAY_STUB = 300;
 /** Region ways may run this deep into AREA to meet the core road endpoint they continue as. */
 const CORE_JOIN_DEPTH = 12;
+/** A street that continues in the core is walked out from the city edge this far to meet its stub. */
+const CORE_STREET_REACH = 900;
+/** The region vertex that starts that walk must be this close to the core road's endpoint. */
+const CORE_STREET_GAP = 45;
+/** Core road endpoints this far inside the core count as lying on the city edge. */
+const EDGE_BAND = 160;
+/** A barricaded street stub this close to the city is connected along the real street grid. */
+const STUB_CONNECT_EDGE = 1600;
+/** Longest street-grid path used to join such a stub to the drivable network. */
+const STUB_CONNECT_REACH = 2000;
 
 /** Fixed tuning for the look. */
 const ASPHALT = new THREE.Color('#5a6065');
@@ -455,53 +465,79 @@ function clipRuns(pts: [number, number][]): [number, number][][] {
   return runs.filter((r) => r.length >= 2 && cumulative(r)[r.length - 1] > 3);
 }
 
-/** Walk one non-motorway street away from a node, keeping STREET_REACH meters of it. */
-function walkStreet(start: RegWay, fromNode: number, byNode: Map<number, RegWay[]>, reach: number): { way: RegWay; pts: [number, number][] }[] {
-  const out: { way: RegWay; pts: [number, number][] }[] = [];
+/** A stretch of one street way covered by a stub, in vertex-index units (fractional = trimmed). */
+interface StreetStretch { way: RegWay; from: number; to: number }
+
+/** The point at fractional vertex index `at` of a way. */
+function streetPoint(way: RegWay, at: number): [number, number] {
+  const i = Math.floor(at);
+  const t = at - i;
+  if (t < 1e-6) return way.pts[i];
+  const a = way.pts[i];
+  const b = way.pts[Math.min(i + 1, way.pts.length - 1)];
+  return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+}
+
+/**
+ * Walk one non-motorway street away from a node for STREET_REACH metres. Both directions are
+ * walked separately: an interchange's off-ramp and on-ramp terminals land on the same street,
+ * usually on opposite sides of the ramp, so one walk alone leaves the stub with no way back.
+ */
+function walkStreet(start: RegWay, fromNode: number, byNode: Map<number, RegWay[]>, reach: number, forward: boolean) {
+  const stretches: StreetStretch[] = [];
   const used = new Set<RegWay>();
   let way = start;
   let node = fromNode;
   let budget = reach;
+  let far: [number, number] | null = null;
+  let farWay: RegWay | null = null;
+  let farNode: number | null = null;
+  let resumed = false;
   for (;;) {
     if (used.has(way) || budget < 2) break;
     used.add(way);
     const at = way.nodes.indexOf(node);
     if (at < 0) break;
-    const forward = at <= way.nodes.length / 2;
-    const seq = forward ? way.nodes.slice(at) : way.nodes.slice(0, at + 1).reverse();
-    const pts: [number, number][] = [];
+    // A way resumed at a junction starts from its end; carry on away from it, not back along it.
+    if (resumed) forward = at === 0 ? true : at === way.nodes.length - 1 ? false : forward;
+    const step = forward ? 1 : -1;
     let length = 0;
-    let lastNode = seq[0];
-    for (let i = 0; i < seq.length; i++) {
-      const p = way.pts[i === 0 ? at : forward ? at + i : at - i];
-      if (!p) break;
-      if (pts.length) length += dist2(pts[pts.length - 1][0], pts[pts.length - 1][1], p[0], p[1]);
-      pts.push(p);
-      lastNode = seq[i];
-      if (length >= budget) break;
+    let i = at;
+    let end = at;
+    while (i + step >= 0 && i + step < way.pts.length) {
+      const seg = dist2(way.pts[i][0], way.pts[i][1], way.pts[i + step][0], way.pts[i + step][1]);
+      if (length + seg >= budget) {
+        end = i + step * ((budget - length) / seg);
+        length = budget;
+        break;
+      }
+      length += seg;
+      i += step;
+      end = i;
     }
-    // Trim the last segment to the remaining budget.
-    if (length > budget && pts.length >= 2) {
-      const [ax, az] = pts[pts.length - 2];
-      const [bx, bz] = pts[pts.length - 1];
-      const seg = dist2(ax, az, bx, bz);
-      const t = (budget - (length - seg)) / seg;
-      pts[pts.length - 1] = [ax + (bx - ax) * t, az + (bz - az) * t];
-      length = budget;
+    if (end !== at) {
+      stretches.push({ way, from: Math.min(at, end), to: Math.max(at, end) });
+      far = streetPoint(way, end);
+      const whole = Math.round(end);
+      if (Math.abs(end - whole) < 1e-6) {
+        farWay = way;
+        farNode = way.nodes[whole];
+      }
     }
-    out.push({ way, pts });
     budget -= length;
+    // A fractional end is the budget running out mid-block: the service-area edge.
+    if (Math.abs(end - Math.round(end)) > 1e-6) break;
+    const lastNode = way.nodes[Math.round(end)];
+    if (budget < 2) break;
     // Continue through a degree-2 node with the same street name; a junction is where it ends.
-    const others = (byNode.get(lastNode) ?? []).filter((w) => w !== way && isRoadway(w.tags) && !HW.test(w.tags.highway ?? ''));
-    const sameName = others.filter((w) => (w.tags.name ?? '') === (way.tags.name ?? ''));
-    if (sameName.length === 1) {
-      way = sameName[0];
-      node = lastNode;
-      continue;
-    }
-    break;
+    const sameName = (byNode.get(lastNode) ?? []).filter((w) =>
+      w !== way && isRoadway(w.tags) && !HW.test(w.tags.highway ?? '') && (w.tags.name ?? '') === (way.tags.name ?? ''));
+    if (sameName.length !== 1) break;
+    way = sameName[0];
+    node = lastNode;
+    resumed = true;
   }
-  return out;
+  return { stretches, far, farWay, farNode };
 }
 
 /** Follow a freeway away from a ramp end for FREEWAY_STUB meters, in the same direction of travel. */
@@ -549,7 +585,7 @@ function walkFreewayStub(start: RegWay, fromNode: number, byNode: Map<number, Re
 }
 
 /** All drivable region ways: I-5/I-90, every ramp hanging off them, the streets ramps land on. */
-function selectRoads(osm: RegOsm): RegRoad[] {
+function selectRoads(osm: RegOsm, core: Road[]): RegRoad[] {
   const byNode = new Map<number, RegWay[]>();
   for (const way of osm.ways) {
     if (!isRoadway(way.tags)) continue;
@@ -582,27 +618,9 @@ function selectRoads(osm: RegOsm): RegRoad[] {
     for (const run of clipRuns(resample(way.pts, 3))) built.push(makeRoad(way, run, kind));
   }
 
-  // Streets at ramp ends: 250 m along the network, in both directions from the terminal node.
-  const seenStreet = new Set<string>();
-  const addStreet = (way: RegWay, node: number) => {
-    if (HW.test(way.tags.highway ?? '')) return;
-    const key = `${way.id}`;
-    const parts = walkStreet(way, node, byNode, STREET_REACH);
-    parts.forEach((part, pi) => {
-      const id = `${key}:${part.pts[0][0].toFixed(0)},${part.pts[0][1].toFixed(0)}`;
-      if (seenStreet.has(id)) return;
-      seenStreet.add(id);
-      const runs = clipRuns(resample(part.pts, 3));
-      runs.forEach((run, ri) => {
-        const road = makeRoad(way, run, 'street');
-        // Only the far end of the whole extension is the service-area edge; every earlier way
-        // joint stays open so the player can drive the 250 m.
-        if (pi === 0 && ri === 0) road.force[0] = false;
-        if (pi === parts.length - 1 && ri === runs.length - 1) road.force[1] = true;
-        built.push(road);
-      });
-    });
-  };
+  // Street attachments: every point where a selected ramp meets a drivable street.
+  const attaches: { way: RegWay; node: number }[] = [];
+  const seenAttach = new Set<string>();
   // Ramps to another freeway: 300 m onto it, then a barricade.
   const stubs = new Set<string>();
   for (const way of selected) {
@@ -611,7 +629,10 @@ function selectRoads(osm: RegOsm): RegRoad[] {
       for (const other of byNode.get(node) ?? []) {
         if (selected.has(other)) continue;
         if (isRoadway(other.tags) && !HW.test(other.tags.highway ?? '')) {
-          addStreet(other, node);
+          const key = `${other.id}:${node}`;
+          if (seenAttach.has(key)) continue;
+          seenAttach.add(key);
+          attaches.push({ way: other, node });
           continue;
         }
         if (!HW.test(other.tags.highway ?? '') || isLink(other.tags)) continue;
@@ -631,7 +652,177 @@ function selectRoads(osm: RegOsm): RegRoad[] {
       }
     }
   }
-  // Street extensions that begin at a ramp terminal: mark their start as a junction.
+  // Street extensions: 250 m each way from every attachment, merged per way. An interchange's
+  // off-ramp and on-ramp terminals land on the same street, so their overlapping walks become
+  // one continuous street: the exit stub can be left again instead of ending at its barricade.
+  const covered = new Map<number, StreetStretch[]>();
+  const openEnds = new Set<string>();
+  const farEnds = new Set<string>();
+  const farList: { way: RegWay; node: number; point: [number, number]; name: string }[] = [];
+  const pointKey = (p: [number, number]) => `${p[0].toFixed(1)},${p[1].toFixed(1)}`;
+  for (const { way, node } of attaches) {
+    const at = way.nodes.indexOf(node);
+    if (at < 0) continue;
+    openEnds.add(pointKey(way.pts[at]));
+    for (const forward of [true, false]) {
+      const walk = walkStreet(way, node, byNode, STREET_REACH, forward);
+      for (const stretch of walk.stretches) {
+        const list = covered.get(stretch.way.id);
+        if (list) list.push(stretch); else covered.set(stretch.way.id, [stretch]);
+      }
+      if (walk.far && walk.stretches.length) {
+        farEnds.add(pointKey(walk.far));
+        if (walk.farWay && walk.farNode !== null) {
+          farList.push({ way: walk.farWay, node: walk.farNode, point: walk.far, name: walk.farWay.tags.name ?? '' });
+        }
+      }
+    }
+  }
+  const emitStreet = (run: StreetStretch) => {
+    const pts: [number, number][] = [streetPoint(run.way, run.from)];
+    for (let i = Math.floor(run.from) + 1; i <= Math.floor(run.to); i++) pts.push(run.way.pts[i]);
+    if (run.to - Math.floor(run.to) > 1e-6) pts.push(streetPoint(run.way, run.to));
+    for (const line of clipRuns(resample(pts, 3))) {
+      if (line.length < 2) continue;
+      const road = makeRoad(run.way, line, 'street');
+      // A ramp terminal stays open; the far end of a walk is the service-area edge. A run end at
+      // an interior way joint is left to the height solve, which sees the junction there.
+      for (const e of [0, 1] as const) {
+        const p = road.pts[e === 0 ? 0 : road.pts.length - 1];
+        const k = pointKey(p);
+        if (openEnds.has(k)) road.force[e] = false;
+        else if (farEnds.has(k)) road.force[e] = true;
+      }
+      built.push(road);
+    }
+  };
+  // A street that continues in the core just outside AREA is the city's edge, not the service
+  // edge: walk it out from the core up to CORE_STREET_REACH so the exit stub meets the city.
+  // Rainier Ave S needs this — Beacon Hill's return is the surface street, not a loop over I-90
+  // to Mercer and back because the only I-90 entrance at Rainier faces east.
+  const streetByName = new Map<string, RegWay[]>();
+  for (const way of osm.ways) {
+    if (!isRoadway(way.tags) || HW.test(way.tags.highway ?? '')) continue;
+    const name = way.tags.name ?? '';
+    if (!name) continue;
+    const list = streetByName.get(name);
+    if (list) list.push(way); else streetByName.set(name, [way]);
+  }
+  // Street nodes walked out from the core: a stub that reaches one of these has a way back to
+  // the city on the surface, not just to another freeway stub.
+  const coreSide = new Set<number>();
+  const nearEdge = (x: number, z: number) =>
+    x < X0 + EDGE_BAND || x > X1 - EDGE_BAND || z < Z0 + EDGE_BAND || z > Z1 - EDGE_BAND;
+  for (const road of core) {
+    const ways = road.name ? streetByName.get(road.name) : undefined;
+    if (!ways || road.pts.length < 2) continue;
+    for (const e of [0, road.pts.length - 1] as const) {
+      const [cx, cz] = road.pts[e];
+      if (!nearEdge(cx, cz)) continue;
+      let bestWay: RegWay | null = null;
+      let bestAt = -1;
+      let bestD = CORE_STREET_GAP;
+      for (const way of ways) {
+        for (let i = 0; i < way.pts.length; i++) {
+          const [x, z] = way.pts[i];
+          if (insideCorePad(x, z, 0)) continue;
+          const d = dist2(x, z, cx, cz);
+          if (d < bestD) { bestD = d; bestWay = way; bestAt = i; }
+        }
+      }
+      if (!bestWay) continue;
+      const nextF = bestWay.pts[bestAt + 1];
+      const nextB = bestWay.pts[bestAt - 1];
+      const dF = nextF ? dist2(nextF[0], nextF[1], cx, cz) : -1;
+      const dB = nextB ? dist2(nextB[0], nextB[1], cx, cz) : -1;
+      const walk = walkStreet(bestWay, bestWay.nodes[bestAt], byNode, CORE_STREET_REACH, dF >= dB);
+      for (const stretch of walk.stretches) {
+        const list = covered.get(stretch.way.id);
+        if (list) list.push(stretch); else covered.set(stretch.way.id, [stretch]);
+        for (let i = Math.ceil(stretch.from); i <= Math.floor(stretch.to); i++) coreSide.add(stretch.way.nodes[i]);
+      }
+      openEnds.add(pointKey(bestWay.pts[bestAt]));
+    }
+  }
+  // A barricaded stub that is a short street walk from the drivable network is not the edge of
+  // the service area. Connect it along the real street grid: Beacon Hill's Rainier Ave S stub
+  // meets S Dearborn and the SoDo streets just past its 250 m, and that is the way back to
+  // downtown, because the only I-90 entrance at Rainier faces east.
+  const streetAdj = new Map<number, { to: number; way: RegWay; i: number; d: number }[]>();
+  for (const way of osm.ways) {
+    if (!isRoadway(way.tags) || HW.test(way.tags.highway ?? '')) continue;
+    for (let i = 1; i < way.nodes.length; i++) {
+      const d = dist2(way.pts[i - 1][0], way.pts[i - 1][1], way.pts[i][0], way.pts[i][1]);
+      if (d < 0.5) continue;
+      for (const [a, b] of [[way.nodes[i - 1], way.nodes[i]], [way.nodes[i], way.nodes[i - 1]]] as [number, number][]) {
+        let list = streetAdj.get(a);
+        if (!list) streetAdj.set(a, (list = []));
+        list.push({ to: b, way, i: i - 1, d });
+      }
+    }
+  }
+  const coveredNodes = new Map<number, string>();
+  for (const list of covered.values()) {
+    for (const stretch of list) {
+      const name = stretch.way.tags.name ?? '';
+      for (let i = Math.ceil(stretch.from); i <= Math.floor(stretch.to); i++) coveredNodes.set(stretch.way.nodes[i], name);
+    }
+  }
+  const outsideCore = (x: number, z: number) => Math.max(0, X0 - x, x - X1, Z0 - z, z - Z1);
+  const connectedNames = new Set<string>();
+  farList.sort((a, b) => outsideCore(...a.point) - outsideCore(...b.point));
+  for (const far of farList) {
+    // One connection per street: the end nearest the city is the way back; the far end that
+    // carries a fare stop stays the service edge with its barricade.
+    if (connectedNames.has(far.name)) continue;
+    if (outsideCore(...far.point) > STUB_CONNECT_EDGE) continue;
+    const dist = new Map<number, number>([[far.node, 0]]);
+    const parent = new Map<number, { from: number; way: RegWay; i: number }>();
+    const queue = [far.node];
+    const done = new Set<number>();
+    let target = -1;
+    while (queue.length) {
+      let bi = 0;
+      for (let i = 1; i < queue.length; i++) if (dist.get(queue[i])! < dist.get(queue[bi])!) bi = i;
+      const at = queue.splice(bi, 1)[0];
+      if (done.has(at)) continue;
+      done.add(at);
+      const dAt = dist.get(at)!;
+      if (dAt > STUB_CONNECT_REACH) break;
+      if (at !== far.node && coveredNodes.has(at) && coveredNodes.get(at) !== far.name && coreSide.has(at)) { target = at; break; }
+      for (const edge of streetAdj.get(at) ?? []) {
+        const d = dAt + edge.d;
+        if (d > STUB_CONNECT_REACH || d >= (dist.get(edge.to) ?? Infinity)) continue;
+        dist.set(edge.to, d);
+        parent.set(edge.to, { from: at, way: edge.way, i: edge.i });
+        queue.push(edge.to);
+      }
+    }
+    if (target < 0) continue;
+    for (let at = target; at !== far.node;) {
+      const p = parent.get(at);
+      if (!p) break;
+      const list = covered.get(p.way.id);
+      const stretch = { way: p.way, from: p.i, to: p.i + 1 };
+      if (list) list.push(stretch); else covered.set(p.way.id, [stretch]);
+      at = p.from;
+    }
+    // The old far end is now a street junction, not the service edge; the junction it joins is
+    // covered already, so neither gets a board.
+    openEnds.add(pointKey(far.point));
+    farEnds.delete(pointKey(far.point));
+    connectedNames.add(far.name);
+  }
+  for (const list of covered.values()) {
+    list.sort((a, b) => a.from - b.from);
+    let run = list[0];
+    for (let i = 1; i < list.length; i++) {
+      const next = list[i];
+      if (next.from <= run.to + 0.01) run = { way: run.way, from: run.from, to: Math.max(run.to, next.to) };
+      else { emitStreet(run); run = next; }
+    }
+    emitStreet(run);
+  }
   return built;
 }
 
@@ -2798,7 +2989,7 @@ export async function buildRegion(coreTerrain: Float32Array, coreRoads: Road[], 
   const grid = buildRegionGrid(dem, coreTerrain, lakeRings);
 
 
-  const roads = selectRoads(osm);
+  const roads = selectRoads(osm, coreRoads);
   // The floating span is the part of I-90's named floating bridges whose whole run sits over
   // the lake mask. Its approach viaducts share the names but climb to the tunnel portals, so
   // they stay ordinary bridges pinned to the floating level at their lake end.

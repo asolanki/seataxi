@@ -62,8 +62,26 @@ const DISTRICT_LABEL: Record<District, string> = {
   slu: 'Denny Triangle', belltown: 'Belltown', capitol: 'Capitol Hill', firsthill: 'First Hill', center: 'Seattle Center',
 };
 
-/** Neighborhood seeds for the HUD: the same nearest-center rule the building styles use. */
-export const NEIGHBORHOODS = DISTRICT_CENTERS.map((c) => ({ name: DISTRICT_LABEL[c.d], x: c.x, z: c.z, maxR: c.maxR }));
+/**
+ * Neighborhood seeds for the HUD: the core's are the same nearest-center rule the building
+ * styles use. They have no range of their own (the lookup caps them), so the region's names and
+ * the water between them are their own seeds; "Seattle" is the broad fallback so no drivable
+ * point is left unnamed.
+ */
+export const NEIGHBORHOODS = [
+  ...DISTRICT_CENTERS.map((c) => ({ name: DISTRICT_LABEL[c.d], x: c.x, z: c.z, maxR: c.maxR })),
+  { name: 'Lake Union', x: 0, z: -1900, maxR: 900 },
+  { name: 'Eastlake', x: 380, z: -1600, maxR: 1900 },
+  // The Ship Canal Bridge crosses the Roanoke/Portage Bay end of the lake.
+  { name: 'Portage Bay', x: 900, z: -3400, maxR: 1300 },
+  { name: 'U District', x: 1500, z: -5200, maxR: 1800 },
+  { name: 'Judkins Park', x: 2260, z: 2500, maxR: 1300 },
+  { name: 'Mount Baker', x: 2700, z: 2500, maxR: 1300 },
+  { name: 'Lake Washington', x: 5200, z: 2600, maxR: 2300 },
+  { name: 'Mercer Island', x: 7300, z: 2900, maxR: 3000 },
+  { name: 'Beacon Hill', x: 2200, z: 2900, maxR: 1800 },
+  { name: 'Seattle', x: 500, z: 200, maxR: 20000 },
+];
 
 const districtAt = (x: number, z: number): District => {
   let best = DISTRICT_CENTERS[0];

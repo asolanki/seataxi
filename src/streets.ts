@@ -20,6 +20,8 @@ const CELL = 24;
 const COMPASS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
 /** |cos| between heading and street below which the car is crossing or turning, not driving along it. */
 const LANE_ALIGN = 0.7;
+/** A neighborhood seed reaches this far unless its own maxR is tighter; beyond it the next seed wins. */
+const HOOD_RANGE = 1800;
 /** Two-way streets this narrow have no center line (and no lanes to be on the wrong side of). */
 const CENTERLINE_MIN_WIDTH = 6.5;
 /** Meters left of the center line before it counts as the oncoming lane. */
@@ -149,17 +151,19 @@ export class StreetLookup {
   }
 
   neighborhood(x: number, z: number): string {
-    let best = this.hoods[0];
+    let best: Neighborhood | null = null;
     let bestD = Infinity;
     for (const h of this.hoods) {
       const d = Math.hypot(h.x - x, h.z - z);
-      if (h.maxR !== undefined && d > h.maxR) continue;
+      // A core seed must not claim the freeways: each reaches HOOD_RANGE unless it is capped,
+      // and the region's own seeds (Lake Washington, Mercer Island…) take over out there.
+      if (d > (h.maxR ?? HOOD_RANGE)) continue;
       if (d < bestD) {
         bestD = d;
         best = h;
       }
     }
-    return best.name;
+    return best?.name ?? '';
   }
 }
 
