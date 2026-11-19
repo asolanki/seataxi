@@ -58,6 +58,11 @@ const INITIAL_PER_FRAME = 40;
 const SPAWN_AHEAD_SHARE = 0.65;
 const TELEPORT_DISTANCE = 90;
 const SPAWN_GAP = 11;
+/**
+ * Cars never stop (double park, stuck pod, bus stop) on a bridge or within this many metres of
+ * either end of a road, so junctions, ramps and tunnel or passage mouths stay clear.
+ */
+const STOP_END_CLEARANCE = 30;
 
 const SEG_CELL = 40;
 const NODE_CELL = 12;
@@ -557,6 +562,8 @@ export class Traffic {
   private nodeRefX: Float32Array;
   private nodeRefZ: Float32Array;
   private nodePhase: Float32Array;
+  /** Per road: distance along it (m) at each polyline point, for the stop rule. */
+  private readonly roadCum: Float32Array[];
 
   private readonly segRoad: number[] = [];
   private readonly segIndex: number[] = [];
@@ -612,6 +619,13 @@ export class Traffic {
       if (road.k < 2 || road.p.length < 4) return;
       this.eligible[r] = 1;
       this.rankLimit[r] = RANK_SPEED[road.k];
+    });
+    this.roadCum = this.roads.map((road) => {
+      const cum = new Float32Array(road.p.length / 2);
+      for (let i = 1; i < cum.length; i++) {
+        cum[i] = cum[i - 1] + Math.hypot(road.p[i * 2] - road.p[i * 2 - 2], road.p[i * 2 + 1] - road.p[i * 2 - 1]);
+      }
+      return cum;
     });
 
     this.buildGraph(signals);
@@ -1137,7 +1151,7 @@ export class Traffic {
       a.hazards = false;
       a.parkShift = 0;
       a.timer -= dt;
-      if (a.timer <= 0) {
+      if (a.timer <= 0 && this.canStop(a)) {
         a.wait = 20 + Math.random() * 40;
         a.timer = 15 + Math.random() * 30;
         a.hazards = true;
@@ -1152,18 +1166,29 @@ export class Traffic {
         a.phantomHold = 1.4 + Math.random();
       }
       a.timer -= dt;
-      if (a.timer <= 0) {
+      if (a.timer <= 0 && this.canStop(a)) {
         a.wait = 30 + Math.random() * 60;
         a.timer = 45 + Math.random() * 40;
         a.hazards = true;
       }
     } else if (a.arch === Arch.Bus) {
       a.timer -= dt;
-      if (a.timer <= 0) {
+      if (a.timer <= 0 && this.canStop(a)) {
         a.wait = 8;
         a.timer = 30 + Math.random() * 45;
       }
     }
+  }
+
+  /** Off bridges, and where the car comes to rest is clear of the road's ends (STOP_END_CLEARANCE). */
+  private canStop(a: Vehicle) {
+    if (this.roads[a.road].b) return false;
+    const cum = this.roadCum[a.road];
+    const total = cum[cum.length - 1];
+    const along = a.dir > 0 ? cum[a.i0] + a.s : cum[a.i0] - a.s;
+    const rest = along + a.dir * (a.speed * a.speed) / (2 * SPECS[a.arch].brake);
+    const clear = (d: number) => d >= STOP_END_CLEARANCE && total - d >= STOP_END_CLEARANCE;
+    return clear(along) && clear(rest);
   }
 
   private speedLimit(a: Vehicle) {
