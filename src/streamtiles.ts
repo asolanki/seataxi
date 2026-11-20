@@ -126,6 +126,16 @@ const GATE_RADIUS = 210;
 const MAX_INFLIGHT = 4;
 /** Tile decoding (dequantize, normals, GPU attributes, Rapier trimeshes) per frame. */
 const DECODE_BUDGET_MS = 5;
+/**
+ * A tile's meshes are built across several loader jobs: positions copied, then indices, then
+ * face normals, then the normalize/bounds/radius passes. The largest city tile is ~83k vertices
+ * / 44k triangles, so these slices keep any single job well inside the 5 ms frame budget even on
+ * a slow machine; the whole tile still attaches in a fraction of a second. Lane paint uses the
+ * same builder (it is a 33k-vertex tile mesh of its own on the big blocks).
+ */
+const SOLID_VERT_SLICE = 4096;
+const SOLID_TRI_SLICE = 6000;
+const SOLID_PASS_SLICE = 12288;
 /** Desired tiles dropping past this factor of the load radius leave the queue un-fetched. */
 const QUEUE_SLACK = 1.25;
 
@@ -228,49 +238,51 @@ export function decodeStreamTile(buffer: ArrayBuffer, meta: StreamTileMeta): Str
   };
 }
 
-/** Build one tile's geometry from decoded arrays; the attributes are views into the tile buffer. */
-function tileGeometry(tile: MeshTileData): THREE.BufferGeometry {
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(tile.pos, 3));
-  geo.setAttribute('color', new THREE.BufferAttribute(tile.col, 3, true));
-  if (tile.attr) geo.setAttribute('aFacade', new THREE.BufferAttribute(tile.attr, 4));
-  geo.setIndex(new THREE.BufferAttribute(tile.idx, 1));
-  geo.computeVertexNormals();
-  geo.computeBoundingSphere();
-  return geo;
-}
-
 /**
- * Concatenate a tile's buildings, decks and landmarks into one mesh. All three draw with the
- * building material — decks and landmarks carry a zero facade attribute, which the shader reads
- * as a plain painted wall, the same colour and toon lighting their own flat material gave them —
- * and all three cast shadows, so the tile costs one main draw and one shadow draw instead of
- * three of each. The index type stays narrow: a tile is small.
+ * A tile's building/deck/landmark merge or its lane-paint mesh under construction. The build is
+ * split across loader jobs so no frame pays for a whole 83k-vertex tile: vertex copies, index
+ * copies, face normals, normalize, bounds and radius each take a fixed-size slice, and the
+ * finished geometry is handed to the scene only when the last slice lands.
  */
-function mergeSolids(parts: MeshTileData[]): MeshTileData {
-  let verts = 0;
-  let count = 0;
-  for (const p of parts) {
-    verts += p.pos.length;
-    count += p.idx.length;
-  }
-  const pos = new Float32Array(verts);
-  const col = new Uint8Array(verts);
-  // The building shader always reads aFacade; a missing attribute would default to kind 1.
-  const attr = new Uint16Array((verts / 3) * 4);
-  const idx = verts / 3 <= 65535 ? new Uint16Array(count) : new Uint32Array(count);
-  let vo = 0;
-  let io = 0;
-  for (const p of parts) {
-    pos.set(p.pos, vo);
-    col.set(p.col, vo);
-    if (p.attr) attr.set(p.attr, (vo / 3) * 4);
-    const base = vo / 3;
-    for (let k = 0; k < p.idx.length; k++) idx[io + k] = p.idx[k] + base;
-    vo += p.pos.length;
-    io += p.idx.length;
-  }
-  return { pos, col, attr, idx };
+interface SolidBuild {
+  stage: StagedTile;
+  parts: MeshTileData[];
+  /** Material and shadow flags the finished mesh is added with. */
+  layer: CoreLayerName;
+  /** Buildings write a facade; decks and landmarks get zeroes; marks do not use one. */
+  facade: boolean;
+  /** First merged vertex index of each part, for the index rebase. */
+  bases: number[];
+  pos: Float32Array;
+  col: Uint8Array;
+  attr: Uint16Array | null;
+  normal: Float32Array;
+  idx: Uint16Array | Uint32Array;
+  verts: number;
+  indices: number;
+  /** Vertex copy cursor: which part, which vertex within it, and how many are merged. */
+  vAt: number;
+  pAt: number;
+  pv: number;
+  /** Index copy cursor. */
+  iAt: number;
+  ipAt: number;
+  pi: number;
+  /** Face-normal, normalize, bounds and radius cursors. */
+  tAt: number;
+  nAt: number;
+  bAt: number;
+  rAt: number;
+  minX: number;
+  minY: number;
+  minZ: number;
+  maxX: number;
+  maxY: number;
+  maxZ: number;
+  cx: number;
+  cy: number;
+  cz: number;
+  radiusSq: number;
 }
 
 /**
@@ -643,8 +655,11 @@ export class StreamWorld {
     if (Number.isFinite(x) && Number.isFinite(z)) {
       const fromHold = this.lastHold !== null && Math.hypot(x - this.lastHold.x, z - this.lastHold.z) > TELEPORT_JUMP;
       // Also catch a car that was teleported before the game started watching it (dev tools, a
-      // dispatch that moves it a whole neighbourhood): it is nowhere near the camera.
-      const fromView = Math.hypot(x - this.lastCamera.x, z - this.lastCamera.y) > TELEPORT_JUMP * 2;
+      // dispatch that moves it a whole neighbourhood): on the first call it is nowhere near the
+      // camera. Only then: afterwards every jump shows up in `fromHold`, and a camera that is
+      // deliberately elsewhere (the dev free camera) must not re-teleport the stream every frame,
+      // which released and refetched the camera's tiles each frame (~17 ms of CPU).
+      const fromView = this.lastHold === null && Math.hypot(x - this.lastCamera.x, z - this.lastCamera.y) > TELEPORT_JUMP * 2;
       if (fromHold || fromView) {
         this.beginTeleport(x, z);
         this.pump(true);
@@ -783,14 +798,6 @@ export class StreamWorld {
         const layer = decodeTileLayer(opened, name);
         if (layer) stage.data[name] = layer;
       });
-      // Buildings, decks and landmarks become one mesh below; only lane paint stays its own
-      // no-shadow draw.
-      if (name === 'marks') {
-        push(`mesh ${name}`, () => {
-          const layer = stage.data[name];
-          if (layer) this.addMesh(stage, name, layer);
-        });
-      }
       if (!COLLIDES[name]) continue;
       const groups = opened.header.layers[name]?.groups ?? [];
       for (const group of groups) {
@@ -801,13 +808,38 @@ export class StreamWorld {
         });
       }
     }
+    /**
+     * One mesh per tile, built a fixed slice per job and re-queued until complete: the merged
+     * buildings/decks/landmarks, and lane paint as its own no-shadow draw. The decode jobs run
+     * first, so the layer data is read when the init job runs, not when it is queued.
+     */
+    const buildMesh = (layer: CoreLayerName, facade: boolean, partsOf: () => MeshTileData[]) => {
+      let build: SolidBuild | null = null;
+      push(`${layer} init`, () => {
+        const parts = partsOf();
+        if (parts.length) build = this.startSolid(stage, parts, layer, facade);
+      });
+      const advance = () => {
+        push(`${layer} build`, () => {
+          if (build && this.stepSolid(build)) advance();
+        });
+      };
+      advance();
+    };
     if (opened.header.layers.buildings || opened.header.layers.decks || opened.header.layers.landmarks) {
-      push('mesh solid', () => {
+      buildMesh('buildings', true, () => {
         const parts: MeshTileData[] = [];
-        if (stage.data.buildings) parts.push(stage.data.buildings);
-        if (stage.data.decks) parts.push(stage.data.decks);
-        if (stage.data.landmarks) parts.push(stage.data.landmarks);
-        if (parts.length) this.addMesh(stage, 'buildings', mergeSolids(parts));
+        for (const name of ['buildings', 'decks', 'landmarks'] as const) {
+          const part = stage.data[name];
+          if (part) parts.push(part);
+        }
+        return parts;
+      });
+    }
+    if (opened.header.layers.marks) {
+      buildMesh('marks', false, () => {
+        const part = stage.data.marks;
+        return part ? [part] : [];
       });
     }
   }
@@ -860,23 +892,230 @@ export class StreamWorld {
     for (const name of LAYER_ORDER) {
       const layer = tile.layers[name];
       if (!layer) continue;
-      if (name === 'marks') this.addMesh(stage, name, layer);
       if (!COLLIDES[name]) continue;
       for (const group of layer.groups ?? [{ i: 0, c: layer.idx.length }]) {
         stage.colliders.push(this.addTrimesh(layer.pos, layer.idx.subarray(group.i, group.i + group.c)));
       }
     }
+    // The spawn ring is attached behind the loading screen, so a whole tile can be built in one
+    // go; the slices still run, just back to back.
+    const marks = tile.layers.marks;
+    if (marks) {
+      const build = this.startSolid(stage, [marks], 'marks', false);
+      while (this.stepSolid(build)) { /* keep slicing */ }
+    }
     const parts: MeshTileData[] = [];
     if (tile.layers.buildings) parts.push(tile.layers.buildings);
     if (tile.layers.decks) parts.push(tile.layers.decks);
     if (tile.layers.landmarks) parts.push(tile.layers.landmarks);
-    if (parts.length) this.addMesh(stage, 'buildings', mergeSolids(parts));
+    if (parts.length) {
+      // The spawn ring is attached behind the loading screen, so a whole tile can be built in
+      // one go; the slices still run, just back to back.
+      const build = this.startSolid(stage, parts, 'buildings', true);
+      while (this.stepSolid(build)) { /* keep slicing */ }
+    }
     this.loaded.set(tile.id, { meta, meshes: stage.meshes, colliders: stage.colliders, bytes: meta.bytes });
     this.bytes += meta.bytes;
   }
 
-  private addMesh(stage: StagedTile, name: CoreLayerName, layer: MeshTileData) {
-    const mesh = new THREE.Mesh(tileGeometry(layer), this.materials[name]);
+  /**
+   * Allocate the arrays for one tile mesh (the merged solids or its lane paint); the passes
+   * below fill them a slice at a time.
+   */
+  private startSolid(stage: StagedTile, parts: MeshTileData[], layer: CoreLayerName, facade: boolean): SolidBuild {
+    let verts = 0;
+    let indices = 0;
+    const bases: number[] = [];
+    for (const p of parts) {
+      bases.push(verts);
+      verts += p.pos.length / 3;
+      indices += p.idx.length;
+    }
+    return {
+      stage, parts, layer, facade, bases,
+      pos: new Float32Array(verts * 3),
+      col: new Uint8Array(verts * 3),
+      // The building shader always reads aFacade; a missing attribute would default to kind 1.
+      attr: facade ? new Uint16Array(verts * 4) : null,
+      normal: new Float32Array(verts * 3),
+      idx: verts <= 65535 ? new Uint16Array(indices) : new Uint32Array(indices),
+      verts, indices,
+      vAt: 0, pAt: 0, pv: 0,
+      iAt: 0, ipAt: 0, pi: 0,
+      tAt: 0, nAt: 0, bAt: 0, rAt: 0,
+      minX: Infinity, minY: Infinity, minZ: Infinity,
+      maxX: -Infinity, maxY: -Infinity, maxZ: -Infinity,
+      cx: 0, cy: 0, cz: 0, radiusSq: 0,
+    };
+  }
+
+  /** One frame-sized step of the build; false once the mesh is in the world (or nothing to build). */
+  private stepSolid(b: SolidBuild): boolean {
+    if (b.verts === 0) return false;
+    if (b.vAt < b.verts) {
+      this.copySolidVerts(b);
+      return true;
+    }
+    if (b.iAt < b.indices) {
+      this.copySolidIndices(b);
+      return true;
+    }
+    if (b.tAt < b.indices / 3) {
+      this.addSolidNormals(b);
+      return true;
+    }
+    if (b.nAt < b.verts) {
+      this.normalizeSolid(b);
+      return true;
+    }
+    if (b.bAt < b.verts) {
+      this.boundSolid(b);
+      return true;
+    }
+    if (b.rAt < b.verts) {
+      this.radiusSolid(b);
+      return true;
+    }
+    this.finishSolid(b);
+    return false;
+  }
+
+  private copySolidVerts(b: SolidBuild) {
+    const end = Math.min(b.vAt + SOLID_VERT_SLICE, b.verts);
+    while (b.vAt < end && b.pAt < b.parts.length) {
+      const p = b.parts[b.pAt];
+      const count = p.pos.length / 3;
+      if (b.pv >= count) {
+        b.pAt++;
+        b.pv = 0;
+        continue;
+      }
+      const n = Math.min(end - b.vAt, count - b.pv);
+      b.pos.set(p.pos.subarray(b.pv * 3, (b.pv + n) * 3), b.vAt * 3);
+      b.col.set(p.col.subarray(b.pv * 3, (b.pv + n) * 3), b.vAt * 3);
+      if (p.attr && b.attr) b.attr.set(p.attr.subarray(b.pv * 4, (b.pv + n) * 4), b.vAt * 4);
+      b.vAt += n;
+      b.pv += n;
+    }
+  }
+
+  private copySolidIndices(b: SolidBuild) {
+    const end = Math.min(b.iAt + SOLID_VERT_SLICE * 3, b.indices);
+    while (b.iAt < end && b.ipAt < b.parts.length) {
+      const p = b.parts[b.ipAt];
+      if (b.pi >= p.idx.length) {
+        b.ipAt++;
+        b.pi = 0;
+        continue;
+      }
+      const n = Math.min(end - b.iAt, p.idx.length - b.pi);
+      const base = b.bases[b.ipAt];
+      for (let k = 0; k < n; k++) b.idx[b.iAt + k] = p.idx[b.pi + k] + base;
+      b.iAt += n;
+      b.pi += n;
+    }
+  }
+
+  /** Accumulate face normals for a slice of triangles (three's planar-index weighting). */
+  private addSolidNormals(b: SolidBuild) {
+    const tris = b.indices / 3;
+    const end = Math.min(b.tAt + SOLID_TRI_SLICE, tris);
+    const { pos, idx, normal } = b;
+    for (let t = b.tAt; t < end; t++) {
+      const i = t * 3;
+      const a = idx[i], c = idx[i + 1], d = idx[i + 2];
+      const ax = pos[a * 3], ay = pos[a * 3 + 1], az = pos[a * 3 + 2];
+      const bx = pos[c * 3], by = pos[c * 3 + 1], bz = pos[c * 3 + 2];
+      const cx = pos[d * 3], cy = pos[d * 3 + 1], cz = pos[d * 3 + 2];
+      const cbx = cx - bx, cby = cy - by, cbz = cz - bz;
+      const abx = ax - bx, aby = ay - by, abz = az - bz;
+      const nx = cby * abz - cbz * aby;
+      const ny = cbz * abx - cbx * abz;
+      const nz = cbx * aby - cby * abx;
+      normal[a * 3] += nx;
+      normal[a * 3 + 1] += ny;
+      normal[a * 3 + 2] += nz;
+      normal[c * 3] += nx;
+      normal[c * 3 + 1] += ny;
+      normal[c * 3 + 2] += nz;
+      normal[d * 3] += nx;
+      normal[d * 3 + 1] += ny;
+      normal[d * 3 + 2] += nz;
+    }
+    b.tAt = end;
+  }
+
+  private normalizeSolid(b: SolidBuild) {
+    const end = Math.min(b.nAt + SOLID_PASS_SLICE, b.verts);
+    const n = b.normal;
+    for (let v = b.nAt; v < end; v++) {
+      const o = v * 3;
+      const x = n[o], y = n[o + 1], z = n[o + 2];
+      const l = Math.sqrt(x * x + y * y + z * z) || 1;
+      n[o] = x / l;
+      n[o + 1] = y / l;
+      n[o + 2] = z / l;
+    }
+    b.nAt = end;
+  }
+
+  private boundSolid(b: SolidBuild) {
+    const end = Math.min(b.bAt + SOLID_PASS_SLICE, b.verts);
+    const p = b.pos;
+    let { minX, minY, minZ, maxX, maxY, maxZ } = b;
+    for (let v = b.bAt; v < end; v++) {
+      const o = v * 3;
+      const x = p[o], y = p[o + 1], z = p[o + 2];
+      if (x < minX) minX = x;
+      if (y < minY) minY = y;
+      if (z < minZ) minZ = z;
+      if (x > maxX) maxX = x;
+      if (y > maxY) maxY = y;
+      if (z > maxZ) maxZ = z;
+    }
+    b.minX = minX; b.minY = minY; b.minZ = minZ;
+    b.maxX = maxX; b.maxY = maxY; b.maxZ = maxZ;
+    b.bAt = end;
+  }
+
+  /** Second bounding pass, matching three's centre-then-max-radius sphere. */
+  private radiusSolid(b: SolidBuild) {
+    if (b.rAt === 0) {
+      b.cx = (b.minX + b.maxX) / 2;
+      b.cy = (b.minY + b.maxY) / 2;
+      b.cz = (b.minZ + b.maxZ) / 2;
+    }
+    const end = Math.min(b.rAt + SOLID_PASS_SLICE, b.verts);
+    const p = b.pos;
+    let radiusSq = b.radiusSq;
+    for (let v = b.rAt; v < end; v++) {
+      const o = v * 3;
+      const dx = p[o] - b.cx, dy = p[o + 1] - b.cy, dz = p[o + 2] - b.cz;
+      const d = dx * dx + dy * dy + dz * dz;
+      if (d > radiusSq) radiusSq = d;
+    }
+    b.radiusSq = radiusSq;
+    b.rAt = end;
+  }
+
+  /** Hand the finished tile mesh to the scene in one step; the tile appears atomically. */
+  private finishSolid(b: SolidBuild) {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(b.pos, 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(b.col, 3, true));
+    geo.setAttribute('normal', new THREE.BufferAttribute(b.normal, 3));
+    if (b.attr) geo.setAttribute('aFacade', new THREE.BufferAttribute(b.attr, 4));
+    geo.setIndex(new THREE.BufferAttribute(b.idx, 1));
+    geo.boundingBox = new THREE.Box3(
+      new THREE.Vector3(b.minX, b.minY, b.minZ),
+      new THREE.Vector3(b.maxX, b.maxY, b.maxZ),
+    );
+    geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(b.cx, b.cy, b.cz), Math.sqrt(b.radiusSq));
+    this.addGeometry(b.stage, b.layer, geo);
+  }
+
+  private addGeometry(stage: StagedTile, name: CoreLayerName, geo: THREE.BufferGeometry) {
+    const mesh = new THREE.Mesh(geo, this.materials[name]);
     mesh.castShadow = CASTS[name];
     mesh.receiveShadow = true;
     mesh.matrixAutoUpdate = false;
