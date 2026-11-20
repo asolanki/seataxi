@@ -62,20 +62,58 @@ const ANTI_ROLL = 0.75;
 
 const WHEELBASE = 2.7;
 /** Steering is capped so a full-lock turn never asks for more sideways accel than this (m/s²). */
-const MAX_TURN_ACCEL = 28;
+const MAX_TURN_ACCEL = 32;
 const MAX_STEER = 0.6; // rad
-const STEER_RATE = 5;
+const STEER_RATE = 7;
 /**
  * Drifting is scripted, not simulated: the travel direction turns at steer × DRIFT_TURN_RATE,
  * the nose holds DRIFT_ANGLE into the turn, and speed lost to tire scrub is mostly refunded.
- * Releasing the handbrake restores grip and snaps travel to wherever the nose points.
+ * A handbrake tap latches the slide briefly, and releasing it blends grip back over
+ * DRIFT_EXIT_TIME with an alignment assist, so the exit is a clean arc instead of a snap.
  */
 const DRIFT_MIN_SPEED = 6;
 const DRIFT_TURN_RATE = 1.4; // rad/s
-const DRIFT_ANGLE = THREE.MathUtils.degToRad(35);
-const DRIFT_ANGLE_GAIN = 4; // 1/s: how hard the nose is pulled toward DRIFT_ANGLE
-const DRIFT_YAW_GAIN = 6; // 1/s: how quickly yaw rate tracks its target
-const DRIFT_SPEED_KEEP = 0.85;
+const DRIFT_ANGLE = THREE.MathUtils.degToRad(37);
+const DRIFT_ANGLE_GAIN = 4.5; // 1/s: how hard the nose is pulled toward DRIFT_ANGLE
+const DRIFT_YAW_GAIN = 6.5; // 1/s: how quickly yaw rate tracks its target
+const DRIFT_SPEED_KEEP = 0.88;
+/** A tap keeps the slide alive this long after the button comes up (s). */
+const DRIFT_TAP_HOLD = 0.3;
+/** At speed, a hard brake plus steering also breaks the rear loose (s of combo needed). */
+const BRAKE_DRIFT_TIME = 0.13;
+const BRAKE_DRIFT_MIN_SPEED = 14; // m/s
+/** Grip blends back over this long, and the nose is pulled onto its travel direction. */
+const DRIFT_EXIT_TIME = 0.42;
+const DRIFT_EXIT_ALIGN = 6; // 1/s
+/**
+ * Gentle stability control for keyboard driving: once the nose is more than ~7° off its
+ * travel, a capped yaw torque helps it point where the car is actually going. It never
+ * fights a deliberate handbrake drift, and it makes a spin recover instead of sticking.
+ */
+const ASSIST_SLIP = THREE.MathUtils.degToRad(7);
+const ASSIST_GAIN = 3.2;
+const ASSIST_MAX_YAW = 1.6; // rad/s of assist authority
+/**
+ * Wall glance. A contact within ~29° of the wall face slides: keep nearly all tangent speed,
+ * gently point the nose down the wall, and report only the normal-component jolt so a
+ * barrier brush does not read as a crash. A head-on hit is untouched and still stops you.
+ */
+const WALL_MIN_SPEED = 6;
+const WALL_SHALLOW = 0.55; // normal speed ÷ tangent speed; tan(29°)
+const WALL_KEEP = 0.96;
+const WALL_REPORT = 0.22;
+const WALL_ALIGN = 5; // 1/s nose alignment along the wall
+/** Keep a wall grind planted: a small outward nudge and no lift off the barrier face. */
+const WALL_PUSH = 0.15; // m/s away from the wall
+const WALL_PLANT = 0.2; // m/s of upward velocity allowed to survive the contact
+/** Damp roll while grinding so the sloped face cannot slowly tip the body over the barrier. */
+const WALL_ROLL_DAMP = 4; // 1/s
+const WORLD_UP = new THREE.Vector3(0, 1, 0);
+/** Near the ground, the air assist levels the car and suppresses player pitch. */
+const LANDING_PROBE = 4; // m
+const LANDING_DAMP_TIME = 0.22;
+const LANDING_DAMP = 2.6;
+const LANDING_LEVEL = 2.2; // extra self-right strength as the ground comes up
 
 const AIR_PITCH = 2200;
 const AIR_YAW = 2600;
@@ -119,7 +157,10 @@ export interface CarTelemetry {
 
 /** Velocity jolts the car's own tires didn't cause, since the last takeJolts(). */
 export interface Jolts {
-  /** Largest horizontal velocity change from hitting something (m/s). */
+  /**
+   * Largest horizontal velocity change from hitting something (m/s). A wall that the car
+   * slides along reports only its normal-component brush, not the tangent speed it kept.
+   */
   impact: number;
   /** Largest upward velocity change from landing (m/s). */
   landing: number;
@@ -138,6 +179,7 @@ interface Wheel {
 export class Car {
   readonly mesh = new THREE.Group();
   readonly body: RAPIER.RigidBody;
+  private readonly collider: RAPIER.Collider;
   private readonly wheels: Wheel[];
   private lidar!: THREE.Group;
   private statusLight!: THREE.MeshBasicMaterial;
@@ -148,6 +190,15 @@ export class Car {
   private lidarSpin = 0;
   private lastSyncMs = performance.now();
   private steerAngle = 0;
+  /** Seconds left on a latched handbrake tap, and on the post-drift grip blend. */
+  private driftLatch = 0;
+  private driftExit = 0;
+  private brakeDrift = 0;
+  private wasDrifting = false;
+  /** Seconds of extra suspension damping after a hard landing. */
+  private landingDamp = 0;
+  private readonly wallNormal = new THREE.Vector3();
+  private readonly wallTorque = new THREE.Vector3();
   private safe = { position: new THREE.Vector3(), yaw: 0 };
   private safeTimer = 0;
   private stuckTimer = 0;
@@ -183,7 +234,7 @@ export class Car {
     this.body = physics.createRigidBody(
       RAPIER.RigidBodyDesc.dynamic().setCcdEnabled(true).setAngularDamping(0.6).setLinearDamping(0.02),
     );
-    physics.createCollider(
+    this.collider = physics.createCollider(
       RAPIER.ColliderDesc.cuboid(HALF.x, HALF.y, HALF.z)
         .setMassProperties(MASS, { x: 0, y: -COM_DROP, z: 0 }, INERTIA, { x: 0, y: 0, z: 0, w: 1 })
         .setFriction(0.15),
@@ -216,16 +267,42 @@ export class Car {
     const up = this.up.set(0, 1, 0).applyQuaternion(this.q);
     const fwd = this.fwd.set(0, 0, 1).applyQuaternion(this.q);
     const right = this.right.set(-1, 0, 0).applyQuaternion(this.q);
-    const lv = body.linvel();
-    const forwardSpeed = lv.x * fwd.x + lv.y * fwd.y + lv.z * fwd.z;
-    const drifting = input.handbrake && this.speed > DRIFT_MIN_SPEED;
+    const wasAirborne = this.telemetry.grounded === 0;
+    const fellAt = this.lastVel.y;
+    this.landingDamp = Math.max(0, this.landingDamp - dt);
+    this.driftExit = Math.max(0, this.driftExit - dt);
 
+    // Handbrake tap or brake-then-steer latches a slide; the latch keeps it alive after a tap.
+    const handbrakeDrift = input.handbrake && this.speed > DRIFT_MIN_SPEED;
+    if (handbrakeDrift) {
+      this.driftLatch = DRIFT_TAP_HOLD;
+      this.driftExit = 0;
+    } else {
+      this.driftLatch = Math.max(0, this.driftLatch - dt);
+    }
+    if (!handbrakeDrift && input.brake > 0.6 && Math.abs(input.steer) > 0.3
+      && this.speed > BRAKE_DRIFT_MIN_SPEED && this.telemetry.grounded > 0) {
+      this.brakeDrift += dt;
+      if (this.brakeDrift >= BRAKE_DRIFT_TIME) {
+        this.driftLatch = Math.max(this.driftLatch, DRIFT_TAP_HOLD);
+        this.brakeDrift = 0;
+      }
+    } else {
+      this.brakeDrift = 0;
+    }
+    const drifting = (handbrakeDrift || this.driftLatch > 0) && this.speed > DRIFT_MIN_SPEED;
+    if (this.wasDrifting && !drifting) this.driftExit = DRIFT_EXIT_TIME;
+    this.wasDrifting = drifting;
+
+    let lv = body.linvel();
     // Anything that changed our velocity since our last impulses (minus gravity) hit us.
-    const jx = lv.x - this.lastVel.x;
-    const jz = lv.z - this.lastVel.z;
-    const jy = lv.y - this.lastVel.y + GRAVITY * dt;
-    this.jolts.impact = Math.max(this.jolts.impact, Math.hypot(jx, jz));
-    this.jolts.landing = Math.max(this.jolts.landing, jy);
+    const rawImpact = Math.hypot(lv.x - this.lastVel.x, lv.z - this.lastVel.z);
+    const wallImpact = this.slideAlongWall(dt, input.steer);
+    if (wallImpact !== null) lv = body.linvel();
+    const forwardSpeed = lv.x * fwd.x + lv.y * fwd.y + lv.z * fwd.z;
+    const impact = wallImpact === null ? rawImpact : Math.min(rawImpact, wallImpact);
+    this.jolts.impact = Math.max(this.jolts.impact, impact);
+    this.jolts.landing = Math.max(this.jolts.landing, lv.y - this.lastVel.y + GRAVITY * dt);
 
     const steerLimit = Math.min(MAX_STEER, Math.atan((MAX_TURN_ACCEL * WHEELBASE) / Math.max(1, forwardSpeed * forwardSpeed)));
     const targetSteer = -input.steer * steerLimit;
@@ -270,6 +347,10 @@ export class Car {
     // pre-step velocity. Applying in-loop made FL→RR order leak into a slow yaw drift.
     const pending: { impulse: THREE.Vector3; point: THREE.Vector3 }[] = [];
     let grounded = 0;
+    // 0 while fully slid, 1 when grip is back. Squared so the first instant of the exit still
+    // carries slip, then the tires take over quickly without the old one-frame snap.
+    const gripBlend = this.driftExit > 0 ? 1 - (this.driftExit / DRIFT_EXIT_TIME) ** 2 : 1;
+    const damper = DAMPER * (1 + (LANDING_DAMP - 1) * (this.landingDamp / LANDING_DAMP_TIME));
 
     for (const w of this.wheels) {
       origin.copy(w.mount).applyQuaternion(this.q).add(this.pos);
@@ -285,7 +366,7 @@ export class Car {
       }
       grounded++;
       w.compression = RAY_LENGTH - hit.timeOfImpact;
-      const springForce = Math.max(0, SPRING * w.compression + DAMPER * ((w.compression - prev) / dt));
+      const springForce = Math.max(0, SPRING * w.compression + damper * ((w.compression - prev) / dt));
       pending.push({ impulse: up.clone().multiplyScalar(springForce * dt), point: origin.clone() });
 
       n.set(hit.normal.x, hit.normal.y, hit.normal.z);
@@ -303,7 +384,7 @@ export class Car {
       const sideSpeed = pv.x * side.x + pv.y * side.y + pv.z * side.z;
       const wheelSpeed = pv.x * wheelFwd.x + pv.y * wheelFwd.y + pv.z * wheelFwd.z;
       const load = Math.max(springForce, quarterMass * 6);
-      const grip = drifting ? GRIP_DRIFT : w.front ? GRIP_FRONT : GRIP_REAR;
+      const grip = drifting ? GRIP_DRIFT : THREE.MathUtils.lerp(GRIP_DRIFT, w.front ? GRIP_FRONT : GRIP_REAR, gripBlend);
       const maxLateral = grip * load * dt;
       const lateral = THREE.MathUtils.clamp(-sideSpeed * quarterMass, -maxLateral, maxLateral);
 
@@ -322,6 +403,9 @@ export class Car {
     }
     for (const { impulse, point } of pending) body.applyImpulseAtPoint(impulse, point, true);
 
+    // A hard touchdown gets one long suspension breath instead of pogoing off the bump stops.
+    if (grounded > 0 && wasAirborne && fellAt < -4) this.landingDamp = LANDING_DAMP_TIME;
+
     if (grounded > 0 && drifting) {
       const travel = new THREE.Vector3(lv.x, lv.y, lv.z).addScaledVector(up, -(lv.x * up.x + lv.y * up.y + lv.z * up.z));
       const pathRate = -input.steer * DRIFT_TURN_RATE; // steering right is negative yaw
@@ -338,11 +422,42 @@ export class Car {
       const lost = -scrub.dot(travel);
       if (lost > 0) body.applyImpulse(travel.multiplyScalar(lost * DRIFT_SPEED_KEEP), true);
     }
+
+    // On the way out of a drift (or after a knock), point the nose where the car is actually
+    // going. During the exit the tires still have some slip; the assist turns that ending into
+    // a controlled arc. Once grip is back it is just stability control, capped so it can never
+    // outmuscle the steering.
+    if (grounded > 0 && !drifting) {
+      const travel = new THREE.Vector3(lv.x, 0, lv.z);
+      const planarSpeed = travel.length();
+      if (planarSpeed > 2) {
+        travel.divideScalar(planarSpeed);
+        const noseAngle = Math.atan2(new THREE.Vector3().crossVectors(travel, fwd).dot(up), travel.dot(fwd));
+        const av = body.angvel();
+        const yawRate = av.x * up.x + av.y * up.y + av.z * up.z;
+        if (this.driftExit > 0) {
+          const targetYawRate = THREE.MathUtils.clamp(-noseAngle * DRIFT_EXIT_ALIGN, -2.5, 2.5);
+          body.applyTorqueImpulse(up.clone().multiplyScalar(INERTIA.y * (targetYawRate - yawRate) * 4 * dt), true);
+          const lost = -scrub.dot(travel);
+          if (lost > 0) body.applyImpulse(travel.clone().multiplyScalar(lost * 0.8), true);
+        } else if (Math.abs(noseAngle) > ASSIST_SLIP) {
+          const targetYawRate = THREE.MathUtils.clamp(-noseAngle * ASSIST_GAIN, -ASSIST_MAX_YAW, ASSIST_MAX_YAW);
+          body.applyTorqueImpulse(up.clone().multiplyScalar(INERTIA.y * (targetYawRate - yawRate) * 3 * dt), true);
+        }
+      }
+    }
+
     if (grounded === 0) {
-      const rightingAxis = new THREE.Vector3().crossVectors(up, new THREE.Vector3(0, 1, 0));
+      // The last few metres before touchdown are the player's least useful: level the car and
+      // fade their pitch input out, so a crest landing is a thump, not a nose-dive.
+      this.ray.origin = { x: this.pos.x, y: this.pos.y - COM_DROP, z: this.pos.z };
+      this.ray.dir = { x: 0.006, y: -1, z: 0.006 };
+      const below = this.physics.castRay(this.ray, LANDING_PROBE + 20, true, undefined, undefined, undefined, body);
+      const near = 1 - THREE.MathUtils.smoothstep(below ? below.timeOfImpact : Infinity, 0.5, LANDING_PROBE);
+      const rightingAxis = new THREE.Vector3().crossVectors(up, WORLD_UP);
       const torque = rightingAxis
-        .multiplyScalar(SELF_RIGHT)
-        .addScaledVector(right, (input.throttle - input.brake) * -AIR_PITCH)
+        .multiplyScalar(SELF_RIGHT * (1 + near * LANDING_LEVEL))
+        .addScaledVector(right, (input.throttle - input.brake) * -AIR_PITCH * (1 - near * 0.85))
         .addScaledVector(up, -input.steer * AIR_YAW)
         .multiplyScalar(dt);
       body.applyTorqueImpulse(torque, true);
@@ -357,7 +472,7 @@ export class Car {
     tel.forwardSpeed = forwardSpeed;
     tel.throttle = input.throttle;
     tel.braking = (input.brake > 0 && forwardSpeed > 0.5) || (input.handbrake && this.speed > 1);
-    tel.drifting = drifting && grounded > 0;
+    tel.drifting = (drifting || this.driftExit > 0) && grounded > 0;
     tel.slipSpeed = grounded > 0 ? slipSpeed : 0;
     tel.slipAngle = Math.atan2(slipSpeed, Math.abs(forwardSpeed));
     tel.grounded = grounded;
@@ -374,6 +489,107 @@ export class Car {
     const after = body.linvel();
     this.lastVel.set(after.x, after.y, after.z);
     this.trackSafety(dt, grounded, up);
+  }
+
+  /**
+   * Crazy Taxi wall brush: if the car hit a fixed, wall-like surface within ~29° of its face,
+   * put the tangent speed back to what it had before impact (less 4%), point the nose down the
+   * wall, and return the normal-component jolt that should be reported. Head-on hits and
+   * dynamic bodies (traffic) are left to the physics engine.
+   *
+   * A trimesh barrier can produce several manifolds at once, including sloped ones; the flattest
+   * with the most contacts is the wall face. If even that is too steep to be called a glance but
+   * the car kept most of its speed, the contact is still reported as a brush rather than a crash
+   * (stunts reads the returned jolt). A car that actually stops gets the full hit.
+   */
+  private slideAlongWall(dt: number, steer: number): number | null {
+    if (this.speed < WALL_MIN_SPEED) return null;
+    const lv = this.body.linvel();
+    const prev = this.lastVel;
+    const prevSpeed = Math.hypot(prev.x, prev.z);
+    if (prevSpeed < WALL_MIN_SPEED) return null;
+    const n = this.wallNormal;
+    let nx = 0;
+    let nz = 0;
+    let bestScore = 0;
+    this.physics.contactPairsWith(this.collider, (other) => {
+      if (other.isSensor() || other.parent()?.isDynamic()) return;
+      this.physics.contactPair(this.collider, other, (manifold) => {
+        // A flat trimesh barrier can show the car one point; smaller props need a real face.
+        const minPoints = other.shape.type === 6 ? 1 : 2;
+        const points = manifold.numContacts();
+        if (points < minPoints) return;
+        manifold.normal(n);
+        const flatness = 1 - Math.abs(n.y);
+        if (flatness < 0.5) return; // ground, curb or slope, not a wall
+        const vn = prev.x * n.x + prev.z * n.z;
+        if (Math.abs(vn) < 0.5) return;
+        const score = Math.min(points, 4) + flatness * 2;
+        if (score <= bestScore) return;
+        // Make the normal point from the wall into the car, i.e. against the incoming velocity.
+        nx = vn > 0 ? -n.x : n.x;
+        nz = vn > 0 ? -n.z : n.z;
+        bestScore = score;
+      });
+    });
+    if (bestScore === 0) return null;
+
+    const pvn = prev.x * nx + prev.z * nz;
+    if (pvn > -0.5) return null;
+    const ptx = prev.x - nx * pvn;
+    const ptz = prev.z - nz * pvn;
+    const prevTangent = Math.hypot(ptx, ptz);
+    const vn = lv.x * nx + lv.z * nz;
+    const tx = lv.x - nx * vn;
+    const tz = lv.z - nz * vn;
+    const tangent = Math.hypot(tx, tz);
+    const report = -pvn * WALL_REPORT;
+    // A head-on eats the speed; a slice keeps enough to call it a brush even if the face is
+    // steep enough that we leave the physics alone.
+    const keptSpeed = Math.hypot(lv.x, lv.z) > prevSpeed * 0.72;
+    if (prevTangent < 1 || tangent < 1) return keptSpeed ? report : null;
+    if (-pvn > prevTangent * WALL_SHALLOW) return keptSpeed ? report : null;
+
+    const dx = tx / tangent;
+    const dz = tz / tangent;
+    // Only forward glances slide; reversing along a wall is rare and reads as a scrape.
+    if (dx * this.fwd.x + dz * this.fwd.z < 0.5) return keptSpeed ? report : null;
+
+    const keep = Math.max(tangent, prevTangent * WALL_KEEP);
+    const desiredX = dx * keep;
+    const desiredZ = dz * keep;
+    if (Math.hypot(desiredX - lv.x, desiredZ - lv.z) > 0.2) {
+      this.body.applyImpulse({ x: (desiredX - lv.x) * MASS, y: 0, z: (desiredZ - lv.z) * MASS }, true);
+    }
+
+    // A jersey face is not vertical: a fast grind would walk the body up the slope until the
+    // taxi is riding the barrier. Nudge off the face and kill the lift, but leave roll to the
+    // suspension — an extra righting torque here was enough to flip the car over the wall.
+    if (this.telemetry.grounded > 0) {
+      const lift = this.body.linvel().y;
+      if (lift > WALL_PLANT) this.body.applyImpulse({ x: 0, y: (WALL_PLANT - lift) * MASS, z: 0 }, true);
+      this.body.applyImpulse({ x: nx * WALL_PUSH * MASS, y: 0, z: nz * WALL_PUSH * MASS }, true);
+      const av = this.body.angvel();
+      const rollRate = av.x * this.fwd.x + av.y * this.fwd.y + av.z * this.fwd.z;
+      if (Math.abs(rollRate) > 0.05) {
+        this.wallTorque.copy(this.fwd).multiplyScalar(-INERTIA.z * rollRate * WALL_ROLL_DAMP * dt);
+        this.body.applyTorqueImpulse(this.wallTorque, true);
+      }
+    }
+
+    // Line the nose up with the wall so the next contact is parallel, not another bite.
+    if (Math.abs(steer) < 0.6) {
+      const noseAngle = Math.atan2(dz * this.fwd.x - dx * this.fwd.z, dx * this.fwd.x + dz * this.fwd.z);
+      if (Math.abs(noseAngle) > 0.04) {
+        const av = this.body.angvel();
+        const yawRate = av.x * this.up.x + av.y * this.up.y + av.z * this.up.z;
+        const targetYawRate = THREE.MathUtils.clamp(-noseAngle * WALL_ALIGN, -1.5, 1.5);
+        this.wallTorque.copy(this.up).multiplyScalar(INERTIA.y * (targetYawRate - yawRate) * 3 * dt);
+        this.body.applyTorqueImpulse(this.wallTorque, true);
+      }
+    }
+
+    return report;
   }
 
   /** Collision/landing jolts accumulated since the last call (then reset). */
@@ -460,6 +676,11 @@ export class Car {
     this.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
     this.steerAngle = 0;
     this.stuckTimer = 0;
+    this.driftLatch = 0;
+    this.driftExit = 0;
+    this.brakeDrift = 0;
+    this.wasDrifting = false;
+    this.landingDamp = 0;
     this.snapPose = true;
     this.lastVel.set(0, 0, 0);
     this.jolts = { impact: 0, landing: 0 };

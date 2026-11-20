@@ -15,6 +15,25 @@ export interface DriveInput {
 const DEADZONE = 0.15;
 /** Fraction of the steering pad's half-width that still counts as straight ahead. */
 const TOUCH_DEADZONE = 0.08;
+/**
+ * Keyboard steering is a pair of switches, so ramp them into a virtual stick. Rising at 20/s
+ * reaches full lock in 50 ms (three frames) — quick enough to feel connected, soft enough that
+ * a tap is partial lock rather than a digital snap. Releasing at 26/s is near-instant so
+ * countersteer flicks still bite.
+ */
+const KEY_STEER_RISE = 20;
+const KEY_STEER_FALL = 26;
+/** Stick curve: >1 leaves more precision around centre while full lock is unchanged. */
+const PAD_STEER_CURVE = 1.45;
+/** Trigger curve: a little more pedal travel near the top for fine throttle on exits. */
+const PAD_TRIGGER_CURVE = 1.2;
+/** Boost rumble re-fires this often while held (ms), so the pad keeps buzzing without spam. */
+const BOOST_RUMBLE_EVERY = 180;
+
+/** Chrome's haptics call is not in every TypeScript lib yet; the shape is stable. */
+interface RumbleActuator {
+  playEffect?: (type: 'dual-rumble', params: { startDelay: number; duration: number; strongMagnitude: number; weakMagnitude: number }) => Promise<unknown>;
+}
 
 /** Holds `el` pressed for one pointer at a time; `up` runs however the press ends. */
 function bindHold(el: HTMLElement, down: (e: PointerEvent) => void, up: () => void) {
@@ -35,6 +54,11 @@ export class Input {
   private resetHeld = false;
   /** Analog steer from the touch pad, or null when no finger is on it. */
   private touchSteer: number | null = null;
+  /** The keyboard's virtual stick, ramped so a key press is not a full-lock step. */
+  private keySteer = 0;
+  private lastBoost = false;
+  private boostRumbleAt = 0;
+  private pad: Gamepad | null = null;
 
   constructor(target: Window) {
     target.addEventListener('keydown', (e) => {
@@ -54,29 +78,78 @@ export class Input {
     else target.addEventListener('pointerdown', (e) => { if (e.pointerType === 'touch') this.mountTouch(); });
   }
 
-  read(): DriveInput {
+  /** `dt` is one physics step: the keyboard ramp is time-based, not per-read. */
+  read(dt = 1 / 60): DriveInput {
     const k = (...codes: string[]) => (codes.some((c) => this.keys.has(c)) ? 1 : 0);
     let throttle = k('KeyW', 'ArrowUp');
     let brake = k('KeyS', 'ArrowDown');
-    let steer = this.touchSteer ?? k('KeyD', 'ArrowRight') - k('KeyA', 'ArrowLeft');
     let handbrake = this.keys.has('Space');
     let boost = this.keys.has('KeyE');
     let resetDown = this.keys.has('KeyR');
 
-    const pad = navigator.getGamepads?.().find((p) => p !== null);
+    const pad = navigator.getGamepads?.().find((p) => p !== null && p.connected) ?? null;
+    this.pad = pad;
+    let stick = 0;
     if (pad) {
-      const stick = pad.axes[0] ?? 0;
-      if (Math.abs(stick) > DEADZONE) steer = Math.sign(stick) * (Math.abs(stick) - DEADZONE) / (1 - DEADZONE);
-      throttle = Math.max(throttle, pad.buttons[7]?.value ?? 0);
-      brake = Math.max(brake, pad.buttons[6]?.value ?? 0);
+      const raw = pad.axes[0] ?? 0;
+      if (Math.abs(raw) > DEADZONE) {
+        const mag = (Math.abs(raw) - DEADZONE) / (1 - DEADZONE);
+        stick = Math.sign(raw) * mag ** PAD_STEER_CURVE;
+      }
+      const trigger = (v: number) => (v > 0.02 ? v ** PAD_TRIGGER_CURVE : 0);
+      throttle = Math.max(throttle, trigger(pad.buttons[7]?.value ?? 0));
+      brake = Math.max(brake, trigger(pad.buttons[6]?.value ?? 0));
       handbrake ||= pad.buttons[0]?.pressed ?? false;
       boost ||= pad.buttons[1]?.pressed ?? false;
       resetDown ||= pad.buttons[3]?.pressed ?? false;
     }
 
+    // Touch and pad are already analog: take them straight. The keyboard drives a virtual
+    // stick that bites in fast and unwinds faster, so taps are partial lock, not a snap.
+    const keysSteer = k('KeyD', 'ArrowRight') - k('KeyA', 'ArrowLeft');
+    if (this.touchSteer !== null) {
+      this.keySteer = this.touchSteer;
+    } else if (stick !== 0) {
+      this.keySteer = stick;
+    } else {
+      const step = (Math.abs(keysSteer) < Math.abs(this.keySteer) || keysSteer * this.keySteer < 0 ? KEY_STEER_FALL : KEY_STEER_RISE) * dt;
+      this.keySteer = this.keySteer < keysSteer
+        ? Math.min(keysSteer, this.keySteer + step)
+        : Math.max(keysSteer, this.keySteer - step);
+    }
+
+    const now = performance.now();
+    if (boost && !this.lastBoost) {
+      this.rumble(0.45, 260);
+      this.boostRumbleAt = now + BOOST_RUMBLE_EVERY;
+    } else if (boost && now >= this.boostRumbleAt) {
+      this.rumble(0.22, 130);
+      this.boostRumbleAt = now + BOOST_RUMBLE_EVERY;
+    } else if (!boost) {
+      this.boostRumbleAt = 0;
+    }
+    this.lastBoost = boost;
+
     const reset = resetDown && !this.resetHeld;
     this.resetHeld = resetDown;
-    return { throttle, brake, steer, handbrake, boost, reset };
+    return { throttle, brake, steer: this.keySteer, handbrake, boost, reset };
+  }
+
+  /** Gamepad haptics on impacts, landings and the Override shove (no-op without a pad). */
+  rumble(strength: number, ms = 150): void {
+    const actuator = (this.pad as (Gamepad & { vibrationActuator?: RumbleActuator }) | null)?.vibrationActuator;
+    if (!actuator?.playEffect) return;
+    const s = Math.max(0, Math.min(1, strength));
+    try {
+      void actuator.playEffect('dual-rumble', {
+        startDelay: 0,
+        duration: ms,
+        strongMagnitude: s,
+        weakMagnitude: Math.min(1, s * 0.5),
+      }).catch(() => {});
+    } catch {
+      // A pad that drops out mid-effect must not take the frame down with it.
+    }
   }
 
   /**
