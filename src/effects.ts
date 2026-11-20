@@ -1,10 +1,22 @@
 import * as THREE from 'three';
+import { LOOK, NIGHT, WET } from './materials';
 import type { CarTelemetry } from './car';
 
 /**
  * Tire effects: skid marks laid on the road and toon smoke puffs from the rear wheels whenever
  * the tires slide — handbrake drifts, hard cornering, or locking up the brakes.
+ *
+ * Also owns the street-light pools: one additive disc per cobra-head luminaire, read from the
+ * scenery's own instance matrices, so every pool lands under a real lamp. One draw call, night
+ * only.
  */
+
+/** Pool radius (m) around the point under each luminaire; the cobra head reaches ~2 m over the road. */
+const POOL_RADIUS = 7;
+/** Local offset of the lamp head along the cobra arm, from the pole's base. Mirrors src/map.ts. */
+const LAMP_ARM = 2.05;
+/** Lift above the pavement: enough to clear the street raster, low enough not to float. */
+const POOL_LIFT = 0.07;
 
 const SKID_SEGMENTS = 2400;
 const SKID_WIDTH = 0.26;
@@ -212,16 +224,104 @@ class Smoke {
   }
 }
 
+/**
+ * Gathers every cobra-head luminaire's world transform from the scenery's per-tile instanced
+ * meshes, then draws one additive pool under each head. The scenery builds those instances
+ * before this class exists (main constructs effects after the map), so the scan is a one-time
+ * cost. If the prop implementation changes shape, no pools are drawn rather than wrong ones.
+ */
+class StreetGlow {
+  private readonly mesh: THREE.InstancedMesh | null;
+
+  constructor(scene: THREE.Scene) {
+    const matrices: THREE.Matrix4[] = [];
+    const m = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const p = new THREE.Vector3();
+    const s = new THREE.Vector3(POOL_RADIUS * 2, 1, POOL_RADIUS * 2);
+    scene.traverse((o) => {
+      if (!(o instanceof THREE.InstancedMesh) || !(o.material instanceof THREE.MeshToonMaterial)) return;
+      // The luminaire is the only small emissive box in the prop set; signals and the cobra
+      // pole itself have no emissive.
+      const em = o.material.emissive;
+      if (!(o.geometry instanceof THREE.BoxGeometry) || em.r < 0.15 || em.b > em.r * 0.75) return;
+      for (let i = 0; i < o.count; i++) {
+        o.getMatrixAt(i, m);
+        const e = m.elements;
+        // The box is translated up the pole and along the arm in local space; rotate that arm
+        // offset into the world, and keep the pool on the ground at the pole's base height.
+        p.set(e[12] + e[8] * LAMP_ARM, e[13] + POOL_LIFT, e[14] + e[10] * LAMP_ARM);
+        matrices.push(new THREE.Matrix4().compose(p, q.identity(), s));
+      }
+    });
+    if (!matrices.length) {
+      this.mesh = null;
+      return;
+    }
+    const geo = new THREE.CircleGeometry(1, 20).rotateX(-Math.PI / 2);
+    const material = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+      uniforms: {
+        night: NIGHT,
+        wet: WET,
+      },
+      vertexShader: /* glsl */ `
+        varying vec2 vUv;
+        varying vec3 vWorld;
+        void main() {
+          vUv = uv;
+          vec4 world = modelMatrix * instanceMatrix * vec4(position, 1.0);
+          vWorld = world.xyz;
+          gl_Position = projectionMatrix * viewMatrix * world;
+        }`,
+      fragmentShader: /* glsl */ `
+        uniform float night, wet;
+        varying vec2 vUv;
+        varying vec3 vWorld;
+        void main() {
+          float d = length(vUv * 2.0 - 1.0);
+          // A hot core with a soft halo; quantised a little so it reads as painted light.
+          float core = 1.0 - smoothstep(0.12, 0.72, d);
+          float halo = 1.0 - smoothstep(0.62, 1.0, d);
+          float stepBand = step(d, 0.52) * 0.18;
+          float fade = 1.0 - smoothstep(90.0, 190.0, distance(cameraPosition.xz, vWorld.xz));
+          float a = (core * 0.4 + halo * 0.1 + stepBand) * night * (1.0 + wet * 0.7) * fade;
+          gl_FragColor = vec4(vec3(1.0, 0.7, 0.36) * a, a);
+        }`,
+    });
+    this.mesh = new THREE.InstancedMesh(geo, material, matrices.length);
+    for (let i = 0; i < matrices.length; i++) this.mesh.setMatrixAt(i, matrices[i]);
+    this.mesh.instanceMatrix.needsUpdate = true;
+    this.mesh.frustumCulled = false;
+    this.mesh.renderOrder = 1;
+    this.mesh.visible = false;
+    scene.add(this.mesh);
+  }
+
+  update() {
+    if (this.mesh) this.mesh.visible = NIGHT.value > 0.02 && LOOK.pools > 0.5;
+  }
+}
+
 export class TireEffects {
   private readonly skids = new SkidMarks();
   private readonly smoke = new Smoke();
+  private readonly glow: StreetGlow;
 
   constructor(scene: THREE.Scene) {
     scene.add(this.skids.mesh, this.smoke.mesh);
+    this.glow = new StreetGlow(scene);
   }
 
   update(dt: number, telemetry: CarTelemetry, now: number) {
     this.skids.update(telemetry, now);
     this.smoke.update(dt, telemetry);
+    this.glow.update();
   }
 }

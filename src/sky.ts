@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { LOOK } from './materials';
 
 /**
  * Seattle's sky: a gradient dome with a sun, cumulus, and the skyline's backdrop —
@@ -6,6 +7,8 @@ import * as THREE from 'three';
  * and Mount Baker far north. Everything here follows the camera so it stays on the horizon.
  *
  * Mountain heights are exaggerated ~1.5x over true angular size so they read at game scale.
+ * The ridges are baked with a sun-facing light so the range has depth instead of reading as a
+ * white sawtooth; the cloud deck is one instanced mesh with a toon top/underside split.
  */
 
 const RADIUS = 2900;
@@ -33,21 +36,28 @@ interface Range {
 }
 
 function ridgeNoise(seed: number) {
-  const peaks = Array.from({ length: 9 }, (_, i) => {
+  // More, narrower peaks than the old 9: the Olympics are a dense row of summits, not
+  // a row of triangles.
+  const peaks = Array.from({ length: 13 }, (_, i) => {
     const s = Math.sin(seed * 12.9898 + i * 78.233) * 43758.5453;
     const r = s - Math.floor(s);
     const s2 = Math.sin(seed * 4.1 + i * 9.7) * 1373.1;
-    return { at: (i + 0.5) / 9 + (r - 0.5) * 0.08, h: 0.55 + (s2 - Math.floor(s2)) * 0.45, w: 0.035 + r * 0.04 };
+    return { at: (i + 0.5) / 13 + (r - 0.5) * 0.06, h: 0.48 + (s2 - Math.floor(s2)) * 0.52, w: 0.024 + r * 0.036 };
   });
   return (t: number) => {
-    let h = 0.25 + 0.06 * Math.sin(t * 61 + seed) + 0.04 * Math.sin(t * 143 + seed * 2);
-    for (const p of peaks) h = Math.max(h, p.h * (1 - Math.abs(t - p.at) / p.w));
+    let h = 0.16 + 0.05 * Math.sin(t * 61 + seed) + 0.035 * Math.sin(t * 143 + seed * 2) + 0.02 * Math.sin(t * 311 + seed * 3);
+    for (const p of peaks) {
+      const d = 1 - Math.abs(t - p.at) / p.w;
+      if (d > 0) h = Math.max(h, p.h * Math.pow(d, 1.12));
+    }
     // Fade the range in and out at its ends.
     return h * THREE.MathUtils.smoothstep(t, 0, 0.08) * (1 - THREE.MathUtils.smoothstep(t, 0.92, 1));
   };
 }
 
 const RANGES: Range[] = [
+  // A faint, taller back ridge to the Olympics: the gaps in the near range show blue depth.
+  { from: 228, to: 344, radius: RADIUS * 1.02, height: ((n) => (t: number) => 4.5 * n(t))(ridgeNoise(2.3)), snowline: 0.6, haze: 0.55, rock: ROCK },
   // Olympics across Puget Sound.
   { from: 238, to: 336, height: ((n) => (t: number) => 3.8 * n(t))(ridgeNoise(3.1)), snowline: 0.55, haze: 0.3, rock: ROCK },
   // Cascades, low and far to the east.
@@ -72,17 +82,29 @@ const RANGES: Range[] = [
   { from: 288, to: 318, height: (t) => 0.5 * THREE.MathUtils.smoothstep(t, 0, 0.3) * (1 - THREE.MathUtils.smoothstep(t, 0.7, 1)), snowline: 2, haze: 0.2, rock: new THREE.Color('#55705a') },
 ];
 
-function mountainGeometry(): THREE.BufferGeometry {
+/** Sun-facing rock/snow tints, so the ridges catch the afternoon light instead of going flat. */
+const ROCK_LIT = new THREE.Color('#c49b74');
+const SNOW_LIT = new THREE.Color('#ffe3c2');
+const SNOW_SHADE = new THREE.Color('#b3c4da');
+const sunAzimuth = new THREE.Vector2();
+
+function mountainGeometry(sunDir: THREE.Vector3): THREE.BufferGeometry {
   const pos: number[] = [];
   const col: number[] = [];
   const idx: number[] = [];
   const BASE = -40;
+  sunAzimuth.set(sunDir.x, sunDir.z).normalize();
+  const tint = new THREE.Color();
   for (const range of RANGES) {
-    const steps = Math.max(8, Math.round((range.to - range.from) * 4));
+    const steps = Math.max(14, Math.round((range.to - range.from) * 7));
     const radius = range.radius ?? RADIUS;
     const rock = range.rock.clone().lerp(HAZE, range.haze);
+    const rockLit = rock.clone().lerp(ROCK_LIT, 0.34);
+    const rockShade = rock.clone().multiplyScalar(0.7);
     const foot = rock.clone().lerp(HORIZON, 0.35);
     const snow = SNOW.clone().lerp(HORIZON, range.haze * 0.5);
+    const snowLit = snow.clone().lerp(SNOW_LIT, 0.36);
+    const snowShade = snow.clone().lerp(SNOW_SHADE, 0.42);
     const start = pos.length / 3;
     for (let i = 0; i <= steps; i++) {
       const t = i / steps;
@@ -93,13 +115,19 @@ function mountainGeometry(): THREE.BufferGeometry {
       const snowAt = Math.min(top, BASE + (top - BASE) * snowline);
       const x = d.x * radius;
       const z = d.y * radius;
+      // The ridge's inward face, lit by how much it turns toward the sun; a slow flank
+      // variation suggests the gullies between summits.
+      const facing = THREE.MathUtils.clamp((-d.x * sunAzimuth.x - d.y * sunAzimuth.y) * 0.5 + 0.5, 0, 1);
+      const flank = 0.88 + 0.12 * Math.sin(t * 41 + range.from * 0.7) * Math.sin(t * 9 + range.from);
+      tint.copy(rockShade).lerp(rockLit, facing).multiplyScalar(flank);
       // Column: foot, rock top / snow start (two vertices for a crisp edge), summit.
       pos.push(x, BASE, z, x, snowAt, z, x, snowAt, z, x, Math.max(top, snowAt), z);
       const hasSnow = top > snowAt + 0.5;
       foot.toArray(col, col.length);
-      rock.toArray(col, col.length);
-      (hasSnow ? snow : rock).toArray(col, col.length);
-      (hasSnow ? snow : rock).toArray(col, col.length);
+      tint.toArray(col, col.length);
+      tint.copy(hasSnow ? snowShade : rockShade).lerp(hasSnow ? snowLit : rockLit, facing).multiplyScalar(flank);
+      tint.toArray(col, col.length);
+      tint.toArray(col, col.length);
     }
     for (let i = 0; i < steps; i++) {
       const a = start + i * 4;
@@ -115,19 +143,87 @@ function mountainGeometry(): THREE.BufferGeometry {
   return geo;
 }
 
-function cloud(rnd: () => number, gradient: THREE.Texture, material: THREE.Material): THREE.Group {
-  const group = new THREE.Group();
-  const puffs = 5 + Math.floor(rnd() * 4);
+/** All cumulus puffs in one instanced draw, with a toon lit-top / cool-underside shader. */
+function cloudDeck(sunDir: THREE.Vector3): { mesh: THREE.InstancedMesh; material: THREE.ShaderMaterial } {
   const geo = new THREE.IcosahedronGeometry(1, 1);
-  for (let i = 0; i < puffs; i++) {
-    const m = new THREE.Mesh(geo, material);
-    const r = 40 + rnd() * 55;
-    m.scale.set(r * 1.4, r * 0.75, r);
-    m.position.set((i - puffs / 2) * 55 + rnd() * 30, rnd() * 25, rnd() * 50 - 25);
-    group.add(m);
+  const material = new THREE.ShaderMaterial({
+    fog: false,
+    uniforms: {
+      litColor: { value: new THREE.Color('#fffaf2') },
+      shadeColor: { value: new THREE.Color('#b6c5d4') },
+      rimColor: { value: new THREE.Color('#ffe1b0') },
+      sunDir: { value: sunDir.clone() },
+      upgrade: { value: 1 },
+    },
+    vertexShader: /* glsl */ `
+      varying vec3 vN;
+      varying vec3 vW;
+      void main() {
+        vec4 world = modelMatrix * instanceMatrix * vec4(position, 1.0);
+        vW = world.xyz;
+        vN = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * normal);
+        gl_Position = projectionMatrix * viewMatrix * world;
+      }`,
+    fragmentShader: /* glsl */ `
+      uniform vec3 litColor, shadeColor, rimColor, sunDir;
+      uniform float upgrade;
+      varying vec3 vN;
+      varying vec3 vW;
+      void main() {
+        vec3 n = normalize(vN);
+        // Three-step toon ramp, like the city's lights.
+        float ndl = dot(n, sunDir) * 0.5 + 0.5;
+        float toon = smoothstep(0.42, 0.47, ndl) * 0.55 + smoothstep(0.62, 0.67, ndl) * 0.45;
+        vec3 col = mix(shadeColor, litColor, toon);
+        // Warm rim on the sun side: cumulus edges catch the late light.
+        vec3 V = normalize(cameraPosition - vW);
+        float rim = pow(1.0 - max(dot(n, V), 0.0), 2.4);
+        vec3 sunAz = normalize(vec3(sunDir.x, 0.0, sunDir.z) + vec3(1e-4, 0.0, 0.0));
+        vec3 viewAz = normalize(vec3(V.x, 0.0, V.z) + vec3(1e-4, 0.0, 0.0));
+        float backLit = max(dot(sunAz, viewAz), 0.0);
+        col = mix(col, rimColor, rim * (0.25 + 0.35 * backLit) * upgrade);
+        gl_FragColor = vec4(col, 1.0);
+        #include <colorspace_fragment>
+      }`,
+  });
+
+  const mats: THREE.Matrix4[] = [];
+  const pos = new THREE.Vector3();
+  const quat = new THREE.Quaternion();
+  const scale = new THREE.Vector3();
+  const offset = new THREE.Vector3();
+  let seed = 7;
+  const rnd = () => {
+    seed = (seed * 16807) % 2147483647;
+    return seed / 2147483647;
+  };
+  for (let c = 0; c < 14; c++) {
+    const a = rnd() * Math.PI * 2;
+    const r = 1600 + rnd() * 1000;
+    const cx = Math.cos(a) * r;
+    const cz = Math.sin(a) * r;
+    const cy = 480 + rnd() * 380;
+    const puffs = 6 + Math.floor(rnd() * 4);
+    const cloudYaw = rnd() * Math.PI;
+    for (let i = 0; i < puffs; i++) {
+      const t = i / Math.max(1, puffs - 1);
+      // A domed cluster: a big centre, smaller shoulders, a flatter underside.
+      const pa = t * Math.PI * 2 + cloudYaw;
+      const radial = i === 0 ? 0 : (0.35 + rnd() * 0.5) * 95;
+      offset.set(Math.cos(pa) * radial * 1.35, (rnd() - 0.42) * 26 + (i === 0 ? 10 : 0), Math.sin(pa) * radial);
+      const size = (i === 0 ? 62 : 40) + rnd() * 34;
+      pos.set(cx + offset.x, cy + offset.y, cz + offset.z);
+      quat.setFromAxisAngle(new THREE.Vector3(0, 1, 0), pa);
+      scale.set(size * 1.35, size * 0.72, size);
+      mats.push(new THREE.Matrix4().compose(pos, quat, scale));
+    }
   }
-  void gradient;
-  return group;
+  const mesh = new THREE.InstancedMesh(geo, material, mats.length);
+  for (let i = 0; i < mats.length; i++) mesh.setMatrixAt(i, mats[i]);
+  mesh.instanceMatrix.needsUpdate = true;
+  // The sky follows the camera and spans the horizon; culling the one cloud draw never helps.
+  mesh.frustumCulled = false;
+  return { mesh, material };
 }
 
 export interface Sky {
@@ -142,12 +238,11 @@ export interface Sky {
   setOvercast(n: number): void;
 }
 
-const DAY = { top: new THREE.Color('#5f93c4'), mid: new THREE.Color('#9fc0dc'), horizon: HORIZON.clone(), sun: new THREE.Color('#fff1d6') };
-const NIGHT_SKY = { top: new THREE.Color('#060b1f'), mid: new THREE.Color('#14213f'), horizon: new THREE.Color('#3a3961'), sun: new THREE.Color('#5d6a8e') };
+const DAY = { top: new THREE.Color('#3d77ad'), mid: new THREE.Color('#8fb9d8'), horizon: HORIZON.clone(), sun: new THREE.Color('#fff1d6') };
+const NIGHT_SKY = { top: new THREE.Color('#050a1a'), mid: new THREE.Color('#101c38'), horizon: new THREE.Color('#3a3961'), sun: new THREE.Color('#aec2f0') };
+const DAY_WARM = new THREE.Color('#ffcf9e');
+const NIGHT_CITY = new THREE.Color('#ff9a52');
 const NIGHT_MOUNTAINS = new THREE.Color('#3f4868');
-const NIGHT_CLOUD = new THREE.Color('#4a5270');
-const NIGHT_CLOUD_EMISSIVE = new THREE.Color('#151a2c');
-const DAY_CLOUD_EMISSIVE = new THREE.Color('#6d7a88');
 const WHITE = new THREE.Color('#ffffff');
 
 /** Overcast deck: lighter at the horizon, a shade darker overhead, like a low ceiling. */
@@ -160,11 +255,11 @@ const OVERCAST_NIGHT = {
   sun: new THREE.Color('#3a4148'), cloud: new THREE.Color('#4b535c'), emissive: new THREE.Color('#2c333a'),
 };
 
-export function createSky(sunDir: THREE.Vector3, gradient: THREE.Texture): Sky {
+export function createSky(sunDir: THREE.Vector3, _gradient: THREE.Texture): Sky {
   const group = new THREE.Group();
 
   const dome = new THREE.Mesh(
-    new THREE.SphereGeometry(RADIUS + 80, 32, 16),
+    new THREE.SphereGeometry(RADIUS + 80, 40, 20),
     new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
@@ -175,6 +270,13 @@ export function createSky(sunDir: THREE.Vector3, gradient: THREE.Texture): Sky {
         horizon: { value: DAY.horizon.clone() },
         sunDir: { value: sunDir },
         sunColor: { value: DAY.sun.clone() },
+        warmColor: { value: DAY_WARM.clone() },
+        cityColor: { value: NIGHT_CITY.clone() },
+        glow: { value: 1 },
+        starAlpha: { value: 0 },
+        cityAlpha: { value: 0 },
+        upgrade: { value: 1 },
+        cloudy: { value: 0 },
       },
       vertexShader: /* glsl */ `
         varying vec3 vDir;
@@ -183,14 +285,52 @@ export function createSky(sunDir: THREE.Vector3, gradient: THREE.Texture): Sky {
           gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
         }`,
       fragmentShader: /* glsl */ `
-        uniform vec3 top, mid, horizon, sunDir, sunColor;
+        uniform vec3 top, mid, horizon, sunDir, sunColor, warmColor, cityColor;
+        uniform float glow, starAlpha, cityAlpha, upgrade, cloudy;
         varying vec3 vDir;
+        float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+
         void main() {
-          float h = vDir.y;
+          vec3 dir = normalize(vDir);
+          float h = dir.y;
           vec3 col = mix(horizon, mid, smoothstep(-0.02, 0.18, h));
           col = mix(col, top, smoothstep(0.18, 0.75, h));
-          float s = max(dot(normalize(vDir), normalize(sunDir)), 0.0);
-          col += sunColor * (0.35 * pow(s, 10.0) + 0.6 * smoothstep(0.9993, 0.9996, s));
+
+          vec3 sun = normalize(sunDir);
+          vec2 az = normalize(dir.xz + vec2(1e-5, 0.0));
+          float facing = max(dot(az, normalize(sun.xz)), 0.0);
+          float low = 1.0 - smoothstep(-0.02, 0.34, h);
+          // Afternoon warmth hugging the horizon on the sun's side, and a thin dusty band
+          // all the way round so the land has something to fade into.
+          col = mix(col, warmColor, pow(facing, 3.0) * low * 0.26 * upgrade * glow);
+          col += warmColor * 0.05 * low * upgrade * glow;
+
+          // Sun: a soft halo plus a hard little disc. At night the same disc reads as a moon.
+          float s = max(dot(dir, sun), 0.0);
+          float halo = pow(s, 8.0) * 0.2 + pow(s, 48.0) * 0.32 + pow(s, 400.0) * 0.45;
+          col += sunColor * halo * glow;
+          float disc = smoothstep(0.9994, 0.9997, s);
+          float ring = smoothstep(0.9985, 0.9990, s) * (1.0 - disc);
+          col = mix(col, sunColor * 1.08, disc * glow);
+          col += sunColor * ring * 0.16 * glow;
+
+          // Stars: a hashed spherical grid, only when the sky is clear and fully dark.
+          if (starAlpha > 0.002 && h > 0.02) {
+            vec2 sp = vec2(atan(dir.z, dir.x), asin(clamp(h, -1.0, 1.0)));
+            vec2 cell = floor(sp * vec2(70.0, 55.0));
+            vec2 f = fract(sp * vec2(70.0, 55.0)) - 0.5;
+            vec2 jitter = (vec2(hash(cell + 3.1), hash(cell + 7.7)) - 0.5) * 0.3;
+            float star = step(0.972, hash(cell)) * (1.0 - smoothstep(0.03, 0.16, length(f - jitter)));
+            float bright = 0.35 + 0.65 * hash(cell + 11.0);
+            col += vec3(0.86, 0.92, 1.0) * star * bright * starAlpha * smoothstep(0.02, 0.22, h);
+          }
+
+          // City light on the low cloud: warm, uneven, heaviest just above the horizon. Unlike
+          // the stars it survives the overcast — that is what a Seattle night actually looks like.
+          float band = smoothstep(0.2, -0.02, h) * (1.0 - smoothstep(-0.06, 0.005, h));
+          float clump = 0.55 + 0.45 * hash(vec2(floor(atan(dir.z, dir.x) * 20.0), 5.0));
+          col += cityColor * band * clump * cityAlpha * 0.3 * upgrade;
+
           gl_FragColor = vec4(col, 1.0);
           #include <colorspace_fragment>
         }`,
@@ -201,48 +341,58 @@ export function createSky(sunDir: THREE.Vector3, gradient: THREE.Texture): Sky {
   group.add(dome);
 
   // Alpha-faded rather than tinted when overcast: the ridge dissolves into the grey dome.
-  const mountains = new THREE.Mesh(mountainGeometry(), new THREE.MeshBasicMaterial({ vertexColors: true, fog: false, side: THREE.DoubleSide, transparent: true, depthWrite: false }));
+  const mountains = new THREE.Mesh(mountainGeometry(sunDir), new THREE.MeshBasicMaterial({ vertexColors: true, fog: false, side: THREE.DoubleSide, transparent: true, depthWrite: false }));
   mountains.renderOrder = -9;
   mountains.frustumCulled = false;
   group.add(mountains);
 
-  // A handful of fair-weather cumulus, lit with the same toon ramp as the city.
-  const cloudMat = new THREE.MeshToonMaterial({ color: '#ffffff', emissive: '#6d7a88', gradientMap: gradient, fog: false });
+  // One instanced draw for the whole fair-weather cumulus deck.
   const clouds = new THREE.Group();
-  let seed = 7;
-  const rnd = () => {
-    seed = (seed * 16807) % 2147483647;
-    return seed / 2147483647;
-  };
-  for (let i = 0; i < 14; i++) {
-    const c = cloud(rnd, gradient, cloudMat);
-    const a = rnd() * Math.PI * 2;
-    const r = 1600 + rnd() * 1000;
-    c.position.set(Math.cos(a) * r, 480 + rnd() * 380, Math.sin(a) * r);
-    c.rotation.y = rnd() * Math.PI;
-    clouds.add(c);
-  }
+  const deck = cloudDeck(sunDir);
+  clouds.add(deck.mesh);
   group.add(clouds);
 
   const u = (dome.material as THREE.ShaderMaterial).uniforms;
   const mountainMat = mountains.material as THREE.MeshBasicMaterial;
+  const cloudU = deck.material.uniforms;
   let night = 0;
   let overcast = 0;
   // Overcast colours depend on the hour: a flat white ceiling by day, a dark lid at night.
   const grey = new THREE.Color();
   const greyAt = (day: THREE.Color, dark: THREE.Color) => grey.copy(day).lerp(dark, night);
+  const cloudLit = new THREE.Color();
+  const cloudShade = new THREE.Color();
+  const cloudRim = new THREE.Color();
+  const CLOUD_LIT_DAY = new THREE.Color('#fffaf2');
+  const CLOUD_LIT_NIGHT = new THREE.Color('#4a5270');
+  const CLOUD_SHADE_DAY = new THREE.Color('#b6c5d4');
+  const CLOUD_SHADE_NIGHT = new THREE.Color('#2a3147');
+  const CLOUD_RIM_DAY = new THREE.Color('#ffe1b0');
+  const CLOUD_RIM_NIGHT = new THREE.Color('#8a84b0');
   function apply() {
     u.top.value.lerpColors(DAY.top, NIGHT_SKY.top, night).lerp(greyAt(OVERCAST_DAY.top, OVERCAST_NIGHT.top), overcast);
     u.mid.value.lerpColors(DAY.mid, NIGHT_SKY.mid, night).lerp(greyAt(OVERCAST_DAY.mid, OVERCAST_NIGHT.mid), overcast);
     u.horizon.value.lerpColors(DAY.horizon, NIGHT_SKY.horizon, night).lerp(greyAt(OVERCAST_DAY.horizon, OVERCAST_NIGHT.horizon), overcast);
-    // The sun disc and its glow go out behind the deck.
-    u.sunColor.value.lerpColors(DAY.sun, NIGHT_SKY.sun, night).lerp(greyAt(OVERCAST_DAY.sun, OVERCAST_NIGHT.sun), overcast).multiplyScalar(1 - 0.85 * overcast);
+    // The sun disc and its glow go out behind the deck; at night it becomes the moon.
+    u.sunColor.value.lerpColors(DAY.sun, NIGHT_SKY.sun, night).lerp(greyAt(OVERCAST_DAY.sun, OVERCAST_NIGHT.sun), overcast);
+    u.warmColor.value.lerpColors(DAY_WARM, NIGHT_CITY, night).multiplyScalar(1 - 0.9 * overcast);
+    u.cityColor.value.copy(NIGHT_CITY);
+    u.cityAlpha.value = night * (1 - 0.35 * overcast);
+    u.glow.value = (1 - 0.8 * overcast) * (1 - 0.35 * night);
+    u.starAlpha.value = night * night * (1 - overcast);
+    u.upgrade.value = LOOK.sky;
+    u.cloudy.value = overcast;
     // Rainier and the Olympics fade into the haze: mostly gone at full overcast.
     mountainMat.color.lerpColors(WHITE, NIGHT_MOUNTAINS, night);
     mountainMat.opacity = 1 - 0.88 * overcast;
-    // Cumulus flatten into bright grey puffs lit from everywhere at once.
-    cloudMat.color.lerpColors(WHITE, NIGHT_CLOUD, night).lerp(greyAt(OVERCAST_DAY.cloud, OVERCAST_NIGHT.cloud), overcast);
-    cloudMat.emissive.lerpColors(DAY_CLOUD_EMISSIVE, NIGHT_CLOUD_EMISSIVE, night).lerp(greyAt(OVERCAST_DAY.emissive, OVERCAST_NIGHT.emissive), overcast);
+    // Cumulus flatten and cool at night; overcast pulls top and underside together.
+    cloudLit.lerpColors(CLOUD_LIT_DAY, CLOUD_LIT_NIGHT, night).lerp(greyAt(OVERCAST_DAY.cloud, OVERCAST_NIGHT.cloud), overcast * 0.8);
+    cloudShade.lerpColors(CLOUD_SHADE_DAY, CLOUD_SHADE_NIGHT, night).lerp(greyAt(OVERCAST_DAY.cloud, OVERCAST_NIGHT.cloud), overcast * 0.8);
+    cloudRim.lerpColors(CLOUD_RIM_DAY, CLOUD_RIM_NIGHT, night).lerp(greyAt(OVERCAST_DAY.cloud, OVERCAST_NIGHT.cloud), overcast);
+    cloudU.litColor.value.copy(cloudLit);
+    cloudU.shadeColor.value.copy(cloudShade);
+    cloudU.rimColor.value.copy(cloudRim);
+    cloudU.upgrade.value = LOOK.sky;
   }
   apply();
   return {
@@ -258,6 +408,9 @@ export function createSky(sunDir: THREE.Vector3, gradient: THREE.Texture): Sky {
     update(camera, time) {
       group.position.set(camera.position.x, 0, camera.position.z);
       clouds.rotation.y = time * 0.004;
+      // Cheap enough to poll every frame: the dev look gates and weather both feed the dome.
+      u.upgrade.value = LOOK.sky;
+      cloudU.upgrade.value = LOOK.sky;
     },
   };
 }

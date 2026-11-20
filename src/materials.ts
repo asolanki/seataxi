@@ -26,6 +26,13 @@ export const WET = { value: 0 };
 export const WET_SKY = { value: new THREE.Color('#c8d4de') };
 
 /**
+ * Look gates, 0 = off, 1 = on, for A/B performance captures and for tuning the image live.
+ * Dev builds expose the object as `window.__look`.
+ */
+export const LOOK = { ao: 1, bloom: 1, grade: 1, sky: 1, water: 1, pools: 1 };
+if (import.meta.env.DEV) (window as unknown as Record<string, unknown>).__look = LOOK;
+
+/**
  * Facade shader. Per-vertex aFacade = (u, v, seed, w) where u/v are meters along the wall
  * and above street level, and w packs the facade kind (low 4 bits) and the wall height.
  * Kinds mirror `Facade` in scripts/lib/city.ts.
@@ -166,8 +173,10 @@ const FACADE_GLSL = /* glsl */ `
 
   // Grime toward the sidewalk keeps walls grounded.
   if ((kind > 0.5 && kind < 4.5) || kind > 7.5) diffuseColor.rgb *= mix(0.84, 1.0, smoothstep(0.0, 5.0, v));
-  // Night: some windows (and the shopfronts) are lit, warm.
-  totalEmissiveRadiance += vec3(1.0, 0.74, 0.4) * glow * night * WINDOW_GLOW;
+  // Night: some windows (and the shopfronts) are lit. Most are warm sodium, a few offices burn
+  // cool white, so a night skyline reads as lit rooms instead of one orange texture.
+  vec3 lampTint = mix(vec3(1.0, 0.74, 0.4), vec3(0.72, 0.86, 1.0), step(0.82, h21(vec2(seed, 7.3))));
+  totalEmissiveRadiance += lampTint * glow * night * WINDOW_GLOW;
 `;
 
 const FACADE_HELPERS = /* glsl */ `
@@ -192,7 +201,7 @@ export function buildingMaterial(gradient: THREE.Texture) {
     shader.fragmentShader = `${FACADE_HELPERS}\n${shader.fragmentShader}`.replace('#include <color_fragment>', `#include <color_fragment>\n${FACADE_GLSL}`);
   };
   // Cache key changes whenever FACADE_GLSL does; the shader is patched in, so three.js can't tell.
-  material.customProgramCacheKey = () => 'seataxi-facade-v5';
+  material.customProgramCacheKey = () => 'seataxi-facade-v6';
   return material;
 }
 

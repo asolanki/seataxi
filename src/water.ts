@@ -1,9 +1,13 @@
 import * as THREE from 'three';
-import { NIGHT } from './materials';
+import { LOOK, NIGHT, WET } from './materials';
 
 /**
- * Elliott Bay and the lakes: depth-tinted, toon-shaded water with animated shoreline foam and
- * sun glints. Depth comes from the terrain heightmap, so foam hugs the real seawall and pier line.
+ * Elliott Bay and the lakes: depth-tinted, toon-shaded water with animated shoreline foam.
+ * Depth comes from the terrain heightmap, so foam hugs the real seawall and pier line.
+ *
+ * The surface reflects a three-stop sky (horizon / mid / zenith) along the wave normal, with a
+ * banded fresnel, a broken sun glint path, and warm city-light streaks on the horizon at night.
+ * No reflection pass: the water is one draw call and a few noise octaves.
  */
 
 export const WATER_LEVEL = 0.8;
@@ -57,7 +61,11 @@ export function createWater(
     lake,
     update(time) {
       material.uniforms.time.value = time;
-      if (lakeMaterial) lakeMaterial.uniforms.time.value = time;
+      material.uniforms.upgrade.value = LOOK.water;
+      if (lakeMaterial) {
+        lakeMaterial.uniforms.time.value = time;
+        lakeMaterial.uniforms.upgrade.value = LOOK.water;
+      }
     },
   };
 }
@@ -103,6 +111,7 @@ function waterMaterial(
         time: { value: 0 },
         sunDir: { value: new THREE.Vector3() },
         horizon: { value: new THREE.Color() },
+        upgrade: { value: 1 },
       },
     ]),
     vertexShader: /* glsl */ `
@@ -120,7 +129,7 @@ function waterMaterial(
       uniform vec4 bounds;
       uniform float level, ocean, time;
       uniform vec3 sunDir, horizon;
-      uniform float night;
+      uniform float night, wet, upgrade;
       varying vec3 vWorld;
       #include <fog_pars_fragment>
 
@@ -129,6 +138,14 @@ function waterMaterial(
         vec2 i = floor(p), f = fract(p);
         vec2 u = f * f * (3.0 - 2.0 * f);
         return mix(mix(hash(i), hash(i + vec2(1, 0)), u.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), u.x), u.y);
+      }
+
+      // Three octaves of drifting swell. The finest layer fades out with distance so the
+      // horizon stays a clean line instead of a field of aliased sparkle.
+      float swell(vec2 p, float t, float hf) {
+        return noise(p * 0.14 + vec2(t * 0.5, t * 0.35))
+          + 0.5 * noise(p * 0.4 - vec2(t * 0.8, -t * 0.5))
+          + 0.24 * hf * noise(p * 1.1 + vec2(t * 1.6, -t * 1.1));
       }
 
       void main() {
@@ -145,35 +162,86 @@ function waterMaterial(
         float lakeDepth = mix(9.0, max(level - ground, 0.0), inside);
         float depth = mix(lakeDepth, seaDepth, ocean);
 
-        // Wave normal from two scrolling noise layers.
-        vec2 p = vWorld.xz * 0.03;
-        float e = 0.35;
-        float t = time * 0.35;
-        float n0 = noise(p + vec2(t, t * 0.6)) + 0.5 * noise(p * 2.3 - vec2(t * 0.8, -t));
-        float nx = noise(p + vec2(e, 0) + vec2(t, t * 0.6)) + 0.5 * noise((p + vec2(e, 0)) * 2.3 - vec2(t * 0.8, -t));
-        float nz = noise(p + vec2(0, e) + vec2(t, t * 0.6)) + 0.5 * noise((p + vec2(0, e)) * 2.3 - vec2(t * 0.8, -t));
-        vec3 N = normalize(vec3((n0 - nx) * 0.55, 1.0, (n0 - nz) * 0.55));
         vec3 V = normalize(cameraPosition - vWorld);
+        float viewDist = length(cameraPosition - vWorld);
+        float hf = 1.0 - smoothstep(55.0, 320.0, viewDist);
 
-        vec3 shallow = vec3(0.22, 0.46, 0.48);
-        vec3 mid = vec3(0.10, 0.27, 0.36);
-        vec3 deep = vec3(0.05, 0.16, 0.25);
+        // Wave normal from the three swell layers, sampled as a finite difference.
+        vec2 p = vWorld.xz;
+        float e = 0.3;
+        float t = time * 0.35;
+        float n0 = swell(p, t, hf);
+        float nx = swell(p + vec2(e, 0.0), t, hf);
+        float nz = swell(p + vec2(0.0, e), t, hf);
+        vec3 N = normalize(vec3((n0 - nx) * 0.6, 1.0, (n0 - nz) * 0.6));
+
+        // Toon depth bands: harbour green in the shallows, deep Sound blue outside.
+        vec3 shallow = vec3(0.14, 0.38, 0.41);
+        vec3 mid = vec3(0.06, 0.21, 0.31);
+        vec3 deep = vec3(0.025, 0.095, 0.17);
         vec3 col = mix(shallow, mid, smoothstep(0.5, 4.0, depth));
         col = mix(col, deep, smoothstep(4.0, 22.0, depth));
-
-        // Banded (toon) sky reflection at grazing angles.
-        float fres = pow(1.0 - max(dot(N, V), 0.0), 4.0);
-        // Night: the bay goes dark; what's left is the (night) sky it reflects.
         col *= mix(1.0, 0.3, night);
-        col = mix(col, horizon * 0.8, floor(fres * 3.0) / 3.0 * 0.45);
 
-        // Sun glints: hard-edged sparkles on wave crests.
-        vec3 R = reflect(-normalize(sunDir), N);
-        float glint = pow(max(dot(R, V), 0.0), 220.0);
-        col += vec3(1.0, 0.95, 0.85) * step(0.35, glint) * 0.9 * (1.0 - night);
+        // Banded fresnel: the water reads as toon water, not glass. The sky reflection follows
+        // the flat water plane (a clean gradient from horizon to foreground); the swell only
+        // shimmers it a little, so the surface never breaks into pale ice floes.
+        float flatFres = pow(1.0 - max(V.y, 0.0), 4.5);
+        float waveFres = pow(1.0 - max(dot(N, V), 0.0), 4.5);
+        float fres = mix(flatFres, waveFres, 0.3);
+        if (upgrade < 0.5) {
+          // The original look, kept as the A/B baseline: a single horizon tint at grazing angles.
+          col = mix(col, horizon * 0.8, floor(fres * 3.0) / 3.0 * 0.45);
+          vec3 Rs = reflect(-normalize(sunDir), N);
+          float glint = pow(max(dot(Rs, V), 0.0), 220.0);
+          col += vec3(1.0, 0.95, 0.85) * step(0.35, glint) * 0.9 * (1.0 - night);
+        } else {
+          // Reflected sky, evaluated from the reflection direction through the town's three-stop
+          // gradient. The horizon colour is shared with the fog and the scene background. The
+          // flat plane drives the gradient; the swell only perturbs the glint below, so the
+          // reflection stays a clean band instead of breaking into pale patches on the crests.
+          vec3 R = reflect(-V, N);
+          vec3 Rsky = reflect(-V, vec3(0.0, 1.0, 0.0));
+          float up = clamp(Rsky.y, 0.0, 1.0);
+          vec3 topSky = mix(vec3(0.055, 0.19, 0.40), vec3(0.005, 0.012, 0.038), night);
+          vec3 midSky = mix(vec3(0.29, 0.47, 0.66), vec3(0.02, 0.045, 0.11), night);
+          // Rain greys the dome; the reflection should match the lid above, not the clear sky.
+          topSky = mix(topSky, horizon * 0.8, wet * 0.85);
+          midSky = mix(midSky, horizon * 0.92, wet * 0.85);
+          vec3 skyRef = mix(horizon, midSky, smoothstep(0.0, 0.18, up));
+          skyRef = mix(skyRef, topSky, smoothstep(0.18, 0.6, up));
+
+          // Warm horizon colours: sun-side peach by day, the city's sodium glow at night.
+          vec2 az = normalize(V.xz + vec2(1e-5, 0.0));
+          float sunSide = max(dot(az, normalize(sunDir.xz)), 0.0);
+          skyRef += vec3(1.0, 0.68, 0.42) * pow(sunSide, 6.0) * pow(1.0 - up, 5.0) * 0.10 * (1.0 - night);
+          float cityBand = (1.0 - smoothstep(0.0, 0.16, up)) * night * (1.0 - wet * 0.7);
+          float cityClump = 0.55 + 0.45 * noise(vec2(p.x * 0.012, p.y * 0.012) + time * 0.05);
+          skyRef += vec3(1.0, 0.47, 0.18) * cityBand * cityClump * 0.10;
+
+          float refl = smoothstep(0.12, 0.9, fres);
+          float banded = floor(refl * 3.0 + 0.5) / 3.0;
+          col = mix(col, skyRef, mix(refl, banded, 0.25) * 0.72);
+
+          // Sun glint: a broken path of hard sparkles on wave crests, cool moon-path at night.
+          vec3 sunTint = mix(vec3(1.0, 0.87, 0.63), vec3(0.62, 0.73, 1.0), night) * (1.0 - wet * 0.7);
+          float sunDot = max(dot(R, normalize(sunDir)), 0.0);
+          float sparkle = step(0.55, noise(p * 1.7 + vec2(time * 0.6, -time * 0.4)));
+          float glint = pow(sunDot, 260.0) * sparkle;
+          // The path is broad near the camera and narrows toward the sun.
+          float path = pow(max(dot(-az, normalize(sunDir.xz)), 0.0), 3.0);
+          col += sunTint * (glint * 1.5 + pow(sunDot, 24.0) * 0.035) * (0.45 + 0.55 * path) * (1.0 - night * 0.75);
+
+          // Night city glitter: warm windows shivering on the low water.
+          float cityGlint = step(0.965, noise(vec2(p.x * 0.08, p.y * 0.5) + vec2(time * 0.15, 0.0)));
+          col += vec3(1.0, 0.52, 0.2) * cityGlint * night * (1.0 - smoothstep(0.02, 0.22, up)) * 0.55;
+
+          // A calm Sound: no scattered whitecaps by day, only the shoreline foam below. The
+          // swell still breaks the sun into sparkles and keeps the reflection from looking glassy.
+        }
 
         // Shoreline foam: a wobbling white line where the water gets shallow.
-        float wob = noise(vWorld.xz * 0.15 + time * 0.4) * 0.7;
+        float wob = noise(p * 0.15 + time * 0.4) * 0.7;
         float foam = 1.0 - smoothstep(0.25, 0.55, depth - wob * 0.6);
         float ripple = step(0.5, fract((depth - time * 0.25) * 1.1 + wob)) * (1.0 - smoothstep(0.6, 2.2, depth));
         col = mix(col, vec3(0.93, 0.96, 0.96) * mix(1.0, 0.35, night), max(foam, ripple * 0.55) * inside);
@@ -188,5 +256,6 @@ function waterMaterial(
   material.uniforms.sunDir.value = sunDir;
   material.uniforms.horizon.value = horizon;
   material.uniforms.night = NIGHT; // shared by reference with the buildings and lamps
+  material.uniforms.wet = WET;
   return material;
 }
