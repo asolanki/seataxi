@@ -24,14 +24,14 @@ import * as THREE from 'three';
 import { existsSync } from 'node:fs';
 import { CACHE_DIR, OUT_DIR } from './area.ts';
 import {
-  buildTerrain, CELL, COLS, DEPTH, LAKE_LEVEL, lakeLevelRings, MeshData, ringMask, ROWS, sampleGrid, SEABED, WIDTH, X0, Z0, loadOsm,
+  buildTerrain, CELL, COLS, DEPTH, LAKE_LEVEL, lakeLevelRings, MeshData, ringMask, ROWS, sampleGrid, SEABED, WIDTH, wayRing, X0, Z0, loadOsm,
   type Ring,
 } from './lib/mapdata.ts';
 import { buildRoads, buildStreetMesh, carveRoads, exportStreets, groundBridges, parkRings, placeFurniture, roadRoughness, SegmentIndex, type Road } from './lib/streets.ts';
 import { buildPassages, buildPiers, buildPortals, buildTubes, raiseLids } from './lib/structures.ts';
 import { buildBuildings, collectFootprints, footprintRaster, NEIGHBORHOODS, placeTrees, StreetPoints } from './lib/city.ts';
-import { buildLandmarks, LANDMARK_BUILDING_NAMES, type PikeCorner } from './lib/landmarks.ts';
-import { buildRoutes } from './lib/routes.ts';
+import { buildLandmarks, LANDMARK_BUILDING_NAMES, PARK_LANDMARK_WAYS, type ParkLandmarks, type PikeCorner } from './lib/landmarks.ts';
+import { buildRoutes, poiSigns } from './lib/routes.ts';
 import { buildSeawall, PROMENADE } from './lib/waterfront.ts';
 import { buildFarField, FAR_CACHE_FILES, type FarBlock } from './lib/farfield.ts';
 import { buildRegion, type RegionBuild } from './lib/highways.ts';
@@ -569,8 +569,13 @@ async function main() {
 
   const { outlines, parts } = collectFootprints(osm.ways, osm.relations, osm.nodes, byId);
   const skip = new Set(LANDMARK_BUILDING_NAMES);
-  const buildings = buildBuildings(outlines, parts, terrain, streetIndex, new StreetPoints(roads), (f) => skip.has(f.tags.name ?? ''));
-  console.log(`buildings: ${buildings.total} solids (${buildings.estimated} heights estimated, ${buildings.lifted} lifted over streets) from ${outlines.length} outlines + ${parts.length} parts`);
+  // Named shops from the POI passes: their buildings get shopfronts and painted signs.
+  const shopSigns = poiSigns(osm);
+  const buildings = buildBuildings(outlines, parts, terrain, streetIndex, new StreetPoints(roads), (f) => skip.has(f.tags.name ?? ''), shopSigns);
+  console.log(
+    `buildings: ${buildings.total} solids (${buildings.estimated} heights estimated, ${buildings.lifted} lifted over streets) ` +
+      `from ${outlines.length} outlines + ${parts.length} parts, ${shopSigns.length} shop signs`,
+  );
 
   const pike = pikeCorner(roads, osm.nodes);
   const monorailLines = osm.ways
@@ -588,7 +593,24 @@ async function main() {
     .filter((w) => w.tags.natural === 'water' && w.nodes[0] === w.nodes[w.nodes.length - 1])
     .map((w) => w.nodes.slice(0, -1).map((id) => osm.nodes.get(id)).filter((p): p is [number, number] => !!p))
     .filter((r) => r.length >= 3 && Math.min(...r.map(([x, z]) => sampleGrid(terrain, x, z))) > PROMENADE - 1);
-  const landmarks = buildLandmarks(terrain, piers, pike, monorailLines, canStand, pioneer, poolRings);
+  // Volunteer Park and the chapel: their hand-built versions stand at the OSM outlines they
+  // replace (see landmarks.ts). Black Sun is a node, so its OSM position comes straight from OSM.
+  const parkWay = (id: number) => {
+    const w = byId.get(id);
+    return w ? wayRing(w, osm.nodes) : null;
+  };
+  const blackSunNode = osm.nodeTags.get(772402830) ? osm.nodes.get(772402830) : undefined;
+  const park: ParkLandmarks = {
+    conservatory: parkWay(PARK_LANDMARK_WAYS.conservatory),
+    waterTower: parkWay(PARK_LANDMARK_WAYS.waterTower),
+    blackSun: blackSunNode ?? null,
+    chapel: parkWay(PARK_LANDMARK_WAYS.chapel),
+    cemetery: parkWay(PARK_LANDMARK_WAYS.cemetery),
+  };
+  for (const [name, ring] of Object.entries(park)) {
+    if (!ring) console.log(`landmarks: no OSM outline for ${name}, the hand-built version is skipped`);
+  }
+  const landmarks = buildLandmarks(terrain, piers, pike, monorailLines, canStand, pioneer, poolRings, park);
   console.log(`landmarks: ${landmarks.names.join(', ')}`);
 
   const ground = classifyGround(parks, terrain, lids.mask);

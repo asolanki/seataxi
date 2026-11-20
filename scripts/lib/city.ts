@@ -12,7 +12,7 @@ import {
   CELL, COLS, hash01, MeshData, mulberry32, pointInRing, ringBounds, ROWS, sampleGrid, SEABED, signedArea, wayRing, X0, Z0,
   type OsmData, type OsmRelation, type OsmWay, type Ring, type Tags,
 } from './mapdata.ts';
-import { ARENA, LANDMARK_CLEARINGS, LANDMARK_WAYS, MASSINGS, SPHERES, type Massing } from './landmarks.ts';
+import { ARENA, blockText, LANDMARK_CLEARINGS, LANDMARK_WAYS, MASSINGS, SPHERES, type Massing } from './landmarks.ts';
 import type { Road } from './streets.ts';
 
 /** Hand-built massings by the OSM way they stand in for. */
@@ -35,6 +35,10 @@ const DISTRICT_CENTERS: { d: District; x: number; z: number; maxR?: number }[] =
   { d: 'belltown', x: -840, z: -260 },
   { d: 'capitol', x: 980, z: -260 },
   { d: 'capitol', x: 1150, z: -620 },
+  // North Capitol Hill: Volunteer Park, Lake View Cemetery, the top of 15th and Broadway.
+  // Without this seed the new north strip took its labels and palette from Eastlake, which
+  // starts at the lake two kilometres away.
+  { d: 'capitol', x: 1480, z: -2180, maxR: 1100 },
   { d: 'firsthill', x: 720, z: 430 },
   // The Central District: 23rd/Union, 23rd/Cherry (Garfield) and the Yesler slope at Pratt Park.
   // The centers sit east of Miller Park so Capitol Hill keeps the blocks north of Madison.
@@ -85,6 +89,10 @@ export const NEIGHBORHOODS = [
   ...DISTRICT_CENTERS.map((c) => ({ name: DISTRICT_LABEL[c.d], x: c.x, z: c.z, maxR: c.maxR })),
   { name: 'Lake Union', x: 0, z: -1900, maxR: 900 },
   { name: 'Eastlake', x: 380, z: -1600, maxR: 1900 },
+  // The park, its cemetery and Roanoke Park are their own places to a local, not "Eastlake".
+  { name: 'Volunteer Park', x: 1320, z: -2020, maxR: 560 },
+  { name: 'Lake View Cemetery', x: 1413, z: -2432, maxR: 360 },
+  { name: 'Roanoke Park', x: 1068, z: -2724, maxR: 280 },
   // The Ship Canal Bridge crosses the Roanoke/Portage Bay end of the lake.
   { name: 'Portage Bay', x: 900, z: -3400, maxR: 1300 },
   { name: 'U District', x: 1500, z: -5200, maxR: 1800 },
@@ -468,7 +476,7 @@ const GLASS_WALLS = ['#5f7686', '#6d8797', '#4f6676', '#7f949e', '#56707e'];
 const HOSPITAL_WALLS = ['#cfc9bb', '#c2c4bd', '#b6b9b1', '#d7d0c2', '#b9b4a8'];
 const ROOF_MATERIAL: Record<string, string> = { glass: '#7f949e', grass: '#5d7a45', copper: '#5f8f7a', asphalt_shingle: '#4a4744' };
 
-function styleFor(f: Footprint, height: number, district: District): Style {
+function styleFor(f: Footprint, height: number, district: District, signed: boolean): Style {
   const palette = DISTRICT_STYLE[district];
   const t = f.tags;
   const seed = hash01(f.id);
@@ -510,10 +518,12 @@ function styleFor(f: Footprint, height: number, district: District): Style {
     : windowless ? Facade.Plain
     : hospital ? Facade.Punched
     : glassy ? Facade.Curtain
-    : height < 16 && palette.awnings ? Facade.Storefront
+    // A named shop is a shopfront whatever the height dice say: its sign hangs over a storefront.
+    : (signed || height < 16) && palette.awnings ? Facade.Storefront
     : Facade.Punched);
 
-  const awning = palette.awnings && facade !== Facade.Garage && facade !== Facade.Tiled && height < 40 && hash01(f.id + 11) < 0.7 ? new THREE.Color(pick(palette.awnings, hash01(f.id + 5))) : null;
+  const awning = palette.awnings && facade !== Facade.Garage && facade !== Facade.Tiled && height < 40
+    && (signed || hash01(f.id + 11) < 0.7) ? new THREE.Color(pick(palette.awnings, hash01(f.id + 5))) : null;
   return { wall, roof, seed, facade, awning };
 }
 
@@ -830,6 +840,9 @@ export function planSolids(
   return solids;
 }
 
+/** A named shop's door: its building gets a painted storefront sign and a shopfront facade. */
+export interface StorefrontSign { text: string; x: number; z: number }
+
 export function buildBuildings(
   outlines: Footprint[],
   parts: Footprint[],
@@ -837,11 +850,23 @@ export function buildBuildings(
   streets: StreetProbe,
   streetPoints: StreetPoints,
   excluded: (f: Footprint) => boolean,
+  signs: StorefrontSign[] = [],
 ): { mesh: MeshData; total: number; estimated: number; lifted: number } {
   const mesh = new MeshData('building');
   // Hand-built landmarks stand in for their OSM outlines (and so all their parts).
   const solids = planSolids(outlines, parts, terrain, streetPoints, (f) => excluded(f) || LANDMARK_WAYS.has(f.id));
-  for (const s of solids) extrude(mesh, s, terrain, streets);
+  // Attach each sign to the smallest footprint that contains its door, preferring the outline
+  // over a building:part (a part may cover only the ground floor the shop sits in).
+  const signed = new Map<number, StorefrontSign>();
+  for (const sign of signs) {
+    let host: Footprint | null = null;
+    for (const f of [...outlines, ...parts]) {
+      if (!pointInRing(sign.x, sign.z, f.outer)) continue;
+      if (!host || Math.abs(signedArea(f.outer)) < Math.abs(signedArea(host.outer))) host = f;
+    }
+    if (host) signed.set(host.id, sign);
+  }
+  for (const s of solids) extrude(mesh, s, terrain, streets, signed.get(s.f.id));
   amazonSpheres(mesh, parts, terrain);
   climatePledgeArena(mesh, parts, terrain);
   return {
@@ -923,9 +948,9 @@ function passageLintel(x: number, z: number, runs: StreetRun[]): number | null {
   return lintel;
 }
 
-function extrude(mesh: MeshData, s: Solid, terrain: Float32Array, streets: StreetProbe) {
+function extrude(mesh: MeshData, s: Solid, terrain: Float32Array, streets: StreetProbe, sign?: StorefrontSign) {
   const { f, area, height, bottom, district, roof } = s;
-  const style = styleFor(f, height, district);
+  const style = styleFor(f, height, district, !!sign);
   const massing = MASSING.get(f.id);
   if (massing) {
     extrudeMassing(mesh, s, massing, style, terrain);
@@ -980,6 +1005,7 @@ function extrude(mesh: MeshData, s: Solid, terrain: Float32Array, streets: Stree
 
   // Awnings over street-facing ground floors.
   if (style.awning && !s.overhead && !s.passage && height > 4.5) addAwnings(mesh, outer, f.id, style.awning, terrain, streets);
+  if (sign && !s.passage && height > 5) storefrontSign(mesh, outer, sign, terrain, streets);
 
   if (roof.shape !== 'flat') {
     pitchedRoof(mesh, outer, eaves, roof, style);
@@ -1434,6 +1460,59 @@ function addAwnings(mesh: MeshData, outer: Ring, id: number, color: THREE.Color,
       );
     }
   }
+}
+
+const SIGN_BOARD = new THREE.Color('#1e2427');
+const SIGN_TEXT = new THREE.Color('#f2eee2');
+const SIGN_BASE = 3.75;
+const SIGN_PX = 0.14;
+/**
+ * A painted blade-free sign on the street wall nearest the shop's door: dark board, block
+ * letters, hung just above the awning. Only the places in routes.ts POI_PLACES have one, so the
+ * cost is a few thousand triangles for the whole city.
+ */
+function storefrontSign(mesh: MeshData, outer: Ring, sign: StorefrontSign, terrain: Float32Array, streets: StreetProbe) {
+  const cols = sign.text.length * 4 - 1;
+  let wall: { ax: number; az: number; len: number; dx: number; dz: number; nx: number; nz: number; d: number } | null = null;
+  for (let i = 0; i < outer.length; i++) {
+    const [ax, az] = outer[i];
+    const [bx, bz] = outer[(i + 1) % outer.length];
+    const len = Math.hypot(bx - ax, bz - az);
+    if (len < 3.2) continue;
+    const dx = (bx - ax) / len;
+    const dz = (bz - az) / len;
+    // Outward normal for a negative-area ring (see orient()).
+    const nx = -dz;
+    const nz = dx;
+    if (streets.clearance((ax + bx) / 2 + nx * 2.4, (az + bz) / 2 + nz * 2.4, -1) > 2.2) continue;
+    const t = THREE.MathUtils.clamp((sign.x - ax) * dx + (sign.z - az) * dz, 0, len);
+    const d = Math.hypot(ax + dx * t - sign.x, az + dz * t - sign.z);
+    if (!wall || d < wall.d) wall = { ax, az, len, dx, dz, nx, nz, d };
+  }
+  if (!wall) return;
+  const px = Math.min(SIGN_PX, (wall.len - 1.2) / cols);
+  if (px < 0.085) return;
+  const width = cols * px;
+  if (wall.len - width < 0.8) return;
+  const t = THREE.MathUtils.clamp((sign.x - wall.ax) * wall.dx + (sign.z - wall.az) * wall.dz, width / 2 + 0.35, wall.len - width / 2 - 0.35);
+  const cx = wall.ax + wall.dx * t;
+  const cz = wall.az + wall.dz * t;
+  const nx = wall.nx;
+  const nz = wall.nz;
+  const g = Math.min(sampleGrid(terrain, cx, cz), sampleGrid(terrain, cx + nx, cz + nz));
+  const height = 5 * px + 0.5;
+  const center = new THREE.Vector3(cx + nx * 0.16, g + SIGN_BASE + height / 2, cz + nz * 0.16);
+  const up = new THREE.Vector3(0, 1, 0);
+  const right = new THREE.Vector3(nz, 0, -nx);
+  const facing = new THREE.Vector3(nx, 0, nz);
+  mesh.append(
+    new THREE.BoxGeometry(width + 0.5, height, 0.16),
+    new THREE.Matrix4().compose(center, new THREE.Quaternion().setFromAxisAngle(up, Math.atan2(nx, nz)), new THREE.Vector3(1, 1, 1)),
+    SIGN_BOARD,
+  );
+  const q = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(right, up, facing));
+  const origin = center.clone().addScaledVector(facing, 0.12).addScaledVector(right, -width / 2).addScaledVector(up, -2.5 * px);
+  blockText(mesh, sign.text, origin, { right, up, q }, px, 0.06, SIGN_TEXT);
 }
 
 /** 1 where a building footprint covers the terrain cell (keeps trees out of buildings). */

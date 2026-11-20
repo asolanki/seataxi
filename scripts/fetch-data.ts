@@ -48,8 +48,14 @@ async function fetchOsm(): Promise<void> {
   way["man_made"~"^(pier|breakwater)$"](${bbox});
   node["natural"="tree"](${bbox});
   node["highway"~"^(traffic_signals|crossing|street_lamp|stop|give_way)$"](${bbox});
-  node["amenity"~"^(bench|bicycle_parking|bus_stop|drinking_water|shelter|fountain|parking)$"](${bbox});
-  node["tourism"~"^(artwork|attraction|viewpoint|museum|gallery)$"](${bbox});
+  // Named shops, cafes and other street addresses: destinations and storefront signs. (The
+  // unfiltered amenity/shop queries are what make QFC, Victrola and Ada's places at all; before
+  // this only the handful of tourism/artwork nodes above had names.)
+  node["shop"](${bbox});
+  way["shop"](${bbox});
+  node["amenity"](${bbox});
+  way["amenity"](${bbox});
+  node["tourism"~"^(artwork|attraction|viewpoint|museum|gallery|information)$"](${bbox});
   way["tourism"~"^(artwork|attraction|museum)$"](${bbox});
   node["historic"](${bbox});
   way["historic"](${bbox});

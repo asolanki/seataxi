@@ -556,6 +556,66 @@ export const SCENARIOS: Scenario[] = [
     crash: ['That is going in the incident report. I write the incident reports.'],
     thanks: ['Thank you. I am going to write a letter about this. A nice one, for once.'],
   },
+  {
+    label: 'Conservatory volunteer, corpse flower watch', slots: ['sat', 'sun'], weight: 1.3,
+    profile: {
+      look: { outfit: '#5f6b4a', accessory: 'raincoat', bg: '#cfe0c7' }, age: [58, 77],
+      bios: [
+        'Feeds the Conservatory\'s corpse flower on a schedule the city has never funded. Has a group chat named "It Smells Like Victory."',
+        'Has 3,426 glass panes memorized, or claims to. The Victorian ironwork is load-bearing, and so is she.',
+        'Voted against the $5 admission fee in 2004 and will bring it up unprompted.',
+      ],
+    },
+    from: ['Volunteer Park Conservatory', 'Volunteer Park', 'Seattle Asian Art Museum'], to: ["Ada's Technical Books", 'Victrola Coffee (15th Ave E)', 'QFC Broadway'], temperament: { ...COMMUTER, tipShare: 0.4 },
+    hello: [
+      '{place}. The palm house is at 82 degrees and the corpse flower is being dramatic. I have twenty minutes.',
+      '{place}, please. I need a book about ferns and a coffee that costs more than the fern.',
+      '{place}. The Conservatory closes at four. The plants do not.',
+    ],
+    cheer: ['Now THIS is a glasshouse.', 'The Hitchings Company would have approved of this acceleration.', 'Careful — the last thing that moved this fast in the park was a heron.'],
+    crash: ['That is one pane I will not be replacing.', 'The volunteer insurance covers plants, not me.'],
+    thanks: ['Thank you. The Conservatory is free on the first Saturday. Not that anyone asks.'],
+  },
+  {
+    label: 'Bookseller, closing shift', slots: ['fri', 'sat'], weight: 1.2,
+    profile: {
+      look: { outfit: '#4a3b30', accessory: 'flannel', bg: '#e2d3b8' }, age: [25, 44],
+      bios: [
+        'Works the register at a bookshop that survived Amazon by being a place, not a warehouse. Still gets asked for directions to the other one.',
+        'Can name every bar on 15th and the exact year each stopped being good.',
+        'Clocks out at nine, has a museum pass, and a borrower\'s card, and no plan.',
+      ],
+    },
+    from: ["Ada's Technical Books", 'Elliott Bay Book Company', 'Victrola Coffee (15th Ave E)'], to: ["Molly Moon's Ice Cream", 'Jimi Hendrix Statue', 'Elysian Brewing'], temperament: { ...THRILL, tipShare: 0.35, stuntComfort: 6 },
+    hello: [
+      '{place}. If I am late the register counts as abandoned and the store becomes a co-working space.',
+      '{place}. The statue, not the song. Everyone gets that wrong.',
+      '{place}. I sold a book about autonomous cars today. It was in fiction.',
+    ],
+    cheer: ['Okay, that was worth the existential dread.', 'This car has better taste in Seattle than our travel section.', 'Do it again and I will shelve you under "local interest."'],
+    crash: ['That is going in the staff picks.'],
+    thanks: ['Goodnight. If it stays open, it stays. That is how bookstores work now.'],
+  },
+  {
+    label: 'Lake View caretaker, end of shift', slots: ['mon', 'fri'], weight: 1.1,
+    profile: {
+      look: { outfit: '#4d4a3a', accessory: 'beanie', bg: '#b8c2a8' }, age: [42, 66],
+      bios: [
+        'Tends 40 acres above Volunteer Park where the city\'s oldest families are planted, and one Very Famous martial artist whose grave has a view the living would pay for.',
+        'Has chased deer, tourists and one drone out of the cemetery this week. The drone was the hardest.',
+        'Knows the hill\'s drainage better than the city does, which is why the city calls him.',
+      ],
+    },
+    from: ['Lake View Cemetery'], to: ['Chapel of St. Ignatius', 'Volunteer Park', 'Elysian Brewing'], temperament: { ...COMMUTER, tipShare: 0.3, comfortLoss: 0.7 },
+    hello: [
+      '{place}. The gates are locked at dusk, so this is the only way I leave.',
+      '{place}, please. People leave oranges at the Lee grave. The deer leave none.',
+      '{place}. I have been on that hill since six. The dead are quiet. The tourists are not.',
+    ],
+    cheer: ['The ridge line from up here — that is why they put them here.', 'Careful on the curve. That is where the hearse got stuck in 1987.'],
+    crash: ['I will be digging that out of the lawn.'],
+    thanks: ['Thanks. Tell dispatch the pothole on 15th has seniority. So do I.'],
+  },
 ];
 
 /** Share of the fare (fare + speed bonus) that reaches the driver; tips and bounties are kept in full. */

@@ -4,7 +4,7 @@
  * Each is keyed to real coordinates so the city reads as Seattle from the road.
  */
 import * as THREE from 'three';
-import { CELL, COLS, MeshData, project, ROWS, sampleGrid, type Ring, type Tags, signedArea, SEABED, smoothstep, X0, Z0 } from './mapdata.ts';
+import { CELL, COLS, MeshData, mulberry32, pointInRing, project, ROWS, sampleGrid, type Ring, type Tags, signedArea, SEABED, smoothstep, X0, Z0 } from './mapdata.ts';
 import { PROMENADE } from './waterfront.ts';
 
 const STEEL = new THREE.Color('#dde1e4');
@@ -56,7 +56,7 @@ const NEON = new THREE.Color('#e3342c');
  * Pixel-font text as run-length boxes (one box per horizontal run of lit pixels),
  * so letters have depth and read from any angle. Returns the text width.
  */
-function blockText(
+export function blockText(
   mesh: MeshData,
   text: string,
   origin: THREE.Vector3,
@@ -319,6 +319,285 @@ function internationalFountain(mesh: MeshData, terrain: Float32Array, cx: number
     const nz = cz + Math.sin(a) * 1.2;
     const ny = floor + DOME_H - R + Math.sqrt(R * R - 1.44);
     frustum(mesh, nx, nz, ny - 0.2, ny + 0.35, 0.22, 0.16, INK, 8);
+  }
+}
+
+// ---------- Volunteer Park ----------
+/**
+ * Sources for the park's three hand-built pieces:
+ *  - Volunteer Park Landmark Nomination (Friends of Seattle's Olmsted Parks, 2011, Seattle.gov):
+ *    the Conservatory measures 200 ft (61 m) east–west and 21–41.5 ft (6.4–12.6 m) wide, its
+ *    central Palm House is 50 ft (15.2 m) tall with 17 ft (5.2 m) gable wings; the water tower is
+ *    a 60 ft (18.3 m) brick-enclosed standpipe on a 16 ft mound with 16 arched view bays, three
+ *    16 in granite bands and an 18-segment low slate roof.
+ *  - City of Seattle Office of Arts & Culture: Black Sun is a ring 9 ft (2.74 m) in diameter and
+ *    3 ft (0.91 m) thick, carved from Brazilian black granite, set in 1969 at the reservoir's
+ *    eastern edge so its aperture frames downtown, the Sound and the Space Needle.
+ */
+// Silver-white glass with a bright wood-and-iron frame: at 100 m the Conservatory should read as
+// a glass range, not another green-roofed park building.
+const CONSERVATORY_GLASS = new THREE.Color('#c3d8d6');
+const CONSERVATORY_FRAME = new THREE.Color('#f4f1e6');
+const TOWER_BRICK = new THREE.Color('#8a4b39');
+const TOWER_GRANITE = new THREE.Color('#b3aaa0');
+const TOWER_SLATE = new THREE.Color('#4e5254');
+const TOWER_DARK = new THREE.Color('#241f1d');
+const GRANITE_BLACK = new THREE.Color('#15171a');
+/** Black Sun's OSM node (772402830), on the reservoir's east lawn opposite the Asian Art Museum. */
+const BLACK_SUN_POS = project(-122.315202, 47.6299452);
+
+/** Plan frame of a footprint: centroid, principal axis (longest direction) and its extents. */
+function planFrame(ring: Ring) {
+  const cx = ring.reduce((s, p) => s + p[0], 0) / ring.length;
+  const cz = ring.reduce((s, p) => s + p[1], 0) / ring.length;
+  let sxx = 0, szz = 0, sxz = 0;
+  for (const [x, z] of ring) {
+    sxx += (x - cx) ** 2;
+    szz += (z - cz) ** 2;
+    sxz += (x - cx) * (z - cz);
+  }
+  const angle = 0.5 * Math.atan2(2 * sxz, sxx - szz);
+  const ux = Math.cos(angle), uz = Math.sin(angle);
+  const vx = -uz, vz = ux;
+  let u0 = Infinity, u1 = -Infinity, v0 = Infinity, v1 = -Infinity;
+  for (const [x, z] of ring) {
+    const a = (x - cx) * ux + (z - cz) * uz;
+    const b = (x - cx) * vx + (z - cz) * vz;
+    u0 = Math.min(u0, a); u1 = Math.max(u1, a);
+    v0 = Math.min(v0, b); v1 = Math.max(v1, b);
+  }
+  return { cx, cz, ux, uz, vx, vz, length: u1 - u0, width: v1 - v0, u0, v0 };
+}
+
+/** One gabled glasshouse: glass walls, a glass gable roof and a white ridge/eave frame. */
+function glassHouse(
+  mesh: MeshData, cx: number, cz: number, yaw: number, length: number, width: number,
+  base: number, eave: number, ridge: number, glass: THREE.Color, frame: THREE.Color, ribs: boolean,
+) {
+  const ux = Math.cos(yaw), uz = Math.sin(yaw);
+  const vx = -uz, vz = ux;
+  const hx = length / 2, hz = width / 2;
+  const P = (a: number, b: number, y: number) => mesh.vert(cx + ux * a + vx * b, y, cz + uz * a + vz * b, glass);
+  const both = (a: number[], b: number[]) => { mesh.quad(a[0], a[1], a[2], a[3]); mesh.quad(b[0], b[1], b[2], b[3]); };
+  // Four walls to the eaves, doubled so the glass reads from inside the park too.
+  for (const s of [-1, 1]) {
+    both(
+      [P(-hx, s * hz, base), P(hx, s * hz, base), P(hx, s * hz, eave), P(-hx, s * hz, eave)],
+      [P(hx, s * hz, base), P(-hx, s * hz, base), P(-hx, s * hz, eave), P(hx, s * hz, eave)],
+    );
+    both(
+      [P(s * hx, hz, base), P(s * hx, -hz, base), P(s * hx, -hz, eave), P(s * hx, hz, eave)],
+      [P(s * hx, -hz, base), P(s * hx, hz, base), P(s * hx, hz, eave), P(s * hx, -hz, eave)],
+    );
+  }
+  // Gable roof: two sloped planes along u, and glass gable ends.
+  for (const s of [-1, 1]) {
+    mesh.quad(P(-hx, s * hz, eave), P(hx, s * hz, eave), P(hx, 0, ridge), P(-hx, 0, ridge));
+    mesh.quad(P(hx, s * hz, eave), P(-hx, s * hz, eave), P(-hx, 0, ridge), P(hx, 0, ridge));
+    for (const e of [-1, 1]) mesh.tri(P(e * hx, -hz, eave), P(e * hx, 0, ridge), P(e * hx, hz, eave));
+  }
+  // White frame: ridge, eaves and vertical glazing bars on the long walls.
+  rod(mesh, new THREE.Vector3(cx - ux * hx, ridge, cz - uz * hx), new THREE.Vector3(cx + ux * hx, ridge, cz + uz * hx), 0.1, frame, 4);
+  for (const s of [-1, 1]) {
+    rod(mesh, new THREE.Vector3(cx - ux * hx + vx * s * hz, eave, cz - uz * hx + vz * s * hz), new THREE.Vector3(cx + ux * hx + vx * s * hz, eave, cz + uz * hx + vz * s * hz), 0.09, frame, 4);
+    if (!ribs) continue;
+    for (let a = -hx + 1; a < hx; a += 2.2) {
+      rod(mesh, new THREE.Vector3(cx + ux * a + vx * s * hz, base, cz + uz * a + vz * s * hz), new THREE.Vector3(cx + ux * a + vx * s * hz, eave, cz + uz * a + vz * s * hz), 0.05, frame, 4);
+    }
+  }
+}
+
+/**
+ * The 1912 Hitchings conservatory: a 61 m range of five glasshouses, the central Palm House at
+ * 15.2 m between 12.6 m-wide wings and lower end houses. Plan and rotation from its OSM outline;
+ * the palm house's taller ridge is the silhouette a local sees from 15th Ave E.
+ */
+function conservatory(mesh: MeshData, ring: Ring, terrain: Float32Array) {
+  const f = planFrame(ring);
+  const base = Math.min(...ring.map(([x, z]) => sampleGrid(terrain, x, z))) - 0.4;
+  const yaw = Math.atan2(f.uz, f.ux);
+  const L = Math.min(61, f.length);
+  const W = Math.min(12.6, Math.max(6.4, f.width));
+  // Five houses along the axis, mirroring Hitchings' plan: two ends, two 17 ft wings and the
+  // 50 ft Palm House in the middle, which carries the entry sign toward the park.
+  const parts: [share: number, widthShare: number, eave: number, ridge: number, ribs: boolean][] = [
+    [0.18, 0.8, 4.4, 6.6, true],
+    [0.22, 0.92, 5.2, 9.4, true],
+    [0.2, 1.0, 6.4, 15.2, true],
+    [0.22, 0.92, 5.2, 9.4, true],
+    [0.18, 0.8, 4.4, 6.6, true],
+  ];
+  let at = -L / 2;
+  for (const [i, [share, wShare, eave, ridge, ribs]] of parts.entries()) {
+    const len = L * share;
+    const mid = at + len / 2;
+    at += len;
+    glassHouse(mesh, f.cx + f.ux * mid, f.cz + f.uz * mid, yaw, len, W * wShare, base, base + eave, base + ridge, CONSERVATORY_GLASS, CONSERVATORY_FRAME, ribs);
+    if (i !== 2) continue;
+    const entry = new THREE.Vector3(f.cx + f.ux * mid + f.vx * (W * wShare / 2 + 0.05), base + 3.2, f.cz + f.uz * mid + f.vz * (W * wShare / 2 + 0.05));
+    const right = new THREE.Vector3(f.ux, 0, f.uz);
+    const up = new THREE.Vector3(0, 1, 0);
+    const facing = new THREE.Vector3(f.vx, 0, f.vz);
+    const q = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(right, up, facing));
+    const px = 0.1;
+    const width = ('CONSERVATORY'.length * 4 - 1) * px;
+    blockText(mesh, 'CONSERVATORY', entry.clone().addScaledVector(right, -width / 2), { right, up, q }, px, 0.06, CONSERVATORY_FRAME);
+  }
+}
+
+/**
+ * The 1906 water tower: a 60 ft (18.3 m) clinker-brick cylinder around the standpipe, three
+ * granite bands, sixteen arched view bays at the observation deck, and an 18-segment slate roof.
+ * The OSM outline includes the mound and stair, so the tower itself is drawn at its centre from
+ * the nomination's description; the observation deck is the band of dark bays at the top.
+ */
+function waterTower(mesh: MeshData, ring: Ring, terrain: Float32Array) {
+  const f = planFrame(ring);
+  const r = 6.5;
+  const g = Math.min(...ring.map(([x, z]) => sampleGrid(terrain, x, z)));
+  const base = g;
+  const top = g + 18.3;
+  // Shaft, slightly tapered like the real brick drum.
+  frustum(mesh, f.cx, f.cz, base, g + 15.6, r, r + 0.15, TOWER_BRICK, 28);
+  // Three granite bands with the tightening spacing the nomination describes.
+  for (const y of [6.1, 11.2, 15.2]) frustum(mesh, f.cx, f.cz, g + y - 0.2, g + y + 0.2, r + 0.28, r + 0.28, TOWER_GRANITE, 28);
+  // Observation stage: a granite sill, dark bays, and the cornice above.
+  frustum(mesh, f.cx, f.cz, g + 15.6, g + 16.0, r + 0.25, r + 0.25, TOWER_GRANITE, 28);
+  frustum(mesh, f.cx, f.cz, g + 16.0, top - 1.2, r + 0.15, r + 0.15, TOWER_BRICK, 28);
+  for (let i = 0; i < 16; i++) {
+    const a = (i / 16) * Math.PI * 2;
+    const x = f.cx + Math.cos(a) * (r + 0.25);
+    const z = f.cz + Math.sin(a) * (r + 0.25);
+    box(mesh, new THREE.Vector3(x, g + 16.85, z), new THREE.Vector3(1.35, 1.55, 0.16), a + Math.PI / 2, TOWER_DARK);
+  }
+  frustum(mesh, f.cx, f.cz, top - 1.2, top, r + 0.45, r + 0.3, TOWER_GRANITE, 28);
+  // Low 18-segment slate roof, with the pressed-metal dentil band under it.
+  frustum(mesh, f.cx, f.cz, top, top + 0.35, r + 0.3, r + 0.3, TOWER_GRANITE, 18);
+  frustum(mesh, f.cx, f.cz, top + 0.35, top + 2.1, r + 0.3, 0.5, TOWER_SLATE, 18);
+  // South entry: granite surround, dark door, the Aqua Pura panel above it.
+  const door = new THREE.Vector3(f.cx, base + 1.4, f.cz + r + 0.06);
+  box(mesh, door, new THREE.Vector3(1.5, 2.8, 0.14), 0, TOWER_DARK);
+  box(mesh, door.clone().setY(base + 3.15), new THREE.Vector3(2.0, 0.5, 0.2), 0, TOWER_GRANITE);
+  box(mesh, new THREE.Vector3(f.cx, base + 2.8, f.cz + r + 0.08), new THREE.Vector3(1.9, 0.2, 0.16), 0, TOWER_GRANITE);
+}
+
+/**
+ * Noguchi's Black Sun (1969): a vertical granite ring 2.74 m across and 0.91 m thick, its aperture
+ * turned toward the Space Needle so the tower is framed through it, as from the park's concourse.
+ */
+function blackSun(mesh: MeshData, x: number, z: number, ground: number, toward: [number, number]) {
+  const outer = 1.37;
+  const inner = 0.46;
+  const tube = (outer - inner) / 2;
+  const major = (outer + inner) / 2;
+  const yaw = Math.atan2(toward[0] - x, toward[1] - z);
+  // The torus lies in its local XY plane with +Z as its axis, so a Y rotation makes the ring
+  // stand upright and faces the aperture down the given bearing.
+  mesh.append(
+    new THREE.TorusGeometry(major, tube, 10, 40),
+    new THREE.Matrix4().compose(new THREE.Vector3(x, ground + outer, z), new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw), new THREE.Vector3(1, 1, 1)),
+    GRANITE_BLACK,
+  );
+  // A low granite pad under the ring, and the irregular ground contact of the real piece.
+  frustum(mesh, x, z, ground - 0.15, ground + 0.12, outer + 0.35, outer + 0.3, new THREE.Color('#9a948a'), 16);
+}
+
+/**
+ * Steven Holl's Chapel of St. Ignatius (1997): "seven bottles of light in a stone box", 6,100 sq ft
+ * (567 m²). The OSM outline gives the plan; the box walls are stucco over tilt-up concrete and
+ * seven coloured glass light bottles rise from the roof, the tallest over the entry.
+ * https://sah-archipedia.org/buildings/WA-01-033-0063, https://en.wikipedia.org/wiki/Chapel_of_St._Ignatius
+ */
+const CHAPEL_WALL = new THREE.Color('#cfc6b2');
+const CHAPEL_GLASS = [new THREE.Color('#7fa8b8'), new THREE.Color('#d8a45e'), new THREE.Color('#8aa06a'), new THREE.Color('#b67c8a'), new THREE.Color('#9a8ab0')];
+function chapel(mesh: MeshData, ring: Ring, terrain: Float32Array) {
+  const f = planFrame(ring);
+  const base = Math.min(...ring.map(([x, z]) => sampleGrid(terrain, x, z))) - 0.3;
+  const yaw = Math.atan2(f.uz, f.ux);
+  const ux = Math.cos(yaw), uz = Math.sin(yaw);
+  const vx = -uz, vz = ux;
+  const L = f.length;
+  const W = f.width;
+  const eave = base + 8.4;
+  const roof = base + 9.3;
+  const P = (a: number, b: number): [number, number] => [f.cx + ux * a + vx * b, f.cz + uz * a + vz * b];
+  const corner = [P(-0.5 * L, -0.5 * W), P(0.5 * L, -0.5 * W), P(0.5 * L, 0.5 * W), P(-0.5 * L, 0.5 * W)];
+  // Stone box: four walls (drawn both ways so the inside reads too), a stone deck and its parapet.
+  for (let i = 0; i < 4; i++) {
+    const [ax, az] = corner[i];
+    const [bx, bz] = corner[(i + 1) % 4];
+    const w = [
+      mesh.vert(ax, base, az, CHAPEL_WALL), mesh.vert(bx, base, bz, CHAPEL_WALL),
+      mesh.vert(bx, eave, bz, CHAPEL_WALL), mesh.vert(ax, eave, az, CHAPEL_WALL),
+    ];
+    mesh.quad(w[0], w[1], w[2], w[3]);
+    mesh.quad(w[3], w[2], w[1], w[0]);
+  }
+  const deckV = corner.map(([x, z]) => mesh.vert(x, roof, z, new THREE.Color('#8f8a7c')));
+  mesh.quad(deckV[0], deckV[1], deckV[2], deckV[3]);
+  mesh.quad(deckV[3], deckV[2], deckV[1], deckV[0]);
+  // Seven light bottles: (u along the plan, v across, radius, height above roof, colour).
+  const bottles: [number, number, number, number, number][] = [
+    [0.42, 0.12, 2.6, 4.6, 0],
+    [0.24, -0.2, 1.7, 2.9, 1],
+    [0.05, 0.22, 1.5, 2.2, 2],
+    [-0.12, -0.18, 1.9, 3.4, 3],
+    [-0.28, 0.16, 1.4, 2.0, 4],
+    [-0.4, -0.1, 1.3, 2.6, 1],
+    [0.5, -0.26, 1.5, 3.8, 2],
+  ];
+  for (const [a, b, r, h, ci] of bottles) {
+    const [x, z] = P(a * L, b * W);
+    const y0 = roof - 0.1;
+    frustum(mesh, x, z, y0, y0 + h * 0.55, r, r * 0.96, CHAPEL_WALL, 12);
+    frustum(mesh, x, z, y0 + h * 0.55, y0 + h, r * 0.96, r * 0.9, CHAPEL_GLASS[ci], 12);
+    frustum(mesh, x, z, y0 + h, y0 + h + 0.18, r * 0.9, r * 0.98, CHAPEL_GLASS[ci], 12);
+  }
+  // The west entry: dark cedar door and the seven elliptical lenses Holl sets beside it.
+  const [dx, dz] = P(0.5 * L + 0.06, 0);
+  box(mesh, new THREE.Vector3(dx, base + 1.5, dz), new THREE.Vector3(1.8, 3.0, 0.15), Math.atan2(ux, uz), new THREE.Color('#5a4326'));
+  for (let i = 0; i < 7; i++) {
+    const [lx, lz] = P(0.5 * L + 0.07, -0.9 + i * 0.3);
+    mesh.append(
+      new THREE.CylinderGeometry(0.1, 0.1, 0.06, 10).rotateZ(Math.PI / 2),
+      new THREE.Matrix4().compose(new THREE.Vector3(lx, base + 3.1 + (i % 3) * 0.18, lz), new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.atan2(ux, uz)), new THREE.Vector3(1, 1, 1)),
+      CHAPEL_GLASS[i % CHAPEL_GLASS.length],
+    );
+  }
+}
+
+/**
+ * Lake View Cemetery's granite markers: rows of low headstones (and the occasional obelisk) on
+ * the lawn between the cemetery roads, from its OSM landuse outline. Lake View holds roughly
+ * 40,000 graves; at 16 m spacing this is a readable few hundred of them, which is what a driver
+ * sees from 15th Ave E and the park's north fence.
+ */
+const STONE_COLORS = ['#b8b3a8', '#9a958b', '#cac3b4', '#7f7b73'].map((c) => new THREE.Color(c));
+function headstones(mesh: MeshData, ring: Ring, terrain: Float32Array, canStand: (x: number, z: number) => boolean) {
+  const f = planFrame(ring);
+  const rnd = mulberry32(1906);
+  const yaw = Math.atan2(-f.uz, f.ux);
+  const ux = Math.cos(yaw), uz = -Math.sin(yaw);
+  const vx = -uz, vz = ux;
+  for (let iu = 0; iu * 16 < f.length - 12; iu++) {
+    for (let iv = 0; iv * 14 < f.width - 10; iv++) {
+      const a = f.u0 + 9 + iu * 16 + (rnd() - 0.5) * 2.4;
+      const b = f.v0 + 8 + iv * 14 + (rnd() - 0.5) * 1.5;
+      if (rnd() < 0.3) continue;
+      const x = f.cx + ux * a + vx * b;
+      const z = f.cz + uz * a + vz * b;
+      if (!pointInRing(x, z, ring) || !canStand(x, z)) continue;
+      const g = sampleGrid(terrain, x, z);
+      const stone = STONE_COLORS[Math.floor(rnd() * STONE_COLORS.length)];
+      if (rnd() < 0.1) {
+        box(mesh, new THREE.Vector3(x, g + 0.15, z), new THREE.Vector3(0.8, 0.3, 0.8), yaw, stone);
+        box(mesh, new THREE.Vector3(x, g + 1.35, z), new THREE.Vector3(0.36, 2.1, 0.36), yaw, stone);
+        box(mesh, new THREE.Vector3(x, g + 2.5, z), new THREE.Vector3(0.5, 0.2, 0.5), yaw, stone);
+      } else {
+        box(mesh, new THREE.Vector3(x, g + 0.1, z), new THREE.Vector3(1.0, 0.2, 0.42), yaw, stone.clone().multiplyScalar(0.88));
+        box(mesh, new THREE.Vector3(x, g + 0.55, z), new THREE.Vector3(0.72, 0.7, 0.16), yaw, stone);
+      }
+    }
   }
 }
 
@@ -654,14 +933,21 @@ export const ARENA = {
 /** Fountain dome way (a 3 m stub in OSM): the International Fountain is drawn whole here. */
 const FOUNTAIN_DOME_WAY = 394955907;
 
+/** The park and campus OSM outlines that stand in for their hand-built versions below. */
+export const PARK_LANDMARK_WAYS = { conservatory: 40790435, waterTower: 40790430, chapel: 117996773, cemetery: 14386126 };
+
 /** OSM buildings drawn by hand (here or by city.ts), never extruded from OSM; their parts go too. */
-export const LANDMARK_WAYS = new Set([SPHERES.way, ARENA.way, FOUNTAIN_DOME_WAY]);
+export const LANDMARK_WAYS = new Set([SPHERES.way, ARENA.way, FOUNTAIN_DOME_WAY, ...Object.values(PARK_LANDMARK_WAYS)]);
 
 /** The International Fountain's dome (Wikipedia's coordinates, on OSM's dome way). */
 const [FOUNTAIN_X, FOUNTAIN_Z] = project(-122.352032, 47.622519);
 
 /** Open ground around hand-built landmarks where no tree is scattered or planted. */
-export const LANDMARK_CLEARINGS = [{ x: FOUNTAIN_X, z: FOUNTAIN_Z, r: FOUNTAIN_R + 3 }];
+export const LANDMARK_CLEARINGS = [
+  { x: FOUNTAIN_X, z: FOUNTAIN_Z, r: FOUNTAIN_R + 3 },
+  // Black Sun stands on the reservoir's east lawn; keep the scatter off its granite pad.
+  { x: BLACK_SUN_POS[0], z: BLACK_SUN_POS[1], r: 5 },
+];
 
 // ---------- registry ----------
 const at = (lon: number, lat: number) => project(lon, lat);
@@ -734,9 +1020,10 @@ function totemPole(mesh: MeshData, x: number, z: number, ground: number) {
 
 // ---------- pools ----------
 // Reflecting pools, ponds and fountain basins on land (Cal Anderson's reservoir pool, Seattle
-// Center's ponds): OSM natural=water away from the bay. A concrete curb around dark water,
-// level with the highest ground under it so the hillside never pokes through.
-const POOL_WATER = new THREE.Color('#3d6f86');
+// Center's ponds, Volunteer Park's reservoir): OSM natural=water away from the bay. A concrete
+// curb around pale green water, level with the highest ground under it so the hillside never
+// pokes through. Inland water sits above the bay's dark tint; it is not a piece of Puget Sound.
+const POOL_WATER = new THREE.Color('#4a7f8b');
 const POOL_CURB = new THREE.Color('#b9b4aa');
 const POOL_CURB_WIDTH = 0.45;
 const POOL_CURB_HEIGHT = 0.35;
@@ -765,6 +1052,15 @@ function pools(mesh: MeshData, rings: Ring[], terrain: Float32Array) {
   }
 }
 
+/** The newly-core park and campus pieces, at the OSM outlines they replace (null if absent). */
+export interface ParkLandmarks {
+  conservatory: Ring | null;
+  waterTower: Ring | null;
+  blackSun: [number, number] | null;
+  chapel: Ring | null;
+  cemetery: Ring | null;
+}
+
 export function buildLandmarks(
   terrain: Float32Array,
   rings: { ring: Ring; tags: Tags }[],
@@ -773,6 +1069,7 @@ export function buildLandmarks(
   canStand: (x: number, z: number) => boolean,
   pioneer: { pergola: Ring | null; totems: [number, number][] },
   poolRings: Ring[],
+  park: ParkLandmarks,
 ): LandmarkResult {
   const mesh = new MeshData();
   const names: string[] = [];
@@ -797,6 +1094,28 @@ export function buildLandmarks(
   // Sinks the bowl into the terrain (only paths cross it; nothing built so far stands there).
   internationalFountain(mesh, terrain, FOUNTAIN_X, FOUNTAIN_Z);
   names.push('International Fountain');
+
+  if (park.conservatory) {
+    conservatory(mesh, park.conservatory, terrain);
+    names.push('Volunteer Park Conservatory');
+  }
+  if (park.waterTower) {
+    waterTower(mesh, park.waterTower, terrain);
+    names.push('Volunteer Park Water Tower');
+  }
+  if (park.blackSun) {
+    const [bx, bz] = park.blackSun;
+    blackSun(mesh, bx, bz, sampleGrid(terrain, bx, bz), [sx, sz]);
+    names.push('Black Sun');
+  }
+  if (park.chapel) {
+    chapel(mesh, park.chapel, terrain);
+    names.push('Chapel of St. Ignatius');
+  }
+  if (park.cemetery) {
+    headstones(mesh, park.cemetery, terrain, canStand);
+    names.push('Lake View headstones');
+  }
 
   piers(mesh, rings, terrain);
   names.push('waterfront piers');

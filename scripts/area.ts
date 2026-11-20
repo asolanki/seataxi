@@ -4,15 +4,17 @@
  * out to Seattle Center so the Space Needle anchors the skyline, and south to
  * Smith Tower and Pioneer Square. North it reaches the Lake Union shore:
  * South Lake Union, Lake Union Park, MOHAI, the Westlake/Fairview waterfront
- * and a strip of the lake itself. East it now crosses Capitol Hill's east
- * slope to Martin Luther King Jr Way: Volunteer Park's south half, 15th Ave E,
- * Miller Park, Seattle University and the Central District to Garfield and
- * Pratt Park.
+ * and a strip of the lake itself. East it crosses Capitol Hill's east slope to
+ * Martin Luther King Jr Way: Volunteer Park, 15th Ave E, Miller Park, Seattle
+ * University and the Central District to Garfield and Pratt Park. North it now
+ * reaches E Roanoke St: all of Volunteer Park (the Conservatory, the reservoir
+ * and the north lawn), Lake View Cemetery, the top of 15th Ave E and Broadway E,
+ * Roanoke Park and the Eastlake side of I-5 at the Roanoke interchange.
  */
 export const AREA = {
   south: 47.6008,
   west: -122.357,
-  north: 47.6315,
+  north: 47.6385,
   east: -122.2965,
 };
 

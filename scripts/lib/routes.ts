@@ -37,6 +37,40 @@ const VENUES: { name: string; lon: number; lat: number; address: string }[] = [
   { name: 'Seattle University', lon: -122.3174, lat: 47.609, address: '901 12th Ave' },
   { name: 'Garfield High School', lon: -122.30188, lat: 47.60507, address: '400 23rd Ave' },
   { name: 'Swedish Cherry Hill', lon: -122.3103, lat: 47.6076, address: '500 17th Ave' },
+  // Ada's Technical Books & Café, 425 15th Ave E: a Capitol Hill institution OSM does not carry
+  // (the node that used to be here is gone). Geocoded by hand from the 400 block of 15th Ave E;
+  // the shop snaps to 15th within 200 m, so a few metres of error do not matter.
+  { name: "Ada's Technical Books", lon: -122.3128, lat: 47.6226, address: '425 15th Ave E' },
+];
+/**
+ * Places the core fetch's named shop/amenity/tourism nodes carry (fetch-data.ts fetches the full
+ * shop and amenity sets). `near` disambiguates chains with several branches; `sign` is the
+ * storefront wording city.ts paints on the host building. `osm` entries must match OSM's `name`
+ * or `alt_name` exactly, so a rename upstream fails loudly instead of moving the place silently.
+ */
+interface PoiPlace {
+  /** The name riders see. */
+  name: string;
+  /** OSM names that locate it (name or alt_name). */
+  osm: string[];
+  /** Anchor for branches of a chain, lon/lat; the nearest matching OSM element wins. */
+  near?: [number, number];
+  /** Storefront sign text (12 characters max), where the place has a street wall. */
+  sign?: string;
+}
+
+const POI_PLACES: PoiPlace[] = [
+  { name: 'Volunteer Park Conservatory', osm: ['Volunteer Park Conservatory'] },
+  { name: 'Lake View Cemetery', osm: ['Lake View Cemetery'] },
+  { name: 'Victrola Coffee (15th Ave E)', osm: ['Victrola Coffee Roasters'], near: [-122.312829, 47.6223517], sign: 'VICTROLA' },
+  { name: 'QFC Broadway', osm: ['QFC'], near: [-122.3214738, 47.6224273], sign: 'QFC' },
+  { name: "Molly Moon's Ice Cream", osm: ["Molly Moon's Homemade Ice Cream - Capitol Hill", "Molly Moon's Homemade Ice Cream"], near: [-122.319748, 47.6151243], sign: "MOLLY MOON'S" },
+  { name: 'Chapel of St. Ignatius', osm: ['Chapel of Saint Ignatius'] },
+  { name: 'Oddfellows Cafe', osm: ['OddFellows Cafe'], sign: 'ODDFELLOWS' },
+  { name: 'Capitol Hill Farmers Market', osm: ['Capitol Hill Farmers Market'] },
+  { name: 'Jimi Hendrix Statue', osm: ['The Electric Lady Studio Guitar', 'Jimi Hendrix Statue'] },
+  { name: 'Elysian Brewing', osm: ['Elysian Brewing'], sign: 'ELYSIAN' },
+  { name: 'Black Sun', osm: ['Black Sun'] },
 ];
 /**
  * The far side of the service area. Each is a real named place at the end of an exit stub, just
@@ -81,6 +115,59 @@ const STACK_GAP = 2.5;
 /** A region end marked joinCore was snapped onto a core endpoint; connect them within this. */
 const CORE_SNAP = 8;
 const key = (x: number, z: number) => `${x.toFixed(4)},${z.toFixed(4)}`;
+
+/** Signs the OSM extract does not carry (see VENUES); lon/lat, not projected metres. */
+const EXTRA_SIGNS: { text: string; lon: number; lat: number }[] = [
+  { text: "ADA'S", lon: -122.3128, lat: 47.6226 },
+];
+
+/**
+ * The nearest OSM element carrying one of the place's names (name or alt_name). Nodes are
+ * preferred over the area's centroid: a shop node is its door, and a cemetery's centroid is the
+ * middle of the graves, hundreds of metres from any street a rider can stand on.
+ */
+function poiPoint(osm: OsmData, poi: PoiPlace): [number, number] | null {
+  const names = new Set(poi.osm);
+  const anchor = poi.near ? project(poi.near[0], poi.near[1]) : null;
+  let best: [number, number] | null = null;
+  let bestD = anchor ? 400 : Infinity;
+  const consider = (p: [number, number]) => {
+    if (!anchor) { best = p; bestD = 0; return; }
+    const d = Math.hypot(p[0] - anchor[0], p[1] - anchor[1]);
+    if (d < bestD) { bestD = d; best = p; }
+  };
+  for (const [id, tags] of osm.nodeTags) {
+    if (!names.has(tags.name ?? '') && !names.has(tags.alt_name ?? '')) continue;
+    const p = osm.nodes.get(id);
+    if (p) consider(p);
+  }
+  if (best && !anchor) return best;
+  for (const w of osm.ways) {
+    if (!names.has(w.tags.name ?? '')) continue;
+    const pts = w.nodes.map((id) => osm.nodes.get(id)).filter((p): p is [number, number] => !!p);
+    if (!pts.length) continue;
+    consider([pts.reduce((s, p) => s + p[0], 0) / pts.length, pts.reduce((s, p) => s + p[1], 0) / pts.length]);
+  }
+  return best;
+}
+
+/**
+ * Storefront positions for the named shops: the host building's wall gets the wording. Resolved
+ * from the same OSM nodes the places use, so a place and its sign can never drift apart.
+ */
+export function poiSigns(osm: OsmData): { text: string; x: number; z: number }[] {
+  const signs: { text: string; x: number; z: number }[] = [];
+  for (const poi of POI_PLACES) {
+    if (!poi.sign) continue;
+    const p = poiPoint(osm, poi);
+    if (p) signs.push({ text: poi.sign, x: p[0], z: p[1] });
+  }
+  for (const s of EXTRA_SIGNS) {
+    const [x, z] = project(s.lon, s.lat);
+    signs.push({ text: s.text, x, z });
+  }
+  return signs;
+}
 
 /** Node indices to keep along a region centreline: the ends, regular steps, and real corners. */
 function routeStations(pts: [number, number][]): number[] {
@@ -240,6 +327,11 @@ export function buildRoutes(roads: Road[], osm: OsmData, spawn: { x: number; z: 
     if (pts.length) candidates.set(name, [pts.reduce((s, p) => s + p[0], 0) / pts.length, pts.reduce((s, p) => s + p[1], 0) / pts.length]);
   }
   for (const v of VENUES) candidates.set(v.name, project(v.lon, v.lat));
+  for (const poi of POI_PLACES) {
+    const p = poiPoint(osm, poi);
+    if (p) candidates.set(poi.name, p);
+    else console.log(`routing: no OSM element named ${poi.osm.join(' / ')} for ${poi.name}`);
+  }
   const places: Place[] = [];
   const taken = new Set<number>();
   // Stub ends are the only spots out there a rider can stand: just inside a ROAD CLOSED barricade.
