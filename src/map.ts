@@ -1,64 +1,23 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { buildingMaterial, flatMaterial, NIGHT, terrainMaterial } from './materials';
+import { NIGHT } from './materials';
 import { buildSigns, type SignData } from './signs';
 import type { Neighborhood, StreetNetwork } from './streets';
 import { createWater, type Water } from './water';
 import { createFarField, type FarLayer } from './farfield';
 import { createRegion, type RegionMeta } from './highways';
+import {
+  decodeStreamTile, LOAD_RADIUS, RESIDENT_RADIUS, StreamWorld, tileDistance,
+  type BufferView, type StreamStats, type StreamTileData, type StreamTileMeta,
+} from './streamtiles';
 import type { Place, RouteGraph } from './routing';
 
-/** One typed-array slice inside map.bin (or far.bin for far layers). */
-export interface BufferView {
-  offset: number;
-  length: number;
-  type: 'Int16Array' | 'Uint16Array' | 'Uint8Array' | 'Uint32Array' | 'Float32Array';
-  /** The payload is byte planes of cumulative 16/32-bit deltas, not the typed array itself. */
-  packed?: { width: 2 | 4; count: number; signed: boolean };
-}
-
-/** One 300 m map tile: vertex/index slices plus the tile-local dequantization frame. */
-export interface TileMeta {
-  /** First vertex in the layer's position/color/attribute arrays. */
-  v: number;
-  /** Vertex count. */
-  n: number;
-  /** First index in the layer's index array. */
-  i: number;
-  /** Index count. */
-  c: number;
-  /** Dequantization, per axis: coordinate = (stored + 32768) * scale + min. */
-  min: [number, number, number];
-  scale: [number, number, number];
-}
-
-/** One tiled, quantized core mesh layer: positions in mm-precision per-tile Int16. */
-export interface MeshLayerMeta {
-  /** Planar Int16: every tile's x values, then y, then z (tile `v` indexes all three planes). */
-  pos: BufferView;
-  col: BufferView;
-  /** Facade attributes (u, v, seed, kind), buildings only. */
-  attr?: BufferView;
-  idx: BufferView;
-  tiles: TileMeta[];
-}
-
-/** A deferred far-field layer: positions quantized over the whole (city-scale) layer. */
-export interface FarLayerMeta {
-  pos: BufferView;
-  col: BufferView;
-  idx: BufferView;
-  /** Per tile: index start, index count, bounds min xyz, bounds max xyz, draw distance. */
-  tiles: BufferView;
-  min: [number, number, number];
-  scale: [number, number, number];
-  receiveShadow: boolean;
-}
-
-export type LayerName = 'buildings' | 'marks' | 'decks' | 'landmarks';
-
-/** Layout of public/map/map.json, written by scripts/build-map.ts. */
+/**
+ * The packed map index. The core city's geometry and street rasters are streamed as 500 m
+ * tiles (see streamtiles.ts); only the heightfield, ground class and minimap footprints ride
+ * in map.bin with the first drive.
+ */
 export interface MapMeta {
   /** Heights are `y0 + u16 * yScale` on a cols x rows grid at `cell` m. */
   terrain: { cols: number; rows: number; cell: number; x0: number; z0: number; y0: number; yScale: number };
@@ -69,10 +28,11 @@ export interface MapMeta {
   /** Raw byte size of map.bin, so the loading screen can show real progress even when the host
    * serves the .gz file with Content-Encoding and the browser decodes it before we see it. */
   bytes: number;
-  /** Packed rasters: terrain height deltas, ground class, street field, street kind, footprints. */
+  /** Packed rasters: terrain height deltas, ground class, footprints. */
   buffers: Record<string, BufferView>;
-  layers: Partial<Record<LayerName, MeshLayerMeta>>;
-  /** Present when the build had far-field data; fetched after the first frame. */
+  /** The streamed core: tile size and every tile's id, min corner and compressed size. */
+  tiles: { size: number; list: StreamTileMeta[] };
+  /** Present when the build had far-field data; fetched after the core ring is in. */
   far: FarLayerMeta[] | null;
   /** The deferred highway region outside AREA; fetched with the far field. */
   region: RegionMeta | null;
@@ -92,30 +52,31 @@ export interface MapMeta {
   attribution: string;
 }
 
-/** A core mesh tile decoded into the arrays three.js and Rapier want. */
-export interface MeshTile {
-  pos: Float32Array;
-  col: Uint8Array;
-  attr?: Uint16Array;
-  idx: Uint16Array | Uint32Array;
+/** A deferred far-field layer: positions quantized over the whole (city-scale) layer. */
+export interface FarLayerMeta {
+  pos: BufferView;
+  col: BufferView;
+  idx: BufferView;
+  /** Per tile: index start, index count, bounds min xyz, bounds max xyz, draw distance. */
+  tiles: BufferView;
+  min: [number, number, number];
+  scale: [number, number, number];
+  receiveShadow: boolean;
 }
 
-/** The decoded core map, ready to hand to the GPU and Rapier. */
+/** The decoded core map rasters. Geometry and street surfaces arrive with the stream tiles. */
 export interface MapData {
   heights: Float32Array;
   ground: Uint8Array;
   footprints: Uint8Array;
-  /** RGBA8 street SDF + direction, interleaved for the terrain shader. */
-  field: Uint8Array;
-  /** RGBA8 one-hot surface kinds, interleaved for the terrain shader. */
-  kind: Uint8Array;
-  layers: Partial<Record<LayerName, MeshTile[]>>;
 }
 
 /** What `loadMap` hands to `buildMap`, plus the load milestone for the boot-time budget. */
 export interface MapPayload {
   meta: MapMeta;
   data: MapData;
+  /** The spawn ring's tiles, decoded before the first frame so the taxi lands on a built street. */
+  tiles: StreamTileData[];
   /** performance.now() when the map had finished downloading and decoding. */
   loadedAt: number;
 }
@@ -125,7 +86,7 @@ export type LoadReport = (loaded: number, total: number, label: string) => void;
 
 export interface MapRuntime {
   water: Water;
-  /** Hide small props far from the camera; call once per frame. */
+  /** Hide small props far from the camera and stream the core tiles; call once per frame. */
   updateProps(camera: THREE.Vector3): void;
   /** 0 = day, 1 = night: lit windows and street lamps. */
   setNight(n: number): void;
@@ -136,12 +97,23 @@ export interface MapRuntime {
   /**
    * Fetch and add the far-field land and building masses. Call once, after the first frame:
    * the download and the per-layer normal passes are spread over frames so driving is not stalled.
+   * It waits for the core city's near ring first, so the 18 MB ring cannot starve the colliders.
    */
   loadFarField(): Promise<void>;
+  /**
+   * Call with the taxi's position before the physics step. A teleport starts priority loading at
+   * the destination; the return value is true until its tiles (and colliders) are in, and the
+   * caller must zero the car's velocities on those frames.
+   */
+  streamHold(x: number, z: number): boolean;
+  /** Resident tile counts, bytes and colliders, for the dev overlay and tests. */
+  streamStats(): StreamStats;
+  /** True when every tile overlapping (x, z) is in the world, colliders included. */
+  readyAt(x: number, z: number): boolean;
+  /** Resolve when every tile within `radius` of (x, z) is resident. */
+  waitForArea(x: number, z: number, radius?: number): Promise<void>;
 }
 
-const CHUNK = 128; // terrain cells per render chunk side
-const GROUND_COLORS = [new THREE.Color('#8f8b82'), new THREE.Color('#6a9a58'), new THREE.Color('#5f6f62')]; // urban, green, seabed
 const LAMP_GLOW = new THREE.Color('#ffc978'); // sodium-ish warm white
 const LAMP_GLOW_INTENSITY = 1.6;
 
@@ -158,10 +130,15 @@ async function nextFrame(): Promise<void> {
   });
 }
 
+/** Download one stream tile (gzip on the wire, plain sibling as the fallback). */
+function fetchStreamTile(tile: StreamTileMeta): Promise<ArrayBuffer> {
+  return fetchPacked(`/map/tiles/${tile.id}.bin.gz`, `/map/tiles/${tile.id}.bin`);
+}
+
 /**
- * Download and decode the playable map. The JSON index and the packed geometry stream in
- * parallel; the core geometry is inflated in-page, dequantized, and returned ready for
- * `buildMap`. The far field is not part of this call — see `MapRuntime.loadFarField`.
+ * Download and decode the playable map: the index, the heightfield and the spawn ring's tiles.
+ * The index arrives first, so the spawn tiles download in parallel with map.bin. The rest of the
+ * city streams after the first frame; the far field is not part of this call.
  */
 export async function loadMap(report?: LoadReport): Promise<MapPayload> {
   // The index is small and arrives first; it carries the decoded size of the geometry file, which
@@ -180,11 +157,24 @@ export async function loadMap(report?: LoadReport): Promise<MapPayload> {
     return meta;
   });
   const binPromise = fetchPacked('/map/map.bin.gz', '/map/map.bin', tracked, 'Downloading Seattle', () => decodedBytes);
-  const [meta, bin] = await Promise.all([metaPromise, binPromise]);
+  const meta = await metaPromise;
+  // The spawn ring is what the first frame needs: its buildings, decks, colliders and the street
+  // surface under the taxi. Fetch it while map.bin is still in flight.
+  const spawnTiles = meta.tiles.list.filter((tile) => tileDistance(tile, meta.tiles.size, meta.spawn.x, meta.spawn.z) <= RESIDENT_RADIUS);
+  const tileTotal = spawnTiles.reduce((sum, tile) => sum + tile.bytes, 0);
+  let tileLoaded = 0;
+  const tilesPromise = Promise.all(spawnTiles.map(async (tile) => {
+    const buffer = await fetchStreamTile(tile);
+    tileLoaded += tile.bytes;
+    report?.(Math.min(tileLoaded, tileTotal), tileTotal, 'Bringing in the city');
+    return decodeStreamTile(buffer, tile);
+  }));
+  const [bin, tiles] = await Promise.all([binPromise, tilesPromise]);
   report?.(lastLoaded, lastTotal, 'Unpacking the map');
   const data = decodeMap(meta, bin);
   report?.(lastLoaded, lastTotal, 'Warming up the lidar');
-  return { meta, data, loadedAt: performance.now() };
+  performance.mark('seataxi-map-loaded');
+  return { meta, data, tiles, loadedAt: performance.now() };
 }
 
 /** Read a response body, reporting byte progress as chunks arrive. */
@@ -312,34 +302,6 @@ function decodeHeights(meta: MapMeta, bin: ArrayBuffer): Float32Array {
   return heights;
 }
 
-/** Decode one tiled layer into the per-tile geometry arrays the renderer and Rapier use. */
-function decodeLayer(bin: ArrayBuffer, layer: MeshLayerMeta): MeshTile[] {
-  // Positions are stored planar across the whole layer: tile `v` indexes each plane.
-  const q = layer.pos.packed ? decodeDeltas(bin, layer.pos) as Int16Array : viewOf<Int16Array>(bin, layer.pos);
-  const col = viewOf<Uint8Array>(bin, layer.col);
-  const attr = layer.attr ? viewOf<Uint16Array>(bin, layer.attr) : undefined;
-  const idx = layer.idx.packed
-    ? decodeDeltas(bin, layer.idx) as Uint16Array | Uint32Array
-    : layer.idx.type === 'Uint32Array' ? viewOf<Uint32Array>(bin, layer.idx) : viewOf<Uint16Array>(bin, layer.idx);
-  const total = layer.tiles.reduce((sum, t) => sum + t.n, 0);
-  return layer.tiles.map((t) => {
-    const pos = new Float32Array(t.n * 3);
-    const [mx, my, mz] = t.min;
-    const [sx, sy, sz] = t.scale;
-    for (let i = 0; i < t.n; i++) {
-      pos[i * 3] = (q[t.v + i] + 32768) * sx + mx;
-      pos[i * 3 + 1] = (q[total + t.v + i] + 32768) * sy + my;
-      pos[i * 3 + 2] = (q[2 * total + t.v + i] + 32768) * sz + mz;
-    }
-    return {
-      pos,
-      col: col.subarray(t.v * 3, (t.v + t.n) * 3),
-      attr: attr?.subarray(t.v * 4, (t.v + t.n) * 4),
-      idx: (idx as Uint16Array | Uint32Array).subarray(t.i, t.i + t.c),
-    };
-  });
-}
-
 /** Decode a deferred far-field layer (positions quantized once over the whole layer). */
 function decodeFarLayer(bin: ArrayBuffer, layer: FarLayerMeta): FarLayer {
   const q = viewOf<Int16Array>(bin, layer.pos);
@@ -359,30 +321,12 @@ function decodeFarLayer(bin: ArrayBuffer, layer: FarLayerMeta): FarLayer {
   };
 }
 
-/** Expand the packed rasters and tiled core layers into the shapes the game code uses. */
+/** Expand the packed rasters into the shapes the game code uses. */
 function decodeMap(meta: MapMeta, bin: ArrayBuffer): MapData {
   const n = meta.terrain.cols * meta.terrain.rows;
   const ground = unpack2(viewOf<Uint8Array>(bin, meta.buffers.ground), n);
   const footprints = unpack1(viewOf<Uint8Array>(bin, meta.buffers.footprints), n);
-  // One-hot street kinds (2 bits per cell) become the RGBA8 texture the terrain shader expects.
-  const packedKind = viewOf<Uint8Array>(bin, meta.buffers.streetKind);
-  const kind = new Uint8Array(n * 4);
-  for (let i = 0; i < n; i++) kind[i * 4 + ((packedKind[i >> 2] >> ((i & 3) * 2)) & 3)] = 255;
-  // The street field is planar on disk; interleave for the sampler.
-  const planar = viewOf<Uint8Array>(bin, meta.buffers.streetField);
-  const field = new Uint8Array(n * 4);
-  for (let i = 0; i < n; i++) {
-    field[i * 4] = planar[i];
-    field[i * 4 + 1] = planar[n + i];
-    field[i * 4 + 2] = planar[2 * n + i];
-    field[i * 4 + 3] = planar[3 * n + i];
-  }
-  const layers: MapData['layers'] = {};
-  for (const name of ['buildings', 'marks', 'decks', 'landmarks'] as const) {
-    const layer = meta.layers[name];
-    if (layer) layers[name] = decodeLayer(bin, layer);
-  }
-  return { heights: decodeHeights(meta, bin), ground, footprints, field, kind, layers };
+  return { heights: decodeHeights(meta, bin), ground, footprints };
 }
 
 export function buildMap(
@@ -390,37 +334,16 @@ export function buildMap(
   physics: RAPIER.World,
   gradient: THREE.Texture,
   renderer: THREE.WebGLRenderer,
-  { meta, data }: MapPayload,
+  { meta, data, tiles }: MapPayload,
   sunDir: THREE.Vector3,
   horizon: THREE.Color,
 ): MapRuntime {
-  const { cols, rows, cell, x0, z0 } = meta.terrain;
-  const field = new THREE.DataTexture(data.field, cols, rows, THREE.RGBAFormat);
-  field.magFilter = field.minFilter = THREE.LinearFilter;
-  field.needsUpdate = true;
-  const kind = new THREE.DataTexture(data.kind, cols, rows, THREE.RGBAFormat);
-  kind.magFilter = kind.minFilter = THREE.LinearFilter;
-  kind.needsUpdate = true;
-  const ground = terrainMaterial(gradient, { field, kind, grid: new THREE.Vector4(x0, z0, cell, 0), size: new THREE.Vector2(cols, rows) });
-  buildTerrain(scene, physics, ground, meta, data.heights, data.ground);
-
-  // Buildings and markings were split into 300 m tiles at build time so both the main and the
-  // shadow pass can frustum-cull them. The tiles are already dequantized; the same fixed body
-  // carries every static trimesh (one collider per tile, exactly the same triangles).
-  const staticBody = physics.createRigidBody(RAPIER.RigidBodyDesc.fixed());
-  const addLayer = (name: LayerName, material: THREE.Material, castShadow: boolean, collide: boolean) => {
-    for (const tile of data.layers[name] ?? []) {
-      const object = new THREE.Mesh(tileGeometry(tile), material);
-      object.castShadow = castShadow;
-      object.receiveShadow = true;
-      scene.add(object);
-      if (collide) addTrimesh(staticBody, physics, tile.pos, tile.idx);
-    }
-  };
-  addLayer('buildings', buildingMaterial(gradient), true, true);
-  addLayer('marks', flatMaterial(gradient, { side: THREE.DoubleSide }), false, false);
-  addLayer('decks', flatMaterial(gradient, { side: THREE.DoubleSide }), true, true);
-  addLayer('landmarks', flatMaterial(gradient), true, true);
+  // The streamed city owns the terrain chunks, the resident building/deck/landmark tiles and
+  // their colliders, and the street-surface rasters. The spawn ring is already decoded, so the
+  // taxi lands on a finished street before the first frame is drawn.
+  const stream = new StreamWorld(scene, physics, gradient, meta, data.heights, data.ground, fetchStreamTile, meta.spawn);
+  stream.addInitial(tiles);
+  performance.mark('seataxi-stream-ready');
 
   const water = createWater(data.heights, meta.terrain, sunDir, horizon, meta.lakes, meta.lakeLevel);
   scene.add(water.mesh);
@@ -428,6 +351,7 @@ export function buildMap(
   const props = scenery(meta, gradient);
   scene.add(props.group);
   scene.add(buildSigns(meta.signs, renderer.capabilities.getMaxAnisotropy()));
+  performance.mark('seataxi-scene-ready');
 
   // Low-detail land and building masses around the playable map arrive after the first frame.
   const far: { group: THREE.Group; update(camera: THREE.Vector3): void }[] = [];
@@ -435,7 +359,14 @@ export function buildMap(
   const loadFarField = () => {
     if (!meta.far && !meta.region) return Promise.resolve();
     farLoad ??= (async () => {
-      // Both deferred worlds are large; fetch them side by side and build one layer per frame.
+      // The far field is 25 MB of wire and would starve the core tiles, whose colliders the taxi
+      // needs. Let the near ring settle first, then fetch both deferred worlds side by side.
+      try {
+        await stream.waitForArea(meta.spawn.x, meta.spawn.z, LOAD_RADIUS);
+      } catch {
+        // A failed wait only delays the far field; it must never block the core city.
+      }
+      performance.mark('seataxi-deferred-start');
       const farBin = meta.far ? fetchPacked('/map/far.bin.gz', '/map/far.bin') : Promise.resolve(null);
       const regionBin = meta.region ? fetchPacked('/map/region.bin.gz', '/map/region.bin') : Promise.resolve(null);
       try {
@@ -454,6 +385,7 @@ export function buildMap(
       } catch (error) {
         console.warn('SeaTaxi: far field failed to load', error);
       }
+      performance.mark('seataxi-far-done');
       try {
         const bin = await regionBin;
         if (bin && meta.region) {
@@ -464,149 +396,32 @@ export function buildMap(
       } catch (error) {
         console.warn('SeaTaxi: highway region failed to load', error);
       }
+      performance.mark('seataxi-deferred-done');
     })();
     return farLoad;
   };
   const updateProps = (camera: THREE.Vector3) => {
     props.update(camera);
     for (const part of far) part.update(camera);
+    stream.update(camera);
   };
   const setNight = (n: number) => {
     NIGHT.value = n;
     props.setNight(n);
   };
-  return { water, updateProps, setNight, heights: data.heights, ground: data.ground, footprints: data.footprints, loadFarField };
-}
-
-/** Build one tile's geometry from decoded arrays; the attributes are views into the map buffer. */
-function tileGeometry(tile: MeshTile): THREE.BufferGeometry {
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(tile.pos, 3));
-  geo.setAttribute('color', new THREE.BufferAttribute(tile.col, 3, true));
-  if (tile.attr) geo.setAttribute('aFacade', new THREE.BufferAttribute(tile.attr, 4));
-  geo.setIndex(new THREE.BufferAttribute(tile.idx, 1));
-  geo.computeVertexNormals();
-  geo.computeBoundingSphere();
-  return geo;
-}
-
-/** Terrain LOD: full 2 m grid up close, every 2nd vertex past the first distance, every 4th past the second. */
-const TERRAIN_LODS: [stride: number, distance: number][] = [[1, 0], [2, 380], [4, 850]];
-const SKIRT_DEPTH = 4;
-
-/**
- * One terrain chunk as a LOD. All levels share the vertex buffers and only differ in index
- * stride; a skirt hanging below the chunk edge hides cracks where neighbours use another level.
- */
-function terrainChunk(meta: MapMeta, heights: Float32Array, ground: Uint8Array, material: THREE.Material, r0: number, c0: number): THREE.LOD {
-  const { cols, rows, cell, x0, z0 } = meta.terrain;
-  const nr = Math.min(CHUNK, rows - 1 - r0) + 1;
-  const nc = Math.min(CHUNK, cols - 1 - c0) + 1;
-  const ring: number[] = [];
-  for (let c = 0; c < nc; c++) ring.push(c);
-  for (let r = 1; r < nr; r++) ring.push(r * nc + nc - 1);
-  for (let c = nc - 2; c >= 0; c--) ring.push((nr - 1) * nc + c);
-  for (let r = nr - 2; r > 0; r--) ring.push(r * nc);
-  const grid = nr * nc;
-  const pos = new Float32Array((grid + ring.length) * 3);
-  const col = new Float32Array((grid + ring.length) * 3);
-  for (let r = 0; r < nr; r++) {
-    for (let c = 0; c < nc; c++) {
-      const k = (r0 + r) * cols + (c0 + c);
-      const v = (r * nc + c) * 3;
-      pos[v] = x0 + (c0 + c) * cell;
-      pos[v + 1] = heights[k];
-      pos[v + 2] = z0 + (r0 + r) * cell;
-      GROUND_COLORS[ground[k]].toArray(col, v);
-    }
-  }
-  ring.forEach((g, i) => {
-    const v = (grid + i) * 3;
-    pos.set(pos.subarray(g * 3, g * 3 + 3), v);
-    pos[v + 1] -= SKIRT_DEPTH;
-    col.set(col.subarray(g * 3, g * 3 + 3), v);
-  });
-
-  const indices = (stride: number, skirt: boolean) => {
-    const out: number[] = [];
-    for (let r = 0; r < nr - 1; r += stride) {
-      const r2 = Math.min(r + stride, nr - 1);
-      for (let c = 0; c < nc - 1; c += stride) {
-        const c2 = Math.min(c + stride, nc - 1);
-        const a = r * nc + c;
-        const b = r * nc + c2;
-        const d = r2 * nc + c;
-        const e = r2 * nc + c2;
-        out.push(a, d, b, b, d, e);
-      }
-    }
-    if (skirt) {
-      for (let i = 0; i < ring.length; i++) {
-        const j = (i + 1) % ring.length;
-        // Both windings: the skirt must show from whichever side the gap is seen.
-        out.push(ring[i], grid + i, ring[j], ring[j], grid + i, grid + j);
-        out.push(ring[i], ring[j], grid + i, ring[j], grid + j, grid + i);
-      }
-    }
-    return out;
+  return {
+    water,
+    updateProps,
+    setNight,
+    heights: data.heights,
+    ground: data.ground,
+    footprints: data.footprints,
+    loadFarField,
+    streamHold: (x, z) => stream.streamHold(x, z),
+    streamStats: () => stream.stats(),
+    readyAt: (x, z) => stream.readyAt(x, z),
+    waitForArea: (x, z, radius) => stream.waitForArea(x, z, radius),
   };
-
-  // Normals from the full-resolution surface, shared by every level; skirts copy their edge's.
-  const position = new THREE.BufferAttribute(pos, 3);
-  const color = new THREE.BufferAttribute(col, 3);
-  const full = new THREE.BufferGeometry();
-  full.setAttribute('position', position);
-  full.setIndex(indices(1, false));
-  full.computeVertexNormals();
-  const normal = full.getAttribute('normal') as THREE.BufferAttribute;
-  ring.forEach((g, i) => normal.setXYZ(grid + i, normal.getX(g), normal.getY(g), normal.getZ(g)));
-
-  const lod = new THREE.LOD();
-  for (const [stride, distance] of TERRAIN_LODS) {
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', position);
-    geo.setAttribute('normal', normal);
-    geo.setAttribute('color', color);
-    geo.setIndex(indices(stride, stride > 1));
-    geo.computeBoundingSphere();
-    const m = new THREE.Mesh(geo, material);
-    m.receiveShadow = true;
-    lod.addLevel(m, distance);
-  }
-  // LOD distances are measured from the chunk's center.
-  const box = new THREE.Box3().setFromBufferAttribute(position);
-  const center = box.getCenter(new THREE.Vector3());
-  lod.position.copy(center);
-  for (const level of lod.levels) level.object.position.copy(center).negate();
-  return lod;
-}
-
-function buildTerrain(
-  scene: THREE.Scene,
-  physics: RAPIER.World,
-  material: THREE.Material,
-  meta: MapMeta,
-  heights: Float32Array,
-  ground: Uint8Array,
-) {
-  const { cols, rows, cell, x0, z0 } = meta.terrain;
-  for (let r0 = 0; r0 < rows - 1; r0 += CHUNK) {
-    for (let c0 = 0; c0 < cols - 1; c0 += CHUNK) {
-      scene.add(terrainChunk(meta, heights, ground, material, r0, c0));
-    }
-  }
-
-  // Rapier heightfields are column-major with rows along z and columns along x, centered on the body.
-  const hf = new Float32Array(rows * cols);
-  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) hf[c * rows + r] = heights[r * cols + c];
-  const body = physics.createRigidBody(
-    RAPIER.RigidBodyDesc.fixed().setTranslation(x0 + ((cols - 1) * cell) / 2, 0, z0 + ((rows - 1) * cell) / 2),
-  );
-  physics.createCollider(
-    // FIX_INTERNAL_EDGES: no ghost contacts on triangle seams when the chassis scrapes the road.
-    RAPIER.ColliderDesc.heightfield(rows - 1, cols - 1, hf, { x: (cols - 1) * cell, y: 1, z: (rows - 1) * cell }, RAPIER.HeightFieldFlags.FIX_INTERNAL_EDGES).setFriction(0.85),
-    body,
-  );
 }
 
 const TILE = 300;
@@ -758,9 +573,3 @@ function scenery(meta: MapMeta, gradient: THREE.Texture): { group: THREE.Group; 
   };
 }
 
-function addTrimesh(body: RAPIER.RigidBody, physics: RAPIER.World, pos: Float32Array, idx: Uint16Array | Uint32Array) {
-  if (idx.length === 0) return;
-  // Rapier takes Uint32 indices; tiles store Uint16 to halve the download.
-  const indices = idx instanceof Uint32Array ? idx : Uint32Array.from(idx);
-  physics.createCollider(RAPIER.ColliderDesc.trimesh(pos, indices, RAPIER.TriMeshFlags.FIX_INTERNAL_EDGES).setFriction(0.5), body);
-}

@@ -1,17 +1,19 @@
 /**
  * Turns data/cache/{osm.json,dem-*.tif} into the game's map: public/map/{map.json,map.bin}
- * plus gzip siblings for the wire and a deferred public/map/far.bin for the surroundings.
+ * plus gzip siblings for the wire, a streamed core city under public/map/tiles/, and a
+ * deferred public/map/far.bin for the surroundings.
  *
  * Layers, in build order: terrain (3DEP, blurred) → roads (OSM, smoothed, carved
  * into the terrain) → street strips (roadway + curbs + sidewalks + markings) →
  * buildings (styled by district, window grids in the shader) → parks → landmarks
  * → trees and props.
  *
- * Geometry is split into 300 m tiles and stored as 16-bit quantized positions with per-tile
- * offsets (the runtime dequantizes to Float32), colours stay Uint8, indices Uint16 per tile.
- * Rasters are bit-packed; positions and the street field are stored planar so gzip can exploit
- * each channel's own continuity. The far field lives in far.bin and is fetched after the first
- * frame, so the core download is what gates the first drive.
+ * The heightfield, ground class and minimap footprints stay in map.bin; everything the eye
+ * sees of the core city is split into 500 m stream tiles, each its own packed binary with a
+ * small JSON header. Buildings, decks and landmarks carry their colliders (the same triangles);
+ * each tile also carries the street-field and surface-kind raster crops for its terrain chunk.
+ * The runtime fetches the spawn ring before the first frame, then streams by distance and
+ * releases tiles behind the taxi, so the first drive stays small as the city grows.
  *
  * Coordinates: meters, origin pinned at the original city centre, +x east, +z south, +y up (NAVD88).
  * Run: pnpm map:build (after pnpm map:fetch)
@@ -159,6 +161,7 @@ function packBits(values: Uint8Array, bits: 1 | 2): Uint8Array {
 }
 
 interface TileRecord {
+  key: string;
   v: number;
   n: number;
   i: number;
@@ -173,9 +176,29 @@ interface PackedLayer {
   attr?: Uint16Array;
   idx: Uint16Array | Uint32Array;
   tiles: TileRecord[];
+  /** Vertex count across all tiles (the position planes are this long). */
+  total: number;
 }
 
-const TILE = 300;
+/** Stream tiles: 500 m squares, shared with src/streamtiles.ts (RESIDENT_RADIUS 800 m there). */
+const TILE = 500;
+const RESIDENT_RADIUS = 800;
+/**
+ * Collider triangles per trimesh. Rapier builds a BVH when a trimesh collider is created; a
+ * 35k-triangle tile took tens of milliseconds and hitched the stream, while a 2.5k group takes
+ * ~3 ms. Groups are connected components (one building each where possible), so no seam ever
+ * splits a solid's walls.
+ */
+const COLLIDER_TRIS = 2500;
+/** One tile payload: header JSON describing the sections, then the 4-byte aligned binary. */
+interface TileHeader {
+  id: string;
+  x: number;
+  z: number;
+  layers: Record<string, { pos: Section; col: Section; attr?: Section; idx: Section; min: number[]; scale: number[]; groups?: { i: number; c: number }[] }>;
+  field?: Section & { cols: number; rows: number };
+  kind?: Section & { cols: number; rows: number };
+}
 const tileKey = (x: number, z: number) => `${Math.floor(x / TILE)},${Math.floor(z / TILE)}`;
 const clampI16 = (v: number) => Math.max(-32768, Math.min(32767, v));
 const clampU16 = (v: number) => Math.max(0, Math.min(65535, v));
@@ -197,14 +220,13 @@ function packLayer(m: MeshData, facade: boolean): PackedLayer {
     if (list) list.push(t);
     else byTile.set(key, [t]);
   }
-
   const maxVerts = pos.length / 3;
   const remap = new Int32Array(maxVerts).fill(-1);
   // First pass: per-tile vertex lists and the exact total. Tiles duplicate vertices on their
   // seams, so the tiled vertex count is larger than the source mesh's.
-  const groups: { tris: number[]; used: number[] }[] = [];
+  const groups: { key: string; tris: number[]; used: number[] }[] = [];
   let total = 0;
-  for (const tris of byTile.values()) {
+  for (const [key, tris] of byTile) {
     const used: number[] = [];
     for (const t of tris) {
       for (let k = 0; k < 3; k++) {
@@ -213,7 +235,7 @@ function packLayer(m: MeshData, facade: boolean): PackedLayer {
       }
     }
     for (const v of used) remap[v] = -1;
-    groups.push({ tris, used });
+    groups.push({ key, tris, used });
     total += used.length;
   }
 
@@ -228,7 +250,7 @@ function packLayer(m: MeshData, facade: boolean): PackedLayer {
   let ibase = 0;
   let fits = true;
 
-  for (const { tris, used } of groups) {
+  for (const { key, tris, used } of groups) {
     const n = used.length;
     // Inverse map for this tile's indices, then reset so the map is empty for the next tile.
     used.forEach((v, i) => (remap[v] = i));
@@ -266,7 +288,7 @@ function packLayer(m: MeshData, facade: boolean): PackedLayer {
         attrs[(vbase + i) * 4 + 3] = attr[v * 4 + 3];
       }
     });
-    tiles.push({ v: vbase, n, i: ibase, c: tris.length * 3, min: origin, scale });
+    tiles.push({ key, v: vbase, n, i: ibase, c: tris.length * 3, min: origin, scale });
     vbase += n;
     ibase += tris.length * 3;
     for (const v of used) remap[v] = -1;
@@ -282,6 +304,7 @@ function packLayer(m: MeshData, facade: boolean): PackedLayer {
     attr: attrs ? attrs.slice(0, vbase * 4) : undefined,
     idx: fits ? Uint16Array.from(indices.subarray(0, ibase)) : indices.slice(0, ibase),
     tiles,
+    total: vbase,
   };
 }
 
@@ -360,6 +383,140 @@ function farBlocksClearOfRoads(blocks: FarBlock[], roads: RegionBuild['roads']):
     }
     return true;
   });
+}
+
+/** The four heavy core layers, in the order the runtime adds them. */
+type CoreLayer = 'buildings' | 'marks' | 'decks' | 'landmarks';
+const CORE_LAYERS: CoreLayer[] = ['buildings', 'marks', 'decks', 'landmarks'];
+
+/**
+ * Reorder one layer's triangles so each collider group is one contiguous index range of at most
+ * `maxTris` triangles, keeping every connected component (a building, a deck run) whole. Rapier
+ * then builds several small BVHs instead of one huge one, and no group seam cuts through a solid.
+ */
+function groupColliderTriangles(idx: Uint16Array | Uint32Array, maxTris: number): { idx: Uint16Array | Uint32Array; groups: { i: number; c: number }[] } {
+  if (idx.length === 0) return { idx, groups: [] };
+  let vertexCount = 0;
+  for (let i = 0; i < idx.length; i++) if (idx[i] + 1 > vertexCount) vertexCount = idx[i] + 1;
+  const parent = new Int32Array(vertexCount);
+  for (let i = 0; i < vertexCount; i++) parent[i] = i;
+  const find = (a: number) => {
+    while (parent[a] !== a) {
+      parent[a] = parent[parent[a]];
+      a = parent[a];
+    }
+    return a;
+  };
+  const union = (a: number, b: number) => {
+    const ra = find(a), rb = find(b);
+    if (ra !== rb) parent[rb] = ra;
+  };
+  for (let t = 0; t < idx.length; t += 3) {
+    union(idx[t], idx[t + 1]);
+    union(idx[t + 1], idx[t + 2]);
+  }
+  const components = new Map<number, number[]>();
+  for (let t = 0; t < idx.length; t += 3) {
+    // Every triangle's vertices were just unioned, so one root identifies the component.
+    const root = find(idx[t]);
+    const list = components.get(root);
+    if (list) list.push(t);
+    else components.set(root, [t]);
+  }
+  const out = idx instanceof Uint32Array ? new Uint32Array(idx.length) : new Uint16Array(idx.length);
+  const groups: { i: number; c: number }[] = [];
+  let at = 0;
+  let batchStart = 0;
+  let batchTris = 0;
+  const flush = () => {
+    if (batchTris === 0) return;
+    groups.push({ i: batchStart, c: batchTris * 3 });
+    batchStart = at;
+    batchTris = 0;
+  };
+  for (const tris of components.values()) {
+    if (batchTris > 0 && batchTris + tris.length > maxTris) flush();
+    for (const t of tris) {
+      out[at++] = idx[t];
+      out[at++] = idx[t + 1];
+      out[at++] = idx[t + 2];
+    }
+    batchTris += tris.length;
+    if (batchTris >= maxTris) flush();
+  }
+  flush();
+  return { idx: out, groups };
+}
+
+/**
+ * Pack one 500 m stream tile: uint32 header length + JSON header, then the 4-byte aligned
+ * binary holding this tile's slice of every core layer and its street-field/kind crop. The
+ * header's section offsets are relative to the binary, so the client decodes from one buffer
+ * without copying.
+ */
+function packTile(
+  id: string,
+  i: number,
+  j: number,
+  packs: Partial<Record<CoreLayer, PackedLayer>>,
+  streetField: { field: Uint8Array; kind: Uint8Array },
+): Buffer {
+  const writer = new BinWriter();
+  const header: TileHeader = { id, x: i * TILE, z: j * TILE, layers: {} };
+  for (const name of CORE_LAYERS) {
+    const packed = packs[name];
+    const rec = packed?.tiles.find((t) => t.key === `${i},${j}`);
+    if (!packed || !rec) continue;
+    const n = rec.n;
+    // Planar x, then y, then z for this tile's copied vertices, delta-packed like the old core.
+    const pos = new Int16Array(n * 3);
+    pos.set(packed.pos.subarray(rec.v, rec.v + n), 0);
+    pos.set(packed.pos.subarray(packed.total + rec.v, packed.total + rec.v + n), n);
+    pos.set(packed.pos.subarray(2 * packed.total + rec.v, 2 * packed.total + rec.v + n), 2 * n);
+    const posPacked = packDeltas(pos);
+    let idx = packed.idx.subarray(rec.i, rec.i + rec.c);
+    let groups: { i: number; c: number }[] | undefined;
+    if (name !== 'marks') ({ idx, groups } = groupColliderTriangles(idx, COLLIDER_TRIS));
+    const idxPacked = packDeltas(idx);
+    header.layers[name] = {
+      pos: writer.add(`${name}.pos`, posPacked.data, posPacked.packed),
+      col: writer.add(`${name}.col`, packed.col.subarray(rec.v * 3, (rec.v + n) * 3)),
+      ...(packed.attr ? { attr: writer.add(`${name}.attr`, packed.attr.subarray(rec.v * 4, (rec.v + n) * 4)) } : {}),
+      idx: writer.add(`${name}.idx`, idxPacked.data, idxPacked.packed),
+      ...(groups ? { groups } : {}),
+      min: rec.min,
+      scale: rec.scale,
+    };
+  }
+  // The terrain shader's street surface, as the interleaved RGBA sampler input. The crop runs to
+  // the far cell boundary (+1) so the chunk's edge vertices sample the shared cell exactly.
+  const c0 = Math.max(0, Math.min(COLS - 1, Math.round((i * TILE - X0) / CELL)));
+  const r0 = Math.max(0, Math.min(ROWS - 1, Math.round((j * TILE - Z0) / CELL)));
+  const c1 = Math.max(0, Math.min(COLS - 1, Math.round(((i + 1) * TILE - X0) / CELL)));
+  const r1 = Math.max(0, Math.min(ROWS - 1, Math.round(((j + 1) * TILE - Z0) / CELL)));
+  if (c1 > c0 && r1 > r0) {
+    const cols = c1 - c0 + 1;
+    const rows = r1 - r0 + 1;
+    const field = new Uint8Array(cols * rows * 4);
+    const kind = new Uint8Array(cols * rows * 4);
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const src = ((r0 + r) * COLS + c0 + c) * 4;
+        const dst = (r * cols + c) * 4;
+        for (let k = 0; k < 4; k++) {
+          field[dst + k] = streetField.field[src + k];
+          kind[dst + k] = streetField.kind[src + k];
+        }
+      }
+    }
+    header.field = { ...writer.add('field', field), cols, rows };
+    header.kind = { ...writer.add('kind', kind), cols, rows };
+  }
+  const head = Buffer.from(JSON.stringify(header));
+  const prefix = Buffer.alloc(4);
+  prefix.writeUInt32LE(head.length, 0);
+  const pad = Buffer.alloc((4 - ((4 + head.length) % 4)) % 4);
+  return Buffer.concat([prefix, head, pad, writer.buffer()]);
 }
 
 async function main() {
@@ -483,25 +640,6 @@ async function main() {
   const terrainPacked = packDeltas(terrainDeltas);
   core.add('terrain', terrainPacked.data, terrainPacked.packed);
   core.add('ground', packBits(ground, 2));
-  // Street field: planar distance, distance, cos 2θ, sin 2θ. Each channel compresses far better
-  // beside its own rows than interleaved with three unrelated channels.
-  const N = terrain.length;
-  const field = new Uint8Array(N * 4);
-  for (let i = 0; i < N; i++) {
-    const k = i * 4;
-    field[i] = streetField.field[k];
-    field[N + i] = streetField.field[k + 1];
-    field[2 * N + i] = streetField.field[k + 2];
-    field[3 * N + i] = streetField.field[k + 3];
-  }
-  core.add('streetField', field);
-  // One-hot surface kinds carry only the active channel: store the index at 2 bits per cell.
-  const kinds = new Uint8Array(N);
-  for (let i = 0; i < N; i++) {
-    const k = i * 4;
-    kinds[i] = streetField.kind[k] ? 0 : streetField.kind[k + 1] ? 1 : streetField.kind[k + 2] ? 2 : 3;
-  }
-  core.add('streetKind', packBits(kinds, 2));
   // Undilated building footprints, for the minimap: one bit per cell.
   core.add('footprints', packBits(footprintRaster(outlines, false), 1));
   // ---------- deferred far field: own file, fetched after the first frame ----------
@@ -540,19 +678,10 @@ async function main() {
       collideTiles: region!.collideTiles[i],
     });
   }
-  const layers: Record<string, unknown> = {};
+  const layerPacks: Partial<Record<CoreLayer, PackedLayer>> = {};
   for (const [name, mesh] of [['buildings', buildings.mesh], ['marks', marks], ['decks', decks], ['landmarks', landmarks.mesh]] as const) {
     if (mesh.empty) continue;
-    const packed = packLayer(mesh, name === 'buildings');
-    const pos = packDeltas(packed.pos);
-    const idx = packDeltas(packed.idx);
-    layers[name] = {
-      pos: core.add(`${name}.pos`, pos.data, pos.packed),
-      col: core.add(`${name}.col`, packed.col),
-      ...(packed.attr ? { attr: core.add(`${name}.attr`, packed.attr) } : {}),
-      idx: core.add(`${name}.idx`, idx.data, idx.packed),
-      tiles: packed.tiles,
-    };
+    layerPacks[name] = packLayer(mesh, name === 'buildings');
   }
 
 
@@ -576,6 +705,31 @@ async function main() {
     tree.s = round(tree.s, 1000);
     tree.r = round(tree.r, 1000);
   }
+  // ---------- streamed core city: one small binary per 500 m tile ----------
+  const tileDir = new URL('tiles/', OUT_DIR);
+  await rm(tileDir, { recursive: true, force: true });
+  await mkdir(tileDir, { recursive: true });
+  // Every 500 m cell the heightfield touches, plus any mesh-bearing tile that reaches past it.
+  const cells = new Set<string>();
+  for (let j = Math.floor(Z0 / TILE); j <= Math.floor((Z0 + (ROWS - 1) * CELL) / TILE); j++) {
+    for (let i = Math.floor(X0 / TILE); i <= Math.floor((X0 + (COLS - 1) * CELL) / TILE); i++) cells.add(`${i},${j}`);
+  }
+  for (const packed of Object.values(layerPacks)) {
+    if (packed) for (const rec of packed.tiles) cells.add(rec.key);
+  }
+  const cellsSorted = [...cells].map((key) => key.split(',').map(Number)).sort((a, b) => a[1] - b[1] || a[0] - b[0]);
+  const tileList: { id: string; x: number; z: number; bytes: number }[] = [];
+  let tileGzTotal = 0;
+  for (const [i, j] of cellsSorted) {
+    const id = `x${i}z${j}`;
+    const payload = packTile(id, i, j, layerPacks, streetField);
+    const gz = gzipSync(payload, { level: 9 });
+    await writeFile(new URL(`${id}.bin`, tileDir), payload);
+    await writeFile(new URL(`${id}.bin.gz`, tileDir), gz);
+    tileList.push({ id, x: i * TILE, z: j * TILE, bytes: gz.length });
+    tileGzTotal += gz.length;
+  }
+
   const coreBytes = core.buffer();
   const farBytes = farBin.buffer();
   const regionBytes = regionBin.buffer();
@@ -587,9 +741,9 @@ async function main() {
     // Centimetre rounding keeps the polygons small; every lake plane is flat, so it cannot show.
     lakes: allLakes.map((ring) => ring.map(([x, z]) => [Math.round(x * 10) / 10, Math.round(z * 10) / 10])),
     lakeLevel: LAKE_LEVEL,
-    // Raster sections only; tiled mesh sections are described by `layers`.
+    // Raster sections only; the streamed geometry and street rasters live in map/tiles/.
     buffers: Object.fromEntries(Object.entries(core.sections).filter(([name]) => !name.includes('.'))),
-    layers,
+    tiles: { size: TILE, list: tileList },
     far: farLayers.length ? farLayers : null,
     spawn,
     ...routes,
@@ -639,18 +793,26 @@ async function main() {
     const bytes = section.type === 'Uint16Array' || section.type === 'Int16Array' ? 2 : section.type === 'Uint8Array' ? 1 : 4;
     return (section.length * bytes) / 1e6;
   };
-  const layerSizes = Object.values(layers).map((layer) => {
-    const l = layer as { pos: Section; col: Section; attr?: Section; idx: Section };
-    return (
-      sectionMb(l.pos) + sectionMb(l.col) + (l.attr ? sectionMb(l.attr) : 0) + sectionMb(l.idx)
-    ).toFixed(1);
-  });
+  // The first drive is what must be on screen before the loading screen lifts: the index, the
+  // heightfield/rasters, and the 500 m tiles within RESIDENT_RADIUS of the spawn (same rule
+  // src/streamtiles.ts applies at runtime).
+  const tileDistance = (tile: { x: number; z: number }, x: number, z: number) =>
+    Math.hypot(Math.max(tile.x - x, 0, x - (tile.x + TILE)), Math.max(tile.z - z, 0, z - (tile.z + TILE)));
+  const resident = tileList.filter((tile) => tileDistance(tile, spawn.x, spawn.z) <= RESIDENT_RADIUS);
+  const residentBytes = resident.reduce((sum, tile) => sum + tile.bytes, 0);
+  const firstDrive = coreGz.length + jsonGz.length + residentBytes;
+  const terrainGz = gzipSync(terrainPacked.data, { level: 9 }).length;
   console.log(`sizes core ${Object.entries(core.sections).map(([name, section]) => `${name}:${sectionMb(section).toFixed(2)}`).join(' ')}`);
-  console.log(`sizes layers ${layerSizes.join(' ')}${farLayers.length ? ' (far deferred)' : ''}`);
+  console.log(`terrain: ${mb(terrainPacked.data.length)} MB raw / ${mb(terrainGz)} MB gzip (whole ${COLS}x${ROWS} heightfield)`);
+  console.log(
+    `tiles: ${tileList.length} at ${TILE} m, ${mb(tileGzTotal)} MB gzip total; ` +
+      `resident ring ${resident.length} tiles ${mb(residentBytes)} MB gzip; deferred core ${mb(tileGzTotal - residentBytes)} MB gzip`,
+  );
+  console.log(`deferred: far.bin ${mb(farGz.length)} MB gzip, region.bin ${mb(regionGz.length)} MB gzip (fetched after the near ring)`);
   console.log(
     `wrote map.bin ${mb(coreBytes.length)} MB raw / ${mb(coreGz.length)} MB gzip; map.json ${mb(json.length)} / ${mb(jsonGz.length)} gzip; ` +
-      `far.bin ${mb(farBytes.length)} / ${mb(farGz.length)} gzip; region.bin ${mb(regionBytes.length)} / ${mb(regionGz.length)} gzip; ` +
-      `first drive ${mb(coreGz.length + jsonGz.length)} MB gzip in ${((performance.now() - t0) / 1000).toFixed(1)}s`,
+      `first drive ${mb(firstDrive)} MB gzip (was 12.58: map.bin ${mb(coreGz.length)} + map.json ${mb(jsonGz.length)} + ${resident.length} resident tiles ${mb(residentBytes)}) ` +
+      `in ${((performance.now() - t0) / 1000).toFixed(1)}s`,
   );
 }
 
