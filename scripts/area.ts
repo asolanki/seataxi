@@ -4,13 +4,16 @@
  * out to Seattle Center so the Space Needle anchors the skyline, and south to
  * Smith Tower and Pioneer Square. North it reaches the Lake Union shore:
  * South Lake Union, Lake Union Park, MOHAI, the Westlake/Fairview waterfront
- * and a strip of the lake itself.
+ * and a strip of the lake itself. East it now crosses Capitol Hill's east
+ * slope to Martin Luther King Jr Way: Volunteer Park's south half, 15th Ave E,
+ * Miller Park, Seattle University and the Central District to Garfield and
+ * Pratt Park.
  */
 export const AREA = {
   south: 47.6008,
   west: -122.357,
   north: 47.6315,
-  east: -122.3105,
+  east: -122.2965,
 };
 
 /**

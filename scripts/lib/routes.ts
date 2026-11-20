@@ -14,6 +14,10 @@ const DESTINATIONS = new Map([
   ['Climate Pledge Arena', 'Climate Pledge Arena'], ['MoPOP: Museum of Pop Culture', 'MoPOP'], ['Gum Wall', 'Gum Wall'],
   ['Benaroya Hall', 'Benaroya Hall'], ['Pacific Place', 'Pacific Place'], ['Seattle City Hall', 'City Hall'],
   ['Bell Street Cruise Terminal', 'Pier 66 Cruise Terminal'], ['Smith Tower', 'Smith Tower'], ['Occidental Square', 'Occidental Square'],
+  // The east side: Volunteer Park, 15th Ave E, Seattle U and the Central District.
+  ['Volunteer Park', 'Volunteer Park'], ['Seattle Asian Art Museum', 'Seattle Asian Art Museum'],
+  ['Volunteer Park Water Tower', 'Volunteer Park Water Tower'], ['Bullitt Center', 'Bullitt Center'],
+  ['Miller Playfield', 'Miller Park'], ['Pratt Park', 'Pratt Park'], ["Ezell's Chicken", "Ezell's Famous Chicken"],
 ]);
 /**
  * Venues the OSM extract doesn't carry, at their street addresses (geocoded by hand; the place
@@ -29,6 +33,10 @@ const VENUES: { name: string; lon: number; lat: number; address: string }[] = [
   { name: 'Elliott Bay Book Company', lon: -122.31961, lat: 47.61464, address: '1521 10th Ave' },
   { name: 'KEXP', lon: -122.35546, lat: 47.62262, address: '472 1st Ave N' },
   { name: 'Seattle Central College', lon: -122.3214, lat: 47.6163, address: '1701 Broadway' },
+  // Campuses whose OSM mapping is a relation or a scatter of buildings without one campus name.
+  { name: 'Seattle University', lon: -122.3174, lat: 47.609, address: '901 12th Ave' },
+  { name: 'Garfield High School', lon: -122.30188, lat: 47.60507, address: '400 23rd Ave' },
+  { name: 'Swedish Cherry Hill', lon: -122.3103, lat: 47.6076, address: '500 17th Ave' },
 ];
 /**
  * The far side of the service area. Each is a real named place at the end of an exit stub, just

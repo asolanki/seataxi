@@ -496,6 +496,66 @@ export const SCENARIOS: Scenario[] = [
     crash: ['That\'s a pothole with a brand.'],
     thanks: ['Thanks. Tell the algorithm my mom says hi.'],
   },
+  {
+    label: 'Central District church elder', slots: ['sun', 'sat'], weight: 2,
+    profile: {
+      look: { outfit: '#4a3b5c', accessory: 'sunhat', bg: '#e6c9a8' }, age: [64, 83],
+      bios: [
+        'Bought the house on 24th in 1971 for $19,000. The county says it is worth $1.3 million. The block says it is worth more than that.',
+        'Church trustee, Sunday school teacher, and the only person on the block who still knows everyone\'s name.',
+        'Remembers when 23rd was the main street, not "the Central District corridor."',
+      ],
+    },
+    from: ["Ezell's Famous Chicken", 'Garfield High School', 'Pratt Park'], to: ['Garfield High School', 'Pratt Park', "Ezell's Famous Chicken"], temperament: { ...COMMUTER, tipShare: 0.45, comfortLoss: 0.7 },
+    hello: [
+      '{place}. Been on this block since 1968. The building changed. The recipe didn\'t.',
+      '{place}, please. My granddaughter goes to Garfield now. Her class is a lot more… tech.',
+      '{place}. They call the new building Midtown. It was just 23rd.',
+    ],
+    cheer: ['They call it a food desert and then open a $14 salad place.', 'That is the fastest I have moved since the church van.', 'My mother would have liked this car. She would not have trusted it.'],
+    crash: ['That is coming out of the fellowship fund.'],
+    thanks: ['Thank you, baby. You be careful out here. The city is not.'],
+  },
+  {
+    label: 'Campus tour parent', slots: ['sat', 'mon'], weight: 1.6,
+    profile: {
+      look: { outfit: '#6f7f8a', accessory: 'scarf', bg: '#cfe0e8' }, age: [46, 61],
+      bios: [
+        'Flew in from California to see a school that costs $58,000 a year and has a great view of a hospital.',
+        'Asked the admissions tour guide three questions about parking and one about safety. Got a brochure about both.',
+        'Her kid wants to study nursing. Swedish Cherry Hill is across the street, which she considers a selling point and a warning.',
+      ],
+    },
+    from: ['Seattle University', 'Swedish Cherry Hill'], to: ['Volunteer Park', 'Seattle Asian Art Museum', 'Seattle University'], temperament: { ...NERVOUS, comfortLoss: 1.4, comfortTip: 1.6 },
+    hello: [
+      '{place}. We just did the tour. The tour did not include the hill.',
+      '{place}, please. My daughter says the walk is "ten minutes." It is not ten minutes.',
+      '{place}. Is the park safe? Is the car safe? Is the tuition safe?',
+    ],
+    cheer: ['Oh, this is nicer than the dorm.', 'I am going to put this in the parents\' group chat.', 'Is the hospital always this close?'],
+    crash: ['I am calling the university. And my insurance. And my daughter.'],
+    thanks: ['Thank you. I am going to pretend that was a roller coaster.'],
+  },
+  {
+    label: 'Volunteer Park docent, off duty', slots: ['fri', 'sat', 'sun'], weight: 1.4,
+    profile: {
+      look: { outfit: '#2f4f3a', accessory: 'raincoat', bg: '#d8c9a8' }, age: [57, 74],
+      bios: [
+        'Volunteers at the Asian Art Museum on Thursdays. Has opinions about the 1933 building, the 1991 remodel, and the parking.',
+        'Walks the park every morning. Knows which bench has the best view and which tree is a 1910 cedar. Will tell you.',
+        'Gives tours about the Olmsted plan to people who did not ask for a tour.',
+      ],
+    },
+    from: ['Volunteer Park', 'Seattle Asian Art Museum', 'Volunteer Park Water Tower'], to: ['Bullitt Center', 'Elliott Bay Book Company', 'Seattle Asian Art Museum'], temperament: { ...COMMUTER, tipShare: 0.35 },
+    hello: [
+      '{place}. The water tower has better curation than the museum and a better view.',
+      '{place}. I have been volunteering there for eleven years. They still call me "the new docent."',
+      '{place}, and take the long way. The park is the only thing in this city that has not been value-engineered.',
+    ],
+    cheer: ['This is more alive than the sculpture park.', 'The Olmsted brothers would have approved. Mostly.', 'Finally, a cultural experience with a working suspension.'],
+    crash: ['That is going in the incident report. I write the incident reports.'],
+    thanks: ['Thank you. I am going to write a letter about this. A nice one, for once.'],
+  },
 ];
 
 /** Share of the fare (fare + speed bonus) that reaches the driver; tips and bounties are kept in full. */

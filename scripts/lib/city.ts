@@ -20,7 +20,7 @@ const MASSING = new Map(MASSINGS.map((m) => [m.way, m]));
 
 // ---------- districts ----------
 /** `pier`: anything standing over the bay, whatever neighborhood it faces. */
-type District = 'market' | 'waterfront' | 'pier' | 'pioneer' | 'downtown' | 'slu' | 'belltown' | 'capitol' | 'firsthill' | 'center';
+type District = 'market' | 'waterfront' | 'pier' | 'pioneer' | 'downtown' | 'slu' | 'belltown' | 'capitol' | 'firsthill' | 'central' | 'university' | 'center';
 
 /** Rough neighborhood centers in map meters (+x east, +z south); buildings take the nearest. */
 const DISTRICT_CENTERS: { d: District; x: number; z: number; maxR?: number }[] = [
@@ -36,6 +36,13 @@ const DISTRICT_CENTERS: { d: District; x: number; z: number; maxR?: number }[] =
   { d: 'capitol', x: 980, z: -260 },
   { d: 'capitol', x: 1150, z: -620 },
   { d: 'firsthill', x: 720, z: 430 },
+  // The Central District: 23rd/Union, 23rd/Cherry (Garfield) and the Yesler slope at Pratt Park.
+  // The centers sit east of Miller Park so Capitol Hill keeps the blocks north of Madison.
+  { d: 'central', x: 2310, z: 80 },
+  { d: 'central', x: 2450, z: 620 },
+  { d: 'central', x: 2320, z: 1120 },
+  // Seattle University's red-brick quad, capped so First Hill's hospitals keep their own palette.
+  { d: 'university', x: 1250, z: 500, maxR: 300 },
   { d: 'center', x: -1290, z: -900 },
 ];
 
@@ -53,13 +60,19 @@ const DISTRICT_STYLE: Record<District, Palette> = {
   slu: { walls: ['#7d8f98', '#9aa8ad', '#5f7482', '#b6bcb8', '#6d7d86'], brick: ['#a0634c'], glass: 0.55, awnings: null },
   belltown: { walls: ['#b79a86', '#6f7f8a', '#c2b6a4', '#9fa7a3', '#8f4a3a'], brick: ['#9c5a44', '#8f4a3a'], glass: 0.35, awnings: ['#2f3a40', '#7a2a2a', '#2f4f7a'] },
   capitol: { walls: ['#cbb79a', '#d8cbb2', '#b8c0bd', '#e2dccb', '#9aa7a2'], brick: ['#9c5a44', '#b07a5a', '#8b4a38', '#7a4a3c'], glass: 0.12, awnings: ['#2f3a40', '#7a2a2a', '#3f6e4a', '#2f4f7a', '#8a6a2a'] },
+  // The Central District is older houses and small apartment blocks: painted shingle in
+  // greens, blues and creams, with the brick churches and 1960s apartments between them.
+  central: { walls: ['#cfc5ab', '#bfc8bd', '#a8b6b8', '#ded1b6', '#c3a58e', '#9fae9c', '#d8c8a8', '#b89a86'], brick: ['#8c5a46', '#a06a4f', '#7a4a3c'], brickShare: 0.24, glass: 0.05, awnings: ['#2f3a40', '#7a2a2a', '#3f6e4a', '#8a6a2a'] },
+  // Seattle University's campus is red brick collegiate gothic and mid-century brick; it read
+  // as First Hill's grey concrete until its own capped palette.
+  university: { walls: ['#b8846a', '#c9a68a', '#a86a52', '#d8c8b0', '#9c7a62'], brick: ['#9c4f3a', '#8a4432', '#a85c44', '#7c3e30'], brickShare: 0.55, glass: 0.08, awnings: null },
   firsthill: { walls: ['#c4b8a4', '#b9c2c2', '#9aa39c', '#d8d0c0'], brick: ['#a9684f', '#8a5a46'], glass: 0.25, awnings: null },
   center: { walls: ['#c9c2b2', '#a8b0ae', '#8f9a9c', '#d6cdb8', '#7d8a8e'], brick: ['#9c6650'], glass: 0.4, awnings: null },
 };
 
 const DISTRICT_LABEL: Record<District, string> = {
   market: 'Pike Place Market', waterfront: 'Waterfront', pier: 'Waterfront', pioneer: 'Pioneer Square', downtown: 'Downtown',
-  slu: 'Denny Triangle', belltown: 'Belltown', capitol: 'Capitol Hill', firsthill: 'First Hill', center: 'Seattle Center',
+  slu: 'Denny Triangle', belltown: 'Belltown', capitol: 'Capitol Hill', firsthill: 'First Hill', central: 'Central District', university: 'Seattle University', center: 'Seattle Center',
 };
 
 /**
@@ -265,9 +278,16 @@ function defaultRoofHeight(shape: RoofShape, f: RoofFrame): number {
 }
 
 /** Small houses untagged for roof shape still get a pitched roof (most of Seattle's are). */
-const HOUSE = /^(house|detached|semidetached_house|garage|shed|hut|church|chapel|bungalow|cabin)$/;
+const HOUSE = /^(house|detached|semidetached_house|garage|shed|hut|bungalow|cabin)$/;
+/**
+ * Churches are drawn as halls, not houses: their naves are tall and their roofs steep. Many are
+ * mapped only as `building=yes` + `amenity=place_of_worship`, so the amenity counts too.
+ */
+const CHURCH = /^(church|chapel|cathedral|mosque|synagogue|temple|religious)$/;
 /** An inferred house roof rises at ~31° up to this. */
 const HOUSE_ROOF_MAX = 3.2;
+/** Districts whose untagged small buildings are houses rather than storefronts. */
+const HOUSE_DISTRICTS: readonly District[] = ['capitol', 'firsthill', 'central', 'center'];
 /** A pier shed's inferred gable rises at ~17° up to this. */
 const PIER_ROOF_MAX = 5;
 
@@ -308,6 +328,15 @@ function buildingHeight(f: Footprint, area: number, district: District, frame: R
       : type === 'office' ? (district === 'downtown' || district === 'slu' ? 12 : 5)
       : type === 'commercial' || type === 'retail' ? (area > 2500 ? 6 : 3)
       : type === 'hotel' ? 10
+      // Hospital campuses are mid-rise even when OSM leaves the height off: Swedish Cherry Hill's
+      // James Tower and Center Building fill a city block at 8 storeys, the newer towers 7, and
+      // the small professional buildings 5. A 3-storey guess reads as a clinic, not a hospital.
+      : type === 'hospital' ? (area > 4000 ? 8 : area > 1500 ? 7 : 5)
+      // A church nave is a tall hall; most are 3–4 storeys to the eaves plus a steep roof.
+      : CHURCH.test(type) || t.amenity === 'place_of_worship' ? (area > 800 ? 4 : 3)
+      // Small `building=yes` stock in the house districts is mostly 1–2 storey houses, not the
+      // 3-storey block the generic area guess gives them.
+      : (type === 'yes' || type === '') && HOUSE_DISTRICTS.includes(district) && area < 170 ? (hash01(f.id + 31) < 0.55 ? 1 : 2)
       : type === 'parking' || type === 'garage' ? 4
       : area > 4000 ? (district === 'downtown' || district === 'slu' ? 10 : 4)
       : area > 1200 ? 3
@@ -318,8 +347,19 @@ function buildingHeight(f: Footprint, area: number, district: District, frame: R
   const shapeTag = (t['roof:shape'] ?? '').toLowerCase();
   let shape: RoofShape = ROOF_SHAPES[shapeTag] ?? 'flat';
   let roofHeight: number;
-  if (!shapeTag && HOUSE.test(type) && walls - minHeight < 12 && f.holes.length === 0 && hash01(f.id) > 0.35) {
+  if (!shapeTag && (CHURCH.test(type) || t.amenity === 'place_of_worship') && walls - minHeight < 30 && f.holes.length === 0) {
+    // A cross-shaped or wide plan under one ridge looks like a barn, so big churches get a
+    // hipped roof; a small chapel keeps the steep gable.
+    shape = area > 700 || f.outer.length > 9 ? 'hipped' : 'gabled';
+    roofHeight = Math.min(frame.B * (shape === 'hipped' ? 0.55 : 0.7), 9);
+  } else if (!shapeTag && HOUSE.test(type) && walls - minHeight < 12 && f.holes.length === 0 && hash01(f.id) > 0.35) {
     shape = hash01(f.id + 17) < 0.3 ? 'hipped' : 'gabled';
+    roofHeight = Math.min(frame.B * 0.6, HOUSE_ROOF_MAX);
+  } else if (!shapeTag && (type === 'yes' || type === '') && HOUSE_DISTRICTS.includes(district) && area < 240
+    && walls - minHeight < 12 && f.holes.length === 0 && hash01(f.id) > 0.2) {
+    // Most `building=yes` stock in these districts is a house or a garage. Inferred pitches keep
+    // the residential blocks from reading as rows of flat cubes; tagged commercial stays flat.
+    shape = hash01(f.id + 17) < 0.35 ? 'hipped' : 'gabled';
     roofHeight = Math.min(frame.B * 0.6, HOUSE_ROOF_MAX);
   } else if (!shapeTag && district === 'pier' && walls - minHeight < 20 && f.holes.length === 0) {
     // The historic pier sheds carry long, shallow gables down the pier.
@@ -391,6 +431,17 @@ const BUILDING_LOOKS: Record<number, BuildingLook> = {
     facade: Facade.Tiled,
     source: 'https://historylink.tours/stop/sutton-place-apartments/',
   },
+  // The Bullitt Center, 1501 E Madison at 15th Ave E: the six-storey "greenest commercial
+  // building in the world" (Living Building Challenge, 2013). Its south and west walls are a
+  // full-height glass curtain wall behind exterior blinds; OSM carries the six levels but no
+  // material, so the district's odds painted the city's most famous glass box brick red.
+  // https://en.wikipedia.org/wiki/Bullitt_Center: six storeys, heavy-timber frame, glass skin.
+  264999617: {
+    levels: 6,
+    wall: '#7f949e',
+    facade: Facade.Curtain,
+    source: 'https://en.wikipedia.org/wiki/Bullitt_Center',
+  },
 };
 
 interface Style { wall: THREE.Color; roof: THREE.Color; seed: number; facade: Facade; awning: THREE.Color | null }
@@ -413,6 +464,8 @@ const MATERIAL_WALL: Record<string, string> = {
   plaster: '#e2dccb', stucco: '#e2dccb', render: '#e2dccb', pebbledash: '#cfc8b8', cement_block: '#b3ada2',
 };
 const GLASS_WALLS = ['#5f7686', '#6d8797', '#4f6676', '#7f949e', '#56707e'];
+/** Hospital walls are pale concrete and precast panel, not the district's painted stock. */
+const HOSPITAL_WALLS = ['#cfc9bb', '#c2c4bd', '#b6b9b1', '#d7d0c2', '#b9b4a8'];
 const ROOF_MATERIAL: Record<string, string> = { glass: '#7f949e', grass: '#5d7a45', copper: '#5f8f7a', asphalt_shingle: '#4a4744' };
 
 function styleFor(f: Footprint, height: number, district: District): Style {
@@ -426,14 +479,16 @@ function styleFor(f: Footprint, height: number, district: District): Style {
 
   // Only untagged buildings draw their material from the district's odds.
   const tower = height > 45;
-  const glassy = material === 'glass' || material === 'mirror' || (!material && tower && seed < palette.glass + (height > 90 ? 0.25 : 0));
-  const brick = material === 'brick' || (!material && !glassy && !tower && seed > 1 - (palette.brickShare ?? palette.brick.length * 0.12));
+  const hospital = type === 'hospital' || t.amenity === 'hospital' || t.healthcare === 'hospital';
+  const glassy = material === 'glass' || material === 'mirror' || (!material && !hospital && tower && seed < palette.glass + (height > 90 ? 0.25 : 0));
+  const brick = material === 'brick' || (!material && !glassy && !tower && !hospital && seed > 1 - (palette.brickShare ?? palette.brick.length * 0.12));
   // Clad low-rises (MoPOP's steel skin, sheds) and anything tagged windowless show no window grid.
   const windowless = (!tower && (material === 'metal' || material === 'steel' || material === 'aluminium'))
     || t.windows === 'no' || t.window === 'no' || t['building:windows'] === 'no';
 
   let wall: THREE.Color;
   if (tagged) wall = tagged;
+  else if (hospital) wall = new THREE.Color(pick(HOSPITAL_WALLS, seed));
   else if (glassy) wall = new THREE.Color(pick(GLASS_WALLS, seed));
   else if (brick) wall = new THREE.Color(pick(palette.brick, hash01(f.id + 3)));
   else if (material in MATERIAL_WALL) wall = new THREE.Color(MATERIAL_WALL[material]);
@@ -453,6 +508,7 @@ function styleFor(f: Footprint, height: number, district: District): Style {
   const facade = look?.facade ?? (
     type === 'parking' || type === 'garage' || t.amenity === 'parking' ? Facade.Garage
     : windowless ? Facade.Plain
+    : hospital ? Facade.Punched
     : glassy ? Facade.Curtain
     : height < 16 && palette.awnings ? Facade.Storefront
     : Facade.Punched);
