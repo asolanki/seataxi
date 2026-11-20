@@ -69,12 +69,27 @@ const JOG_SPEED: [number, number] = [2.7, 3.4];
 /** Sidewalk per side by OSM highway (mirrors scripts/lib/streets.ts); missing = no foot traffic. */
 const SIDEWALK: Record<string, number> = {
   primary: 3.6, secondary: 3.4, tertiary: 3.2, unclassified: 2.8, residential: 2.8,
-  primary_link: 3, secondary_link: 3, tertiary_link: 3, living_street: 0, pedestrian: 0,
+  living_street: 0, pedestrian: 0,
 };
 const CYCLE_ROADS: Record<string, true> = {
-  primary: true, secondary: true, tertiary: true, unclassified: true, residential: true,
-  primary_link: true, secondary_link: true, tertiary_link: true, living_street: true,
+  primary: true, secondary: true, tertiary: true, unclassified: true, residential: true, living_street: true,
 };
+/**
+ * Classes where nobody walks or rides: freeways, their ramps, and link slip lanes (a freeway
+ * ramp may be tagged primary_link rather than motorway_link, and OSM decides).
+ */
+const NO_FOOT: Record<string, true> = {
+  motorway: true, motorway_link: true, trunk: true, trunk_link: true,
+  primary_link: true, secondary_link: true, tertiary_link: true,
+};
+/**
+ * A road must lie this far inside the core heightfield for agents to use it. The street network
+ * is the core plus the highway region, but the only ground this class can read is the core
+ * heightfield: outside it `groundY` clamps to the map edge, so people on the region's ramp-end
+ * streets already stand metres above or below the road. It covers the widest sidewalk offset
+ * (a 24 m arterial plus its footway) as well as the centerline.
+ */
+const CORE_MARGIN = 16;
 /** Walkers keep this far beyond the curb (clear of the tree/lamp line at ~1.3 m), and this far off the frontage. */
 const WALK_EDGE_MIN = 1.7;
 const WALK_EDGE_PAD = 0.5;
@@ -514,8 +529,18 @@ export class StreetLife {
     this.mask = new Uint8Array(n);
     this.sidewalk = new Float32Array(n);
     this.endNode = new Int32Array(n * 2).fill(-1);
+    const { cols, rows, cell, x0, z0 } = this.grid;
+    const gx0 = x0 + CORE_MARGIN;
+    const gx1 = x0 + (cols - 1) * cell - CORE_MARGIN;
+    const gz0 = z0 + CORE_MARGIN;
+    const gz1 = z0 + (rows - 1) * cell - CORE_MARGIN;
+    /** The whole run must be over the heightfield: a road leaving the core has no ground to read. */
+    const inCore = (p: number[]) => {
+      for (let i = 0; i < p.length; i += 2) if (p[i] < gx0 || p[i] > gx1 || p[i + 1] < gz0 || p[i + 1] > gz1) return false;
+      return true;
+    };
     this.roads.forEach((road, r) => {
-      if (road.b === 1 || road.p.length < 4) return;
+      if (road.b === 1 || road.p.length < 4 || NO_FOOT[road.h] || !inCore(road.p)) return;
       const walk = SIDEWALK[road.h];
       let m = 0;
       if (walk !== undefined) m |= 1 << Kind.Ped;

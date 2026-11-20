@@ -296,6 +296,7 @@ export function carveRoads(terrain: Float32Array, roads: Road[], locked?: Uint8A
   for (const road of roads) if (!road.bridge) road.heights = road.pts.map(([x, z]) => sampleGrid(terrain, x, z));
   solveBridges(roads, terrain, street);
   if (tunnels?.length) blendTunnelMouths(terrain, roads, street, tunnels);
+  openUnderpasses(roads, terrain, locked);
 
   const field = new Uint8Array(N * 4);
   for (let k = 0; k < N; k++) {
@@ -512,6 +513,14 @@ function deckBounds(index: SegmentIndex, pts: [number, number][], s: Float64Arra
       if (!Number.isFinite(c.h) || c.h >= base - 0.5) continue;
       bounds[i] = Math.max(bounds[i], Math.min(c.h + OVERPASS_CLEARANCE, cap));
     }
+    // A roadway sharing the deck's footprint at the same level is not an underpass: the two
+    // carriageways of one freeway are mapped a few metres apart, so their ribbons overlap. The
+    // deck must ride on that surface, or the ground stands up through its edge. A real stacked
+    // roadway several metres below is left alone.
+    for (const o of index.overlapping(pts[i][0], pts[i][1], roadAt[i].way.id, 0.5)) {
+      if (!Number.isFinite(o.h) || o.h < base - 2 || o.h > base + 3) continue;
+      bounds[i] = Math.max(bounds[i], o.h + 0.05);
+    }
   }
   return bounds;
 }
@@ -602,6 +611,229 @@ function blendTunnelMouths(terrain: Float32Array, roads: Road[], street: Uint8Ar
       }
     }
   }
+}
+
+/** Deck top to the roadway under it: the clearance a street under a deck keeps (16 ft plus the fascia). */
+const UNDERPASS_HEADROOM = 4.9 + 1.3;
+/** How far the cut eases back to the freeway's own grade on each side of a low deck. */
+const UNDERPASS_BLEND = 90;
+/** A deck within this much of its own end is landing on a street, not spanning one. */
+const UNDERPASS_END = 8;
+/** The cut fades out over this distance from a bridge landing: the landing height is pinned. */
+const UNDERPASS_LANDING = 4;
+/** Only freeways and their ramps are cut: a city street under a low bridge stays as the DEM has it. */
+const UNDERPASS_CLASS = /^(motorway|trunk)(_link)?$/;
+
+/** One deck segment, enough to ask what stands over a point of roadway. */
+interface DeckRibbon {
+  x1: number;
+  z1: number;
+  x2: number;
+  z2: number;
+  h1: number;
+  h2: number;
+  half: number;
+}
+
+/**
+ * A deck that cannot clear the freeway under it — the freeway is too close to the deck's low
+ * end for the bridge's grade cap — would put its fascia through a car. Rather than steepen the
+ * bridge, the freeway is cut down under it, as a freeway in a trench. The cut eases back to the
+ * road's own grade over UNDERPASS_BLEND each way, and the ground is lowered with it, so the
+ * surface the car drives on is the one its markings are drawn from.
+ */
+function openUnderpasses(roads: Road[], terrain: Float32Array, locked?: Uint8Array) {
+  const decks: DeckRibbon[] = [];
+  for (const r of roads) {
+    if (!r.bridge) continue;
+    let along = 0;
+    const lengths: number[] = [0];
+    for (let i = 1; i < r.pts.length; i++) {
+      along += Math.hypot(r.pts[i][0] - r.pts[i - 1][0], r.pts[i][1] - r.pts[i - 1][1]);
+      lengths.push(along);
+    }
+    for (let i = 1; i < r.pts.length; i++) {
+      if (lengths[i - 1] < UNDERPASS_END || along - lengths[i] < UNDERPASS_END) continue;
+      decks.push({
+        x1: r.pts[i - 1][0],
+        z1: r.pts[i - 1][1],
+        x2: r.pts[i][0],
+        z2: r.pts[i][1],
+        h1: r.heights[i - 1],
+        h2: r.heights[i],
+        half: r.width / 2,
+      });
+    }
+  }
+  if (!decks.length) return;
+
+  // A deck end that lands on a ground street is pinned to the ground there: the cut has to fade
+  // out before it, or the street steps down off its own bridge onto the lowered freeway.
+  const bridgeEnds = new Set<string>();
+  for (const r of roads) if (r.bridge) for (const p of [r.pts[0], r.pts[r.pts.length - 1]]) bridgeEnds.add(endKey(p[0], p[1]));
+  const LANDING_CELL = 24;
+  const landingCells = new Map<string, [number, number][]>();
+  for (const r of roads) {
+    if (r.bridge) continue;
+    for (const p of [r.pts[0], r.pts[r.pts.length - 1]]) {
+      if (!bridgeEnds.has(endKey(p[0], p[1]))) continue;
+      const key = `${Math.floor(p[0] / LANDING_CELL)},${Math.floor(p[1] / LANDING_CELL)}`;
+      const list = landingCells.get(key);
+      if (list) list.push(p);
+      else landingCells.set(key, [p]);
+    }
+  }
+  /** 0 at a bridge landing, 1 beyond UNDERPASS_LANDING: the cut must not move a pinned landing. */
+  const landingFade = (x: number, z: number) => {
+    let best = UNDERPASS_LANDING;
+    const c = Math.floor(x / LANDING_CELL);
+    const r = Math.floor(z / LANDING_CELL);
+    for (let dz = -1; dz <= 1; dz++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        for (const [lx, lz] of landingCells.get(`${c + dx},${r + dz}`) ?? []) {
+          const d = Math.hypot(x - lx, z - lz);
+          if (d < best) best = d;
+        }
+      }
+    }
+    return smoothstep(0, UNDERPASS_LANDING, best);
+  };
+
+  const DECK_CELL = 16;
+  const hash = new Map<string, number[]>();
+  decks.forEach((d, id) => {
+    const c0 = Math.floor((Math.min(d.x1, d.x2) - d.half - 1) / DECK_CELL);
+    const c1 = Math.floor((Math.max(d.x1, d.x2) + d.half + 1) / DECK_CELL);
+    const r0 = Math.floor((Math.min(d.z1, d.z2) - d.half - 1) / DECK_CELL);
+    const r1 = Math.floor((Math.max(d.z1, d.z2) + d.half + 1) / DECK_CELL);
+    for (let r = r0; r <= r1; r++) {
+      for (let c = c0; c <= c1; c++) {
+        const key = `${c},${r}`;
+        const list = hash.get(key);
+        if (list) list.push(id);
+        else hash.set(key, [id]);
+      }
+    }
+  });
+  /** Lowest deck top over the point (Infinity when no deck covers it). */
+  const lowest = (x: number, z: number, margin: number) => {
+    let low = Infinity;
+    const c = Math.floor(x / DECK_CELL);
+    const r = Math.floor(z / DECK_CELL);
+    for (let dz = -1; dz <= 1; dz++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        for (const id of hash.get(`${c + dx},${r + dz}`) ?? []) {
+          const d = decks[id];
+          const vx = d.x2 - d.x1;
+          const vz = d.z2 - d.z1;
+          const len2 = vx * vx + vz * vz || 1;
+          const t = ((x - d.x1) * vx + (z - d.z1) * vz) / len2;
+          // A ribbon, not a capsule: a point past the segment's end belongs to the next one.
+          if (t < 0 || t > 1) continue;
+          if (Math.hypot(x - (d.x1 + vx * t), z - (d.z1 + vz * t)) - d.half > margin) continue;
+          const h = d.h1 + (d.h2 - d.h1) * t;
+          if (h < low) low = h;
+        }
+      }
+    }
+    return low;
+  };
+
+  // Every required cut becomes a smooth depth field in world space, so a run boundary in the
+  // middle of an underpass cannot leave a step: both sides of the split are cut alike, and the
+  // depth eases to zero over UNDERPASS_BLEND.
+  const cuts = new Float32Array(terrain.length);
+  let changed = false;
+  for (const road of roads) {
+    if (road.bridge || !UNDERPASS_CLASS.test(road.way.tags.highway) || road.pts.length < 3) continue;
+    const n = road.pts.length;
+    const half = road.width / 2;
+    const s = cumulativeLengths(road.pts);
+    const need = new Float64Array(n);
+    let any = false;
+    for (let i = 1; i < n - 1; i++) {
+      const [x, z] = road.pts[i];
+      const under = lowest(x, z, 0.5);
+      // Only a deck really over the roadway, and meaningfully above it, is an underpass.
+      if (!Number.isFinite(under) || under - road.heights[i] < 0.5) continue;
+      const [ax, az] = road.pts[i - 1];
+      const [bx, bz] = road.pts[i + 1];
+      const len = Math.hypot(bx - ax, bz - az) || 1;
+      const nx = -(bz - az) / len;
+      const nz = (bx - ax) / len;
+      // The binding point is the deck's lowest corner over the carriageway, not its centre line.
+      let low = Infinity;
+      let covered = 0;
+      for (let k = 0; k <= 4; k++) {
+        const o = -half + (k * road.width) / 4;
+        const h = lowest(x + nx * o, z + nz * o, 0.8);
+        if (!Number.isFinite(h)) continue;
+        covered++;
+        if (h < low) low = h;
+      }
+      // A deck covering only part of the carriageway is a junction, not an underpass.
+      if (covered < 5) continue;
+      const depth = road.heights[i] + UNDERPASS_HEADROOM - low;
+      if (depth > 0.05) {
+        need[i] = depth;
+        any = true;
+      }
+    }
+    if (!any) continue;
+    const depthAt = (d: number) => {
+      let m = 0;
+      for (let i = 0; i < n; i++) {
+        if (need[i] === 0) continue;
+        const v = need[i] * (1 - smoothstep(0, UNDERPASS_BLEND, Math.abs(d - s[i])));
+        if (v > m) m = v;
+      }
+      return m;
+    };
+    const outer = half + road.sidewalk;
+    const reach = outer + SHOULDER;
+    const lay = (ax: number, az: number, bx: number, bz: number, s0: number, s1: number) => {
+      const dx = bx - ax;
+      const dz = bz - az;
+      const len2 = dx * dx + dz * dz || 1;
+      const c0 = Math.max(0, Math.floor((Math.min(ax, bx) - reach - X0) / CELL));
+      const c1 = Math.min(COLS - 1, Math.ceil((Math.max(ax, bx) + reach - X0) / CELL));
+      const r0 = Math.max(0, Math.floor((Math.min(az, bz) - reach - Z0) / CELL));
+      const r1 = Math.min(ROWS - 1, Math.ceil((Math.max(az, bz) + reach - Z0) / CELL));
+      for (let r = r0; r <= r1; r++) {
+        for (let c = c0; c <= c1; c++) {
+          const k = r * COLS + c;
+          if (locked?.[k]) continue;
+          const x = X0 + c * CELL;
+          const z = Z0 + r * CELL;
+          const t = THREE.MathUtils.clamp(((x - ax) * dx + (z - az) * dz) / len2, 0, 1);
+          const d = Math.hypot(x - (ax + dx * t), z - (az + dz * t));
+          if (d > reach) continue;
+          const depth = depthAt(s0 + (s1 - s0) * t);
+          if (depth <= 0) continue;
+          const v = (d <= outer ? depth : depth * (1 - smoothstep(0, SHOULDER, d - outer))) * landingFade(x, z);
+          if (v > cuts[k]) cuts[k] = v;
+        }
+      }
+    };
+    for (let i = 1; i < n; i++) lay(road.pts[i - 1][0], road.pts[i - 1][1], road.pts[i][0], road.pts[i][1], s[i - 1], s[i]);
+    // Carry the cut past each run end along its tangent: the next OSM run of the same freeway is
+    // a separate road here, and the dip must not stop at the split.
+    for (const end of [0, n - 1] as const) {
+      const [ex, ez] = road.pts[end];
+      const [ix, iz] = road.pts[end === 0 ? 1 : n - 2];
+      const len = Math.hypot(ex - ix, ez - iz) || 1;
+      const ux = (ex - ix) / len;
+      const uz = (ez - iz) / len;
+      const outward = end === 0 ? -1 : 1;
+      lay(ex, ez, ex + ux * UNDERPASS_BLEND, ez + uz * UNDERPASS_BLEND, s[end], s[end] + outward * UNDERPASS_BLEND);
+    }
+    changed = true;
+  }
+  if (!changed) return;
+  for (let k = 0; k < terrain.length; k++) if (cuts[k] > 0) terrain[k] -= cuts[k];
+  // The cut moved the ground the ground roads are sampled from: re-read every one of them, so
+  // the paint and the collider agree with the surface the car drives on.
+  for (const r of roads) if (!r.bridge) r.heights = r.pts.map(([x, z]) => sampleGrid(terrain, x, z));
 }
 
 /**
@@ -859,8 +1091,35 @@ export class SegmentIndex {
     }
     return out;
   }
-}
 
+  /**
+   * Roads whose roadway covers the point, whatever their heading, with their surface height
+   * and how far inside their edge it is (negative = overlapping). Two carriageways of one
+   * freeway are mapped a few metres apart, so their ribbons overlap; a deck over one of them
+   * must ride on its surface, not through it.
+   */
+  overlapping(x: number, z: number, way: number, margin: number): { h: number; d: number }[] {
+    const out: { h: number; d: number }[] = [];
+    const cx = Math.floor(x / this.cellSize);
+    const cz = Math.floor(z / this.cellSize);
+    for (let dz = -2; dz <= 2; dz++) {
+      for (let dx = -2; dx <= 2; dx++) {
+        for (const id of this.cells.get(`${cx + dx},${cz + dz}`) ?? []) {
+          const s = this.segs[id];
+          if (s.way === way) continue;
+          const vx = s.x2 - s.x1;
+          const vz = s.z2 - s.z1;
+          const len2 = vx * vx + vz * vz || 1;
+          const t = THREE.MathUtils.clamp(((x - s.x1) * vx + (z - s.z1) * vz) / len2, 0, 1);
+          const d = Math.hypot(x - (s.x1 + vx * t), z - (s.z1 + vz * t)) - s.half;
+          if (d > margin) continue;
+          out.push({ h: s.h1 + (s.h2 - s.h1) * t, d });
+        }
+      }
+    }
+    return out;
+  }
+}
 const CROSSWALK_LENGTH = 3;
 const CROSSWALK_BAR = 0.6;
 const CROSSWALK_PITCH = 1.2;
@@ -1053,7 +1312,8 @@ export function buildStreetMesh(roads: Road[], markings: MeshData, decks: MeshDa
     }
 
     // Continental crosswalk where the street meets a junction, with a stop bar behind it.
-    if (road.rank >= 1) {
+    // A freeway has no corners to cross: painting one across the lanes reads as a surface street.
+    if (road.rank >= 1 && !/^(motorway|trunk)/.test(road.way.tags.highway)) {
       const quad = (cx: number, cz: number, y: number, s: Station, halfAlong: number, o0: number, o1: number) =>
         markings.quad(
           markings.vert(cx + s.nx * o0 - s.dx * halfAlong, y, cz + s.nz * o0 - s.dz * halfAlong, WHITE),
