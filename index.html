@@ -248,8 +248,69 @@
       .menu-controls td:first-child { font-weight: 800; }
       .menu-controls td:last-child { color: #eceae4; font-weight: 600; font-size: 13px; }
 
+      /* Timed challenges: a metal plate on the dash, an arcade countdown, a SeaTaxi scorecard. */
+      #challenge-hud { position: absolute; left: 16px; top: 114px; min-width: 236px; padding: 7px 12px 8px 14px; border-radius: 6px; background: #0b0b0de6; box-shadow: 0 4px 0 #0008, inset 0 0 0 2px #2c2c30; border-left: 5px solid var(--arcade); font: 700 11px/1.2 var(--sign-font); color: #eceae4; }
+      #challenge-hud.to-start { border-left-color: #1fb5a8; }
+      .ch-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+      #challenge-name { font: italic 900 16px/1 var(--arcade-font); color: var(--arcade); text-transform: uppercase; letter-spacing: 0.02em; }
+      #challenge-goal { font: 700 10px/1 var(--led-font); color: #9aa5a5; letter-spacing: 0.08em; white-space: nowrap; }
+      #challenge-clock { margin-top: 3px; font: 700 30px/1 var(--seg-font); color: var(--amber); text-shadow: 0 0 8px #ff800060; font-variant-numeric: tabular-nums; }
+      #challenge-hud.to-start #challenge-clock { font: italic 900 26px/1 var(--arcade-font); color: #1fb5a8; text-shadow: none; }
+      .ch-foot { display: flex; justify-content: space-between; gap: 12px; margin-top: 5px; color: #c9c3b8; text-transform: uppercase; letter-spacing: 0.05em; }
+      #challenge-note { color: #8f9a9c; text-align: right; }
+      #challenge-hud.wrong #challenge-note { color: #ff5a4a; }
+      #challenge-count { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; }
+      #challenge-count span { font: italic 900 168px/1 var(--arcade-font); color: var(--arcade); -webkit-text-stroke: 16px #d40000; paint-order: stroke fill; filter: drop-shadow(0 8px 0 #000); }
+      #challenge-count.go span { color: #6dff4a; -webkit-text-stroke-color: #0b4d16; }
+      #challenge-count.fresh span { animation: punch 0.28s ease-out; }
+      #challenge-overlay { position: fixed; inset: 0; z-index: 6; display: grid; place-items: center; background: #06070a66; }
+      #challenge-card { zoom: var(--ui); width: min(438px, calc((100vw - 32px) / var(--ui))); max-height: calc((100vh - 24px) / var(--ui)); box-sizing: border-box; padding: 16px 20px; border-radius: 14px; background: linear-gradient(#232327, #0e0e11); color: #eceae4; box-shadow: 0 12px 0 #000b, inset 0 0 0 3px #38383d; font: 600 13px/1.45 var(--sign-font); position: relative; overflow: auto; }
+      #challenge-card.fresh { animation: card-in 0.32s cubic-bezier(0.3, 1.6, 0.5, 1); }
+      @keyframes card-in { from { transform: translateY(22px) scale(0.94); opacity: 0; } to { transform: none; opacity: 1; } }
+      #challenge-card::before { content: ''; position: absolute; inset: 0 0 auto; height: 10px; background: repeating-linear-gradient(-45deg, var(--arcade) 0 14px, #111 14px 28px); opacity: 0.85; }
+      .ch-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 8px 0; font: 900 11px/1 var(--led-font); letter-spacing: 0.1em; color: #8f9a9c; }
+      #ch-medal { padding: 5px 9px 3px; border-radius: 3px; border: 3px solid currentColor; font: italic 900 18px/1 var(--arcade-font); transform: rotate(-4deg); }
+      #challenge-card[data-medal="gold"] #ch-medal { color: #111; background: var(--arcade); border-color: #111; box-shadow: 0 3px 0 #000; }
+      #challenge-card[data-medal="silver"] #ch-medal { color: #111; background: #d7dce2; border-color: #111; box-shadow: 0 3px 0 #000; }
+      #challenge-card[data-medal="bronze"] #ch-medal { color: #111; background: #d08a4a; border-color: #111; box-shadow: 0 3px 0 #000; }
+      #challenge-card[data-medal="void"] #ch-medal { color: #ff5a4a; }
+      #challenge-card[data-medal="none"] #ch-medal { color: #8f9a9c; }
+      #ch-title { margin: 0; font: italic 900 34px/1 var(--arcade-font); text-transform: uppercase; color: #fff; -webkit-text-stroke: 6px #000; paint-order: stroke fill; }
+      #ch-blurb { margin: 5px 0 10px; color: #bdb8ae; font-size: 12.5px; }
+      .ch-time { display: flex; align-items: baseline; gap: 12px; padding: 8px 10px 6px; border-radius: 8px; background: #08080a; box-shadow: inset 0 0 0 2px #2c2c30; }
+      #ch-time { font: 700 46px/1 var(--seg-font); color: var(--amber); text-shadow: 0 0 12px #ff800060; }
+      #ch-best { font: 900 11px/1.2 var(--led-font); letter-spacing: 0.06em; color: #6dff4a; }
+      .ch-ladder { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin: 10px 0; }
+      .ch-ladder-row { padding: 6px 8px 5px; border-radius: 5px; background: #17171c; border: 2px solid #26262c; }
+      .ch-ladder-row b { display: block; font: 900 10px/1 var(--led-font); letter-spacing: 0.08em; color: var(--medal); text-transform: uppercase; }
+      .ch-ladder-row span { display: block; margin-top: 3px; font: 700 15px/1 var(--seg-font); color: #c9c3b8; }
+      .ch-ladder-row.won { border-color: var(--medal); box-shadow: 0 0 0 2px var(--medal); }
+      .ch-ladder-row.won span { color: var(--medal); }
+      .ch-meta { display: grid; gap: 3px; padding-top: 8px; border-top: 1px dashed #38383d; }
+      .ch-meta-row { display: flex; justify-content: space-between; gap: 12px; font: 800 10px/1.3 var(--sign-font); letter-spacing: 0.06em; color: #8f9a9c; }
+      .ch-meta-row b { color: #eceae4; }
+      .ch-meta-row b.good { color: #6dff4a; }
+      .ch-meta-row b.bad { color: #ff7a6e; }
+      .ch-line { margin: 10px 0 0; font: italic 800 14px/1.3 var(--arcade-font); color: #fff; }
+      .ch-review { margin: 5px 0 12px; padding-left: 9px; border-left: 3px solid #38383d; font: 500 11px/1.45 var(--mono-font); color: #bdb8ae; }
+      .ch-actions { display: flex; gap: 8px; }
+      .ch-actions button { flex: 1; padding: 11px 8px 9px; font: italic 900 15px/1 var(--arcade-font); text-transform: uppercase; }
+      #ch-retry { background: #3ddc6b; color: #08200f; }
+      #ch-done { background: #2a2a30; }
+      .challenge-row { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; width: 100%; padding: 10px 12px 9px; text-align: left; background: #1b1b20; border: 2px solid #000; border-radius: 10px; box-shadow: 0 3px 0 #000; color: #eceae4; }
+      .challenge-row:hover, .challenge-row:focus-visible { outline: none; background: #25252b; transform: translateX(3px); }
+      .challenge-row[data-staged="true"] { box-shadow: 0 0 0 2px var(--arcade), 0 3px 0 #000; }
+      .cr-name { font: italic 900 18px/1.1 var(--arcade-font); text-transform: uppercase; }
+      .cr-name small { display: block; margin-top: 3px; font: 600 11px/1.35 var(--sign-font); text-transform: none; color: #bdb8ae; }
+      .cr-name .cr-route { color: #8f9a9c; font-size: 10.5px; }
+      .cr-best { text-align: right; white-space: nowrap; }
+      .cr-best b { display: block; font: 700 17px/1 var(--seg-font); color: var(--arcade); }
+      .cr-best small { display: block; margin-top: 4px; font: 800 9px/1 var(--sign-font); letter-spacing: 0.05em; color: #8f9a9c; }
+      #challenge-list { display: grid; gap: 8px; }
+      #challenge-cancel { margin-top: 10px; width: 100%; padding: 9px 10px 7px; background: #2a1214; color: #ff7a6e; font-size: 13px; }
+
       @media (prefers-reduced-motion: reduce) {
-        #hud *, #receipt, #phone { animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition: none !important; }
+        #hud *, #challenge-overlay *, #receipt, #phone { animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition: none !important; }
       }
       /* Phone landscape: the dash phone goes left under the street sign, the meter compacts beside the pedals. */
       @media (max-height: 500px) {
@@ -266,6 +327,11 @@
         #stunt { top: 52px; transform: translateX(-50%) scale(0.45); }
         #stunt.on { transform: translateX(-50%) scale(0.7) rotate(-3deg); }
         #bounty-feed { top: 130px; }
+        /* The dash phone moves left in landscape; the challenge plate takes the space beside it. */
+        #challenge-hud { left: 244px; top: 62px; min-width: 0; padding: 5px 9px 6px 11px; }
+        #challenge-clock { font-size: 22px; }
+        #challenge-hud.to-start #challenge-clock { font-size: 19px; }
+        #challenge-card { padding: 12px 16px; }
       }
       @media (max-width: 760px) {
         #ticker, #help, #bubble { display: none !important; }
@@ -282,6 +348,12 @@
       <div id="toplight"><span id="status-text">AVAILABLE</span></div>
       <div id="stunt"><b id="stunt-label">Drift</b><div id="stunt-row"><span id="stunt-value">$0.00</span><span id="stunt-streak">×1</span></div><div id="streak-bar"><i></i></div></div>
       <ol id="bounty-feed" aria-live="polite"></ol>
+      <div id="challenge-hud" hidden>
+        <div class="ch-head"><span id="challenge-name"></span><span id="challenge-goal"></span></div>
+        <div id="challenge-clock" class="seg">0:00.0</div>
+        <div class="ch-foot"><span id="challenge-gate"></span><span id="challenge-note"></span></div>
+      </div>
+      <div id="challenge-count" hidden><span id="challenge-count-text">3</span></div>
       <canvas id="minimap"></canvas>
       <div id="corner">
         <button id="map-toggle" aria-controls="map-overlay" aria-expanded="false">MAP<kbd>M</kbd></button>
@@ -339,6 +411,19 @@
       <canvas id="full-map" aria-label="Seattle street map with your location and current route"></canvas>
       <p>Teal route · Gold destination · Wheel / +− zoom · Drag pan · F fit · M / Shift toggle, Esc close</p>
     </div>
+    <div id="challenge-overlay" hidden>
+      <section id="challenge-card" role="dialog" aria-modal="true" aria-labelledby="ch-title" data-medal="none">
+        <div class="ch-top"><span>SEATAXI · TIMED RUN</span><b id="ch-medal">NO MEDAL</b></div>
+        <h2 id="ch-title">Ferry Rush</h2>
+        <p id="ch-blurb"></p>
+        <div class="ch-time"><span id="ch-time">0:00.0</span><small id="ch-best"></small></div>
+        <div class="ch-ladder" id="ch-ladder"></div>
+        <div class="ch-meta" id="ch-meta"></div>
+        <p class="ch-line" id="ch-line"></p>
+        <p class="ch-review" id="ch-review"></p>
+        <div class="ch-actions"><button id="ch-retry" type="button">Run it again</button><button id="ch-done" type="button">Back to the street</button></div>
+      </section>
+    </div>
     <div id="menu" role="dialog" aria-labelledby="menu-title" hidden>
       <div class="menu-head"><button class="menu-back" hidden aria-label="Back">◀ Back</button><h2 id="menu-title">Paused</h2></div>
       <nav class="menu-list">
@@ -346,6 +431,7 @@
         <button class="menu-item" data-open="settings">Settings</button>
         <button class="menu-item" data-open="pays">What pays <small>training data</small></button>
         <button class="menu-item" data-open="costs">What it costs you</button>
+        <button class="menu-item" data-open="challenges">Challenges <small>free drive</small></button>
         <button class="menu-item" data-open="controls">Controls</button>
         <button class="menu-item" data-open="credits">Credits</button>
         <button id="menu-clock-out" class="menu-item danger" hidden>Clock out <small>end the shift now</small></button>
@@ -356,6 +442,11 @@
       </section>
       <section class="menu-panel" data-panel="pays" data-title="What pays" hidden><div id="rules"></div></section>
       <section class="menu-panel" data-panel="costs" data-title="What it costs" hidden><div id="costs"></div></section>
+      <section class="menu-panel" data-panel="challenges" data-title="Seattle challenges" hidden>
+        <p id="challenge-panel-note">Pick a run, then stop in its gold ring. The clock starts when you do.</p>
+        <div id="challenge-list"></div>
+        <button id="challenge-cancel" type="button" hidden>Leave this challenge</button>
+      </section>
       <section class="menu-panel" data-panel="controls" data-title="Controls" hidden>
         <table class="menu-table menu-controls">
           <tr><td>Drive</td><td><kbd>W</kbd> <kbd>S</kbd> · pad RT / LT</td></tr>

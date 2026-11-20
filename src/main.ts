@@ -34,6 +34,7 @@ import { applyUiScale } from './ui';
 import { Override } from './override';
 import { BoostFX } from './boostfx';
 import { drawPortrait } from './portraits';
+import { Challenges } from './challenges';
 
 const STEP = 1 / 60;
 const MAX_STEPS_PER_FRAME = 5;
@@ -189,6 +190,7 @@ stunts.onBank = (s) => {
 };
 // Crashes: SeaTaxi's autopilot "disengaged" just before impact, so they're always the driver's.
 stunts.onCrash = (impact, lostStreak, voided) => {
+  challenges.noteCrash();
   const damage = game.crash(impact, lostStreak);
   const lost = [lostStreak > 1 ? `×${lostStreak} streak lost` : '', voided ? `${stunts.label(voided).toLowerCase()} lost` : ''].filter(Boolean).join(' · ');
   feedLine(`Crash!${damage ? ` <b>−$${damage}</b> damage` : ''}${lost ? `<small>${lost}</small>` : ''}`, 'crash');
@@ -196,6 +198,7 @@ stunts.onCrash = (impact, lostStreak, voided) => {
 };
 // A near miss with a person: training data for SeaTaxi, a fine for you.
 stunts.onIncident = (label, dataValue, lostStreak) => {
+  challenges.noteIncident();
   const fine = game.incident(label, dataValue);
   const note = [fine ? `+$${dataValue.toFixed(2)} training data for SeaTaxi` : '', lostStreak > 1 ? `×${lostStreak} streak lost` : ''].filter(Boolean).join(' · ');
   feedLine(`Near miss · ${label}${fine ? ` <b>−$${fine}</b> fine` : ''}${note ? `<small>${note}</small>` : ''}`, 'lost');
@@ -205,6 +208,7 @@ const startButton = document.getElementById('start-shift') as HTMLButtonElement;
 const muteButton = document.getElementById('mute') as HTMLButtonElement;
 const startShift = () => {
   audio.start();
+  challenges.cancel();
   stunts.reset();
   override.reset();
   game.start(car.mesh.position.x, car.mesh.position.z);
@@ -237,7 +241,7 @@ addEventListener('pointerdown', () => audio.start());
 addEventListener('keydown', (e) => {
   audio.start();
   if (e.code === 'Enter' && !e.repeat && !(e.target instanceof HTMLButtonElement) && !menu.open &&
-      !minimap.expanded && (game.phase === 'idle' || game.phase === 'ended')) startShift();
+      !minimap.expanded && !challenges.racing && (game.phase === 'idle' || game.phase === 'ended')) startShift();
   if (e.code === 'Tab' && game.phase === 'pickup' && !menu.open) { e.preventDefault(); if (!e.repeat) game.cycleFocus(); }
 });
 const placePins = map.meta.places.map((p) => {
@@ -334,7 +338,7 @@ function updateFareHud(dt: number) {
     ? `${game.target.name} · ${(router.distance(game.route) / 1000).toFixed(1)} km. ${stopHint}`
     : game.phase === 'ended' ? 'Dispatch has logged off.' : 'Free drive. Go online to take rides.';
   appIntro.hidden = active;
-  startButton.hidden = active;
+  startButton.hidden = active || challenges.racing;
   startButton.textContent = game.phase === 'ended' ? 'Go online again · Enter' : 'Go online · Enter';
   const rating = game.rating;
   appRating.textContent = rating ? `★ ${rating.toFixed(2)}` : '';
@@ -392,12 +396,17 @@ function updateFareHud(dt: number) {
   dataCount.textContent = String(game.clips);
   dataValue.textContent = game.trainingData.toFixed(2);
   dataBest.textContent = game.bestStreak > 1 ? `BEST ×${game.bestStreak}` : '';
-  if (mapRoute !== game.route) {
-    mapRoute = game.route; routePoints.length = 0;
-    for (const id of game.route) { const p = map.meta.graph.nodes[id]; routePoints.push(p[0], p[2]); }
+  const challengeNav = challenges.minimapNav;
+  if (challengeNav) {
+    minimap.setNavigation(challengeNav.route, placePins, challengeNav.target);
+  } else {
+    if (mapRoute !== game.route) {
+      mapRoute = game.route; routePoints.length = 0;
+      for (const id of game.route) { const p = map.meta.graph.nodes[id]; routePoints.push(p[0], p[2]); }
+    }
+    const pin = game.target ? placePins[map.meta.places.indexOf(game.target)] : null;
+    minimap.setNavigation(routePoints, placePins, pin);
   }
-  const pin = game.target ? placePins[map.meta.places.indexOf(game.target)] : null;
-  minimap.setNavigation(routePoints, placePins, pin);
   updateOffers();
 }
 
@@ -643,7 +652,19 @@ let effectTime = 0;
 
 /** Pixel-ratio scale per graphics preset; Auto lets AdaptiveResolution decide. */
 const QUALITY_SCALE: Record<Quality, number | null> = { auto: null, high: 1, balanced: 0.8, low: 0.6 };
-const menu = new Menu(() => minimap.expanded);
+/** A timed run clears the buses and most of the queueing traffic; free drive gets the weekday back. */
+const FREE_TRAFFIC_MIX = { sedan: 40, delivery: 10, wayfare: 6, subaru: 8, shuttle: 3, bus: 3, gig: 8 };
+const CHALLENGE_TRAFFIC_MIX = { sedan: 22, delivery: 5, wayfare: 3, subaru: 4, shuttle: 0, bus: 0, gig: 4 };
+const challenges = new Challenges(scene, router, map.meta.places, game, car, {
+  closeMenu: () => menu.close(),
+  chime: (kind) => audio.chime(kind),
+  pop: (text, at, color) => juice.pop(text, at, color),
+  chargeOverride: () => { override.charge = 1; },
+  readyAt: (x, z) => world.readyAt(x, z),
+  setTraffic: (racing) => traffic.setMix({ ...(racing ? CHALLENGE_TRAFFIC_MIX : FREE_TRAFFIC_MIX), night: nightLevel }),
+});
+const menu = new Menu(() => minimap.expanded || challenges.modal);
+menu.onPanel = (panel) => { if (panel === 'challenges') challenges.refreshMenu(); };
 const applySettings = (s: Settings) => {
   resolution.setFixed(QUALITY_SCALE[s.quality]);
   audio.setVolume(s.volume);
@@ -656,15 +677,25 @@ renderer.setAnimationLoop((now) => {
   last = now;
   if (density !== devicePixelRatio) { density = devicePixelRatio; resize(); }
   resolution.update(frameDt);
-  const paused = document.hidden || menu.open;
+  const paused = document.hidden || menu.open || challenges.modal;
   const dt = paused ? 0 : frameDt;
   if (audio.muted !== (userMuted || paused)) audio.setMuted(userMuted || paused);
   profiler.section('juice');
   juice.update(dt, car.speed, car.telemetry.boosting);
   profiler.section('physics');
   accumulator += dt * juice.timeScale; // slow-mo slows only the simulation
+  // A teleport (challenge retry, reset, dispatch, dev move) holds the taxi until the destination
+  // tiles and their colliders are resident. Priority loading starts on this call.
+  const streamHold = world.streamHold(car.mesh.position.x, car.mesh.position.z);
   while (accumulator >= STEP) {
     const drive = input.read();
+    // Challenge countdown: hold the taxi at the ring. It leaves on GO, not before.
+    if (challenges.hold || streamHold) {
+      drive.throttle = 0; drive.brake = 0; drive.steer = 0;
+      drive.handbrake = true; drive.boost = false;
+      car.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+      car.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+    }
     drive.boost = override.gate(drive.boost && game.phase !== 'ended', STEP);
     if (drive.reset) game.resetPenalty();
     car.step(STEP, drive);
@@ -687,9 +718,14 @@ renderer.setAnimationLoop((now) => {
   wasBoosting = t.boosting;
   audio.update(dt, sound);
   if (!paused && (jolts.impact > 1 || jolts.landing > 4)) audio.impact(Math.max(jolts.impact, jolts.landing * 0.4) / 15);
+  if (!paused && (jolts.impact > 1 || jolts.landing > 4)) {
+    input.rumble(Math.min(1, Math.max(jolts.impact, jolts.landing * 0.4) / 12), 180);
+  }
   if (!paused && jolts.impact > 1) juice.kick(Math.min(1, jolts.impact / 15)); // curb tap ≈0.15, wall = 1
   if (!paused && jolts.landing > 4) juice.kick(Math.min(0.8, jolts.landing / 30));
   effectTime += dt;
+  profiler.section('challenges');
+  challenges.update(dt, camera.position, effectTime);
   profiler.section('camera');
   if (freeCam) {
     camera.position.copy(freeCam.pos);
@@ -769,4 +805,4 @@ renderer.setAnimationLoop((now) => {
   }
 });
 
-if (import.meta.env.DEV) Object.assign(window, { __game: { car, physics, scene, camera, renderer, post, sun, game, router, minimap, audio, stunts, override, streets, surroundings, world, map, gradient, streetLife, traffic, weather, encampments, profiler, resolution, setFreeCam } });
+if (import.meta.env.DEV) Object.assign(window, { __game: { car, physics, scene, camera, renderer, post, sun, game, router, minimap, audio, stunts, override, streets, surroundings, world, map, gradient, streetLife, traffic, weather, encampments, profiler, resolution, challenges, setFreeCam } });

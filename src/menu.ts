@@ -41,6 +41,8 @@ function load(): Settings {
 export class Menu {
   readonly settings = load();
   onChange?: (settings: Settings) => void;
+  /** A panel opened; the challenge board uses it to refresh its bests. */
+  onPanel?: (panel: string) => void;
   private readonly root = document.getElementById('menu')!;
   private readonly button = document.getElementById('menu-toggle') as HTMLButtonElement;
   private readonly title = this.root.querySelector('#menu-title')!;
@@ -124,7 +126,8 @@ export class Menu {
     this.back.hidden = false;
     this.title.textContent = panel.dataset.title ?? '';
     this.root.classList.toggle('wide', panel.dataset.panel !== 'settings');
-    (panel.querySelector<HTMLElement>('select, input, a') ?? this.back).focus();
+    this.onPanel?.(panel.dataset.panel ?? '');
+    (panel.querySelector<HTMLElement>('select, input, a, .challenge-row') ?? this.back).focus();
   }
 
   private closePanel() {
