@@ -41,6 +41,15 @@ const VENUES: { name: string; lon: number; lat: number; address: string }[] = [
   // (the node that used to be here is gone). Geocoded by hand from the 400 block of 15th Ave E;
   // the shop snaps to 15th within 200 m, so a few metres of error do not matter.
   { name: "Ada's Technical Books", lon: -122.3128, lat: 47.6226, address: '425 15th Ave E' },
+  // The east slope. The parks are OSM relations, which the POI lookup does not resolve, so they
+  // are hand-geocoded to their gates: Madrona's beach at 853 Lake Washington Blvd, Leschi Park's
+  // north entrance, and the marina's float. They snap to the boulevard within 200 m.
+  { name: 'Madrona Park', lon: -122.2826, lat: 47.6095, address: '853 Lake Washington Blvd (beach)' },
+  { name: 'Leschi Park', lon: -122.2865, lat: 47.6022, address: 'Lakeside Ave S & Lake Washington Blvd' },
+  { name: 'Leschi Marina', lon: -122.2855, lat: 47.6029, address: '1301 Lake Washington Blvd (marina)' },
+  // The Arboretum's Graham Visitors Center, 2300 Arboretum Dr E: Arboretum Drive is pedestrian
+  // in OSM, so the place snaps to Lake Washington Blvd E at the garden gate instead.
+  { name: 'Washington Park Arboretum', lon: -122.2962, lat: 47.6360, address: '2300 Arboretum Dr E' },
 ];
 /**
  * Places the core fetch's named shop/amenity/tourism nodes carry (fetch-data.ts fetches the full
@@ -71,6 +80,11 @@ const POI_PLACES: PoiPlace[] = [
   { name: 'Jimi Hendrix Statue', osm: ['The Electric Lady Studio Guitar', 'Jimi Hendrix Statue'] },
   { name: 'Elysian Brewing', osm: ['Elysian Brewing'], sign: 'ELYSIAN' },
   { name: 'Black Sun', osm: ['Black Sun'] },
+  // The east slope to Lake Washington.
+  { name: 'Cafe Flora', osm: ['Cafe Flora'], sign: 'CAFE FLORA' },
+  { name: 'Hi-Spot Cafe', osm: ['Hi-Spot Cafe'], sign: 'HI-SPOT' },
+  { name: 'Madrona Arms', osm: ['Madrona Arms'] },
+  { name: 'Japanese Garden', osm: ['Japanese Garden'] },
 ];
 /**
  * More named shopfronts, from the core fetch's shop/amenity nodes on the busiest retail
@@ -107,6 +121,11 @@ const SHOP_SIGNS: { text: string; osm: string[]; near: [number, number] }[] = [
   { text: 'MUD BAY', osm: ['Mud Bay'], near: [-122.320575, 47.614616] },
   { text: 'WINGSTOP', osm: ['Wingstop'], near: [-122.320613, 47.618079] },
   { text: 'CHIPOTLE', osm: ['Chipotle'], near: [-122.320971, 47.613373] },
+  // 34th Ave, Madrona's one commercial block: the pub, the red room, the café, the wine bar.
+  { text: 'MADRONA ARMS', osm: ['Madrona Arms'], near: [-122.2891486, 47.6127914] },
+  { text: 'RED COW', osm: ['Red Cow'], near: [-122.2894550, 47.6136430] },
+  { text: 'CAFE SOLEIL', osm: ['Café Soleil'], near: [-122.2891610, 47.6129956] },
+  { text: 'VENDIMMIA', osm: ['Vendemmia'], near: [-122.2891364, 47.6124437] },
   // 15th Ave E.
   { text: 'BAKERY', osm: ['Bakery Nouveau'], near: [-122.312899, 47.619534] },
   { text: 'HOPVINE', osm: ['Hopvine Pub'], near: [-122.312828, 47.623369] },

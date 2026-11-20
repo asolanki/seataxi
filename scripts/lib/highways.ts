@@ -314,7 +314,7 @@ interface WaterFeature {
 }
 
 /** Every lake-level water feature in the region, outer rings for the surface and holes for the bed. */
-function regionLakes(osm: RegOsm, dem: (x: number, z: number) => number): { features: WaterFeature[]; lakeLevel: number } {
+function regionLakes(osm: RegOsm, dem: (x: number, z: number) => number): { features: WaterFeature[]; holes: Ring[]; lakeLevel: number } {
   const features: WaterFeature[] = [];
   const isWater = (tags: Tags) => tags.natural === 'water' || tags.waterway === 'canal' || tags.waterway === 'riverbank' || tags.landuse === 'reservoir';
   for (const rel of osm.relations) {
@@ -347,9 +347,13 @@ function regionLakes(osm: RegOsm, dem: (x: number, z: number) => number): { feat
     const mean = sum / n;
     return mean > WATER_DEM + 1 && mean < 12;
   });
-  // Lake Union already reaches the region from the core's map.json; drawing it again would z-fight.
-  const surface = chosen.filter((f) => f.name !== 'Lake Union');
-  return { features: surface, lakeLevel: LAKE_LEVEL };
+  // Lake Union and Lake Washington already reach the region from the core's map.json (the core
+  // edge now sits in Lake Washington); drawing either again would z-fight. Their islands are
+  // still needed as holes in the region's water mask — Lake Washington's Mercer Island is a
+  // 1,092-point inner ring — so keep every chosen feature's inners and drop only the surfaces.
+  const surface = chosen.filter((f) => f.name !== 'Lake Union' && f.name !== 'Lake Washington');
+  const holes = chosen.flatMap((f) => f.inner);
+  return { features: surface, holes, lakeLevel: LAKE_LEVEL };
 }
 
 /** Toggle raster cells inside a ring (even-odd), in region grid coordinates. */
@@ -839,7 +843,7 @@ interface RegionGrid {
   lake: number;
 }
 
-function buildRegionGrid(dem: (x: number, z: number) => number, coreTerrain: Float32Array, lakes: Ring[]): RegionGrid {
+function buildRegionGrid(dem: (x: number, z: number) => number, coreTerrain: Float32Array, lakes: Ring[], holes: Ring[] = []): RegionGrid {
   const N = REG_ROWS * REG_COLS;
   const raw = new Float32Array(N);
   for (let r = 0; r < REG_ROWS; r++) {
@@ -871,6 +875,9 @@ function buildRegionGrid(dem: (x: number, z: number) => number, coreTerrain: Flo
   }
   const water = new Uint8Array(N);
   for (const ring of lakes) fillRing(water, ring);
+  // Island interiors are holes: fillRing toggles, so an inner ring takes its island back out
+  // of the water mask instead of the whole lake being dropped to the seabed.
+  for (const ring of holes) fillRing(water, ring);
   for (let i = 0; i < N; i++) if (water[i]) h[i] = SEABED;
 
   // Meet the core's terrain at its edge: the region ground samples the core heights there and
@@ -2861,8 +2868,10 @@ export async function buildRegion(coreTerrain: Float32Array, coreRoads: Road[], 
   const t0 = performance.now();
   const [osm, dem] = await Promise.all([loadRegionOsm(), loadRegionDem()]);
   const water = regionLakes(osm, dem);
-  const lakeRings = [...coreLakes, ...water.features.flatMap((f) => f.outer), ...water.features.flatMap((f) => f.inner)];
-  const grid = buildRegionGrid(dem, coreTerrain, lakeRings);
+  // Core lakes carry Lake Union and now Lake Washington; the region's own surfaces are the
+  // remaining lakes, and every feature's inner rings are island holes.
+  const lakeRings = [...coreLakes, ...water.features.flatMap((f) => f.outer)];
+  const grid = buildRegionGrid(dem, coreTerrain, lakeRings, water.holes);
 
 
   const roads = selectRoads(osm, coreRoads);

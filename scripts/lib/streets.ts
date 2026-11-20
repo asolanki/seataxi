@@ -104,7 +104,14 @@ export function isRoadway(tags: Tags): boolean {
 /** Real tunnels; passages under buildings (Pike St under the Convention Center) are streets. */
 export const isTunnel = (tags: Tags) => !!tags.tunnel && tags.tunnel !== 'no' && tags.tunnel !== 'building_passage';
 
-export const isDrivable = (tags: Tags) => isRoadway(tags) && !isTunnel(tags);
+/**
+ * The downtown mainline is OSM-covered where it runs under Freeway Park and the Convention
+ * Center. The core keeps those short lidded runs at grade (structures.ts skips their lids), so
+ * they are drivable even though they carry `tunnel=yes`; every other tunnel stays a tunnel.
+ */
+const isDowntownMainlineCover = (tags: Tags) =>
+  /^I ?5$/.test(tags.ref ?? '') && tags.highway === 'motorway' && Number(tags.layer ?? 0) >= -2;
+export const isDrivable = (tags: Tags) => isRoadway(tags) && (!isTunnel(tags) || isDowntownMainlineCover(tags));
 
 function resample(pts: [number, number][]): [number, number][] {
   const out: [number, number][] = [pts[0]];

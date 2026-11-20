@@ -942,11 +942,20 @@ export const LANDMARK_WAYS = new Set([SPHERES.way, ARENA.way, FOUNTAIN_DOME_WAY,
 /** The International Fountain's dome (Wikipedia's coordinates, on OSM's dome way). */
 const [FOUNTAIN_X, FOUNTAIN_Z] = project(-122.352032, 47.622519);
 
+/**
+ * The Seattle Japanese Garden's timber gate, at the garden's north entrance by its parking lot
+ * (1075 Lake Washington Blvd E). The garden's OSM outline (way 56176615) puts the entrance on
+ * its south-east corner; the gate faces the lot.
+ */
+const [GARDEN_GATE_X, GARDEN_GATE_Z] = project(-122.29654, 47.62895);
+const GARDEN_GATE_YAW = Math.atan2(98, 75); // toward the parking lot, 98 m east and 75 m south
+
 /** Open ground around hand-built landmarks where no tree is scattered or planted. */
 export const LANDMARK_CLEARINGS = [
   { x: FOUNTAIN_X, z: FOUNTAIN_Z, r: FOUNTAIN_R + 3 },
   // Black Sun stands on the reservoir's east lawn; keep the scatter off its granite pad.
   { x: BLACK_SUN_POS[0], z: BLACK_SUN_POS[1], r: 5 },
+  { x: GARDEN_GATE_X, z: GARDEN_GATE_Z, r: 7 },
   // Volunteer Park Reservoir's walkway and parapet (OSM way 160552456, centre of its ring).
   // The water ring itself is blocked in build-map; this clears the concrete rim and the fence.
   { x: 1289.4, z: -1856.6, r: 88 },
@@ -954,6 +963,48 @@ export const LANDMARK_CLEARINGS = [
 
 // ---------- registry ----------
 const at = (lon: number, lat: number) => project(lon, lat);
+
+// ---------- Japanese Garden ----------
+const GATE_TIMBER = new THREE.Color('#4b3a2c');
+const GATE_TIMBER_DARK = new THREE.Color('#33261d');
+const GATE_STONE = new THREE.Color('#9a978c');
+
+/**
+ * A timber garden gate: two round posts, a nuki tie beam and a slightly upswept kasagi lintel,
+ * the silhouette at the entrance to the Seattle Japanese Garden. Stylised from the garden's
+ * entrance photos (Seattle Parks: https://www.seattle.gov/parks/allparks/seattle-japanese-garden).
+ */
+function japaneseGardenGate(mesh: MeshData, x: number, z: number, ground: number, yaw: number) {
+  // Local frame: +u is across the gate, +v is the direction a visitor walks through it.
+  const ux = Math.cos(yaw), uz = -Math.sin(yaw);
+  const vx = Math.sin(yaw), vz = Math.cos(yaw);
+  const at3 = (u: number, v: number, y: number) => new THREE.Vector3(x + ux * u + vx * v, ground + y, z + uz * u + vz * v);
+  const beam = (u: number, y: number, width: number, height: number, depth: number, colour: THREE.Color) =>
+    box(mesh, at3(u, 0, y), new THREE.Vector3(width, height, depth), yaw, colour);
+  // Stone landing under the opening.
+  beam(0, 0.08, 4.6, 0.16, 2.2, GATE_STONE);
+  for (const u of [-1.95, 1.95]) {
+    box(mesh, at3(u, 0, 2.05), new THREE.Vector3(0.3, 4.1, 0.3), yaw, GATE_TIMBER);
+    box(mesh, at3(u, 0, 0.28), new THREE.Vector3(0.48, 0.56, 0.48), yaw, GATE_TIMBER_DARK);
+  }
+  // Nuki (tie beam) and the two-part kasagi, the upper one a touch wider and higher.
+  beam(0, 3.35, 4.35, 0.24, 0.34, GATE_TIMBER);
+  beam(0, 4.18, 4.9, 0.26, 0.5, GATE_TIMBER);
+  beam(0, 4.48, 5.5, 0.2, 0.62, GATE_TIMBER_DARK);
+  for (const u of [-2.55, 2.55]) box(mesh, at3(u, 0, 4.58), new THREE.Vector3(0.5, 0.16, 0.56), yaw, GATE_TIMBER_DARK);
+  // Gakuzuka: the short centre strut between nuki and kasagi.
+  box(mesh, at3(0, 0, 3.78), new THREE.Vector3(0.22, 0.72, 0.24), yaw, GATE_TIMBER);
+  // A dark name board on the right post, in the garden's own muted voice.
+  const right = new THREE.Vector3(ux, 0, uz);
+  const up = new THREE.Vector3(0, 1, 0);
+  const facing = new THREE.Vector3(vx, 0, vz);
+  const q = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(right, up, facing));
+  const board = at3(1.95, 0.18, 2.5);
+  box(mesh, board, new THREE.Vector3(0.9, 1.5, 0.1), yaw, GATE_TIMBER_DARK);
+  const px = 0.075;
+  const width = ('GARDEN'.length * 4 - 1) * px;
+  blockText(mesh, 'GARDEN', board.clone().addScaledVector(right, -width / 2).addScaledVector(facing, 0.07).addScaledVector(up, -0.32), { right, up, q }, px, 0.04, GATE_STONE);
+}
 
 export interface LandmarkResult {
   mesh: MeshData;
@@ -1255,6 +1306,8 @@ export function buildLandmarks(
     headstones(mesh, park.cemetery, terrain, canStand);
     names.push('Lake View headstones');
   }
+  japaneseGardenGate(mesh, GARDEN_GATE_X, GARDEN_GATE_Z, sampleGrid(terrain, GARDEN_GATE_X, GARDEN_GATE_Z), GARDEN_GATE_YAW);
+  names.push('Japanese Garden gate');
 
   piers(mesh, rings, terrain);
   names.push('waterfront piers');

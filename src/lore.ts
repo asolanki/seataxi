@@ -616,6 +616,63 @@ export const SCENARIOS: Scenario[] = [
     crash: ['I will be digging that out of the lawn.'],
     thanks: ['Thanks. Tell dispatch the pothole on 15th has seniority. So do I.'],
   },
+  {
+    label: 'Madrona dad, cargo bike aboard', slots: ['mon', 'sat'], weight: 2.2,
+    profile: {
+      look: { outfit: '#3f5a4a', accessory: 'flannel', bg: '#c9d8c2' }, age: [34, 47],
+      bios: [
+        'Two kids, one cargo bike, no second car by choice. Has opinions about the 34th Ave bike lane and the hill on E Union, in that order.',
+        'Paid $4,200 for a bike that carries two children and a bag of groceries. The family SUV is a rental he books twice a year.',
+      ],
+    },
+    from: ['Madrona Park', 'Hi-Spot Cafe'], to: ['Japanese Garden', 'Washington Park Arboretum', 'Cafe Flora', "Molly Moon's Ice Cream"], temperament: { ...COMMUTER, urgency: 1.4, comfortLoss: 1.2 },
+    hello: [
+      '{place}. Two kids, one cargo bike, and the hill on Union is a war crime.',
+      '{place}, please. If we pass the Arboretum, the eldest will ask about the herons. The answer is yes.',
+      '{place}. I biked this at 8:10. You can do it before the school bell.',
+    ],
+    cheer: ['The kids think this is a roller coaster. The kids are not wrong.', 'That was smoother than the bike lane on 34th.'],
+    crash: ['If the bike rack is bent, you are paying for the Xtracycle.'],
+    thanks: ['Thanks. The bike is still on the back. The children are still on the children.'],
+  },
+  {
+    label: 'Arboretum birder, five-hour stakeout', slots: ['mon', 'sat', 'sun'], weight: 1.6,
+    profile: {
+      look: { outfit: '#4f5b52', accessory: 'raincoat', bg: '#b8cdb0' }, age: [52, 77],
+      bios: [
+        'Has a life list of 412 species and a thermos that has outlived three mayors. The bittern is 413.',
+        'Volunteers with the Arboretum Foundation on Saturdays. Can identify the difference between a towhee and a junco at forty metres, in rain, without glasses.',
+      ],
+    },
+    from: ['Washington Park Arboretum', 'Japanese Garden'], to: ['Cafe Flora', 'Hi-Spot Cafe', 'Madrona Arms'], temperament: { ...NERVOUS, comfortLoss: 1.6, comfortTip: 1.8 },
+    hello: [
+      '{place}. I have been standing in the marsh since 5:40 for a bittern that did not show.',
+      '{place}, please. Birders do not speed. We arrive quietly and we leave disappointed.',
+      '{place}. There was a pileated woodpecker in the oaks by Azalea Way. This car is the loudest thing on the hill.',
+    ],
+    cheer: ['That noise was a pileated woodpecker, not a siren. I checked.', 'Quiet, please. The herons.'],
+    crash: ['I have documented that. For the record.'],
+    thanks: ['Thank you. I will report the hooded mergansers on Lake Washington and one mild whiplash.'],
+  },
+  {
+    label: 'Leschi sailor, wind died', slots: ['sat', 'sun'], weight: 1.8,
+    profile: {
+      look: { outfit: '#2f4f6a', accessory: 'scarf', bg: '#a9c7d0' }, age: [39, 68],
+      bios: [
+        'Has waited eleven years for a Leschi marina slip. Sails a 26-footer that costs more than his car and moves less.',
+        'Races Wednesday nights on the lake. The boat is currently in dry dock; the story of why changes each telling.',
+      ],
+    },
+    from: ['Leschi Marina', 'Leschi Park'], to: ['Hi-Spot Cafe', 'Cafe Flora', 'Madrona Park', 'Madrona Arms'], temperament: { ...THRILL, tipShare: 0.4, stuntComfort: 8, comfortLoss: 0.5 },
+    hello: [
+      '{place}. The wind died at 3 and so did the crew\'s enthusiasm.',
+      '{place}. I have been becalmed off Madison Park for two hours. The beer is buying itself.',
+      '{place}. Do not take the boulevard gently. The boat got none.',
+    ],
+    cheer: ['That is the fastest this car has moved all day. The boat is slower.', 'Tacking would have taken longer.'],
+    crash: ['That is a collision. That is also a story for the club.'],
+    thanks: ['Thanks. The lake was flat. The beer will be cold, and it will taste like a refund.'],
+  },
 ];
 
 /** Share of the fare (fare + speed bonus) that reaches the driver; tips and bounties are kept in full. */

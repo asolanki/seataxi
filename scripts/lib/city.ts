@@ -13,6 +13,7 @@ import {
   type OsmData, type OsmRelation, type OsmWay, type Ring, type Tags,
 } from './mapdata.ts';
 import { ARENA, blockText, LANDMARK_CLEARINGS, LANDMARK_WAYS, MASSINGS, SPHERES, type Massing } from './landmarks.ts';
+import { poiSigns } from './routes.ts';
 import type { Road } from './streets.ts';
 
 /** Hand-built massings by the OSM way they stand in for. */
@@ -20,7 +21,7 @@ const MASSING = new Map(MASSINGS.map((m) => [m.way, m]));
 
 // ---------- districts ----------
 /** `pier`: anything standing over the bay, whatever neighborhood it faces. */
-type District = 'market' | 'waterfront' | 'pier' | 'pioneer' | 'downtown' | 'slu' | 'belltown' | 'capitol' | 'firsthill' | 'central' | 'university' | 'center';
+type District = 'market' | 'waterfront' | 'pier' | 'pioneer' | 'downtown' | 'slu' | 'belltown' | 'capitol' | 'firsthill' | 'central' | 'east' | 'university' | 'center';
 
 /** Rough neighborhood centers in map meters (+x east, +z south); buildings take the nearest. */
 const DISTRICT_CENTERS: { d: District; x: number; z: number; maxR?: number }[] = [
@@ -45,6 +46,14 @@ const DISTRICT_CENTERS: { d: District; x: number; z: number; maxR?: number }[] =
   { d: 'central', x: 2310, z: 80 },
   { d: 'central', x: 2450, z: 620 },
   { d: 'central', x: 2320, z: 1120 },
+  // The long east slope from 23rd Ave to Lake Washington: Madison Valley's cafés, the
+  // Arboretum's south woods, Madrona's 34th Ave strip, Leschi and Madison Park. These blocks
+  // are older and greener than the Central District's, and they had no palette of their own.
+  // Capped so the palette starts at MLK, not five blocks west of it.
+  { d: 'east', x: 2980, z: -1200, maxR: 700 },
+  { d: 'east', x: 3420, z: 120, maxR: 700 },
+  { d: 'east', x: 3480, z: 1020, maxR: 700 },
+  { d: 'east', x: 4040, z: -2420, maxR: 700 },
   // Seattle University's red-brick quad, capped so First Hill's hospitals keep their own palette.
   { d: 'university', x: 1250, z: 500, maxR: 300 },
   { d: 'center', x: -1290, z: -900 },
@@ -67,6 +76,10 @@ const DISTRICT_STYLE: Record<District, Palette> = {
   // The Central District is older houses and small apartment blocks: painted shingle in
   // greens, blues and creams, with the brick churches and 1960s apartments between them.
   central: { walls: ['#cfc5ab', '#bfc8bd', '#a8b6b8', '#ded1b6', '#c3a58e', '#9fae9c', '#d8c8a8', '#b89a86'], brick: ['#8c5a46', '#a06a4f', '#7a4a3c'], brickShare: 0.24, glass: 0.05, awnings: ['#2f3a40', '#7a2a2a', '#3f6e4a', '#8a6a2a'] },
+  // Madison Valley, Madrona, Leschi: painted clapboard and shingle under big trees, with a
+  // brick commercial block on 34th and the Madison Valley cafés. Cooler and greener than the
+  // Central District's stock, and nearly all low-rise.
+  east: { walls: ['#c3c8b4', '#a9b8b0', '#cfc5a8', '#b8c3c8', '#d8cdb6', '#a88f7c', '#8f9e8c'], brick: ['#8c5a46', '#a06a4f', '#7a4a3c'], brickShare: 0.16, glass: 0.05, awnings: ['#2f3a40', '#7a2a2a', '#3f6e4a', '#2f4f7a', '#8a6a2a'] },
   // Seattle University's campus is red brick collegiate gothic and mid-century brick; it read
   // as First Hill's grey concrete until its own capped palette.
   university: { walls: ['#b8846a', '#c9a68a', '#a86a52', '#d8c8b0', '#9c7a62'], brick: ['#9c4f3a', '#8a4432', '#a85c44', '#7c3e30'], brickShare: 0.55, glass: 0.08, awnings: null },
@@ -76,7 +89,7 @@ const DISTRICT_STYLE: Record<District, Palette> = {
 
 const DISTRICT_LABEL: Record<District, string> = {
   market: 'Pike Place Market', waterfront: 'Waterfront', pier: 'Waterfront', pioneer: 'Pioneer Square', downtown: 'Downtown',
-  slu: 'Denny Triangle', belltown: 'Belltown', capitol: 'Capitol Hill', firsthill: 'First Hill', central: 'Central District', university: 'Seattle University', center: 'Seattle Center',
+  slu: 'Denny Triangle', belltown: 'Belltown', capitol: 'Capitol Hill', firsthill: 'First Hill', central: 'Central District', east: 'Madrona', university: 'Seattle University', center: 'Seattle Center',
 };
 
 /**
@@ -86,10 +99,19 @@ const DISTRICT_LABEL: Record<District, string> = {
  * point is left unnamed.
  */
 export const NEIGHBORHOODS = [
-  ...DISTRICT_CENTERS.map((c) => ({ name: DISTRICT_LABEL[c.d], x: c.x, z: c.z, maxR: c.maxR })),
+  // The east palette's centers are styling anchors only; its named seeds below are the HUD
+  // names, so a Madison Valley address never reads "Madrona" from a shared coordinate.
+  ...DISTRICT_CENTERS.filter((c) => c.d !== 'east').map((c) => ({ name: DISTRICT_LABEL[c.d], x: c.x, z: c.z, maxR: c.maxR })),
   { name: 'Lake Union', x: 0, z: -1900, maxR: 900 },
   { name: 'Eastlake', x: 380, z: -1600, maxR: 1900 },
   // The park, its cemetery and Roanoke Park are their own places to a local, not "Eastlake".
+  // The east slope keeps its own names: a Madison Valley address is not "Central District",
+  // and the Arboretum, Madrona and Leschi are distinct places to a local.
+  { name: 'Madison Valley', x: 2980, z: -1200, maxR: 780 },
+  { name: 'Washington Park Arboretum', x: 3250, z: -2400, maxR: 950 },
+  { name: 'Madrona', x: 3420, z: 100, maxR: 720 },
+  { name: 'Leschi', x: 3480, z: 1000, maxR: 700 },
+  { name: 'Madison Park', x: 4040, z: -2420, maxR: 600 },
   { name: 'Volunteer Park', x: 1320, z: -2020, maxR: 560 },
   { name: 'Lake View Cemetery', x: 1413, z: -2432, maxR: 360 },
   { name: 'Roanoke Park', x: 1068, z: -2724, maxR: 280 },
@@ -295,7 +317,7 @@ const CHURCH = /^(church|chapel|cathedral|mosque|synagogue|temple|religious)$/;
 /** An inferred house roof rises at ~31° up to this. */
 const HOUSE_ROOF_MAX = 3.2;
 /** Districts whose untagged small buildings are houses rather than storefronts. */
-const HOUSE_DISTRICTS: readonly District[] = ['capitol', 'firsthill', 'central', 'center'];
+const HOUSE_DISTRICTS: readonly District[] = ['capitol', 'firsthill', 'central', 'east', 'center'];
 /** A pier shed's inferred gable rises at ~17° up to this. */
 const PIER_ROOF_MAX = 5;
 
@@ -323,6 +345,9 @@ function buildingHeight(f: Footprint, area: number, district: District, frame: R
   if (height === null && tagged !== null && tagged <= minHeight) tagged = minHeight + Math.max(1, (levels ?? 0) - minLevel) * LEVEL;
   const type = t.building ?? t['building:part'] ?? '';
   const canopy = type === 'roof' || type === 'carport';
+  // A `building=yes` with a shop or amenity is a storefront or a hall, not a house: the house
+  // massing and pitched-roof guesses below would turn Madrona's 34th Ave block into cottages.
+  const commercial = !!(t.shop || t.office || t.tourism || (t.amenity && t.amenity !== 'place_of_worship'));
 
   let walls: number;
   let estimated = false;
@@ -344,7 +369,7 @@ function buildingHeight(f: Footprint, area: number, district: District, frame: R
       : CHURCH.test(type) || t.amenity === 'place_of_worship' ? (area > 800 ? 4 : 3)
       // Small `building=yes` stock in the house districts is mostly 1–2 storey houses, not the
       // 3-storey block the generic area guess gives them.
-      : (type === 'yes' || type === '') && HOUSE_DISTRICTS.includes(district) && area < 170 ? (hash01(f.id + 31) < 0.55 ? 1 : 2)
+      : (type === 'yes' || type === '') && !commercial && HOUSE_DISTRICTS.includes(district) && area < 170 ? (hash01(f.id + 31) < 0.55 ? 1 : 2)
       : type === 'parking' || type === 'garage' ? 4
       : area > 4000 ? (district === 'downtown' || district === 'slu' ? 10 : 4)
       : area > 1200 ? 3
@@ -363,7 +388,7 @@ function buildingHeight(f: Footprint, area: number, district: District, frame: R
   } else if (!shapeTag && HOUSE.test(type) && walls - minHeight < 12 && f.holes.length === 0 && hash01(f.id) > 0.35) {
     shape = hash01(f.id + 17) < 0.3 ? 'hipped' : 'gabled';
     roofHeight = Math.min(frame.B * 0.6, HOUSE_ROOF_MAX);
-  } else if (!shapeTag && (type === 'yes' || type === '') && HOUSE_DISTRICTS.includes(district) && area < 240
+  } else if (!shapeTag && (type === 'yes' || type === '') && !commercial && HOUSE_DISTRICTS.includes(district) && area < 240
     && walls - minHeight < 12 && f.holes.length === 0 && hash01(f.id) > 0.2) {
     // Most `building=yes` stock in these districts is a house or a garage. Inferred pitches keep
     // the residential blocks from reading as rows of flat cubes; tagged commercial stays flat.
@@ -865,6 +890,18 @@ export function buildBuildings(
     for (const f of [...outlines, ...parts]) {
       if (!pointInRing(sign.x, sign.z, f.outer)) continue;
       if (!host || Math.abs(signedArea(f.outer)) < Math.abs(signedArea(host.outer))) host = f;
+    }
+    // Ada's hand-geocoded door is 70 cm outside its building (its OSM shop node is gone). A board
+    // on the nearest wall of a footprint that close is the right answer.
+    if (!host) {
+      let nearest = Infinity;
+      for (const f of outlines) {
+        for (const [x, z] of f.outer) {
+          const d = Math.hypot(x - sign.x, z - sign.z);
+          if (d < nearest) { nearest = d; host = f; }
+        }
+      }
+      if (nearest > 2.5) continue;
     }
     if (!host) continue;
     const list = signed.get(host.id) ?? [];
@@ -1470,7 +1507,8 @@ function addAwnings(mesh: MeshData, outer: Ring, id: number, color: THREE.Color,
 const SIGN_BOARD = new THREE.Color('#1e2427');
 const SIGN_TEXT = new THREE.Color('#f2eee2');
 const SIGN_BASE = 3.75;
-const SIGN_PX = 0.14;
+/** Block-letter size on a shop board: 17 cm per pixel so a short name reads from the far kerb. */
+const SIGN_PX = 0.17;
 /**
  * A painted blade-free sign on the street wall nearest the shop's door: dark board, block
  * letters, hung just above the awning. Only the places in routes.ts POI_PLACES have one, so the
@@ -1489,16 +1527,20 @@ function storefrontSign(mesh: MeshData, outer: Ring, sign: StorefrontSign, terra
     // Outward normal for a negative-area ring (see orient()).
     const nx = -dz;
     const nz = dx;
-    if (streets.clearance((ax + bx) / 2 + nx * 2.4, (az + bz) / 2 + nz * 2.4, -1) > 2.2) continue;
+    // Madrona's and the Market's sidewalks are 4–6 m wide; a wall is still the street wall when
+    // the kerb is out past the awnings. Alleys and courtyards have no road within this reach.
+    if (streets.clearance((ax + bx) / 2 + nx * 2.4, (az + bz) / 2 + nz * 2.4, -1) > 5.0) continue;
+    // A board has to fit: the nearest wall is often a corner sliver that forces the letters
+    // below reading size. Take the nearest street wall that fits, not the nearest wall.
+    const fit = Math.min(SIGN_PX, (len - 1.2) / cols);
+    if (fit < 0.085 || len - cols * fit < 0.8) continue;
     const t = THREE.MathUtils.clamp((sign.x - ax) * dx + (sign.z - az) * dz, 0, len);
     const d = Math.hypot(ax + dx * t - sign.x, az + dz * t - sign.z);
     if (!wall || d < wall.d) wall = { ax, az, len, dx, dz, nx, nz, d };
   }
   if (!wall) return;
   const px = Math.min(SIGN_PX, (wall.len - 1.2) / cols);
-  if (px < 0.085) return;
   const width = cols * px;
-  if (wall.len - width < 0.8) return;
   const t = THREE.MathUtils.clamp((sign.x - wall.ax) * wall.dx + (sign.z - wall.az) * wall.dz, width / 2 + 0.35, wall.len - width / 2 - 0.35);
   const cx = wall.ax + wall.dx * t;
   const cz = wall.az + wall.dz * t;
@@ -1600,9 +1642,31 @@ const MAPPED_TREE_CLEARANCE = 14;
  * tile per silhouette), so this is a triangle/instance budget; the dense park and greenbelt
  * passes spend it where a local sees canopy, and the generic lawn scatter takes what is left.
  */
-const MAX_TREES = 14000;
-/** Named parks whose OSM outline gets a dense canopy pass rather than the generic lawn dice. */
-const DENSE_PARK = /Volunteer Park|Lake View Cemetery|Cal Anderson Park/;
+const MAX_TREES = 16000;
+/**
+ * Mapped and street trees get this much of the budget; the rest belongs to the named parks.
+ * The east strip added ~2k street trees, which under the old single cap crowded the Arboretum
+ * and Volunteer Park canopies down to a scatter. Street trees lose at most a few percent.
+ */
+const FIXED_TREE_CAP = 12500;
+/**
+ * Named parks whose OSM outline gets a dense canopy pass rather than the generic lawn dice.
+ * The east slope's parks join for the same reason as Volunteer Park: a Seattleite judges the
+ * Arboretum by its canopy, and Madrona and Leschi are wooded ravines down to the lake.
+ */
+const DENSE_PARK = /Volunteer Park|Lake View Cemetery|Cal Anderson Park|Washington Park Arboretum|Japanese Garden|Madrona Park|Leschi Park/;
+/**
+ * Canopy per park, because one density does not fit all: the Arboretum is a tree collection
+ * with open lawns and a 9 m candidate grid, Cal Anderson is mostly lawn, and Madrona/Leschi
+ * are evergreen ravines. `scale` multiplies the lawn/wood cover dice.
+ */
+const CANOPY_STYLE = (name: string): { step: number; conifer: number; scale: number } => {
+  if (name === 'Cal Anderson Park') return { step: 7, conifer: 0.2, scale: 1 };
+  if (name === 'Washington Park Arboretum') return { step: 7, conifer: 0.34, scale: 1 };
+  if (name === 'Japanese Garden') return { step: 8, conifer: 0.4, scale: 0.6 };
+  if (name === 'Madrona Park' || name === 'Leschi Park') return { step: 7, conifer: 0.55, scale: 1 };
+  return { step: 7, conifer: 0.48, scale: 1 };
+};
 
 /**
  * Trees: OSM-mapped trees and tree rows, street trees along named streets, and canopy scattered over
@@ -1621,11 +1685,18 @@ export function placeTrees(
   const { nodes, nodeTags } = osm;
   const trees: Tree[] = [];
   const rnd = mulberry32(424242);
+  // A street tree in front of a shop board hides the shop's name (Madrona Arms' board sat
+  // behind a maple). Keep the 4 m in front of every sign clear; the boards are the retail read.
+  const signPoints = poiSigns(osm);
   const blocked = (x: number, z: number) => {
+    if (signPoints.some((s) => Math.hypot(s.x - x, s.z - z) < 4)) return true;
     const c = Math.round((x - X0) / CELL);
     const r = Math.round((z - Z0) / CELL);
     if (c < 0 || r < 0 || c >= COLS || r >= ROWS) return true;
     if (LANDMARK_CLEARINGS.some((k) => Math.hypot(x - k.x, z - k.z) < k.r)) return true;
+    // Piers and houseboats are not planting beds, and a lake-edge park polygon can reach past
+    // the shore: never stand a tree on the seabed, where it would grow out of the water.
+    if (sampleGrid(terrain, x, z) <= SEABED + 0.5) return true;
     return occupied[r * COLS + c] === 1 || streets.clearance(x, z, -1) < 0.8;
   };
   const push = (x: number, z: number, seed: number, coniferBias: number, grate?: number, size = 1, out: Tree[] = trees) => {
@@ -1711,24 +1782,32 @@ export function placeTrees(
   // and the steep Capitol Hill greenbelts are nearly all evergreen.
   const cover = coverRaster(osm, byId);
   const canopy: Tree[] = [];
-  const denseParks = osm.ways.filter((w) => {
-    const name = w.tags.name ?? '';
-    return DENSE_PARK.test(name) && !!w.tags.name && (w.tags.leisure || w.tags.landuse);
-  });
-  for (const way of denseParks) {
+  // Ways (Volunteer, Cal Anderson, the Japanese Garden) and relations (Madrona, Leschi and
+  // the Arboretum are multipolygons): both carry the name the canopy style keys on.
+  const denseParks: { ring: Ring; name: string }[] = [];
+  for (const way of osm.ways) {
+    const name = way.tags.name ?? '';
+    if (!name || !DENSE_PARK.test(name) || !(way.tags.leisure || way.tags.landuse)) continue;
     const ring = wayRing(way, nodes);
-    if (!ring || ring.length < 3) continue;
+    if (ring) denseParks.push({ ring, name });
+  }
+  for (const rel of osm.relations) {
+    const name = rel.tags.name ?? '';
+    if (!name || !DENSE_PARK.test(name) || !(rel.tags.leisure || rel.tags.landuse)) continue;
+    for (const ring of relationRings(rel, byId, nodes, 'outer')) denseParks.push({ ring, name });
+  }
+  for (const { ring, name } of denseParks) {
     const b = ringBounds(ring);
-    const conifer = way.tags.name === 'Cal Anderson Park' ? 0.2 : 0.48;
-    for (let z = b.minZ; z <= b.maxZ; z += 7) {
-      for (let x = b.minX; x <= b.maxX; x += 7) {
+    const style = CANOPY_STYLE(name);
+    for (let z = b.minZ; z <= b.maxZ; z += style.step) {
+      for (let x = b.minX; x <= b.maxX; x += style.step) {
         const c = Math.round((x - X0) / CELL);
         const r = Math.round((z - Z0) / CELL);
         if (c < 0 || r < 0 || c >= COLS || r >= ROWS || !pointInRing(x, z, ring)) continue;
         const k = r * COLS + c;
-        const keep = cover[k] === Cover.Paved ? 0 : cover[k] === Cover.Wooded ? 0.55 : cover[k] === Cover.Lawn ? 0.22 : 0.35;
+        const keep = (cover[k] === Cover.Paved ? 0 : cover[k] === Cover.Wooded ? 0.55 : cover[k] === Cover.Lawn ? 0.22 : 0.35) * style.scale;
         if (rnd() > keep || nearMapped(x, z)) continue;
-        push(x, z, Math.round(x * 11 + z * 7 + 3), conifer, undefined, 1.15, canopy);
+        push(x, z, Math.round(x * 11 + z * 7 + 3), style.conifer, undefined, 1.15, canopy);
       }
     }
   }
@@ -1770,7 +1849,7 @@ export function placeTrees(
     const keep = room / list.length;
     return list.filter((t) => hash01(Math.round(t.x * 31 + t.z * 17)) < keep);
   };
-  const keptFixed = capList(trees, MAX_TREES);
+  const keptFixed = capList(trees, FIXED_TREE_CAP);
   const keptCanopy = capList(canopy, MAX_TREES - keptFixed.length);
   const keptGeneral = capList(general, Math.max(0, MAX_TREES - keptFixed.length - keptCanopy.length));
   return [...keptFixed, ...keptCanopy, ...keptGeneral];

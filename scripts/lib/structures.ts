@@ -118,6 +118,16 @@ export function buildTubes(ways: OsmWay[], nodes: Map<number, [number, number]>,
     const below = layerOf(way) < 0 || (!!way.tags.covered && way.tags.covered !== 'no');
     const runs = centerlineRuns(way, nodes);
     if (!isTunnel(way.tags) && !(freeway && below && runs.length && insideShare(runs.flat(), parks) >= UNDER_PARK)) continue;
+    // The downtown mainline under Freeway Park and the Convention Center is OSM-covered. A core
+    // lid is a raised heightfield with no drivable bore, so lidding this 350 m cuts I-5 in half.
+    // Keep the mainline at grade instead: the Convention Center's own footprint spans the lanes
+    // and extrudes as a building passage (Pike St's pattern), and Freeway Park becomes a trench.
+    // The Express lanes and every longer bore stay tubes. Decision recorded in the round ledger.
+    if (freeway && /^I ?5$/.test(way.tags.ref ?? way.tags.name ?? '') && runs.every((pts) => {
+      let length = 0;
+      for (let i = 1; i < pts.length; i++) length += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+      return length < 400;
+    })) continue;
     // Untagged tunnel depth: assume just below the surface.
     const lid = freeway && (way.tags.layer === undefined || layerOf(way) >= LID_MIN_LAYER);
     for (const pts of runs) tubes.push({ way, pts, width: roadWidth(way.tags), lid, heights: [] });

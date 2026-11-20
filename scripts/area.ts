@@ -9,13 +9,18 @@
  * University and the Central District to Garfield and Pratt Park. North it now
  * reaches E Roanoke St: all of Volunteer Park (the Conservatory, the reservoir
  * and the north lawn), Lake View Cemetery, the top of 15th Ave E and Broadway E,
- * Roanoke Park and the Eastlake side of I-5 at the Roanoke interchange.
+ * Roanoke Park and the Eastlake side of I-5 at the Roanoke interchange. East it
+ * now runs down the long slope to Lake Washington: Madison Valley, the south end
+ * of the Washington Park Arboretum and the Japanese Garden, Madrona and its
+ * 34th Ave shops, Leschi Park and marina, Colman Park and the Lake Washington
+ * Blvd shoreline. The east edge sits a little way into the lake so the water
+ * meets the core at the same level the highway region already uses.
  */
 export const AREA = {
   south: 47.6008,
   west: -122.357,
   north: 47.6385,
-  east: -122.2965,
+  east: -122.278,
 };
 
 /**
