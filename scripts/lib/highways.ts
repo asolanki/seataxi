@@ -1383,7 +1383,12 @@ function removeCrossLaneBarricades(roads: RegRoad[]): number {
   return removed;
 }
 
-/** Guard rails where a deck edge hangs over another, lower deck: never a 9 m drop between lanes. */
+/**
+ * A parapet where a street bridge deck's edge hangs over another, lower deck: never a 9 m drop
+ * between lanes. Freeways and ramps are skipped: their continuous jersey barrier already guards
+ * the edge, and the extra per-station rails this function used to draw were the row of separate
+ * concrete fins the driver saw between the carriageways.
+ */
 function protectLowerNeighbourEdges(roads: RegRoad[], index: RoadIndex, walls: Soup): number {
   const ends: { x: number; z: number; road: number }[] = [];
   roads.forEach((road, i) => {
@@ -1392,33 +1397,38 @@ function protectLowerNeighbourEdges(roads: RegRoad[], index: RoadIndex, walls: S
   let protectedStations = 0;
   roads.forEach((road, roadIndex) => {
     if (!road.bridge || road.floating || road.tunnel || !road.heights.length) return;
+    if (road.kind !== 'street') return;
     walls.kind = 'rail';
     walls.road = roadIndex;
-    for (let i = 1; i < road.pts.length; i++) {
-      const [x, z] = road.pts[i];
-      const h = road.heights[i];
-      const [nx, nz] = stationNormal(road, i);
-      for (const side of [1, -1] as const) {
-        const px = x + nx * (road.width / 2 + 0.25) * side;
-        const pz = z + nz * (road.width / 2 + 0.25) * side;
+    const offset = road.width / 2 + 0.05;
+    for (const side of [1, -1] as const) {
+      let run: WallStation[] = [];
+      const flush = () => {
+        if (run.length > 1) {
+          sweepWall(walls, run, offset);
+          protectedStations += run.length;
+        }
+        run = [];
+      };
+      for (let i = 1; i < road.pts.length; i++) {
+        const [x, z] = road.pts[i];
+        const h = road.heights[i];
+        const [nx, nz] = stationNormal(road, i);
+        const px = x + nx * offset * side;
+        const pz = z + nz * offset * side;
         const neighbours = index.near(px, pz, roadIndex, road.width / 2 + 14);
-        const lower = neighbours.some((o) => o.h < h - 1.2 && o.distance < road.width / 2 + o.half + 2.5);
-        if (!lower) continue;
-        // Never put the rail inside another road's live lane: at a split that is a wall across
-        // traffic, and it was the low invisible blocker at interchanges.
-        if (neighbours.some((o) => o.distance < o.half - 1.2 && Math.abs(o.h - h) < 3)) continue;
+        // A parapet is for a structural drop, not for two decks 0.3 m apart side by side.
+        const lower = neighbours.some((o) => o.h < h - 2.5 && o.distance < road.width / 2 + o.half + 2.5);
+        // Never put the parapet where another road's shoulder is right beside it: at a split
+        // that is a wall across traffic, and a parapet squeezed against a parallel street reads
+        // as a fence between decks rather than a drop guard.
+        const blocked = neighbours.some((o) => o.distance < o.half + 0.8 && Math.abs(o.h - h) < 3);
         // A lower carriageway alongside: a merge mouth at a shared end is not a drop.
-        if (ends.some((e) => e.road !== roadIndex && Math.hypot(px - e.x, pz - e.z) < 10)) continue;
-        const a = [x + nx * (road.width / 2 + 0.3) * side, h, z + nz * (road.width / 2 + 0.3) * side];
-        const b = [x + nx * (road.width / 2 + 0.3) * side, h + 0.95, z + nz * (road.width / 2 + 0.3) * side];
-        const width = 0.28;
-        const p = (y: number, o: number) => walls.vert(a[0] + nx * o, y, a[2] + nz * o, CONCRETE);
-        walls.quad(p(h - 0.2, -width), p(h - 0.2, width), p(h + 0.95, width), p(h + 0.95, -width));
-        // Cap toward the lane so the rail reads as a jersey barrier.
-        walls.quad(p(h + 0.95, -width), p(h + 0.95, width), p(h + 0.95, width * 0.4), p(h + 0.95, -width * 0.4));
-        void b;
-        protectedStations++;
+        const shared = ends.some((e) => e.road !== roadIndex && Math.hypot(px - e.x, pz - e.z) < 10);
+        if (lower && !blocked && !shared) run.push({ x, z, h, nx: nx * side, nz: nz * side });
+        else flush();
       }
+      flush();
     }
   });
   return protectedStations;
@@ -1813,45 +1823,143 @@ function paintStrip(soup: Soup, road: RegRoad, o0: number, o1: number, color: TH
   }
 }
 
-/** A jersey barrier profile extruded between two stations, with a top face. */
-function barrierRun(walls: Soup, road: RegRoad, i0: number, i1: number, side: 1 | -1, gap: (x: number, z: number, h: number) => boolean) {
-  if (road.tunnel) return;
-  const half = road.width / 2 + 0.28;
-  const a = road.pts[i0];
-  const b = road.pts[i1];
-  const ha = road.heights[i0];
-  const hb = road.heights[i1];
-  const dirA = stationNormal(road, i0);
-  const dirB = stationNormal(road, i1);
-  const ax = a[0] + dirA[0] * half * side;
-  const az = a[1] + dirA[1] * half * side;
-  const bx = b[0] + dirB[0] * half * side;
-  const bz = b[1] + dirB[1] * half * side;
-  if (gap(ax, az, ha) || gap(bx, bz, hb)) return;
-  // A ramp merging here leaves the barrier open; the roadway below is continuous.
-  if (gap((ax + bx) / 2, (az + bz) / 2, (ha + hb) / 2)) return;
-  const w = 0.34;
-  const base = 0.05;
-  const top = 0.86;
-  const axo = ax + dirA[0] * w * side;
-  const azo = az + dirA[1] * w * side;
-  const bxo = bx + dirB[0] * w * side;
-  const bzo = bz + dirB[1] * w * side;
-  const axi = ax - dirA[0] * w * side;
-  const azi = az - dirA[1] * w * side;
-  const bxi = bx - dirB[0] * w * side;
-  const bzi = bz - dirB[1] * w * side;
-  // Inner face (toward the road), outer face, base and the chamfered top.
-  walls.quad(walls.vert(axi, ha + base, azi, CONCRETE_DARK), walls.vert(bxi, hb + base, bzi, CONCRETE_DARK),
-    walls.vert(bxi, hb + top, bzi, CONCRETE), walls.vert(axi, ha + top, azi, CONCRETE));
-  walls.quad(walls.vert(axo, ha + base, azo, CONCRETE_DARK), walls.vert(axo, ha + top, azo, CONCRETE),
-    walls.vert(bxo, hb + top, bzo, CONCRETE), walls.vert(bxo, hb + base, bzo, CONCRETE_DARK));
-  // Narrow top cap.
-  walls.quad(walls.vert(axi, ha + top, azi, CONCRETE), walls.vert(bxi, hb + top, bzi, CONCRETE),
-    walls.vert(bxo, hb + top, bzo, CONCRETE), walls.vert(axo, ha + top, azo, CONCRETE));
-  // The inner face leans out from the wide base to the narrow top: a jersey profile.
-  walls.quad(walls.vert(axi, ha + base, azi, CONCRETE_DARK), walls.vert(axi, ha + top, azi, CONCRETE),
-    walls.vert(axo, ha + top, azo, CONCRETE), walls.vert(axo, ha + base, azo, CONCRETE_DARK));
+/** A jersey-barrier cross-section: height above the deck, half-width of the wall at that height. */
+const JERSEY_PROFILE: readonly (readonly [number, number])[] = [
+  [0.04, 0.31], // the wide foot, just clear of the asphalt
+  [0.34, 0.22], // the sloped face breaks
+  [0.81, 0.13], // the narrow top the car meets
+];
+
+/** A swept wall station: deck point and height, with the unit normal pointing off the deck. */
+interface WallStation { x: number; z: number; h: number; nx: number; nz: number }
+
+/**
+ * One continuous wall along a run of stations: a sloped jersey profile stitched station to
+ * station, with a top cap and vertical end caps. Per-segment boxes left a seam at every station,
+ * and the old lower-neighbour rails were single-station fins — a row of concrete tombstones.
+ */
+function sweepWall(walls: Soup, run: WallStation[], offset: number): number {
+  if (run.length < 2) return 0;
+  const levels = JERSEY_PROFILE.length;
+  // Per station, per profile level: the two vertices across the wall (road side, outer side).
+  const ring = run.map((s) => JERSEY_PROFILE.map(([y, half]) => {
+    const cx = s.x + s.nx * offset;
+    const cz = s.z + s.nz * offset;
+    const color = y === JERSEY_PROFILE[0][0] ? CONCRETE_DARK : CONCRETE;
+    return [
+      walls.vert(cx - s.nx * half, s.h + y, cz - s.nz * half, color),
+      walls.vert(cx + s.nx * half, s.h + y, cz + s.nz * half, color),
+    ];
+  }));
+  for (let i = 1; i < ring.length; i++) {
+    const a = ring[i - 1];
+    const b = ring[i];
+    for (let k = 0; k + 1 < levels; k++) {
+      // Road-facing face, outer face; the cap is added once below, not per profile level.
+      walls.quad(a[k][0], b[k][0], b[k + 1][0], a[k + 1][0]);
+      walls.quad(a[k][1], a[k + 1][1], b[k + 1][1], b[k][1]);
+    }
+    const top = levels - 1;
+    walls.quad(a[top][0], a[top][1], b[top][1], b[top][0]);
+  }
+  // End caps so a run reads as poured concrete, not a hollow shell.
+  const cap = (r: number[][], reverse: boolean) => {
+    for (let k = 0; k + 1 < levels; k++) {
+      if (reverse) walls.quad(r[k][0], r[k + 1][0], r[k + 1][1], r[k][1]);
+      else walls.quad(r[k][0], r[k][1], r[k + 1][1], r[k + 1][0]);
+    }
+  };
+  cap(ring[0], false);
+  cap(ring[ring.length - 1], true);
+  return run.length;
+}
+
+/**
+ * Where a six-metre barrier chunk can stand on one edge of a road. Open at a merging ramp's
+ * asphalt or lane box, and at the terminal itself — the old 45 m radius around every road end
+ * opened whole interchanges and left the barrier as the gaps between its pieces.
+ */
+function barrierRuns(road: RegRoad, index: RoadIndex, self: number, ends: { x: number; z: number; r: number; h: number; road: number }[], side: 1 | -1, banned: Uint8Array | null): WallStation[][] {
+  const offset = road.width / 2 + 0.05;
+  const n = road.pts.length;
+  const allowed = new Uint8Array(n);
+  for (let i = 0; i < n; i++) {
+    if (banned && banned[i]) continue;
+    const [nx, nz] = stationNormal(road, i);
+    const x = road.pts[i][0] + nx * offset * side;
+    const z = road.pts[i][1] + nz * offset * side;
+    const h = road.heights[i];
+    let ok = true;
+    // Another roadway overlapping this edge within a deck's depth leaves no room for a wall.
+    // The tolerance is wider than a merge's height match because converging carriageways can
+    // sit a metre or two apart where OSM overlaps them at the core join.
+    for (const hit of index.hits(x, z, self)) {
+      if (Math.abs(hit.h - h) < 2.5) { ok = false; break; }
+    }
+    // A barrier may not stand on another road's shoulder either. The wall is 0.62 m wide at its
+    // foot, and the audit's lane box is where a car's corner can be; keep the wall itself and a
+    // shoulder's width clear of it.
+    if (ok) {
+      for (const o of index.near(x, z, self, 22)) {
+        if (o.distance < o.half + 0.8 && Math.abs(o.h - h) < 2.5) { ok = false; break; }
+      }
+    }
+    // A ramp that ends at this edge leaves a merge mouth even when its asphalt does not quite
+    // overlap: open the wall at the terminal. A road that continues as the next OSM way starts
+    // at this road's own end, so that shared node is not a gore and must keep its wall. The old
+    // 45 m radius around every end could not tell the two apart and opened whole interchanges.
+    if (ok) {
+      for (const e of ends) {
+        if (e.road === self || Math.abs(e.h - h) > 6) continue;
+        const shared = Math.hypot(e.x - road.pts[0][0], e.z - road.pts[0][1]) < 2.5
+          || Math.hypot(e.x - road.pts[n - 1][0], e.z - road.pts[n - 1][1]) < 2.5;
+        if (shared) continue;
+        if (Math.hypot(x - e.x, z - e.z) < e.r + 12) { ok = false; break; }
+      }
+    }
+    allowed[i] = ok ? 1 : 0;
+  }
+  const station = (i: number): WallStation => {
+    const [nx, nz] = stationNormal(road, i);
+    return { x: road.pts[i][0], z: road.pts[i][1], h: road.heights[i], nx: nx * side, nz: nz * side };
+  };
+  // A span is also checked at the middle of its chord: a converging carriageway can cross
+  // between two clear stations, and that chord was the last wall segment lying in a live lane.
+  const spanClear = (a: WallStation, b: WallStation): boolean => {
+    const x = (a.x + b.x) / 2;
+    const z = (a.z + b.z) / 2;
+    const h = (a.h + b.h) / 2;
+    for (const hit of index.hits(x, z, self)) if (Math.abs(hit.h - h) < 2.5) return false;
+    for (const o of index.near(x, z, self, 22)) {
+      if (o.distance < o.half + 0.8 && Math.abs(o.h - h) < 2.5) return false;
+    }
+    return true;
+  };
+  // Sweep contiguous allowed runs. Keep the first and last station of each run: OSM splits a
+  // freeway into short ways, and starting 6 m in and stopping 3 m short left a gap at every
+  // way joint. Interior stations stay at the 6 m barrier resolution.
+  const runs: WallStation[][] = [];
+  let i = 0;
+  while (i < n) {
+    if (!allowed[i]) { i++; continue; }
+    let j = i;
+    while (j + 1 < n && allowed[j + 1]) j++;
+    const picks: number[] = [];
+    for (let k = i; k <= j; k += 2) picks.push(k);
+    if (picks[picks.length - 1] !== j) picks.push(j);
+    let run: WallStation[] = [station(picks[0])];
+    for (let p = 1; p < picks.length; p++) {
+      const next = station(picks[p]);
+      if (spanClear(run[run.length - 1], next)) run.push(next);
+      else {
+        if (run.length > 1) runs.push(run);
+        run = [next];
+      }
+    }
+    if (run.length > 1) runs.push(run);
+    i = j + 1;
+  }
+  return runs;
 }
 
 function stationNormal(road: RegRoad, i: number): [number, number] {
@@ -1861,7 +1969,7 @@ function stationNormal(road: RegRoad, i: number): [number, number] {
   return [-(bz - az) / len, (bx - ax) / len];
 }
 
-function addRoadSurface(road: RegRoad, self: number, top: Soup, marks: Soup, structures: Soup, walls: Soup, index: RoadIndex, ends: { x: number; z: number; r: number; road: number }[]) {
+function addRoadSurface(road: RegRoad, top: Soup, marks: Soup, structures: Soup) {
   if (!road.heights.length) return;
   const half = road.width / 2;
   const st = road.pts.map(([x, z], i) => {
@@ -1927,9 +2035,12 @@ function addRoadSurface(road: RegRoad, self: number, top: Soup, marks: Soup, str
   }
 
   // Markings. Freeways and ramps: dashed lane lines and solid edge lines; streets: the same
-  // grammar at city scale, with a double yellow down a two-way street.
+  // grammar at city scale, with a double yellow down a two-way street. The reversible express
+  // lanes are tagged oneway=reversible, not yes; painting them as a two-way road put a double
+  // yellow down the middle of I-5 and made the carriageway read as a surface street between
+  // the mainlines.
   const lanes = parseInt(road.way.tags.lanes ?? '', 10);
-  const yellow = !road.oneway && road.kind !== 'ramp';
+  const yellow = !road.oneway && road.kind === 'street';
   if (yellow && half > 3) {
     paintStrip(marks, road, -0.24, -0.1, YELLOW);
     paintStrip(marks, road, 0.1, 0.24, YELLOW);
@@ -1951,30 +2062,24 @@ function addRoadSurface(road: RegRoad, self: number, top: Soup, marks: Soup, str
     paintStrip(marks, road, half - 0.5, half - 0.35, WHITE);
   }
 
-  // Barriers on every freeway and ramp edge: the car cannot leave the roadway. Streets are
-  // open to their sidewalks; only stubs get a barricade.
-  if (road.kind !== 'street') {
-    walls.kind = 'barrier';
-    walls.road = self;
-    const gap = (x: number, z: number, h: number) => {
-      for (const hit of index.hits(x, z, self)) if (Math.abs(hit.h - h) < 1.2) return true;
-      // A barrier may not stand inside another road's lane box either.
-      for (const o of index.near(x, z, self, 22)) {
-        if (o.distance < o.half - 1.2 && Math.abs(o.h - h) < 2.5) return true;
-      }
-      // A ramp that ends at this edge leaves a merge mouth even when its asphalt does not quite
-      // overlap: its endpoint is the gore, and a barrier there would close the exit.
-      for (const e of ends) {
-        if (e.road === self) continue;
-        if (Math.hypot(x - e.x, z - e.z) < e.r + 45) return true;
-      }
-      return false;
-    };
-    // Barriers need no 3 m detail: two road stations per segment halves the geometry.
-    for (let i = 2; i < road.pts.length; i += 2) {
-      barrierRun(walls, road, i - 2, i, 1, gap);
-      barrierRun(walls, road, i - 2, i, -1, gap);
-    }
+  // Barriers are laid after every deck exists: see addBarriers.
+}
+
+/** A station range of barrier the lane sweep found inside a live lane. */
+interface BarrierBan { side: 1 | -1; stations: Uint8Array }
+
+/**
+ * Continuous jersey walls along both edges of a freeway or ramp. The lane sweep runs again
+ * after this pass; a span it finds inside another road's lane is banned and the wall is laid
+ * again around the opening, so an overlapping carriageway at a merge can never carry a wall.
+ */
+function addBarriers(road: RegRoad, self: number, walls: Soup, index: RoadIndex, ends: { x: number; z: number; r: number; h: number; road: number }[], bans: BarrierBan[]) {
+  if (road.kind === 'street' || road.tunnel || !road.heights.length) return;
+  walls.kind = 'barrier';
+  walls.road = self;
+  for (const side of [1, -1] as const) {
+    const ban = bans.find((b) => b.side === side)?.stations ?? null;
+    for (const run of barrierRuns(road, index, self, ends, side, ban)) sweepWall(walls, run, road.width / 2 + 0.05);
   }
 }
 
@@ -2391,11 +2496,12 @@ function addLamps(roads: RegRoad[], lamps: RegionLamp[]) {
       let i = 1;
       while (i < road.pts.length - 1 && along[i] < s) i++;
       const [nx, nz] = stationNormal(road, i);
-      const half = road.width / 2 + 1.6;
+      // The pole stands on the asphalt just inside the jersey wall, not 1.6 m past the deck
+      // edge (where it had nothing under it); the arm leans over the roadway from either side.
+      const half = road.width / 2 - 0.35;
       const x = road.pts[i][0] + nx * half * side;
       const z = road.pts[i][1] + nz * half * side;
-      const [dx, dz] = stationNormal(road, i);
-      lamps.push({ x, y: road.heights[i], z, r: Math.atan2(dx, dz) });
+      lamps.push({ x, y: road.heights[i], z, r: Math.atan2(-nx * side, -nz * side) });
       side = -side;
     }
   }
@@ -2721,7 +2827,7 @@ function mouthHole(mouth: Mouth, x: number, z: number): boolean {
 
 
 /** Build-time sweep audit: no wall/slab/rail triangle may sit inside a lane's 0.15..2.2 m box. */
-function auditLaneClearance(roads: RegRoad[], walls: Soup): { counts: Record<string, number>; samples: string[] } {
+function auditLaneClearance(roads: RegRoad[], walls: Soup): { counts: Record<string, number>; samples: string[]; offenders: { road: number; x: number; z: number }[] } {
   const CELL = 24;
   const grid = new Map<string, number[]>();
   interface Sweep { x0: number; z0: number; x1: number; z1: number; y0: number; y1: number; road: number }
@@ -2758,6 +2864,7 @@ function auditLaneClearance(roads: RegRoad[], walls: Soup): { counts: Record<str
   });
   const counts: Record<string, number> = {};
   const samples: string[] = [];
+  const offenders: { road: number; x: number; z: number }[] = [];
   for (let t = 0; t < walls.idx.length; t += 3) {
     const kind = walls.triKinds[t / 3] || 'wall';
     if (kind === 'barricade') continue;
@@ -2799,9 +2906,10 @@ function auditLaneClearance(roads: RegRoad[], walls: Soup): { counts: Record<str
     }
     if (!hit) continue;
     counts[kind] = (counts[kind] ?? 0) + 1;
+    if (kind === 'barrier') offenders.push({ road, x: (x0 + x1) / 2, z: (z0 + z1) / 2 });
     if (samples.filter((s) => s.startsWith(kind + ' ')).length < 2) samples.push(`${kind} road ${road} vs ${hitRoad} at ${Math.round((x0 + x1) / 2)},${Math.round(y0)}-${Math.round(y1)},${Math.round((z0 + z1) / 2)}`);
   }
-  return { counts, samples };
+  return { counts, samples, offenders };
 }
 
 
@@ -2869,6 +2977,45 @@ function moveVisualKind(src: Soup, dst: Soup, kind: string): number {
   src.idx.length = 0;
   for (const i of keep) src.idx.push(i);
   return moved;
+}
+
+/** Drop every triangle of one debug kind, keeping the kind and road tags in step for the audit. */
+function removeTrianglesByKind(soup: Soup, kind: string): number {
+  const keepIdx: number[] = [];
+  const keepKinds: string[] = [];
+  const keepRoads: number[] = [];
+  for (let t = 0; t < soup.idx.length; t += 3) {
+    if ((soup.triKinds[t / 3] || '') === kind) continue;
+    keepIdx.push(soup.idx[t], soup.idx[t + 1], soup.idx[t + 2]);
+    keepKinds.push(soup.triKinds[t / 3]);
+    keepRoads.push(soup.triRoads[t / 3]);
+  }
+  const removed = (soup.idx.length - keepIdx.length) / 3;
+  // Compact the vertex arrays too: the re-laid barrier layer would otherwise pack the discarded
+  // first pass's vertices into region.bin.
+  const used = new Uint8Array(soup.pos.length / 3);
+  for (const v of keepIdx) used[v] = 1;
+  const remap = new Int32Array(used.length);
+  const pos: number[] = [];
+  const col: number[] = [];
+  for (let v = 0; v < used.length; v++) {
+    if (!used[v]) continue;
+    remap[v] = pos.length / 3;
+    pos.push(soup.pos[v * 3], soup.pos[v * 3 + 1], soup.pos[v * 3 + 2]);
+    col.push(soup.col[v * 3], soup.col[v * 3 + 1], soup.col[v * 3 + 2]);
+  }
+  for (let i = 0; i < keepIdx.length; i++) keepIdx[i] = remap[keepIdx[i]];
+  soup.pos.length = 0;
+  for (const v of pos) soup.pos.push(v);
+  soup.col.length = 0;
+  for (const v of col) soup.col.push(v);
+  soup.idx.length = 0;
+  for (const v of keepIdx) soup.idx.push(v);
+  soup.triKinds.length = 0;
+  for (const k of keepKinds) soup.triKinds.push(k);
+  soup.triRoads.length = 0;
+  for (const r of keepRoads) soup.triRoads.push(r);
+  return removed;
 }
 
 /** Core rim: region ground above; the core's terrain edge below; a stitched fan, no seam. */
@@ -3053,13 +3200,17 @@ export async function buildRegion(coreTerrain: Float32Array, coreRoads: Road[], 
   // their merge gap open; the index has every deck by now.
   const fullIndex = new RoadIndex();
   roads.forEach((road, i) => fullIndex.add(road, i));
-  const roadEnds: { x: number; z: number; r: number; road: number }[] = [];
+  const roadEnds: { x: number; z: number; r: number; h: number; road: number }[] = [];
   roads.forEach((road, i) => {
-    for (const [x, z] of [road.pts[0], road.pts[road.pts.length - 1]]) roadEnds.push({ x, z, r: road.width / 2, road: i });
+    for (const e of [0, 1] as const) {
+      const k = e === 0 ? 0 : road.pts.length - 1;
+      roadEnds.push({ x: road.pts[k][0], z: road.pts[k][1], r: road.width / 2, h: road.heights[k] ?? 0, road: i });
+    }
   });
   const protectedEdgeStations = protectLowerNeighbourEdges(roads, fullIndex, walls);
   roads.forEach((road, roadIndex) => {
-    addRoadSurface(road, roadIndex, top, marks, structures, walls, fullIndex, roadEnds);
+    addRoadSurface(road, top, marks, structures);
+    addBarriers(road, roadIndex, walls, fullIndex, roadEnds, []);
     addPiers(road, structures, fullIndex, grid);
     addTruss(road, structures);
     addPontoons(road, structures);
@@ -3111,7 +3262,42 @@ export async function buildRegion(coreTerrain: Float32Array, coreRoads: Road[], 
     });
   const tileTouchesTunnel = (x0: number, z0: number, x1: number, z1: number) =>
     tunnelBoxes.some((b) => x1 >= b.x0 && x0 <= b.x1 && z1 >= b.z0 && z0 <= b.z1);
-  const laneAudit = auditLaneClearance(roads, walls);
+  // The lane sweep is the acceptance gate: any barrier triangle it finds in a live lane is
+  // banned, the barrier layer is laid again around the opening, and the sweep runs again. This
+  // is what turns an overlapping carriageway at a merge from a wall across a lane into a mouth.
+  const barrierBans = new Map<number, BarrierBan[]>();
+  let laneAudit = auditLaneClearance(roads, walls);
+  for (let pass = 0; pass < 3 && laneAudit.offenders.length; pass++) {
+    const tried = laneAudit.offenders.length;
+    for (const hit of laneAudit.offenders) {
+      const road = roads[hit.road];
+      if (!road) continue;
+      let best = 0;
+      let bestD = Infinity;
+      for (let i = 0; i < road.pts.length; i++) {
+        const d = dist2(road.pts[i][0], road.pts[i][1], hit.x, hit.z);
+        if (d < bestD) { bestD = d; best = i; }
+      }
+      const [nx, nz] = stationNormal(road, best);
+      const side: 1 | -1 = (hit.x - road.pts[best][0]) * nx + (hit.z - road.pts[best][1]) * nz >= 0 ? 1 : -1;
+      const list = barrierBans.get(hit.road) ?? [];
+      let ban = list.find((b) => b.side === side);
+      if (!ban) {
+        ban = { side, stations: new Uint8Array(road.pts.length) };
+        list.push(ban);
+        barrierBans.set(hit.road, list);
+      }
+      // A barrier span is one 6 m segment: ban the stations within 10 m of the offending
+      // triangle so the rebuilt wall ends clear of the lane, not on its edge.
+      for (let i = Math.max(0, best - 2); i <= Math.min(road.pts.length - 1, best + 2); i++) {
+        if (dist2(road.pts[i][0], road.pts[i][1], hit.x, hit.z) < 10) ban.stations[i] = 1;
+      }
+    }
+    removeTrianglesByKind(walls, 'barrier');
+    roads.forEach((road, i) => addBarriers(road, i, walls, fullIndex, roadEnds, barrierBans.get(i) ?? []));
+    laneAudit = auditLaneClearance(roads, walls);
+    console.log(`region barrier sweep pass ${pass + 1}: ${tried} lane tris reopened, ${laneAudit.offenders.length} left`);
+  }
   console.log(`region lane audit: ${Object.entries(laneAudit.counts).map(([k, v]) => `${k} ${v}`).join(', ') || 'clear'}${laneAudit.samples.length ? ` — ${laneAudit.samples.join(' | ')}` : ''}`);
   const tunnelMoved = moveVisualKind(walls, structures, 'tunnel');
   console.log(`region tunnel shell visualised: ${tunnelMoved} tris`);
