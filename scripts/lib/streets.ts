@@ -13,6 +13,10 @@
  */
 import * as THREE from 'three';
 import { MeshData, X0, Z0, CELL, COLS, ROWS, smoothstep, sampleGrid, type OsmWay, type Tags, type Ring, wayRing, pointInRing, ringBounds } from './mapdata.ts';
+import {
+  auditLaneClearance, barrierRuns, BarrierRoadIndex, BarrierSoup, removeTrianglesByKind, stationNormal, sweepWall,
+  type BarrierBan,
+} from './barriers.ts';
 
 const ASPHALT_COLOR = new THREE.Color('#5a6065');
 const FASCIA_COLOR = new THREE.Color('#b9b4aa');
@@ -52,12 +56,15 @@ const SIDEWALK: Record<string, number> = {
 export const enum Surface { Asphalt = 0, Pavers = 1, Concrete = 2, Alley = 3 }
 /** OSM `surface` wins (Seattle has a lot of concrete streets, and brick at the Market). */
 function surfaceOf(tags: Tags): Surface {
+  // The highway region draws every freeway lane in dark asphalt; the core used to honour I-5's
+  // `surface=concrete` tag, so the pale carriageway changed colour at the E Roanoke seam and
+  // white lane paint washed out on it. Match the region on the motorway network.
+  if (/^(motorway|trunk)(_link)?$/.test(tags.highway ?? '')) return Surface.Asphalt;
   const surface = tags.surface ?? '';
   if (/^(sett|paving_stones|bricks?|cobblestone|pebblestone)$/.test(surface)) return Surface.Pavers;
   if (surface.startsWith('concrete')) return Surface.Concrete;
   if (surface) return tags.highway === 'service' ? Surface.Alley : Surface.Asphalt;
   if (tags.highway === 'pedestrian') return Surface.Pavers;
-  if (tags.highway?.startsWith('motorway')) return Surface.Concrete;
   return tags.highway === 'service' ? Surface.Alley : Surface.Asphalt;
 }
 const SKIP_SERVICE: Record<string, true> = { driveway: true, parking_aisle: true, 'drive-through': true };
@@ -1146,7 +1153,11 @@ function stations(road: Road, index: SegmentIndex): Station[] {
     const len = Math.hypot(bx - ax, bz - az) || 1;
     const dx = (bx - ax) / len;
     const dz = (bz - az) / len;
-    const kerb = road.bridge ? 0 : THREE.MathUtils.smoothstep(index.clearance(x, z, road.way.id), 1.5, 6);
+    // Freeways and ramps have no sidewalk: their lane paint must not fade at a stacked
+    // carriageway or a merge that overlaps them in plan. The old clearance test saw the
+    // express lanes directly under the mainline and dropped every I-5 lane dash (the
+    // "wide parking lot"). Only surface streets fade their paint at junctions.
+    const kerb = road.sidewalk === 0 ? 1 : THREE.MathUtils.smoothstep(index.clearance(x, z, road.way.id), 1.5, 6);
     return { x, z, nx: -dz, nz: dx, dx, dz, h: road.heights[i], kerb };
   });
 }
@@ -1232,7 +1243,7 @@ function deckOpenings(road: Road, spans: RoadSpan[], along: Float64Array): [numb
  * Road markings and bridge decks. The roadway, curbs and sidewalks themselves are drawn by
  * the terrain shader from the street field, so corners and junctions come out clean.
  */
-export function buildStreetMesh(roads: Road[], markings: MeshData, decks: MeshData): { openings: number; runs: number } {
+export function buildStreetMesh(roads: Road[], markings: MeshData, decks: MeshData, freeways?: Set<Road>): { openings: number; runs: number } {
   const index = new SegmentIndex();
   for (const road of roads) index.add(road);
   const spans: RoadSpan[] = roads.map((road) => {
@@ -1274,14 +1285,18 @@ export function buildStreetMesh(roads: Road[], markings: MeshData, decks: MeshDa
         );
       }
     };
-    if (!road.bridge && road.rank >= 2) {
+    const freeway = !!freeways?.has(road);
+    if (!road.bridge && (road.rank >= 2 || freeway)) {
       // Double yellow down the middle of two-way streets.
-      if (!road.oneway && road.width >= 6.5) {
+      if (!freeway && !road.oneway && road.width >= 6.5) {
         paint(-0.22, -0.1, YELLOW);
         paint(0.1, 0.22, YELLOW);
       }
       // Dashed white lane lines (Seattle: 10 ft dash, 30 ft gap).
-      const lanes = parseInt(road.way.tags.lanes ?? '', 10);
+      const tagged = parseInt(road.way.tags.lanes ?? '', 10);
+      const lanes = Number.isFinite(tagged) && tagged > 0
+        ? tagged
+        : freeway ? Math.max(2, Math.round((road.width - 3) / 3.3)) : NaN;
       const dash = { on: 3, period: 12 };
       if (Number.isFinite(lanes)) {
         if (road.oneway && lanes >= 2) {
@@ -1300,6 +1315,16 @@ export function buildStreetMesh(roads: Road[], markings: MeshData, decks: MeshDa
             }
           }
         }
+      }
+      // A freeway's white edge line marks the right shoulder: the core widths carry a 1.5 m
+      // shoulder each side (roadWidth adds CURBSIDE), so put the line at the shoulder edge
+      // rather than half a metre from the asphalt, where it read as a parking-lane stripe.
+      if (freeway) {
+        const count = Number.isFinite(lanes) ? lanes : Math.max(2, Math.round(road.width / 3.3));
+        const shoulder = THREE.MathUtils.clamp((road.width - count * 3.3) / 2, 0.4, 1.6);
+        const edge = half - shoulder;
+        paint(-edge, -edge + 0.15, WHITE);
+        paint(edge - 0.15, edge, WHITE);
       }
       // Green bike lanes with a white edge line, inside the parking lane.
       for (const [on, side] of [[road.bike.right, 1], [road.bike.left, -1]] as const) {
@@ -1383,8 +1408,11 @@ export function buildStreetMesh(roads: Road[], markings: MeshData, decks: MeshDa
       }
       decks.quad(c0, c1, d1, d0);
     }
+    const freeway = !!freeways?.has(road);
     // Low parapets: they keep the car on the deck and read as a bridge edge from the park.
-    for (const side of [1, -1]) {
+    // A freeway deck gets the swept jersey wall laid after this mesh instead; a second wall at
+    // the same edge would z-fight and read as two barriers.
+    if (!freeway) for (const side of [1, -1]) {
       const inner = side * (half - PARAPET_THICK);
       const outer = side * half;
       for (let i = 1; i < st.length; i++) {
@@ -1432,16 +1460,177 @@ export function buildStreetMesh(roads: Road[], markings: MeshData, decks: MeshDa
         );
       }
     };
-    if (!road.oneway && road.width >= 6.5) {
-      line(-0.22, -0.1, YELLOW);
-      line(0.1, 0.22, YELLOW);
-    }
-    if (road.width >= 7) {
-      line(-half + PARAPET_THICK + 0.17, -half + PARAPET_THICK + 0.3, WHITE);
-      line(half - PARAPET_THICK - 0.3, half - PARAPET_THICK - 0.17, WHITE);
+    const dashLine = (o: number, color: THREE.Color) => {
+      for (let i = 1; i < st.length; i++) {
+        if (((along[i - 1] + along[i]) / 2) % 12 >= 3) continue;
+        const a = st[i - 1];
+        const b = st[i];
+        markings.quad(
+          markings.vert(a.x + a.nx * (o - 0.07), a.h + MARK_LIFT, a.z + a.nz * (o - 0.07), color),
+          markings.vert(b.x + b.nx * (o - 0.07), b.h + MARK_LIFT, b.z + b.nz * (o - 0.07), color),
+          markings.vert(b.x + b.nx * (o + 0.07), b.h + MARK_LIFT, b.z + b.nz * (o + 0.07), color),
+          markings.vert(a.x + a.nx * (o + 0.07), a.h + MARK_LIFT, a.z + a.nz * (o + 0.07), color),
+        );
+      }
+    };
+    if (freeway) {
+      // A freeway deck is a carriageway, not a car park: lane dashes all the way across, and
+      // the solid edge line at the shoulder instead of tucked behind the old parapet.
+      const tagged = parseInt(road.way.tags.lanes ?? '', 10);
+      const lanes = Number.isFinite(tagged) && tagged > 0
+        ? tagged
+        : Math.max(2, Math.round((road.width - 3) / 3.3));
+      const travel = Math.min(road.width - 1, lanes * 3.3);
+      for (let k = 1; k < lanes; k++) dashLine(-travel / 2 + (k * travel) / lanes, WHITE);
+      const shoulder = THREE.MathUtils.clamp((road.width - lanes * 3.3) / 2, 0.4, 1.6);
+      const edge = half - shoulder;
+      line(-edge, -edge + 0.15, WHITE);
+      line(edge - 0.15, edge, WHITE);
+    } else {
+      if (!road.oneway && road.width >= 6.5) {
+        line(-0.22, -0.1, YELLOW);
+        line(0.1, 0.22, YELLOW);
+      }
+      if (road.width >= 7) {
+        line(-half + PARAPET_THICK + 0.17, -half + PARAPET_THICK + 0.3, WHITE);
+        line(half - PARAPET_THICK - 0.3, half - PARAPET_THICK - 0.17, WHITE);
+      }
     }
   }
   return { openings, runs };
+}
+
+// ---------- core freeways ----------
+/** Motorway refs whose carriageways continue into the region as I-5 and I-90. */
+const FREEWAY_REF = /^I ?(?:5|90)(?:\s|$)/;
+
+/**
+ * The core's I-5 and its ramps: the roads whose jersey walls must continue the region's at the
+ * city edge. Seeded by ref, then flooded through motorway links the way highways.ts selects the
+ * region's ramps, so an off-ramp that touches I-5 gets the same walls on both sides of the seam.
+ * SR 99, Aurora and the Colman Dock trunks are excluded: they are surface streets with kerbs,
+ * not the continuous motorway the region walls.
+ */
+export function freewayRoads(roads: Road[]): Set<Road> {
+  const byNode = new Map<number, Road[]>();
+  for (const road of roads) {
+    for (const node of new Set(road.way.nodes)) {
+      const list = byNode.get(node);
+      if (list) list.push(road);
+      else byNode.set(node, [road]);
+    }
+  }
+  const selected = new Set<Road>();
+  const queue: Road[] = [];
+  for (const road of roads) {
+    const tags = road.way.tags;
+    if (!/^(motorway|trunk)$/.test(tags.highway ?? '')) continue;
+    const refs = (tags.ref ?? '').toUpperCase().replace(/-/g, ' ').split(';');
+    if (!refs.some((r) => FREEWAY_REF.test(r.trim()))) continue;
+    selected.add(road);
+    queue.push(road);
+  }
+  while (queue.length) {
+    const road = queue.pop()!;
+    for (const node of road.way.nodes) {
+      for (const other of byNode.get(node) ?? []) {
+        if (selected.has(other) || !/^(motorway_link|trunk_link)$/.test(other.way.tags.highway ?? '')) continue;
+        selected.add(other);
+        queue.push(other);
+      }
+    }
+  }
+  return selected;
+}
+
+export interface CoreBarrierAudit {
+  /** Barrier triangles emitted after the last pass. */
+  walls: number;
+  /** Re-layout passes the lane sweep forced. */
+  passes: number;
+  /** Barrier triangles reopened because they sat in a live lane. */
+  reopened: number;
+  /** Per-kind audit counts (empty means the audit found nothing). */
+  counts: Record<string, number>;
+  samples: string[];
+  /** Offenders left after the last pass: the acceptance gate. */
+  left: number;
+}
+
+/**
+ * Jersey walls along both edges of every core freeway and ramp, with the region's lane sweep as
+ * the acceptance gate. A span the sweep finds inside a live lane is banned and the wall is laid
+ * again around the opening, so a ramp merge can never carry a wall across its own lane.
+ */
+export function buildCoreFreewayBarriers(roads: Road[], freeways: Set<Road>, decks: MeshData): CoreBarrierAudit {
+  const index = new BarrierRoadIndex();
+  roads.forEach((road, i) => index.add(road, i));
+  const ends = roads.flatMap((road, i) => {
+    if (!road.heights.length) return [];
+    const last = road.pts.length - 1;
+    return [0, last].map((k) => ({
+      x: road.pts[k][0], z: road.pts[k][1], r: road.width / 2, h: road.heights[k], road: i,
+    }));
+  });
+  const soup = new BarrierSoup();
+  const lay = (bans: Map<number, BarrierBan[]>) => {
+    roads.forEach((road, i) => {
+      if (!freeways.has(road) || !road.heights.length) return;
+      soup.kind = 'barrier';
+      soup.road = i;
+      for (const side of [1, -1] as const) {
+        const ban = bans.get(i)?.find((b) => b.side === side)?.stations ?? null;
+        for (const run of barrierRuns(road, index, i, ends, side, ban)) sweepWall(soup, run, road.width / 2 + 0.05);
+      }
+    });
+  };
+  lay(new Map());
+  let audit = auditLaneClearance(roads, soup);
+  let passes = 0;
+  let reopened = 0;
+  const bans = new Map<number, BarrierBan[]>();
+  while (passes < 3 && audit.offenders.length) {
+    const tried = audit.offenders.length;
+    for (const hit of audit.offenders) {
+      const road = roads[hit.road];
+      if (!road) continue;
+      let best = 0;
+      let bestD = Infinity;
+      for (let i = 0; i < road.pts.length; i++) {
+        const d = Math.hypot(road.pts[i][0] - hit.x, road.pts[i][1] - hit.z);
+        if (d < bestD) { bestD = d; best = i; }
+      }
+      const [nx, nz] = stationNormal(road, best);
+      const side: 1 | -1 = (hit.x - road.pts[best][0]) * nx + (hit.z - road.pts[best][1]) * nz >= 0 ? 1 : -1;
+      const list = bans.get(hit.road) ?? [];
+      let ban = list.find((b) => b.side === side);
+      if (!ban) {
+        ban = { side, stations: new Uint8Array(road.pts.length) };
+        list.push(ban);
+        bans.set(hit.road, list);
+      }
+      // A barrier span is one 6 m segment: ban the stations within 10 m of the offending
+      // triangle so the rebuilt wall ends clear of the lane, not on its edge.
+      for (let i = Math.max(0, best - 2); i <= Math.min(road.pts.length - 1, best + 2); i++) {
+        if (Math.hypot(road.pts[i][0] - hit.x, road.pts[i][1] - hit.z) < 10) ban.stations[i] = 1;
+      }
+    }
+    removeTrianglesByKind(soup, 'barrier');
+    lay(bans);
+    audit = auditLaneClearance(roads, soup);
+    passes++;
+    reopened += tried;
+    console.log(`core freeway barrier sweep pass ${passes}: ${tried} lane tris reopened, ${audit.offenders.length} left`);
+  }
+  soup.appendTo(decks);
+  return {
+    walls: soup.idx.length / 3,
+    passes,
+    reopened,
+    counts: audit.counts,
+    samples: audit.samples,
+    left: audit.offenders.length,
+  };
 }
 
 // ---------- street network export (HUD street names, minimap, routing) ----------
@@ -1588,6 +1777,8 @@ export interface Furniture {
 }
 
 const LAMP_SPACING = 32;
+/** The region's freeway lights stand every ~58 m; the core must not change cadence at the seam. */
+const FREEWAY_LAMP_SPACING = 58;
 
 export function placeFurniture(
   roads: Road[],
@@ -1595,6 +1786,7 @@ export function placeFurniture(
   nodeTags: Map<number, Tags>,
   terrain: Float32Array,
   index: SegmentIndex,
+  freeways?: Set<Road>,
 ): Furniture {
   const junctions = findJunctions(roads, nodes);
   const near = (list: { x: number; z: number }[], x: number, z: number, r: number) => list.some((p) => Math.hypot(p.x - x, p.z - z) < r);
@@ -1656,6 +1848,33 @@ export function placeFurniture(
       const x = bx + nx * off * side;
       const z = bz + nz * off * side;
       if (onSidewalk(index, x, z) && !near(lamps, x, z, 14)) lamps.push({ x, y: road.heights[i], z, r: Math.atan2(-nx * side, -nz * side) });
+    }
+  }
+  // Freeway shoulder lights: the region puts a cobra head just inside the jersey wall every
+  // ~58 m; match it across the seam. A merge mouth where another roadway covers the shoulder
+  // skips the lamp rather than standing a pole in a live ramp lane.
+  if (freeways) {
+    for (const road of roads) {
+      if (!freeways.has(road) || !road.heights.length) continue;
+      let travelled = 26;
+      let side = 1;
+      for (let i = 1; i < road.pts.length; i++) {
+        const [ax, az] = road.pts[i - 1];
+        const [bx, bz] = road.pts[i];
+        const len = Math.hypot(bx - ax, bz - az) || 1;
+        travelled += len;
+        if (travelled < FREEWAY_LAMP_SPACING) continue;
+        travelled = 0;
+        const nx = -(bz - az) / len;
+        const nz = (bx - ax) / len;
+        const off = road.width / 2 - 0.35;
+        const x = bx + nx * off * side;
+        const z = bz + nz * off * side;
+        const h = road.heights[i];
+        const covered = index.overlapping(x, z, road.way.id, -0.2).some((o) => Math.abs(o.h - h) < 2.5);
+        if (!covered && !near(lamps, x, z, 14)) lamps.push({ x, y: h, z, r: Math.atan2(-nx * side, -nz * side) });
+        side = -side;
+      }
     }
   }
   // OSM-mapped lights fill gaps, but only where they really stand on a sidewalk.

@@ -39,6 +39,8 @@ export class StreetLookup {
   /** Per segment: x1, z1, x2, z2. */
   private readonly segs: number[] = [];
   private readonly segRoad: number[] = [];
+  /** The last road we named: at an intersection the cross street must not steal the HUD. */
+  private current = -1;
 
   constructor(
     private readonly net: StreetNetwork,
@@ -125,20 +127,49 @@ export class StreetLookup {
     return best;
   }
 
+  /** Is (x,z) still inside this road's asphalt? Used to keep a name through an intersection. */
+  private onRoad(road: number, x: number, z: number): boolean {
+    const width = this.net.roads[road].w;
+    for (const id of this.grid.get(this.key(Math.floor(x / CELL), Math.floor(z / CELL))) ?? []) {
+      if (this.segRoad[id] !== road) continue;
+      const o = id * 4;
+      const [x1, z1, x2, z2] = [this.segs[o], this.segs[o + 1], this.segs[o + 2], this.segs[o + 3]];
+      const vx = x2 - x1;
+      const vz = z2 - z1;
+      const len2 = vx * vx + vz * vz || 1;
+      const t = Math.max(0, Math.min(1, ((x - x1) * vx + (z - z1) * vz) / len2));
+      if (Math.hypot(x - (x1 + vx * t), z - (z1 + vz * t)) <= width / 2 + 0.4) return true;
+    }
+    return false;
+  }
+
   label(road: number): string {
     const r = this.net.roads[road];
     return r.n >= 0 ? this.net.names[r.n] : fallbackName(r.h);
   }
 
-  /** Name of the street we're on, or null when off-road (parking lot, plaza, sidewalk). */
+  /**
+   * Name of the street we're on, or null when off-road (parking lot, plaza, sidewalk).
+   * At an intersection the car is inside both roadways; the road we were already on wins until
+   * its asphalt is actually behind us. That is what stops 15th & E Highland reading "E Highland
+   * Dr" while the car is still on 15th (the heading-only picker had no memory).
+   */
   streetAt(x: number, z: number, dx: number, dz: number): string | null {
     const road = this.roadAt(x, z, dx, dz);
-    return road < 0 ? null : this.label(road);
+    if (road < 0) {
+      this.current = -1;
+      return null;
+    }
+    if (road !== this.current && this.current >= 0 && this.onRoad(this.current, x, z)) return this.label(this.current);
+    this.current = road;
+    return this.label(road);
   }
 
   /** First differently-named street crossing our path within `range` meters ahead. */
   nextCross(x: number, z: number, dx: number, dz: number, current: string | null, range = 160): string | null {
-    for (let s = 8; s <= range; s += 4) {
+    // Start close to the bonnet: the old 8 m first sample went blind just as the car entered
+    // the crossing street's asphalt, so the HUD dropped "Next" at exactly the junction.
+    for (let s = 3; s <= range; s += 3) {
       const px = x + dx * s;
       const pz = z + dz * s;
       // Look for a road running across our heading here.

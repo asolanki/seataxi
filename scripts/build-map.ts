@@ -24,13 +24,13 @@ import * as THREE from 'three';
 import { existsSync } from 'node:fs';
 import { CACHE_DIR, OUT_DIR } from './area.ts';
 import {
-  buildTerrain, CELL, COLS, DEPTH, LAKE_LEVEL, lakeLevelRings, MeshData, ringMask, ROWS, sampleGrid, SEABED, WIDTH, wayRing, X0, Z0, loadOsm,
+  buildTerrain, CELL, COLS, DEPTH, LAKE_LEVEL, lakeLevelRings, MeshData, pointInRing, ringMask, ROWS, sampleGrid, SEABED, WIDTH, wayRing, X0, Z0, loadOsm,
   type Ring,
 } from './lib/mapdata.ts';
-import { buildRoads, buildStreetMesh, carveRoads, exportStreets, groundBridges, parkRings, placeFurniture, roadRoughness, SegmentIndex, type Road } from './lib/streets.ts';
+import { buildCoreFreewayBarriers, buildRoads, buildStreetMesh, carveRoads, exportStreets, freewayRoads, groundBridges, parkRings, placeFurniture, roadRoughness, SegmentIndex, type Road } from './lib/streets.ts';
 import { buildPassages, buildPiers, buildPortals, buildTubes, raiseLids } from './lib/structures.ts';
 import { buildBuildings, collectFootprints, footprintRaster, NEIGHBORHOODS, placeTrees, StreetPoints } from './lib/city.ts';
-import { buildLandmarks, LANDMARK_BUILDING_NAMES, PARK_LANDMARK_WAYS, type ParkLandmarks, type PikeCorner } from './lib/landmarks.ts';
+import { buildLandmarks, LANDMARK_BUILDING_NAMES, PARK_LANDMARK_WAYS, RESERVOIR_WAY, type ParkLandmarks, type PikeCorner, type PoolRing } from './lib/landmarks.ts';
 import { buildRoutes, poiSigns } from './lib/routes.ts';
 import { buildSeawall, PROMENADE } from './lib/waterfront.ts';
 import { buildFarField, FAR_CACHE_FILES, type FarBlock } from './lib/farfield.ts';
@@ -84,6 +84,24 @@ function classifyGround(parks: Ring[], terrain: Float32Array, lid: Uint8Array): 
     }
   }
   return cls;
+}
+
+/** Mark every 2 m cell whose centre lies inside a water ring: trunks never stand in a pond. */
+function blockRing(mask: Uint8Array, ring: Ring) {
+  let minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity;
+  for (const [x, z] of ring) {
+    minX = Math.min(minX, x); maxX = Math.max(maxX, x);
+    minZ = Math.min(minZ, z); maxZ = Math.max(maxZ, z);
+  }
+  const c0 = Math.max(0, Math.floor((minX - X0) / CELL));
+  const c1 = Math.min(COLS - 1, Math.ceil((maxX - X0) / CELL));
+  const r0 = Math.max(0, Math.floor((minZ - Z0) / CELL));
+  const r1 = Math.min(ROWS - 1, Math.ceil((maxZ - Z0) / CELL));
+  for (let r = r0; r <= r1; r++) {
+    for (let c = c0; c <= c1; c++) {
+      if (pointInRing(X0 + c * CELL, Z0 + r * CELL, ring)) mask[r * COLS + c] = 1;
+    }
+  }
 }
 
 /** Where Pike Street meets Pike Place, and the direction up Pike toward 1st Ave. */
@@ -553,7 +571,16 @@ async function main() {
 
   const marks = new MeshData();
   const decks = new MeshData();
-  const deckGaps = buildStreetMesh(roads, marks, decks);
+  // I-5 and its ramps: the walls and markings that must continue the region's at E Roanoke.
+  const freeways = freewayRoads(roads);
+  const deckGaps = buildStreetMesh(roads, marks, decks, freeways);
+  const barrierAudit = buildCoreFreewayBarriers(roads, freeways, decks);
+  console.log(
+    `core freeway barriers: ${freeways.size} roads in the set, ${Math.round(barrierAudit.walls / 1000)}k tris, ` +
+      `${barrierAudit.passes} re-layout passes (${barrierAudit.reopened} lane tris reopened); ` +
+      `core freeway lane audit: ${Object.entries(barrierAudit.counts).map(([k, v]) => `${k} ${v}`).join(', ') || 'clear'} ` +
+      `(${barrierAudit.left} live-lane barrier triangles)${barrierAudit.samples.length ? ` — ${barrierAudit.samples.join(' | ')}` : ''}`,
+  );
   const streetIndex = new SegmentIndex();
   for (const r of roads) streetIndex.add(r);
   const portalCount = buildPortals(lids.portals, terrain, decks);
@@ -567,14 +594,38 @@ async function main() {
   console.log(`seawall: ${seawall.toFixed(0)} m`);
   console.log(`markings ${(marks.idx.length / 3 / 1000).toFixed(0)}k tris, decks ${(decks.idx.length / 3 / 1000).toFixed(1)}k tris (${portalCount} portals, ${passageCount} lit passages, ${pierCount} bridge piers, ${deckGaps.openings} deck junction openings on ${deckGaps.runs} runs)`);
 
-  const { outlines, parts } = collectFootprints(osm.ways, osm.relations, osm.nodes, byId);
+  // OSM ponds, reflecting pools and fountain basins on land (the bay comes from the DEM).
+  // The Volunteer Park Reservoir is flagged so landmarks.ts gives it the 22-ft basin and
+  // parapet walkway rather than a generic 0.35 m pool curb.
+  const poolRings: PoolRing[] = osm.ways
+    .filter((w) => w.tags.natural === 'water' && w.nodes[0] === w.nodes[w.nodes.length - 1])
+    .map((w) => ({
+      ring: w.nodes.slice(0, -1).map((id) => osm.nodes.get(id)).filter((p): p is [number, number] => !!p),
+      reservoir: w.id === RESERVOIR_WAY,
+    }))
+    .filter((p) => p.ring.length >= 3 && Math.min(...p.ring.map(([x, z]) => sampleGrid(terrain, x, z))) > PROMENADE - 1);
+  const poolAt = (x: number, z: number) => poolRings.some((p) => pointInRing(x, z, p.ring));
+  // A footprint inside an inland water polygon is a pump house or utility whose OSM outline the
+  // water covers; extruding it puts a building in the reservoir. Piers are not poolRings (the
+  // filter above keeps only water above the promenade), so the waterfront keeps its sheds.
+  const outsidePools = (f: { outer: Ring }) => {
+    const ring = f.outer;
+    return !poolAt(
+      ring.reduce((s, p) => s + p[0], 0) / ring.length,
+      ring.reduce((s, p) => s + p[1], 0) / ring.length,
+    );
+  };
+  const collected = collectFootprints(osm.ways, osm.relations, osm.nodes, byId);
+  const outlines = collected.outlines.filter(outsidePools);
+  const parts = collected.parts.filter(outsidePools);
+  const skippedInPools = collected.outlines.length + collected.parts.length - outlines.length - parts.length;
   const skip = new Set(LANDMARK_BUILDING_NAMES);
   // Named shops from the POI passes: their buildings get shopfronts and painted signs.
   const shopSigns = poiSigns(osm);
   const buildings = buildBuildings(outlines, parts, terrain, streetIndex, new StreetPoints(roads), (f) => skip.has(f.tags.name ?? ''), shopSigns);
   console.log(
     `buildings: ${buildings.total} solids (${buildings.estimated} heights estimated, ${buildings.lifted} lifted over streets) ` +
-      `from ${outlines.length} outlines + ${parts.length} parts, ${shopSigns.length} shop signs`,
+      `from ${outlines.length} outlines + ${parts.length} parts, ${shopSigns.length} shop signs, ${skippedInPools} skipped inside inland water`,
   );
 
   const pike = pikeCorner(roads, osm.nodes);
@@ -588,11 +639,6 @@ async function main() {
     pergola: pergolaWay ? pergolaWay.nodes.slice(0, -1).map((id) => osm.nodes.get(id)).filter((p): p is [number, number] => !!p) : null,
     totems: [...osm.nodeTags].filter(([, t]) => t.artwork_type === 'totem_pole').map(([id]) => osm.nodes.get(id)).filter((p): p is [number, number] => !!p),
   };
-  // OSM ponds, reflecting pools and fountain basins on land (the bay comes from the DEM).
-  const poolRings = osm.ways
-    .filter((w) => w.tags.natural === 'water' && w.nodes[0] === w.nodes[w.nodes.length - 1])
-    .map((w) => w.nodes.slice(0, -1).map((id) => osm.nodes.get(id)).filter((p): p is [number, number] => !!p))
-    .filter((r) => r.length >= 3 && Math.min(...r.map(([x, z]) => sampleGrid(terrain, x, z))) > PROMENADE - 1);
   // Volunteer Park and the chapel: their hand-built versions stand at the OSM outlines they
   // replace (see landmarks.ts). Black Sun is a node, so its OSM position comes straight from OSM.
   const parkWay = (id: number) => {
@@ -624,8 +670,9 @@ async function main() {
   const far = farReady ? await buildFarField(terrain, ground, region ?? undefined) : null;
   console.log(far ? far.summary : 'far field: SKIPPED, its data is not fetched (MAP_FETCH=far pnpm map:fetch)');
   const occupied = footprintRaster([...outlines, ...parts], true);
+  for (const { ring } of poolRings) blockRing(occupied, ring);
   const trees = placeTrees(osm, byId, roads, ground, occupied, streetIndex, terrain);
-  const { signs, signals, lamps, hydrants, bins } = placeFurniture(roads, osm.nodes, osm.nodeTags, terrain, streetIndex);
+  const { signs, signals, lamps, hydrants, bins } = placeFurniture(roads, osm.nodes, osm.nodeTags, terrain, streetIndex, freeways);
   // Tree grates: a dark square of soil and iron under each street tree, aligned to the street.
   const GRATE = new THREE.Color('#3f3a33');
   for (const t of trees) {

@@ -856,15 +856,20 @@ export function buildBuildings(
   // Hand-built landmarks stand in for their OSM outlines (and so all their parts).
   const solids = planSolids(outlines, parts, terrain, streetPoints, (f) => excluded(f) || LANDMARK_WAYS.has(f.id));
   // Attach each sign to the smallest footprint that contains its door, preferring the outline
-  // over a building:part (a part may cover only the ground floor the shop sits in).
-  const signed = new Map<number, StorefrontSign>();
+  // over a building:part (a part may cover only the ground floor the shop sits in). A big host
+  // (the Market arcade, a Broadway block) may carry two boards, never more: the second sign
+  // still lands by its own door, so the wall stays legible instead of tiled with shop names.
+  const signed = new Map<number, StorefrontSign[]>();
   for (const sign of signs) {
     let host: Footprint | null = null;
     for (const f of [...outlines, ...parts]) {
       if (!pointInRing(sign.x, sign.z, f.outer)) continue;
       if (!host || Math.abs(signedArea(f.outer)) < Math.abs(signedArea(host.outer))) host = f;
     }
-    if (host) signed.set(host.id, sign);
+    if (!host) continue;
+    const list = signed.get(host.id) ?? [];
+    if (list.length < 2) list.push(sign);
+    signed.set(host.id, list);
   }
   for (const s of solids) extrude(mesh, s, terrain, streets, signed.get(s.f.id));
   amazonSpheres(mesh, parts, terrain);
@@ -948,9 +953,9 @@ function passageLintel(x: number, z: number, runs: StreetRun[]): number | null {
   return lintel;
 }
 
-function extrude(mesh: MeshData, s: Solid, terrain: Float32Array, streets: StreetProbe, sign?: StorefrontSign) {
+function extrude(mesh: MeshData, s: Solid, terrain: Float32Array, streets: StreetProbe, signs?: StorefrontSign[]) {
   const { f, area, height, bottom, district, roof } = s;
-  const style = styleFor(f, height, district, !!sign);
+  const style = styleFor(f, height, district, !!signs?.length);
   const massing = MASSING.get(f.id);
   if (massing) {
     extrudeMassing(mesh, s, massing, style, terrain);
@@ -1005,7 +1010,7 @@ function extrude(mesh: MeshData, s: Solid, terrain: Float32Array, streets: Stree
 
   // Awnings over street-facing ground floors.
   if (style.awning && !s.overhead && !s.passage && height > 4.5) addAwnings(mesh, outer, f.id, style.awning, terrain, streets);
-  if (sign && !s.passage && height > 5) storefrontSign(mesh, outer, sign, terrain, streets);
+  if (signs?.length && !s.passage && height > 5) for (const sign of signs) storefrontSign(mesh, outer, sign, terrain, streets);
 
   if (roof.shape !== 'flat') {
     pitchedRoof(mesh, outer, eaves, roof, style);
@@ -1590,6 +1595,14 @@ function coverRaster(osm: OsmData, byId: Map<number, OsmWay>): Uint8Array {
 
 /** Lawn scatter keeps this far from any OSM-mapped tree: a park whose trees are mapped gets only those. */
 const MAPPED_TREE_CLEARANCE = 14;
+/**
+ * Whole-city tree budget. Instanced trees cost no extra draw call per tree (one mesh per 300 m
+ * tile per silhouette), so this is a triangle/instance budget; the dense park and greenbelt
+ * passes spend it where a local sees canopy, and the generic lawn scatter takes what is left.
+ */
+const MAX_TREES = 14000;
+/** Named parks whose OSM outline gets a dense canopy pass rather than the generic lawn dice. */
+const DENSE_PARK = /Volunteer Park|Lake View Cemetery|Cal Anderson Park/;
 
 /**
  * Trees: OSM-mapped trees and tree rows, street trees along named streets, and canopy scattered over
@@ -1615,12 +1628,12 @@ export function placeTrees(
     if (LANDMARK_CLEARINGS.some((k) => Math.hypot(x - k.x, z - k.z) < k.r)) return true;
     return occupied[r * COLS + c] === 1 || streets.clearance(x, z, -1) < 0.8;
   };
-  const push = (x: number, z: number, seed: number, coniferBias: number, grate?: number) => {
+  const push = (x: number, z: number, seed: number, coniferBias: number, grate?: number, size = 1, out: Tree[] = trees) => {
     if (blocked(x, z)) return;
     const h = hash01(seed);
-    trees.push({
+    out.push({
       x, y: sampleGrid(terrain, x, z), z,
-      s: 0.75 + hash01(seed + 3) * 0.6,
+      s: (0.75 + hash01(seed + 3) * 0.6) * size,
       t: h < coniferBias ? 1 : 0,
       r: hash01(seed + 7) * Math.PI * 2,
       g: grate,
@@ -1681,15 +1694,60 @@ export function placeTrees(
       if (road.sidewalk === 0) continue;
       const off = road.width / 2 + Math.min(1.3, road.sidewalk * 0.4);
       for (const side of [1, -1]) {
-        if (rnd() < 0.35) continue;
+        // ~1 street tree per 60 m per side: OSM splits a street into many short ways and each
+        // run used to restart the metre count, so the old 1-in-3 dice planted a tree at almost
+        // every way joint and spent the whole city canopy budget on curbs.
+        if (rnd() < 0.78) continue;
         const along = (rnd() - 0.5) * 3;
         push(bx - dz * off * side + dx * along, bz + dx * off * side + dz * along, road.way.id * 31 + i * 2 + side, 0.08, Math.atan2(dx, dz));
       }
     }
   }
 
-  // Scatter: dense in woods and on greenbelt slopes, sparse on lawns, none on paved or open ground.
+  // Dense canopy in the parks and greenbelts locals judge the map by. OSM tree nodes and rows
+  // above are authoritative; this fills the woods, cemetery rows and park lawns they leave
+  // between. Density and conifer mix differ by place: Volunteer Park and Lake View are Seattle
+  // big conifers with deciduous groups, Cal Anderson is an open lawn with a few broadleaves,
+  // and the steep Capitol Hill greenbelts are nearly all evergreen.
   const cover = coverRaster(osm, byId);
+  const canopy: Tree[] = [];
+  const denseParks = osm.ways.filter((w) => {
+    const name = w.tags.name ?? '';
+    return DENSE_PARK.test(name) && !!w.tags.name && (w.tags.leisure || w.tags.landuse);
+  });
+  for (const way of denseParks) {
+    const ring = wayRing(way, nodes);
+    if (!ring || ring.length < 3) continue;
+    const b = ringBounds(ring);
+    const conifer = way.tags.name === 'Cal Anderson Park' ? 0.2 : 0.48;
+    for (let z = b.minZ; z <= b.maxZ; z += 7) {
+      for (let x = b.minX; x <= b.maxX; x += 7) {
+        const c = Math.round((x - X0) / CELL);
+        const r = Math.round((z - Z0) / CELL);
+        if (c < 0 || r < 0 || c >= COLS || r >= ROWS || !pointInRing(x, z, ring)) continue;
+        const k = r * COLS + c;
+        const keep = cover[k] === Cover.Paved ? 0 : cover[k] === Cover.Wooded ? 0.55 : cover[k] === Cover.Lawn ? 0.22 : 0.35;
+        if (rnd() > keep || nearMapped(x, z)) continue;
+        push(x, z, Math.round(x * 11 + z * 7 + 3), conifer, undefined, 1.15, canopy);
+      }
+    }
+  }
+  // Greenbelt slopes: ground classified as park by slope with no lawn/wood polygon over it.
+  // These are the ivied Capitol Hill and Interlaken banks the freeway cuts through; a 6 m
+  // candidate grid with a high conifer mix reads as a continuous evergreen wall from I-5.
+  for (let r = 0; r < ROWS; r += 3) {
+    for (let c = 0; c < COLS; c += 3) {
+      const k = r * COLS + c;
+      if (ground[k] !== 1 || cover[k] !== Cover.None || rnd() > 0.3) continue;
+      const x = X0 + (c + (rnd() - 0.5) * 3) * CELL;
+      const z = Z0 + (r + (rnd() - 0.5) * 3) * CELL;
+      if (nearMapped(x, z)) continue;
+      push(x, z, Math.round(x * 13 + z * 5 + 11), 0.72, undefined, 1.12, canopy);
+    }
+  }
+
+  // Generic scatter: sparse on lawns, denser in unmapped woods, none on paved or open ground.
+  const general: Tree[] = [];
   const step = 4; // cells: one candidate per 8 m
   for (let r = 0; r < ROWS; r += step) {
     for (let c = 0; c < COLS; c += step) {
@@ -1701,12 +1759,19 @@ export function placeTrees(
       const at = Math.round((z - Z0) / CELL) * COLS + Math.round((x - X0) / CELL);
       // The jittered spot must stay on the same cover (a lawn tree never lands on the plaza next to it).
       if (cover[at] !== cover[k] || (cover[k] === Cover.Lawn && nearMapped(x, z))) continue;
-      push(x, z, Math.round(x * 7 + z * 13), 0.45);
+      push(x, z, Math.round(x * 7 + z * 13), 0.45, undefined, 1, general);
     }
   }
 
-  const max = 9000;
-  if (trees.length <= max) return trees;
-  const keep = max / trees.length;
-  return trees.filter((t) => hash01(Math.round(t.x * 31 + t.z * 17)) < keep);
+  // Spend the budget in priority order: mapped/street trees, then the targeted canopy, then
+  // the generic scatter. A random thinning keeps the geographic spread when a bucket overflows.
+  const capList = (list: Tree[], room: number): Tree[] => {
+    if (list.length <= room) return list;
+    const keep = room / list.length;
+    return list.filter((t) => hash01(Math.round(t.x * 31 + t.z * 17)) < keep);
+  };
+  const keptFixed = capList(trees, MAX_TREES);
+  const keptCanopy = capList(canopy, MAX_TREES - keptFixed.length);
+  const keptGeneral = capList(general, Math.max(0, MAX_TREES - keptFixed.length - keptCanopy.length));
+  return [...keptFixed, ...keptCanopy, ...keptGeneral];
 }

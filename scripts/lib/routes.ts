@@ -73,6 +73,48 @@ const POI_PLACES: PoiPlace[] = [
   { name: 'Black Sun', osm: ['Black Sun'] },
 ];
 /**
+ * More named shopfronts, from the core fetch's shop/amenity nodes on the busiest retail
+ * streets. Sign text is capped at 12 block characters (the board's 3x5 font), and each entry
+ * is anchored to its own OSM node so the board lands on the host building's street wall; the
+ * `near` coordinate disambiguates chains (Caffe Ladro, H Mart, Chipotle) from other branches.
+ * Deliberately not every shop: one sign per block of Broadway/Pike/Pine/15th and the Market's
+ * signature stalls, so the streets read as retail without a board on every building.
+ */
+const SHOP_SIGNS: { text: string; osm: string[]; near: [number, number] }[] = [
+  // Pike Place Market.
+  { text: 'PIKE FISH', osm: ['Pike Place Fish Market'], near: [-122.340729, 47.608632] },
+  { text: "BEECHER'S", osm: ["Beecher's Handmade Cheese"], near: [-122.341816, 47.609582] },
+  { text: 'LE PANIER', osm: ['Le Panier'], near: [-122.342277, 47.609826] },
+  { text: 'MEE SUM', osm: ['Mee Sum Pastry'], near: [-122.341365, 47.609307] },
+  { text: "LOWELL'S", osm: ["Lowell's"], near: [-122.341315, 47.608830] },
+  { text: 'STORYVILLE', osm: ['Storyville Coffee'], near: [-122.340602, 47.608974] },
+  { text: 'PIROSHKY', osm: ['Piroshky Piroshky'], near: [-122.342458, 47.609932] },
+  // 1st Ave.
+  { text: 'SHOWBOX', osm: ['Showbox at the Market'], near: [-122.3394726, 47.6085136] },
+  { text: 'JAPONESSA', osm: ['Japonessa'], near: [-122.339037, 47.608052] },
+  { text: 'PATAGONIA', osm: ['Patagonia'], near: [-122.343901, 47.612034] },
+  { text: 'BISCUIT', osm: ['Biscuit Bitch'], near: [-122.341792, 47.610399] },
+  // Pike / Pine.
+  { text: 'NEUMOS', osm: ['Neumos'], near: [-122.3196108, 47.613954] },
+  { text: "BIG MARIO'S", osm: ["Big Mario's Pizza"], near: [-122.3189279, 47.6139808] },
+  { text: 'POQUITOS', osm: ['Poquitos'], near: [-122.319201, 47.6142354] },
+  { text: 'RHEIN HAUS', osm: ['Rhein Haus Seattle'], near: [-122.3165703, 47.6109242] },
+  { text: 'CUPCAKE', osm: ['Cupcake Royale'], near: [-122.340543, 47.610122] },
+  { text: 'H MART', osm: ['H Mart'], near: [-122.340247, 47.610309] },
+  // Broadway.
+  { text: 'NEIGHBOURS', osm: ['Neighbours'], near: [-122.321034, 47.614424] },
+  { text: 'INSOMNIA', osm: ['Insomnia Cookies'], near: [-122.321009, 47.614535] },
+  { text: 'MUD BAY', osm: ['Mud Bay'], near: [-122.320575, 47.614616] },
+  { text: 'WINGSTOP', osm: ['Wingstop'], near: [-122.320613, 47.618079] },
+  { text: 'CHIPOTLE', osm: ['Chipotle'], near: [-122.320971, 47.613373] },
+  // 15th Ave E.
+  { text: 'BAKERY', osm: ['Bakery Nouveau'], near: [-122.312899, 47.619534] },
+  { text: 'HOPVINE', osm: ['Hopvine Pub'], near: [-122.312828, 47.623369] },
+  { text: 'SMITH', osm: ['Smith'], near: [-122.312523, 47.621535] },
+  { text: 'LADRO', osm: ['Caffe Ladro'], near: [-122.312817, 47.622988] },
+  { text: 'SPICE WAALA', osm: ['Spice Waala'], near: [-122.312486, 47.621701] },
+];
+/**
  * The far side of the service area. Each is a real named place at the end of an exit stub, just
  * inside its ROAD CLOSED barricade; the build snaps it to that barricade's last street node.
  */
@@ -165,6 +207,17 @@ export function poiSigns(osm: OsmData): { text: string; x: number; z: number }[]
   for (const s of EXTRA_SIGNS) {
     const [x, z] = project(s.lon, s.lat);
     signs.push({ text: s.text, x, z });
+  }
+  // The curated retail boards. One host building can carry at most two (city.ts caps them), so
+  // a market arcade with several stalls does not turn into a wall of text.
+  const seen = new Set(signs.map((s) => `${Math.round(s.x)},${Math.round(s.z)}`));
+  for (const s of SHOP_SIGNS) {
+    const p = poiPoint(osm, { name: s.text, osm: s.osm, near: s.near });
+    if (!p) continue;
+    const key = `${Math.round(p[0])},${Math.round(p[1])}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    signs.push({ text: s.text, x: p[0], z: p[1] });
   }
   return signs;
 }

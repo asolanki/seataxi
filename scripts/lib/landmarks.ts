@@ -947,6 +947,9 @@ export const LANDMARK_CLEARINGS = [
   { x: FOUNTAIN_X, z: FOUNTAIN_Z, r: FOUNTAIN_R + 3 },
   // Black Sun stands on the reservoir's east lawn; keep the scatter off its granite pad.
   { x: BLACK_SUN_POS[0], z: BLACK_SUN_POS[1], r: 5 },
+  // Volunteer Park Reservoir's walkway and parapet (OSM way 160552456, centre of its ring).
+  // The water ring itself is blocked in build-map; this clears the concrete rim and the fence.
+  { x: 1289.4, z: -1856.6, r: 88 },
 ];
 
 // ---------- registry ----------
@@ -1027,12 +1030,148 @@ const POOL_WATER = new THREE.Color('#4a7f8b');
 const POOL_CURB = new THREE.Color('#b9b4aa');
 const POOL_CURB_WIDTH = 0.45;
 const POOL_CURB_HEIGHT = 0.35;
-function pools(mesh: MeshData, rings: Ring[], terrain: Float32Array) {
+
+/** One inland water polygon; the Volunteer Park basin gets the real reservoir treatment. */
+export interface PoolRing {
+  ring: Ring;
+  reservoir: boolean;
+}
+
+/** OSM way 160552456: Volunteer Park Reservoir, 22 ft (6.7 m) deep. */
+export const RESERVOIR_WAY = 160552456;
+/** The reservoir's true basin depth: 22 ft, the figure the park's own plaque gives. */
+const RESERVOIR_DEPTH = 6.7;
+/** Concrete walkway between the water and the parapet. */
+const RESERVOIR_WALK = 2.6;
+/** Reveal from waterline to the walkway: enough that the basin reads as a hole, not a slab. */
+const RESERVOIR_REVEAL = 0.75;
+const RESERVOIR_PARAPET = 0.9;
+const RESERVOIR_PARAPET_THICK = 0.32;
+const RESERVOIR_WATER_DEEP = new THREE.Color('#24555f');
+const RESERVOIR_WATER_MID = new THREE.Color('#3f7d86');
+const RESERVOIR_WATER_EDGE = new THREE.Color('#7fb0b2');
+const RESERVOIR_BASIN = new THREE.Color('#3d4a4b');
+const RESERVOIR_WALK_COLOR = new THREE.Color('#b9b4aa');
+const RESERVOIR_WALK_EDGE = new THREE.Color('#8f897f');
+const RESERVOIR_PARAPET_COLOR = new THREE.Color('#c9c3b6');
+const RESERVOIR_PARAPET_TOP = new THREE.Color('#a8a49a');
+
+/**
+ * Volunteer Park Reservoir: a concrete parapet walkway around a 22-ft basin. The water surface
+ * is a three-band vertex gradient (deep teal centre, pale shallow rim) instead of one flat slab;
+ * the inner basin wall runs the full 6.7 m down to a floor, and the walkway/parapet stand proud
+ * of the lawn so the whole thing reads as a reservoir from 15th and from the park paths.
+ * Dimensions: 22 ft depth from the park's interpretation panel; rim/walkway from the visible
+ * concrete coping and the fence line in the Olmsted plan.
+ */
+function reservoir(mesh: MeshData, ring: Ring, terrain: Float32Array) {
+  const n = ring.length;
+  if (n < 3) return;
+  const hs = ring.map(([x, z]) => sampleGrid(terrain, x, z));
+  const high = Math.max(...hs);
+  const low = Math.min(...hs);
+  const water = high + 0.15;
+  const walkTop = water + RESERVOIR_REVEAL + 0.2;
+  const floor = water - RESERVOIR_DEPTH;
+  const [cx, cz] = ring.reduce((s, p) => [s[0] + p[0] / n, s[1] + p[1] / n], [0, 0]);
+
+  // Outward normal of one edge, tested against the ring so a reversed OSM winding cannot turn
+  // the walkway inside out.
+  const edgeNormal = (ax: number, az: number, bx: number, bz: number): [number, number] => {
+    const len = Math.hypot(bx - ax, bz - az) || 1;
+    let nx = (bz - az) / len;
+    let nz = -(bx - ax) / len;
+    if (pointInRing((ax + bx) / 2 + nx * 0.5, (az + bz) / 2 + nz * 0.5, ring)) { nx = -nx; nz = -nz; }
+    return [nx, nz];
+  };
+  const edged = ring.map((p, i) => {
+    const q = ring[(i + 1) % n];
+    return edgeNormal(p[0], p[1], q[0], q[1]);
+  });
+  // Miter the per-vertex normals so adjacent offset quads meet without a wedge gap.
+  const normals = ring.map((_, i) => {
+    const a = edged[(i - 1 + n) % n];
+    const b = edged[i];
+    let nx = a[0] + b[0];
+    let nz = a[1] + b[1];
+    const len = Math.hypot(nx, nz) || 1;
+    nx /= len;
+    nz /= len;
+    const scale = 1 / Math.max(0.55, nx * b[0] + nz * b[1]);
+    return [nx * scale, nz * scale] as [number, number];
+  });
+  const offset = (p: [number, number], d: number, i: number): [number, number] => [p[0] + normals[i][0] * d, p[1] + normals[i][1] * d];
+
+  // Water: a deep centre, a mid band and a pale green edge, so the surface reads as depth
+  // rather than one flat slab. Both windings: the surface is viewed from above and from the rim.
+  const center = mesh.vert(cx, water, cz, RESERVOIR_WATER_DEEP);
+  const mids = ring.map((p) => {
+    const m = [cx + (p[0] - cx) * 0.58, cz + (p[1] - cz) * 0.58];
+    return mesh.vert(m[0], water, m[1], RESERVOIR_WATER_MID);
+  });
+  const rims = ring.map((p) => mesh.vert(p[0], water, p[1], RESERVOIR_WATER_EDGE));
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    mesh.tri(center, mids[i], mids[j]); mesh.tri(center, mids[j], mids[i]);
+    mesh.tri(mids[i], rims[i], rims[j]); mesh.tri(mids[i], rims[j], rims[i]);
+  }
+  // Basin floor at -6.7 m, closed so the inner wall reads as a wall and not a floating skirt.
+  const floorCenter = mesh.vert(cx, floor, cz, RESERVOIR_BASIN.clone().multiplyScalar(0.7));
+  const floorRim = ring.map((p) => mesh.vert(p[0], floor, p[1], RESERVOIR_BASIN));
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    mesh.tri(floorCenter, floorRim[i], floorRim[j]); mesh.tri(floorCenter, floorRim[j], floorRim[i]);
+  }
+
+  // Walkway ring, parapet ring and their faces.
+  const walk = ring.map((p, i) => offset(p, RESERVOIR_WALK, i));
+  const wall = walk.map((p, i) => offset(p, RESERVOIR_PARAPET_THICK, i));
+  const top = walkTop + RESERVOIR_PARAPET;
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    const [p, q] = [ring[i], ring[j]];
+    const [wp, wq] = [walk[i], walk[j]];
+    const [kp, kq] = [wall[i], wall[j]];
+    // Inner basin wall, from the floor up through the water to the walkway lip.
+    alsoSides(mesh, p, q, floor, walkTop, RESERVOIR_BASIN, RESERVOIR_WALK_EDGE);
+    // Walkway: top, inner face above the waterline, outer face down to the lawn.
+    bothSurface(mesh, [p[0], walkTop, p[1]], [q[0], walkTop, q[1]], [wq[0], walkTop, wq[1]], [wp[0], walkTop, wp[1]], RESERVOIR_WALK_COLOR);
+    alsoSides(mesh, p, q, water + RESERVOIR_REVEAL, walkTop, RESERVOIR_WALK_EDGE, RESERVOIR_WALK_COLOR);
+    alsoSides(mesh, wp, wq, low - 0.4, walkTop, RESERVOIR_WALK_EDGE, RESERVOIR_WALK_COLOR);
+    // Parapet: inner face, top cap, outer face. The outer face drops to the lawn so no gap shows.
+    alsoSides(mesh, wp, wq, walkTop, top, RESERVOIR_PARAPET_COLOR, RESERVOIR_PARAPET_TOP);
+    bothSurface(mesh, [wp[0], top, wp[1]], [wq[0], top, wq[1]], [kq[0], top, kq[1]], [kp[0], top, kp[1]], RESERVOIR_PARAPET_TOP);
+    alsoSides(mesh, kp, kq, low - 0.4, top, RESERVOIR_PARAPET_COLOR, RESERVOIR_PARAPET_COLOR);
+  }
+}
+
+/** A flat quad drawn both ways, so a top surface never disappears from a low camera. */
+function bothSurface(mesh: MeshData, a: number[], b: number[], c: number[], d: number[], color: THREE.Color) {
+  const v = [a, b, c, d].map((p) => mesh.vert(p[0], p[1], p[2], color));
+  mesh.quad(v[0], v[1], v[2], v[3]);
+  mesh.quad(v[0], v[3], v[2], v[1]);
+}
+
+/** A vertical quad between two plan points, drawn both ways with a top and bottom colour. */
+function alsoSides(mesh: MeshData, a: [number, number], b: [number, number], y0: number, y1: number, bottom: THREE.Color, top: THREE.Color) {
+  const v = [
+    mesh.vert(a[0], y0, a[1], bottom), mesh.vert(b[0], y0, b[1], bottom),
+    mesh.vert(b[0], y1, b[1], top), mesh.vert(a[0], y1, a[1], top),
+  ];
+  mesh.quad(v[0], v[1], v[2], v[3]);
+  mesh.quad(v[0], v[3], v[2], v[1]);
+}
+
+function pools(mesh: MeshData, rings: PoolRing[], terrain: Float32Array) {
   const both = (color: THREE.Color, ...p: number[]) => {
     const k = [0, 3, 6, 9].map((o) => mesh.vert(p[o], p[o + 1], p[o + 2], color));
     mesh.quad(k[0], k[1], k[2], k[3]); mesh.quad(k[0], k[3], k[2], k[1]);
   };
-  for (const ring of rings) {
+  for (const { ring, reservoir: isReservoir } of rings) {
+    if (isReservoir) {
+      reservoir(mesh, ring, terrain);
+      continue;
+    }
     const hs = ring.map(([x, z]) => sampleGrid(terrain, x, z));
     const low = Math.min(...hs), high = Math.max(...hs);
     const water = high + 0.08;
@@ -1068,7 +1207,7 @@ export function buildLandmarks(
   monorailLines: [number, number][][],
   canStand: (x: number, z: number) => boolean,
   pioneer: { pergola: Ring | null; totems: [number, number][] },
-  poolRings: Ring[],
+  poolRings: PoolRing[],
   park: ParkLandmarks,
 ): LandmarkResult {
   const mesh = new MeshData();
