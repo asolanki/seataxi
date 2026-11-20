@@ -216,8 +216,24 @@ function lampGroup(lamps: RegionLampData[], gradient: THREE.Texture): { group: T
 }
 
 /**
- * Add the deferred highway region: one mesh per packed tile, trimesh colliders on road decks and
- * barriers, simple box colliders for far buildings beside the roads, signs and lamps.
+ * Region tiles are 300 m, so a freeway view crosses dozens of them per layer. Index ranges into
+ * the same layer buffers are merged into chunks of this size (m) before they reach the GPU: the
+ * whole region costs a handful of draws instead of 1,400, and the chunk bounds still frustum
+ * cull and obey each layer's draw range.
+ */
+const REGION_CHUNK = 1500;
+
+/** Concatenated index ranges of one merged region chunk. */
+interface RegionChunk {
+  box: THREE.Box3;
+  range: number;
+  /** [start, count] pairs into the layer's index buffer. */
+  parts: number[];
+}
+
+/**
+ * Add the deferred highway region: one mesh per merged tile chunk, trimesh colliders on road decks
+ * and barriers, simple box colliders for far buildings beside the roads, signs and lamps.
  */
 export function createRegion(
   scene: THREE.Scene,
@@ -270,22 +286,22 @@ export function createRegion(
             polygonOffsetUnits: layer.name === 'ground' ? -2 : 0,
           });
     const collides = new Set(layer.collideTiles);
+    const chunks = new Map<string, RegionChunk>();
     let tileIndex = 0;
     for (let t = 0; t < tileTable.length; t += TILE_STRIDE) {
       const [start, count, x0, y0, z0, x1, y1, z1, range] = tileTable.subarray(t, t + TILE_STRIDE);
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', position);
-      geo.setAttribute('normal', normal);
-      geo.setAttribute('color', color);
-      geo.setIndex(new THREE.BufferAttribute(idx.subarray(start, start + count), 1));
+      const key = `${Math.floor((x0 + x1) / 2 / REGION_CHUNK)},${Math.floor((z0 + z1) / 2 / REGION_CHUNK)}`;
       const box = new THREE.Box3(new THREE.Vector3(x0, y0, z0), new THREE.Vector3(x1, y1, z1));
-      geo.boundingBox = box;
-      geo.boundingSphere = box.getBoundingSphere(new THREE.Sphere());
-      const mesh = new THREE.Mesh(geo, material);
-      mesh.receiveShadow = layer.receiveShadow;
-      mesh.matrixAutoUpdate = false;
-      group.add(mesh);
-      tiles.push({ mesh, box, range });
+      const chunk = chunks.get(key);
+      if (chunk) {
+        chunk.parts.push(start, count);
+        chunk.box.union(box);
+        // A chunk may not outlive its shortest-ranged tile, or far ground would pop against its
+        // neighbours' draw distance.
+        chunk.range = Math.min(chunk.range, range);
+      } else {
+        chunks.set(key, { box, range, parts: [start, count] });
+      }
       if (collides.has(tileIndex)) {
         physics.createCollider(
           RAPIER.ColliderDesc.trimesh(pos, idx.subarray(start, start + count), RAPIER.TriMeshFlags.FIX_INTERNAL_EDGES).setFriction(0.7),
@@ -293,6 +309,28 @@ export function createRegion(
         );
       }
       tileIndex++;
+    }
+    for (const chunk of chunks.values()) {
+      let total = 0;
+      for (let i = 1; i < chunk.parts.length; i += 2) total += chunk.parts[i];
+      const merged = new Uint32Array(total);
+      let at = 0;
+      for (let i = 0; i < chunk.parts.length; i += 2) {
+        merged.set(idx.subarray(chunk.parts[i], chunk.parts[i] + chunk.parts[i + 1]), at);
+        at += chunk.parts[i + 1];
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', position);
+      geo.setAttribute('normal', normal);
+      geo.setAttribute('color', color);
+      geo.setIndex(new THREE.BufferAttribute(merged, 1));
+      geo.boundingBox = chunk.box;
+      geo.boundingSphere = chunk.box.getBoundingSphere(new THREE.Sphere());
+      const mesh = new THREE.Mesh(geo, material);
+      mesh.receiveShadow = layer.receiveShadow;
+      mesh.matrixAutoUpdate = false;
+      group.add(mesh);
+      tiles.push({ mesh, box: chunk.box, range: chunk.range });
     }
   }
   group.add(signGroup(meta.signs, anisotropy));

@@ -240,8 +240,45 @@ function tileGeometry(tile: MeshTileData): THREE.BufferGeometry {
   return geo;
 }
 
-/** Terrain LOD: full 2 m grid up close, every 2nd vertex past the first distance, every 4th past the second. */
-const TERRAIN_LODS: [stride: number, distance: number][] = [[1, 0], [2, 380], [4, 850]];
+/**
+ * Concatenate a tile's buildings, decks and landmarks into one mesh. All three draw with the
+ * building material — decks and landmarks carry a zero facade attribute, which the shader reads
+ * as a plain painted wall, the same colour and toon lighting their own flat material gave them —
+ * and all three cast shadows, so the tile costs one main draw and one shadow draw instead of
+ * three of each. The index type stays narrow: a tile is small.
+ */
+function mergeSolids(parts: MeshTileData[]): MeshTileData {
+  let verts = 0;
+  let count = 0;
+  for (const p of parts) {
+    verts += p.pos.length;
+    count += p.idx.length;
+  }
+  const pos = new Float32Array(verts);
+  const col = new Uint8Array(verts);
+  // The building shader always reads aFacade; a missing attribute would default to kind 1.
+  const attr = new Uint16Array((verts / 3) * 4);
+  const idx = verts / 3 <= 65535 ? new Uint16Array(count) : new Uint32Array(count);
+  let vo = 0;
+  let io = 0;
+  for (const p of parts) {
+    pos.set(p.pos, vo);
+    col.set(p.col, vo);
+    if (p.attr) attr.set(p.attr, (vo / 3) * 4);
+    const base = vo / 3;
+    for (let k = 0; k < p.idx.length; k++) idx[io + k] = p.idx[k] + base;
+    vo += p.pos.length;
+    io += p.idx.length;
+  }
+  return { pos, col, attr, idx };
+}
+
+/**
+ * Terrain LOD by chunk-centre distance: the full 2 m grid up close, then 4 m, 8 m and 16 m.
+ * A 500 m chunk at 2 m is 125k triangles and only the ground under the car reads at that
+ * resolution; past 1.1 km the 16 m grid is still finer than a pixel of hill silhouette.
+ */
+const TERRAIN_LODS: [stride: number, distance: number][] = [[1, 0], [2, 260], [4, 600], [8, 1150]];
 const SKIRT_DEPTH = 4;
 
 /**
@@ -337,8 +374,12 @@ function terrainChunk(
       }
     }
     if (skirt) {
-      for (let i = 0; i < ring.length; i++) {
-        const j = (i + 1) % ring.length;
+      // The skirt is a hidden crack filler, so it follows the LOD's own step: a coarse chunk
+      // hanging a low wall under each 8 m edge vertex closes the seam against a finer neighbour
+      // (which has its own finer skirt) at a quarter of the full-resolution triangle cost.
+      const step = Math.max(1, stride >> 1);
+      for (let i = 0; i < ring.length; i += step) {
+        const j = (i + step) % ring.length;
         // Both windings: the skirt must show from whichever side the gap is seen.
         out[o++] = ring[i]; out[o++] = gridVerts + i; out[o++] = ring[j];
         out[o++] = ring[j]; out[o++] = gridVerts + i; out[o++] = gridVerts + j;
@@ -742,10 +783,14 @@ export class StreamWorld {
         const layer = decodeTileLayer(opened, name);
         if (layer) stage.data[name] = layer;
       });
-      push(`mesh ${name}`, () => {
-        const layer = stage.data[name];
-        if (layer) this.addMesh(stage, name, layer);
-      });
+      // Buildings, decks and landmarks become one mesh below; only lane paint stays its own
+      // no-shadow draw.
+      if (name === 'marks') {
+        push(`mesh ${name}`, () => {
+          const layer = stage.data[name];
+          if (layer) this.addMesh(stage, name, layer);
+        });
+      }
       if (!COLLIDES[name]) continue;
       const groups = opened.header.layers[name]?.groups ?? [];
       for (const group of groups) {
@@ -755,6 +800,15 @@ export class StreamWorld {
           stage.colliders.push(this.addTrimesh(layer.pos, layer.idx.subarray(group.i, group.i + group.c)));
         });
       }
+    }
+    if (opened.header.layers.buildings || opened.header.layers.decks || opened.header.layers.landmarks) {
+      push('mesh solid', () => {
+        const parts: MeshTileData[] = [];
+        if (stage.data.buildings) parts.push(stage.data.buildings);
+        if (stage.data.decks) parts.push(stage.data.decks);
+        if (stage.data.landmarks) parts.push(stage.data.landmarks);
+        if (parts.length) this.addMesh(stage, 'buildings', mergeSolids(parts));
+      });
     }
   }
 
@@ -806,12 +860,17 @@ export class StreamWorld {
     for (const name of LAYER_ORDER) {
       const layer = tile.layers[name];
       if (!layer) continue;
-      this.addMesh(stage, name, layer);
+      if (name === 'marks') this.addMesh(stage, name, layer);
       if (!COLLIDES[name]) continue;
       for (const group of layer.groups ?? [{ i: 0, c: layer.idx.length }]) {
         stage.colliders.push(this.addTrimesh(layer.pos, layer.idx.subarray(group.i, group.i + group.c)));
       }
     }
+    const parts: MeshTileData[] = [];
+    if (tile.layers.buildings) parts.push(tile.layers.buildings);
+    if (tile.layers.decks) parts.push(tile.layers.decks);
+    if (tile.layers.landmarks) parts.push(tile.layers.landmarks);
+    if (parts.length) this.addMesh(stage, 'buildings', mergeSolids(parts));
     this.loaded.set(tile.id, { meta, meshes: stage.meshes, colliders: stage.colliders, bytes: meta.bytes });
     this.bytes += meta.bytes;
   }

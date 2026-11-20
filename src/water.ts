@@ -166,14 +166,20 @@ function waterMaterial(
         float viewDist = length(cameraPosition - vWorld);
         float hf = 1.0 - smoothstep(55.0, 320.0, viewDist);
 
-        // Wave normal from the three swell layers, sampled as a finite difference.
+        // Wave normal from the three swell layers, sampled as a finite difference. Past ~320 m
+        // the finest octave has already faded out and each swell is well under a pixel, so the
+        // nine noise taps buy nothing: the surface stays flat and the far Sound is pure
+        // reflection/foam. That is most of the screen in the Elliott Bay views.
         vec2 p = vWorld.xz;
         float e = 0.3;
         float t = time * 0.35;
-        float n0 = swell(p, t, hf);
-        float nx = swell(p + vec2(e, 0.0), t, hf);
-        float nz = swell(p + vec2(0.0, e), t, hf);
-        vec3 N = normalize(vec3((n0 - nx) * 0.6, 1.0, (n0 - nz) * 0.6));
+        vec3 N = vec3(0.0, 1.0, 0.0);
+        if (hf > 0.002) {
+          float n0 = swell(p, t, hf);
+          float nx = swell(p + vec2(e, 0.0), t, hf);
+          float nz = swell(p + vec2(0.0, e), t, hf);
+          N = normalize(vec3((n0 - nx) * 0.6, 1.0, (n0 - nz) * 0.6));
+        }
 
         // Toon depth bands: harbour green in the shallows, deep Sound blue outside.
         vec3 shallow = vec3(0.14, 0.38, 0.41);
