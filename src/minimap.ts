@@ -22,6 +22,16 @@ const REGION_TILE_STRIDE = 9;
 const SEABED_TINT = 0.47;
 /** Region-base pixels of smooth OSM shoreline the coarse ground mesh may not overwrite (islands only). */
 const SHORE_BUFFER = 16;
+/** Metres across the shorter side of the full map when it opens: a few streets and the route. */
+const MAP_SPAN = 2800;
+/** Closest full-map zoom, metres across the shorter side. */
+const MAP_SPAN_MIN = 600;
+/** A dragged map returns to the taxi after this long without map input... */
+const PAN_HOLD_MS = 4000;
+/** ... or once the taxi has driven this far from where the pan started. */
+const PAN_SNAP_M = 300;
+/** CSS-pixel inset of the off-screen destination arrow from the map edge. */
+const EDGE_MARGIN = 26;
 
 const COLORS = {
   water: [86, 142, 178],
@@ -63,7 +73,7 @@ export class Minimap {
   private readonly core: Frame;
   private readonly regionBase: HTMLCanvasElement | null;
   private readonly region: Frame | null;
-  /** The region roads' bounds (no HUD margin): the full map frames this, cropping the base's pad. */
+  /** The region roads' bounds: the widest zoom and F fit exactly this, without the HUD margin. */
   private readonly mapFrame: Frame | null;
   private readonly ctx: CanvasRenderingContext2D;
   private readonly regionMeta: MapMeta['region'];
@@ -71,6 +81,18 @@ export class Minimap {
   private readonly lakes: MapMeta['lakes'];
   private regionMeshPainted = false;
   private ticks = 0;
+  /** Full-map zoom, metres across its shorter side; persists for the session. */
+  private span = MAP_SPAN;
+  private fitAll = false;
+  private pan: { x: number; z: number; at: number; taxiX: number; taxiZ: number } | null = null;
+  private meshBounds: Rect | null = null;
+  private edges: { left: HTMLCanvasElement; right: HTMLCanvasElement; top: HTMLCanvasElement; bottom: HTMLCanvasElement } | null = null;
+  /** Last drawn view, for wheel and pointer input. */
+  private viewX = 0;
+  private viewZ = 0;
+  private viewSpan = MAP_SPAN;
+  private taxiX = 0;
+  private taxiZ = 0;
   private readonly full = document.getElementById('full-map') as HTMLCanvasElement;
   private readonly overlay = document.getElementById('map-overlay')!;
   private readonly button = document.getElementById('map-toggle') as HTMLButtonElement;
@@ -137,6 +159,15 @@ export class Minimap {
       } else if (e.code === 'KeyM' && !e.repeat) {
         e.preventDefault();
         this.toggle();
+      } else if (this.expanded && (e.code === 'Equal' || e.code === 'NumpadAdd')) {
+        e.preventDefault();
+        this.zoom(1.25);
+      } else if (this.expanded && (e.code === 'Minus' || e.code === 'NumpadSubtract')) {
+        e.preventDefault();
+        this.zoom(0.8);
+      } else if (this.expanded && e.code === 'KeyF' && !e.repeat) {
+        e.preventDefault();
+        this.fitAll = true;
       }
     });
     addEventListener('keyup', (e) => {
@@ -149,6 +180,40 @@ export class Minimap {
       this.suppressShift = false;
       this.refreshVisibility();
     });
+
+    // The overlay is click-through except the map itself, which owns wheel and drag.
+    this.full.addEventListener('wheel', (e) => {
+      if (!this.expanded) return;
+      e.preventDefault();
+      this.zoom(e.deltaY < 0 ? 1.12 : 1 / 1.12);
+    }, { passive: false });
+    let drag: { id: number; x: number; y: number; cx: number; cz: number; taxiX: number; taxiZ: number } | null = null;
+    this.full.addEventListener('pointerdown', (e) => {
+      if (!this.expanded || e.button !== 0) return;
+      drag = { id: e.pointerId, x: e.clientX, y: e.clientY, cx: this.viewX, cz: this.viewZ, taxiX: this.taxiX, taxiZ: this.taxiZ };
+      this.fitAll = false;
+      this.full.setPointerCapture(e.pointerId);
+      this.full.style.cursor = 'grabbing';
+    });
+    this.full.addEventListener('pointermove', (e) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      const rect = this.full.getBoundingClientRect();
+      const scale = Math.min(rect.width, rect.height) / this.viewSpan;
+      this.pan = {
+        x: drag.cx - (e.clientX - drag.x) / scale,
+        z: drag.cz - (e.clientY - drag.y) / scale,
+        at: performance.now(),
+        taxiX: drag.taxiX,
+        taxiZ: drag.taxiZ,
+      };
+    });
+    const release = (e: PointerEvent) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      drag = null;
+      this.full.style.cursor = 'grab';
+    };
+    this.full.addEventListener('pointerup', release);
+    this.full.addEventListener('pointercancel', release);
   }
 
   get expanded() { return !this.overlay.hidden; }
@@ -166,19 +231,47 @@ export class Minimap {
 
   private toggle() {
     if (this.expanded) this.close();
-    else { this.pinned = true; this.refreshVisibility(); }
+    else {
+      this.pinned = true;
+      this.pan = null;
+      this.fitAll = false;
+      this.refreshVisibility();
+    }
   }
 
   private close() {
     this.pinned = false;
+    this.pan = null;
+    this.fitAll = false;
     this.suppressShift = this.shifts.size > 0;
     this.refreshVisibility();
   }
 
   private refreshVisibility() {
     const visible = this.pinned || (this.shifts.size > 0 && !this.suppressShift);
+    // Opening always recentres on the taxi; the wheel zoom persists across openings.
+    if (visible && this.overlay.hidden) {
+      this.pan = null;
+      this.fitAll = false;
+    }
     this.overlay.hidden = !visible;
     this.button.setAttribute('aria-expanded', String(visible));
+  }
+
+  /** Metres across the shorter side of the map at the widest zoom: the whole region. */
+  private fitSpan() {
+    const frame = this.mapFrame ?? this.core;
+    const w = Math.max(1, this.full.clientWidth);
+    const h = Math.max(1, this.full.clientHeight);
+    const scale = Math.min(w / (frame.x1 - frame.x0), h / (frame.z1 - frame.z0));
+    return Math.min(w, h) / scale;
+  }
+
+  /** Wheel and +/- zoom; `factor` > 1 zooms in (smaller span). Clamped to the region and 600 m. */
+  private zoom(factor: number) {
+    const from = this.fitAll ? this.fitSpan() : this.span;
+    this.fitAll = false;
+    this.span = Math.min(this.fitSpan(), Math.max(MAP_SPAN_MIN, from / factor));
   }
 
   /** Route, riders and target in world metres; `pxPerMeter` is device pixels, so line widths
@@ -225,24 +318,29 @@ export class Minimap {
     const h = Math.max(1, Math.round(this.full.clientHeight * dpr));
     if (this.full.width !== w || this.full.height !== h) { this.full.width = w; this.full.height = h; }
     const ctx = this.full.getContext('2d')!;
-    // Fit the whole region (core included) so I-5 north and the I-90 bridge are both on screen.
-    // The fitted rectangle is the roads' bounds; the base keeps a margin for the minimap, which
-    // this clip crops so the map does not show invented land beyond the region.
+    if (this.pan) {
+      const moved = Math.hypot(x - this.pan.taxiX, z - this.pan.taxiZ);
+      if (performance.now() - this.pan.at > PAN_HOLD_MS || moved > PAN_SNAP_M) this.pan = null;
+    }
     const frame = this.mapFrame ?? this.core;
-    const worldW = frame.x1 - frame.x0;
-    const worldH = frame.z1 - frame.z0;
-    const scale = Math.min((w - 40 * dpr) / (worldW / frame.mpp), (h - 40 * dpr) / (worldH / frame.mpp));
-    const ox = (w - (worldW / frame.mpp) * scale) / 2;
-    const oy = (h - (worldH / frame.mpp) * scale) / 2;
-    const pxPerMeter = scale / frame.mpp;
+    const span = Math.min(this.fitSpan(), Math.max(MAP_SPAN_MIN, this.fitAll ? this.fitSpan() : this.span));
+    const cx = this.fitAll ? (frame.x0 + frame.x1) / 2 : this.pan ? this.pan.x : x;
+    const cz = this.fitAll ? (frame.z0 + frame.z1) / 2 : this.pan ? this.pan.z : z;
+    const pxPerMeter = Math.min(w, h) / span;
+    this.viewX = cx;
+    this.viewZ = cz;
+    this.viewSpan = span;
+    this.taxiX = x;
+    this.taxiZ = z;
     ctx.clearRect(0, 0, w, h);
+    // Map paper, so the view never shows the live game through a gap at the data's edge.
+    ctx.globalAlpha = MAP_OPACITY;
+    ctx.fillStyle = `rgb(${COLORS.land.join(',')})`;
+    ctx.fillRect(0, 0, w, h);
     ctx.save();
-    ctx.translate(ox, oy);
+    ctx.translate(w / 2, h / 2);
     ctx.scale(pxPerMeter, pxPerMeter);
-    ctx.translate(-frame.x0, -frame.z0);
-    ctx.beginPath();
-    ctx.rect(frame.x0, frame.z0, worldW, worldH);
-    ctx.clip();
+    ctx.translate(-cx, -cz);
     ctx.imageSmoothingQuality = 'high';
     if (this.regionBase && this.region) {
       // Paint the region around the core, not under it: two translucent layers would make the
@@ -252,27 +350,41 @@ export class Minimap {
       ctx.rect(this.region.x0, this.region.z0, this.region.x1 - this.region.x0, this.region.z1 - this.region.z0);
       ctx.rect(this.core.x0, this.core.z0, this.core.x1 - this.core.x0, this.core.z1 - this.core.z0);
       ctx.clip('evenodd');
-      ctx.globalAlpha = MAP_OPACITY;
       ctx.drawImage(this.regionBase, this.region.x0, this.region.z0, this.region.x1 - this.region.x0, this.region.z1 - this.region.z0);
       ctx.restore();
+      // Continue the region's land and water past the base's margin, so a view that is centred
+      // on a taxi near the region edge still shows map rather than invented void.
+      if (this.edges && this.meshBounds) {
+        const mb = this.meshBounds;
+        const left = cx - (w / 2) / pxPerMeter;
+        const right = cx + (w / 2) / pxPerMeter;
+        const top = cz - (h / 2) / pxPerMeter;
+        const bottom = cz + (h / 2) / pxPerMeter;
+        if (left < mb.x0) ctx.drawImage(this.edges.left, left, mb.z0, mb.x0 - left, mb.z1 - mb.z0);
+        if (right > mb.x1) ctx.drawImage(this.edges.right, mb.x1, mb.z0, right - mb.x1, mb.z1 - mb.z0);
+        if (top < mb.z0) ctx.drawImage(this.edges.top, left, top, right - left, mb.z0 - top);
+        if (bottom > mb.z1) ctx.drawImage(this.edges.bottom, left, mb.z1, right - left, bottom - mb.z1);
+      }
     }
     // See-through: the city keeps driving underneath; route, labels and the taxi stay solid.
-    ctx.globalAlpha = MAP_OPACITY;
     ctx.drawImage(this.base, this.core.x0, this.core.z0, this.core.x1 - this.core.x0, this.core.z1 - this.core.z0);
     ctx.globalAlpha = 1;
     this.navigation(ctx, pxPerMeter);
     ctx.restore();
+    ctx.globalAlpha = 1;
+    ctx.textAlign = 'start';
     ctx.font = `600 ${12 * dpr}px system-ui`;
     ctx.textBaseline = 'middle';
     const boxes: { x: number; y: number; w: number }[] = [];
     for (const p of this.places) {
-      const px = ox + (p.x - frame.x0) * pxPerMeter;
-      const py = oy + (p.z - frame.z0) * pxPerMeter;
+      const px = w / 2 + (p.x - cx) * pxPerMeter;
+      const py = h / 2 + (p.z - cz) * pxPerMeter;
       const tw = ctx.measureText(p.name).width + 12 * dpr;
+      if (px < -tw || px > w + tw || py < 0 || py > h) continue;
       const tx = Math.max(0, Math.min(w - tw, px + 6 * dpr));
       ctx.fillStyle = '#26333c';
       ctx.beginPath(); ctx.arc(px, py, 3 * dpr, 0, Math.PI * 2); ctx.fill();
-      // The region view makes the city small, so only labels that do not collide are kept.
+      // Only labels that do not collide are kept, so a zoomed-out view stays readable.
       const half = 9 * dpr;
       if (boxes.some((b) => Math.abs(b.y - py) < half * 2 && tx < b.x + b.w && tx + tw > b.x)) continue;
       boxes.push({ x: tx, y: py, w: tw });
@@ -281,10 +393,54 @@ export class Minimap {
       ctx.fillStyle = '#26333c'; ctx.fillText(p.name, tx + 6 * dpr, py);
     }
     ctx.save();
-    ctx.translate(ox + (x - frame.x0) * pxPerMeter, oy + (z - frame.z0) * pxPerMeter);
+    ctx.translate(w / 2 + (x - cx) * pxPerMeter, h / 2 + (z - cz) * pxPerMeter);
     ctx.rotate(Math.atan2(dz, dx) + Math.PI / 2);
     ctx.beginPath(); ctx.moveTo(0, -11 * dpr); ctx.lineTo(8 * dpr, 9 * dpr); ctx.lineTo(0, 5 * dpr); ctx.lineTo(-8 * dpr, 9 * dpr); ctx.closePath();
     ctx.fillStyle = '#087e83'; ctx.strokeStyle = '#fff'; ctx.lineWidth = 2 * dpr; ctx.fill(); ctx.stroke(); ctx.restore();
+    this.destinationArrow(ctx, w, h, cx, cz, pxPerMeter, dpr);
+  }
+
+  /** A destination that is off the visible map gets an arrow on the nearest edge, plus its name. */
+  private destinationArrow(ctx: CanvasRenderingContext2D, w: number, h: number, cx: number, cz: number, pxPerMeter: number, dpr: number) {
+    const target = this.target;
+    if (!target || this.route.length < 4) return;
+    const px = w / 2 + (target.x - cx) * pxPerMeter;
+    const py = h / 2 + (target.z - cz) * pxPerMeter;
+    const margin = EDGE_MARGIN * dpr;
+    if (px > margin && px < w - margin && py > margin && py < h - margin) return;
+    const dx = px - w / 2;
+    const dy = py - h / 2;
+    const len = Math.hypot(dx, dy) || 1;
+    const tx = dx ? (w / 2 - margin) / Math.abs(dx) : Infinity;
+    const ty = dy ? (h / 2 - margin) / Math.abs(dy) : Infinity;
+    const t = Math.min(tx, ty);
+    const ax = w / 2 + dx * t;
+    const ay = h / 2 + dy * t;
+    ctx.save();
+    ctx.translate(ax, ay);
+    ctx.rotate(Math.atan2(dy, dx));
+    ctx.beginPath();
+    ctx.moveTo(11 * dpr, 0);
+    ctx.lineTo(-7 * dpr, -7 * dpr);
+    ctx.lineTo(-3 * dpr, 0);
+    ctx.lineTo(-7 * dpr, 7 * dpr);
+    ctx.closePath();
+    ctx.fillStyle = '#efb43b';
+    ctx.strokeStyle = '#26333c';
+    ctx.lineWidth = 2 * dpr;
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+    ctx.font = `700 ${11 * dpr}px system-ui`;
+    const tw = ctx.measureText(target.name).width + 10 * dpr;
+    const lx = Math.max(4 * dpr, Math.min(w - tw - 4 * dpr, ax - (dx / len) * 40 * dpr - tw / 2));
+    const ly = Math.max(14 * dpr, Math.min(h - 14 * dpr, ay - (dy / len) * 40 * dpr));
+    ctx.fillStyle = 'rgba(255,255,255,0.92)';
+    ctx.fillRect(lx, ly - 8 * dpr, tw, 16 * dpr);
+    ctx.fillStyle = '#26333c';
+    ctx.textAlign = 'center';
+    ctx.fillText(target.name, lx + tw / 2, ly);
+    ctx.textAlign = 'start';
   }
 
   /**
@@ -398,6 +554,55 @@ export class Minimap {
     }
     ctx.putImageData(img, 0, 0);
     paintStreets(canvas, region, this.regionRoads);
+
+    // Edge strips for the full map: repeat the region's land and water (never its roads) past the
+    // base's margin, so a view centred on a taxi near the region edge still shows map, not void.
+    let mx0 = Infinity;
+    let mz0 = Infinity;
+    let mx1 = -Infinity;
+    let mz1 = -Infinity;
+    for (let i = 0; i < pos.count; i++) {
+      const px = pos.getX(i);
+      const pz = pos.getZ(i);
+      if (px < mx0) mx0 = px;
+      if (px > mx1) mx1 = px;
+      if (pz < mz0) mz0 = pz;
+      if (pz > mz1) mz1 = pz;
+    }
+    const sx0 = Math.max(0, Math.min(canvas.width - 1, Math.round((mx0 - region.x0) / region.mpp)));
+    const sx1 = Math.max(sx0, Math.min(canvas.width - 1, Math.round((mx1 - region.x0) / region.mpp)));
+    const sy0 = Math.max(0, Math.min(canvas.height - 1, Math.round((mz0 - region.z0) / region.mpp)));
+    const sy1 = Math.max(sy0, Math.min(canvas.height - 1, Math.round((mz1 - region.z0) / region.mpp)));
+    const sw = Math.max(1, sx1 - sx0);
+    const sh = Math.max(1, sy1 - sy0);
+    const edge = (width: number, height: number, sx: number, sy: number) => {
+      const src = ctx.getImageData(sx, sy, width, height);
+      const out = new ImageData(width, height);
+      for (let i = 0; i < src.data.length; i += 4) {
+        const color = src.data[i + 2] - src.data[i] > 40 ? COLORS.water : COLORS.land;
+        out.data[i] = color[0];
+        out.data[i + 1] = color[1];
+        out.data[i + 2] = color[2];
+        out.data[i + 3] = 255;
+      }
+      const strip = document.createElement('canvas');
+      strip.width = width;
+      strip.height = height;
+      strip.getContext('2d')!.putImageData(out, 0, 0);
+      return strip;
+    };
+    this.edges = {
+      left: edge(1, sh, sx0, sy0),
+      right: edge(1, sh, sx1, sy0),
+      top: edge(sw, 1, sx0, sy0),
+      bottom: edge(sw, 1, sx0, sy1),
+    };
+    this.meshBounds = {
+      x0: region.x0 + sx0 * region.mpp,
+      z0: region.z0 + sy0 * region.mpp,
+      x1: region.x0 + sx1 * region.mpp,
+      z1: region.z0 + sy1 * region.mpp,
+    };
     this.regionMeshPainted = true;
   }
 

@@ -214,7 +214,8 @@
       #map-overlay { position: fixed; inset: 56px 24px 64px; pointer-events: none; color: #fff; display: flex; flex-direction: column; align-items: center; }
       #map-overlay h2 { margin: 0 0 6px; font: 800 18px/1 var(--sign-font); zoom: var(--ui); background: var(--sign); padding: 6px 14px 3px; border-radius: 5px; box-shadow: inset 0 0 0 2px var(--sign), inset 0 0 0 4px #fff; }
       #map-overlay p { margin: 6px 0 0; font: 700 12px/1.3 var(--sign-font); zoom: var(--ui); text-shadow: 0 1px 3px #000; }
-      #full-map { width: 100%; flex: 1; min-height: 0; }
+      #full-map { width: 100%; flex: 1; min-height: 0; pointer-events: auto; cursor: grab; touch-action: none; }
+      #full-map:active { cursor: grabbing; }
 
       /* Pause menu: a short arcade list in the meter housing; each item opens one panel. */
       #menu { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); zoom: var(--ui); width: min(400px, calc((100vw - 32px) / var(--ui))); max-height: calc((100vh - 48px) / var(--ui)); display: flex; flex-direction: column; padding: 18px 20px 14px; box-sizing: border-box; border-radius: 16px; background: linear-gradient(#232327, #0e0e11); box-shadow: 0 10px 0 #000b, inset 0 0 0 2px #38383d; color: #eceae4; font: 600 14px/1.5 var(--sign-font); z-index: 5; }
@@ -336,7 +337,7 @@
     <div id="map-overlay" hidden>
       <h2>Seattle · North ↑</h2>
       <canvas id="full-map" aria-label="Seattle street map with your location and current route"></canvas>
-      <p>Teal: route / your taxi · Gold: destination · Live while you drive · M toggles, hold Shift to peek, Esc closes</p>
+      <p>Teal route · Gold destination · Wheel / +− zoom · Drag pan · F fit · M / Shift toggle, Esc close</p>
     </div>
     <div id="menu" role="dialog" aria-labelledby="menu-title" hidden>
       <div class="menu-head"><button class="menu-back" hidden aria-label="Back">◀ Back</button><h2 id="menu-title">Paused</h2></div>
