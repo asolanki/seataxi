@@ -167,13 +167,16 @@ const CHALLENGES: ChallengeDef[] = [
     start: PIKE_PLACE_CORNER,
     startLabel: 'Pike Place Market',
     via: [
-      { stop: { place: 'Seattle Central College' }, label: 'Seattle Central College' },
+      // The place node is up a dead-end spur, which made the route U-turn and the chevrons point
+      // backwards on the way out. Gate it on the through street beside the campus instead.
+      { stop: { x: 967, z: -369 }, label: 'Seattle Central College' },
       { stop: { place: 'Cal Anderson Park' }, label: 'Cal Anderson Park' },
     ],
     finish: { place: 'Volunteer Park Water Tower' },
     finishLabel: 'Volunteer Park Water Tower',
     blurb: "The waterfront up to Volunteer Park's water tower. The hill has been notified.",
-    medals: { gold: 210, silver: 250, bronze: 300 },
+    // Driven 2:50.1 with one crash; the same line without it is ~2:30.
+    medals: { gold: 150, silver: 171, bronze: 205 },
     line: () => "The water tower is closed. It has been closed since 1962. You still made good time.",
   },
   {
@@ -190,13 +193,16 @@ const CHALLENGES: ChallengeDef[] = [
     ],
     blurb: 'Mount Baker tunnel to Mercer Island. The lake is not a shortcut; it is a liability.',
     wide: true,
-    medals: { gold: 125, silver: 150, bronze: 180 },
+    // Clean reference run: 1:59.3, zero incidents, zero crashes, Override all the way.
+    medals: { gold: 106, silver: 120, bronze: 143 },
     line: () => 'The bridge floated. The lake did not. SeaTaxi considers this a win.',
   },
   {
     id: 'shipCanal',
     name: 'Ship Canal Run',
-    start: { place: 'Convention Center Arch' },
+    // The Convention Center Arch feeds the old lid link onto I-5; that motorway_link is 4.3 m of
+    // retaining wall the taxi cannot fit through. Start on Olive Way beside the hall instead.
+    start: { x: -3, z: -152 },
     startLabel: 'Convention Center',
     via: [],
     finish: { place: 'U District' },
@@ -207,7 +213,8 @@ const CHALLENGES: ChallengeDef[] = [
     ],
     blurb: 'Convention Center to the U District over the Ship Canal. I-5 north, no sightseeing.',
     wide: true,
-    medals: { gold: 180, silver: 215, bronze: 255 },
+    // Best completed run 5:13.8 with seven crashes; the same line stopped crashing is ~4:20.
+    medals: { gold: 235, silver: 260, bronze: 310 },
     line: () => 'I-5 was moving. Nobody in this city will believe you.',
   },
 ];
