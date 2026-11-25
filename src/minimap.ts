@@ -612,6 +612,9 @@ export class Minimap {
     const dpr = Math.min(devicePixelRatio, 2);
     // clientWidth is the unzoomed CSS size; the HUD's zoom (uiScale) enlarges it on screen.
     const size = Math.round(this.view.clientWidth * uiScale * dpr);
+    // A hidden HUD (fly mode, display: none) measures 0: drawing would ask arc() for a negative
+    // radius, and the throw would abort the whole frame before it renders.
+    if (size < 8) return;
     if (this.view.width !== size) this.view.width = this.view.height = size;
     const ctx = this.ctx;
     const c = size / 2;

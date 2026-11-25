@@ -20,6 +20,8 @@ import { CAMP_PASSED, DISPATCH, loadAutonomy, RETRAIN_RATING, SEATTLE_MINIMUM_WA
 import { StuntTracker, STREAK_WINDOW } from './stunts';
 import { Juice } from './juice';
 import { ResultsScreen } from './results';
+import { FlyCam } from './flycam';
+import { WATER_LEVEL } from './water';
 import { Surroundings } from './surroundings';
 import { MonorailTrains } from './monorail';
 import { Ferries } from './ferries';
@@ -674,6 +676,43 @@ const applySettings = (s: Settings) => {
 };
 menu.onChange = applySettings;
 applySettings(menu.settings);
+
+/** Debug fly mode (F): in development, or with ?debug in the URL. */
+const FLY_ENABLED = import.meta.env.DEV || new URLSearchParams(location.search).has('debug');
+const fly = FLY_ENABLED
+  ? new FlyCam(camera, renderer.domElement, () => menu.open || minimap.expanded || challenges.modal, {
+    where: (x, z, dx, dz) => {
+      const street = streets.streetAt(x, z, dx, dz);
+      const hood = streets.neighborhood(x, z);
+      return street ? `${hood} · ${street}` : hood;
+    },
+    groundAt: (x, z) => Math.max(world.terrain.heightAt(x, z), WATER_LEVEL),
+  })
+  : null;
+if (fly) {
+  // T: put the taxi on the nearest drivable street under the camera, pointed along that street
+  // (whichever way is closer to where you look). The stream hold keeps it parked until that
+  // street's tiles and colliders are resident.
+  fly.onDrop = (x, z, yaw) => {
+    const { nodes, edges } = map.meta.graph;
+    const id = router.nearest(x, z);
+    const n = nodes[id];
+    let heading = yaw;
+    let best = -Infinity;
+    for (const [a, b] of edges) {
+      const other = a === id ? b : b === id ? a : -1;
+      if (other < 0) continue;
+      const dx = nodes[other][0] - n[0];
+      const dz = nodes[other][2] - n[2];
+      const along = (dx * Math.sin(yaw) + dz * Math.cos(yaw)) / (Math.hypot(dx, dz) || 1);
+      if (along > best) { best = along; heading = Math.atan2(dx, dz); }
+    }
+    car.body.setTranslation({ x: n[0], y: n[1] + 1.2, z: n[2] }, true);
+    car.body.setRotation(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), heading), true);
+    car.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+    car.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+  };
+}
 renderer.setAnimationLoop((now) => {
   profiler.beginFrame();
   const frameDt = Math.min((now - last) / 1000, STEP * MAX_STEPS_PER_FRAME);
@@ -682,7 +721,11 @@ renderer.setAnimationLoop((now) => {
   resolution.update(frameDt);
   const paused = document.hidden || menu.open || challenges.modal;
   const dt = paused ? 0 : frameDt;
-  if (audio.muted !== (userMuted || paused)) audio.setMuted(userMuted || paused);
+  // Flying parks the taxi, stops the shift and challenge clocks and silences the car; the city
+  // (traffic, people, trains, ferries) keeps moving.
+  const flying = fly?.active ?? false;
+  const silent = userMuted || paused || flying;
+  if (audio.muted !== silent) audio.setMuted(silent);
   profiler.section('juice');
   juice.update(dt, car.speed, car.telemetry.boosting);
   profiler.section('physics');
@@ -693,7 +736,7 @@ renderer.setAnimationLoop((now) => {
   while (accumulator >= STEP) {
     const drive = input.read();
     // Challenge countdown: hold the taxi at the ring. It leaves on GO, not before.
-    if (challenges.hold || streamHold) {
+    if (challenges.hold || streamHold || flying) {
       drive.throttle = 0; drive.brake = 0; drive.steer = 0;
       drive.handbrake = true; drive.boost = false;
       car.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
@@ -710,7 +753,7 @@ renderer.setAnimationLoop((now) => {
   const t = car.telemetry;
   const jolts = car.takeJolts();
   const p = car.mesh.position;
-  game.update(dt, p.x, p.y, p.z, t, jolts, streets.roadAt(p.x, p.z, heading.x, heading.z, 0) < 0);
+  game.update(flying ? 0 : dt, p.x, p.y, p.z, t, jolts, streets.roadAt(p.x, p.z, heading.x, heading.z, 0) < 0);
   sound.speed = t.speed; sound.slipSpeed = t.slipSpeed; sound.torque = t.torque;
   sound.drifting = t.drifting; sound.grounded = t.grounded > 0;
   sound.rain = weather.rain; sound.wet = weather.wet;
@@ -728,18 +771,20 @@ renderer.setAnimationLoop((now) => {
   if (!paused && jolts.landing > 4) juice.kick(Math.min(0.8, jolts.landing / 30));
   effectTime += dt;
   profiler.section('challenges');
-  challenges.update(dt, camera.position, effectTime);
+  challenges.update(flying ? 0 : dt, camera.position, effectTime);
   profiler.section('camera');
   if (freeCam) {
     camera.position.copy(freeCam.pos);
     camera.lookAt(freeCam.target);
+  } else if (fly && flying) {
+    fly.update(frameDt);
   } else {
     chase.update(dt, car);
     juice.apply(camera); // last camera change before render
   }
 
   // Keep the shadow frustum centered on what the camera is looking at.
-  const focus = freeCam ? freeCam.target : car.mesh.position;
+  const focus = freeCam ? freeCam.target : fly && flying ? fly.focus : car.mesh.position;
   shadowFocus.copy(focus);
   snapToTexel(LIGHT_RIGHT);
   snapToTexel(LIGHT_UP);
@@ -769,14 +814,14 @@ renderer.setAnimationLoop((now) => {
   weather.update(dt, camera, carVelocity);
   applyLight();
   profiler.section('stunts');
-  if (dt > 0 && !freeCam) {
+  if (dt > 0 && !freeCam && !flying) {
     const around = surroundings.sense(car);
     around.people = streetLife.nearMisses;
     for (const m of traffic.nearMisses) around.grazes.push({ id: m.id + TRAFFIC_ID_OFFSET, label: m.label });
     stunts.update(dt, t, jolts, around);
   }
   // People living outside: the car sees them, the training set is told not to.
-  if (dt > 0 && !freeCam && car.speed > 4) {
+  if (dt > 0 && !freeCam && !flying && car.speed > 4) {
     const camp = encampments.near(car.mesh.position.x, car.mesh.position.z);
     if (camp >= 0 && effectTime - (oodShownAt.get(camp) ?? -Infinity) > OOD_REPEAT) {
       oodShownAt.set(camp, effectTime);
@@ -795,7 +840,7 @@ renderer.setAnimationLoop((now) => {
   profiler.section('navigation');
   navigation.update(car.mesh.position, camera.position, game, map.meta.graph, effectTime, dt);
   profiler.section('minimap');
-  minimap.draw(car.mesh.position.x, car.mesh.position.z, heading.x, heading.z, car.speed);
+  if (!flying) minimap.draw(car.mesh.position.x, car.mesh.position.z, heading.x, heading.z, car.speed);
   profiler.section('render');
   profiler.gpuBegin();
   post.render(scene, camera);
@@ -808,4 +853,4 @@ renderer.setAnimationLoop((now) => {
   }
 });
 
-if (import.meta.env.DEV) Object.assign(window, { __game: { car, physics, scene, camera, renderer, post, sun, game, router, minimap, audio, stunts, override, streets, surroundings, world, map, gradient, streetLife, traffic, weather, encampments, profiler, resolution, challenges, setFreeCam } });
+if (import.meta.env.DEV) Object.assign(window, { __game: { car, physics, scene, camera, renderer, post, sun, game, router, minimap, audio, stunts, override, streets, surroundings, world, map, gradient, streetLife, traffic, weather, encampments, profiler, resolution, challenges, fly, setFreeCam } });
