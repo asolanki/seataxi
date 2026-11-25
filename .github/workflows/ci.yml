@@ -1,0 +1,78 @@
+# Pull requests: typecheck, build the map and the site, upload a preview, and link it on the PR.
+# main: the same build, deployed to production (https://seataxi.adarshsolanki.com).
+# Needs the CLOUDFLARE_API_TOKEN secret and CLOUDFLARE_ACCOUNT_ID variable (scripts/setup-ci.sh sets both).
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# A newer push to a PR cancels its older run; production deploys on main queue instead.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+
+      # The map only depends on the build scripts and the pinned source data: reuse it when neither
+      # changed, so a UI-only PR skips the multi-minute map build.
+      - name: Restore the built map
+        id: map
+        uses: actions/cache@v4
+        with:
+          path: public/map
+          key: map-${{ hashFiles('scripts/build-map.ts', 'scripts/area.ts', 'scripts/lib/**', 'data/VERSION', 'pnpm-lock.yaml') }}
+      - name: Download the map data snapshot
+        if: steps.map.outputs.cache-hit != 'true'
+        run: scripts/data.sh pull
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Build the map
+        if: steps.map.outputs.cache-hit != 'true'
+        run: |
+          pnpm map:build
+          # The site ships only the .gz map files (scripts/release.ts); keep the cache small.
+          find public/map -type f ! -name '*.gz' -delete
+
+      - run: pnpm exec vite build
+      - name: Check the site against Cloudflare's limits
+        run: pnpm exec tsx scripts/release.ts --dry-run
+
+      - name: Upload a preview
+        if: github.event_name == 'pull_request'
+        run: pnpm exec tsx scripts/release.ts --preview=pr-${{ github.event.pull_request.number }}
+      - name: Link the preview on the PR
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          url="https://pr-${PR}-seataxi.adarsh-solanki.workers.dev"
+          body="**Preview:** ${url} (built from ${SHA::7}; add \`?debug\` for fly mode)"
+          gh pr comment "$PR" --edit-last --body "$body" || gh pr comment "$PR" --body "$body"
+
+      - name: Deploy to production
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        run: pnpm exec tsx scripts/release.ts

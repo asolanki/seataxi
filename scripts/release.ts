@@ -6,7 +6,8 @@
  *   pnpm map:build             # public/map from data/cache (when the map changed)
  *   pnpm release               # vite build, then deploy to production
  *                              #   https://seataxi.adarshsolanki.com (and seataxi.<account>.workers.dev)
- *   pnpm release --preview     # upload a version without deploying it; prints its preview URL
+ *   pnpm release --preview     # upload a version without deploying it, at the `preview` alias URL
+ *   pnpm release --preview=pr-12   # same, at its own alias (CI uses one per pull request)
  *   pnpm release --dry-run     # prune and check only
  *
  * One-time: `pnpm dlx wrangler@4.168.0 login`.
@@ -26,7 +27,9 @@ const REQUIRED = ['index.html', 'map/map.json.gz', 'map/map.bin.gz'];
 
 const args = new Set(process.argv.slice(2));
 const dryRun = args.has('--dry-run');
-const preview = args.has('--preview');
+const previewArg = process.argv.slice(2).find((a) => a === '--preview' || a.startsWith('--preview='));
+const previewAlias = previewArg ? previewArg.split('=')[1] || 'preview' : null;
+if (previewAlias !== null && !/^[a-z0-9-]{1,40}$/.test(previewAlias)) throw new Error(`Bad preview alias: ${previewAlias}`);
 
 const walk = (dir: string): string[] =>
   readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(dir, e.name)) : [join(dir, e.name)]));
@@ -61,8 +64,8 @@ const git = (...a: string[]) => execFileSync('git', a, { cwd: ROOT, encoding: 'u
 const sha = git('rev-parse', '--short', 'HEAD');
 const dirty = git('status', '--porcelain', '--untracked-files=no') !== '';
 const message = `${sha}${dirty ? '+dirty' : ''} ${git('log', '-1', '--format=%s')}`.slice(0, 100);
-const command = preview
-  ? ['versions', 'upload', '--preview-alias', 'preview', '--tag', sha, '--message', message]
+const command = previewAlias !== null
+  ? ['versions', 'upload', '--preview-alias', previewAlias, '--tag', sha, '--message', message]
   : ['deploy', '--tag', sha, '--message', message];
 const run = spawnSync('pnpm', ['dlx', WRANGLER, ...command], { cwd: ROOT, stdio: 'inherit' });
 process.exit(run.status ?? 1);
