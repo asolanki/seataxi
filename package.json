@@ -3,6 +3,7 @@
   "private": true,
   "version": "0.0.0",
   "type": "module",
+  "packageManager": "pnpm@10.2.1",
   "scripts": {
     "dev": "vite",
     "build": "pnpm typecheck && vite build",
@@ -10,7 +11,9 @@
     "preview": "vite preview",
     "map:fetch": "tsx scripts/fetch-data.ts",
     "map:build": "tsx scripts/build-map.ts",
-    "release": "pnpm build && tsx scripts/release.ts"
+    "release": "pnpm build && tsx scripts/release.ts",
+    "data:pull": "scripts/data.sh pull",
+    "data:publish": "scripts/data.sh publish"
   },
   "dependencies": {
     "@dimforge/rapier3d-compat": "^0.21.0",
