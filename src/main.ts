@@ -104,7 +104,9 @@ headlights.position.set(0, 0.1, 2.3);
 headlights.target.position.set(0, -1.2, 14);
 car.mesh.add(headlights, headlights.target);
 
-const camera = new THREE.PerspectiveCamera(62, innerWidth / innerHeight, 0.3, 4000);
+// Far enough for the 30 km horizon ring and the sea skirt behind it; depth precision at the near
+// city depends on the 0.3 m near plane, not on this.
+const camera = new THREE.PerspectiveCamera(62, innerWidth / innerHeight, 0.3, 60000);
 const weather = new Weather(scene, camera, sky);
 weather.set(FREE_DRIVE_WEATHER);
 const chase = new ChaseCamera(camera, physics, renderer.domElement);
@@ -520,10 +522,11 @@ const OVERCAST = {
 const OVERCAST_HEMI_GAIN = 0.3;
 const OVERCAST_SUN_LOSS = 0.82;
 /**
- * Haze. Long enough that Lake Washington has a far shore from the floating bridge (Mercer Island
- * is 2.5 km out); the far field draws ground and big buildings out to the fog's far edge.
+ * Haze. Long enough that Lake Washington's far shore (Medina ~3.5 km, Bellevue ~6.5 km) is
+ * legible: the old 4.8 km far plane swallowed it. The far field adds its own slower exponential
+ * haze on top of this, pinned to it at half its reach, so the horizon ring survives to 30 km.
  */
-const FOG = { near: 700, far: 4800, overcastNear: 360, overcastFar: 3400 };
+const FOG = { near: 600, far: 16000, overcastNear: 300, overcastFar: 8000 };
 let nightLevel = 0;
 const tint = new THREE.Color();
 const overcastTint = (pair: THREE.Color[]) => tint.lerpColors(pair[0], pair[1], nightLevel);

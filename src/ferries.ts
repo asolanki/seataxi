@@ -4,9 +4,10 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 /**
  * Washington State Ferries out of Colman Dock: two Jumbo Mark II-style boats on the Bainbridge
  * and Bremerton runs. They're double-ended, so they never turn: each one backs out of its slip
- * by sailing "forward" from the other end, crosses Elliott Bay into the haze, waits out of sight
- * and comes back. White hull and superstructure, a green band, a pilothouse at each end; the
- * cabin windows glow at night.
+ * by sailing "forward" from the other end, crosses the Sound to the island terminal and comes
+ * back. White hull and superstructure, a green band, a pilothouse at each end; the cabin windows
+ * glow at night. The far terminal is the real one, now that the horizon ring carries Bainbridge
+ * and the Kitsap shore: no boat vanishes mid-Sound.
  * Look: https://en.wikipedia.org/wiki/Jumbo_Mark_II-class_ferry (smaller than real so the bay
  * reads at game scale: 120 m instead of 140 m).
  */
@@ -20,8 +21,6 @@ const CABIN_TOP = 12;
 const SUN_DECK = 13;
 const CRUISE = 9; // m/s, ~18 knots
 const ACCEL = 0.18; // m/s²: a 2,500-ton boat takes its time
-/** How far out a crossing runs before the boat is lost in the haze and turns back. */
-const RUN = 3600;
 const DOCK_SECONDS = 70;
 const AWAY_SECONDS = 40;
 const WATER_LEVEL = 0.8;
@@ -34,16 +33,17 @@ const WINDOW = new THREE.Color('#34424c');
 const WINDOW_LIT = new THREE.Color('#ffd28a');
 
 /**
- * Slips at Colman Dock (game meters, measured where the pier deck ends) and each route's
- * heading toward its island, from the real terminal coordinates.
+ * Slips at Colman Dock (game meters, measured where the pier deck ends), each route's heading
+ * toward its island and the distance to its far terminal, from the real terminal coordinates:
+ * Eagle Harbor at (-13062, -912), Bremerton at (-22358, 5315).
  */
 const ROUTES = [
-  { name: 'Bainbridge', slip: new THREE.Vector3(-500, WATER_LEVEL, 1222), toward: new THREE.Vector2(-0.985, -0.17) },
-  { name: 'Bremerton', slip: new THREE.Vector3(-520, WATER_LEVEL, 1262), toward: new THREE.Vector2(-0.97, 0.24) },
+  { name: 'Bainbridge', slip: new THREE.Vector3(-500, WATER_LEVEL, 1222), toward: new THREE.Vector2(-0.986, -0.168), run: 12400 },
+  { name: 'Bremerton', slip: new THREE.Vector3(-520, WATER_LEVEL, 1262), toward: new THREE.Vector2(-0.983, 0.183), run: 22000 },
 ];
 
 type Phase = 'docked' | 'out' | 'away' | 'in';
-interface Boat { group: THREE.Group; slip: THREE.Vector3; dir: THREE.Vector3; s: number; speed: number; phase: Phase; wait: number }
+interface Boat { group: THREE.Group; slip: THREE.Vector3; dir: THREE.Vector3; s: number; run: number; speed: number; phase: Phase; wait: number }
 
 function box(w: number, h: number, l: number, y0: number, z = 0, color: THREE.Color): THREE.BufferGeometry {
   const g = new THREE.BoxGeometry(w, h, l).translate(0, y0 + h / 2, z).toNonIndexed();
@@ -98,8 +98,10 @@ export class Ferries {
       group.rotation.y = Math.atan2(dir.x, dir.z);
       scene.add(group);
       // Staggered so one boat is usually in the slip and the other out on the bay.
-      const boat: Boat = { group, slip: route.slip, dir, s: 0, speed: 0, phase: 'docked', wait: DOCK_SECONDS * 0.5 * (k + 1) };
-      if (k === 1) { boat.phase = 'in'; boat.s = RUN * 0.45; boat.speed = CRUISE; }
+      const boat: Boat = { group, slip: route.slip, dir, s: 0, run: route.run, speed: 0, phase: 'docked', wait: DOCK_SECONDS * 0.5 * (k + 1) };
+      // One boat starts inbound a few hundred metres out, so a shift opens with one at the dock
+      // and one arriving while the first is still in its slip; the other is at the dock.
+      if (k === 1) { boat.phase = 'in'; boat.s = 900; boat.speed = CRUISE; }
       this.boats.push(boat);
     });
     this.update(0);
@@ -119,7 +121,7 @@ export class Ferries {
         case 'out':
           b.speed = Math.min(CRUISE, b.speed + ACCEL * dt);
           b.s += b.speed * dt;
-          if (b.s >= RUN) { b.s = RUN; b.phase = 'away'; b.wait = AWAY_SECONDS; }
+          if (b.s >= b.run) { b.s = b.run; b.phase = 'away'; b.wait = AWAY_SECONDS; }
           break;
         case 'away':
           if ((b.wait -= dt) <= 0) { b.phase = 'in'; b.speed = CRUISE; }
@@ -133,7 +135,7 @@ export class Ferries {
           break;
         }
       }
-      b.group.visible = b.phase !== 'away';
+      // The away phase is the far terminal, not a hidden pocket: the boat stays at the island.
       b.group.position.copy(b.slip).addScaledVector(b.dir, b.s);
       // A slow roll and pitch in the bay's chop; none in the slip.
       const sway = Math.min(1, b.s / 200);

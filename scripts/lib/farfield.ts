@@ -12,9 +12,10 @@
  * Buildings: OSM footprints outside the playable map as plain extruded masses (oriented boxes,
  * or the outline itself for L- and U-shapes), sized from tags or by type.
  *
- * Both layers are emitted with their triangles sorted into FAR_TILE squares; the tile table lets
+ * All three layers are emitted with their triangles sorted into tile squares; the tile table lets
  * the game frustum- and distance-cull each square on its own.
  */
+import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { fromArrayBuffer } from 'geotiff';
 import * as THREE from 'three';
@@ -38,6 +39,38 @@ export const FAR_AREA = {
   east: REGION.east + FAR_MARGIN / M_PER_DEG_LON,
 };
 
+/**
+ * The horizon ring: real ground from the far field's edge out to this far past REGION, so
+ * Bainbridge, the Kitsap shore, West Seattle and the Eastside foothills are terrain instead
+ * of sky behind the fog. A 90 m DEM is plenty at 15-30 km; the mesh step is coarser still.
+ */
+const HORIZON_MARGIN = 30000;
+export const HORIZON_DEM_RES = 90;
+export const HORIZON_AREA = {
+  south: REGION.south - HORIZON_MARGIN / M_PER_DEG_LAT,
+  west: REGION.west - HORIZON_MARGIN / M_PER_DEG_LON,
+  north: REGION.north + HORIZON_MARGIN / M_PER_DEG_LAT,
+  east: REGION.east + HORIZON_MARGIN / M_PER_DEG_LON,
+};
+/**
+ * Cache files written by `MAP_FETCH=horizon pnpm map:fetch`. Only the DEM: the Sound is sea
+ * level in it, and hydro-flattened lakes are exactly flat, which is a safe water mask out here
+ * (farmland at the same elevation is not flat to the centimetre over 100 m).
+ */
+export const HORIZON_CACHE_FILES = ['horizon-dem.json'];
+/** Mesh spacing out here: 180 m from a 90 m DEM reads as a ridge, not a staircase, at 20 km. */
+const HORIZON_STEP = 180;
+/** Lake surfaces sit 3-12 m above the Sound and are flat to a few centimetres in 3DEP. */
+const LAKE_MIN_DEM = 2.5;
+const LAKE_FLAT = 0.12; // m of relief over the 5-sample window that still reads as a lake
+/**
+ * The far ground and the horizon layer are separate vertex buffers, so their shared edge is
+ * quantised twice. Leave a hairline gap and hang a ground-coloured skirt from the horizon's
+ * inner edge: the far ground's edge always ends against skirt, never sky.
+ */
+const HORIZON_SEAM = 4; // m between the far ground's outer boundary and the horizon's inner edge
+const HORIZON_SEAM_DEPTH = 30; // m the skirt hangs below the inner edge
+
 /** Ground grid spacing: NEAR_STEP next to the playable map, easing to FAR_STEP by FAR_MARGIN. */
 const NEAR_STEP_CELLS = 15; // 30 m, in playable terrain cells so stitch points land on its grid
 const NEAR_RING = 600;
@@ -50,17 +83,21 @@ const MASK_RES = 20;
 const DENSITY_RES = 80;
 /** Triangles are grouped into squares of this size for culling. */
 const FAR_TILE = 1500;
-/** Draw distances: ground and big buildings until the fog has swallowed them; houses closer in. */
-const GROUND_RANGE = 2700;
-const BIG_RANGE = 2700;
-/** Across open water the shore must stay visible past the fog's old reach; only lake tiles pay. */
-const LAKE_RANGE = 4600;
-const SMALL_RANGE = 500;
+/** Draw distances: ground and far buildings out past Lake Washington's far shore. */
+const GROUND_RANGE = 30000;
+/** Big buildings and the towers that make a skyline read from across the lake. */
+const BIG_RANGE = 8000;
+const TALL_RANGE = 18000;
+const TALL_BUILDING = 40; // m: taller masses are the skyline and are kept to the horizon
+const SMALL_RANGE = 4500;
+/** The horizon layer is a frame of coarse land; it is always in view and drawn in a few tiles. */
+const HORIZON_RANGE = 60000;
+const HORIZON_TILE = 20000;
 /**
  * Far buildings farther than this past the highway region's edge are never drawn (the camera stays
- * inside the region; tiles switch on within BIG_RANGE of their bounds), so they aren't fetched either.
+ * inside the region; tall tiles switch on within TALL_RANGE of their bounds), so they aren't fetched.
  */
-export const FAR_BUILDING_REACH = BIG_RANGE + FAR_TILE;
+export const FAR_BUILDING_REACH = TALL_RANGE + FAR_TILE;
 /** Footprints smaller than this are sheds and garages: not drawn. */
 const MIN_FOOTPRINT = 55;
 /** Below this footprint, and with no height or levels, a building is a house-tier mass. */
@@ -68,21 +105,29 @@ const BIG_FOOTPRINT = 600;
 /** Outlines fill at least this share of their oriented box are drawn as that box. */
 const BOX_FILL = 0.72;
 const LEVEL_H = 3.2;
+/** Tall buildings have taller floors than houses (Bellevue's 25-floor towers are ~100 m). */
+const TALL_LEVEL_H = 3.9;
+const TALL_LEVEL_MIN = 8; // levels: above this the floor height is an office/high-rise one
+/** Gable rise per metre of the house's short span: ~35° roofs, as on Seattle's bungalows. */
+const GABLE_PITCH = 0.36;
 
 const GROUND_URBAN = new THREE.Color('#8f8b82'); // playable urban ground
 const GROUND_LEAFY = new THREE.Color('#7b8a68'); // houses under street trees
 const GROUND_GREEN = new THREE.Color('#6a9a58'); // parks, greenbelts
 const GROUND_SEABED = new THREE.Color('#5f6f62');
 const GROUND_POND = new THREE.Color('#3f6f78'); // water above lake level: reservoirs, ponds
-const PLAYABLE_GROUND = [GROUND_URBAN, GROUND_GREEN, GROUND_SEABED]; // by build-map's Ground class
+// By build-map's Ground class, mirrored from src/materials.ts GROUND_COLORS (the walk shader
+// owns the texture; the far field only needs the average colour at the stitch band).
+const PLAYABLE_GROUND = [GROUND_URBAN, GROUND_GREEN, GROUND_SEABED, new THREE.Color('#7f9d56')]; // urban, park, water, lawn
 
 const WALLS = {
-  house: ['#cfc6b4', '#bdb3a0', '#d8d2c4', '#a9a091', '#c4b8a6', '#b3b8b4'],
+  // Seattle siding: cream, grey, sage, navy, white, rust and weathered wood.
+  house: ['#cfc6b4', '#bdb3a0', '#d8d2c4', '#a9a091', '#c4b8a6', '#b3b8b4', '#9aa896', '#5a6a78', '#f0ece0', '#a5644d', '#6d7a72', '#8f9ba4'],
   block: ['#bdb8ae', '#aeb0ab', '#c9c1b2', '#a39d92', '#b8ad9c', '#9fa7ab'],
   industrial: ['#b9b6ac', '#a7a59d', '#c2bfb5', '#9a9d9b'],
   tower: ['#8d9ca6', '#7d8f9b', '#a3abaf', '#6f8492'],
 };
-const HOUSE_ROOFS = ['#5b5753', '#6a5d55', '#4e5254', '#6f6a62'];
+const HOUSE_ROOFS = ['#5b5753', '#6a5d55', '#4e5254', '#6f6a62', '#3f4a4e', '#7a7266'];
 
 export interface FarLayer {
   pos: Float32Array;
@@ -109,6 +154,15 @@ class Soup {
     const p = this.pos;
     const cross = (p[b * 3 + 2] - p[a * 3 + 2]) * (p[c * 3] - p[a * 3]) - (p[b * 3] - p[a * 3]) * (p[c * 3 + 2] - p[a * 3 + 2]);
     if (cross >= 0) this.idx.push(a, b, c);
+    else this.idx.push(a, c, b);
+  }
+
+  /** A triangle wound to face the horizontal direction (nx, nz): gable ends and seam skirts. */
+  triToward(a: number, b: number, c: number, nx: number, nz: number) {
+    const p = this.pos;
+    const ux = p[b * 3] - p[a * 3], uy = p[b * 3 + 1] - p[a * 3 + 1], uz = p[b * 3 + 2] - p[a * 3 + 2];
+    const vx = p[c * 3] - p[a * 3], vy = p[c * 3 + 1] - p[a * 3 + 1], vz = p[c * 3 + 2] - p[a * 3 + 2];
+    if ((uy * vz - uz * vy) * nx + (ux * vy - uy * vx) * nz >= 0) this.idx.push(a, b, c);
     else this.idx.push(a, c, b);
   }
 }
@@ -143,8 +197,9 @@ function featureLines(e: OverpassElement, role?: string): [number, number][][] {
   return joinLines(lines);
 }
 
-async function loadFarDem() {
-  const { file } = JSON.parse(await readFile(new URL('far-dem.json', CACHE_DIR), 'utf8')) as { file: string };
+/** Bilinear sampler over a GeoTIFF written by `export3dep`, indexed by its JSON sidecar. */
+async function readDem(indexFile: string) {
+  const { file } = JSON.parse(await readFile(new URL(indexFile, CACHE_DIR), 'utf8')) as { file: string };
   const buf = await readFile(new URL(file, CACHE_DIR));
   const img = await (await fromArrayBuffer(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer)).getImage();
   const [data] = (await img.readRasters()) as unknown as Float32Array[];
@@ -264,11 +319,13 @@ function buildRegionOuterGround(
   region: FarRegion,
   height: (x: number, z: number) => number,
   color: (x: number, z: number, h: number) => THREE.Color,
+  water: (x: number, z: number) => boolean,
   bounds: { x0: number; z0: number; x1: number; z1: number },
-): Soup {
+): { soup: Soup; bounds: { x0: number; z0: number; x1: number; z1: number } } {
   const [rx0, rz0] = project(REGION.west, REGION.north);
   const [rx1, rz1] = project(REGION.east, REGION.south);
   const pad = 6;
+  const inRegionPad = (x: number, z: number) => x >= rx0 - pad && x <= rx1 + pad && z >= rz0 - pad && z <= rz1 + pad;
   const ax = axis(rx0 - pad, rx1 + pad, bounds.x0, bounds.x1);
   const az = axis(rz0 - pad, rz1 + pad, bounds.z0, bounds.z1);
   const nx = ax.v.length;
@@ -292,6 +349,11 @@ function buildRegionOuterGround(
       const cx = (ax.v[i] + ax.v[i + 1]) / 2;
       const cz = (az.v[j] + az.v[j + 1]) / 2;
       if (cx > rx0 && cx < rx1 && cz > rz0 && cz < rz1) continue;
+      // Water cells sit on the seabed and the sea plane hides them; skip them rather than draw
+      // geometry no pixel ever reaches. Cells touching the region keep their underlap band.
+      const [x0, x1, z0, z1] = [ax.v[i], ax.v[i + 1], az.v[j], az.v[j + 1]];
+      if (!inRegionPad(x0, z0) && !inRegionPad(x1, z0) && !inRegionPad(x0, z1) && !inRegionPad(x1, z1)
+        && water(x0, z0) && water(x1, z0) && water(x0, z1) && water(x1, z1)) continue;
       const a = at(i, j);
       const b = at(i + 1, j);
       const c = at(i + 1, j + 1);
@@ -300,7 +362,7 @@ function buildRegionOuterGround(
       soup.triUp(a, c, d);
     }
   }
-  return soup;
+  return { soup, bounds: { x0: ax.v[0], z0: az.v[0], x1: ax.v[nx - 1], z1: az.v[az.v.length - 1] } };
 }
 
 function buildGround(
@@ -308,8 +370,9 @@ function buildGround(
   ground: Uint8Array,
   height: (x: number, z: number) => number,
   color: (x: number, z: number, h: number) => THREE.Color,
+  water: (x: number, z: number) => boolean,
   bounds: { x0: number; z0: number; x1: number; z1: number },
-): Soup {
+): { soup: Soup; bounds: { x0: number; z0: number; x1: number; z1: number } } {
   const ax = axis(RX0, RX1, bounds.x0, bounds.x1);
   const az = axis(RZ0, RZ1, bounds.z0, bounds.z1);
   const nx = ax.v.length;
@@ -368,6 +431,8 @@ function buildGround(
       else if (insideZ && i === ax.i0 - 1) stitch([0, rowOf(z0)], [0, rowOf(z1)], at(i, j), at(i, j + 1));
       else if (insideZ && i === ax.i1) stitch([COLS - 1, rowOf(z0)], [COLS - 1, rowOf(z1)], at(i + 1, j), at(i + 1, j + 1));
       else {
+        // The sea plane covers every water cell; emitting seabed there only feeds the depth buffer.
+        if (water(x0, z0) && water(x1, z0) && water(x0, z1) && water(x1, z1)) continue;
         const a = at(i, j);
         const b = at(i + 1, j);
         const c = at(i + 1, j + 1);
@@ -377,6 +442,105 @@ function buildGround(
       }
     }
   }
+  return { soup, bounds: { x0: ax.v[0], z0: az.v[0], x1: ax.v[nx - 1], z1: az.v[az.v.length - 1] } };
+}
+
+/**
+ * The horizon frame: coarse land from just outside the far ground's outer edge to HORIZON_AREA.
+ * Water triangles are left to the sea plane, so this ring is a land silhouette (Bainbridge,
+ * Kitsap, West Seattle, the Eastside hills) under its own haze. Its inner edge carries a short
+ * vertical skirt into the seam with the far ground's separately quantised outer edge.
+ */
+function buildHorizonGround(
+  farBounds: { x0: number; z0: number; x1: number; z1: number },
+  outer: { x0: number; z0: number; x1: number; z1: number },
+  height: (x: number, z: number) => number,
+  color: (x: number, z: number, h: number) => THREE.Color,
+  water: (x: number, z: number) => boolean,
+): Soup {
+  const inner = {
+    x0: farBounds.x0 - HORIZON_SEAM,
+    z0: farBounds.z0 - HORIZON_SEAM,
+    x1: farBounds.x1 + HORIZON_SEAM,
+    z1: farBounds.z1 + HORIZON_SEAM,
+  };
+  // Uniform coarse grid, plus the hole's exact edges so the seam skirt can follow them.
+  const lines = (a0: number, a1: number, edge0: number, edge1: number) => {
+    const n = Math.max(1, Math.round((a1 - a0) / HORIZON_STEP));
+    const step = (a1 - a0) / n;
+    const v: number[] = [];
+    for (let k = 0; k <= n; k++) v.push(a0 + k * step);
+    for (const e of [edge0, edge1]) {
+      const k = v.findIndex((x) => x > e);
+      if (k < 0) v.push(e);
+      else v.splice(k, 0, e);
+    }
+    return v;
+  };
+  const xs = lines(outer.x0, outer.x1, inner.x0, inner.x1);
+  const zs = lines(outer.z0, outer.z1, inner.z0, inner.z1);
+  const nx = xs.length;
+  const soup = new Soup();
+  const grid = new Int32Array(nx * zs.length).fill(-1);
+  const at = (i: number, j: number) => {
+    const g = j * nx + i;
+    if (grid[g] >= 0) return grid[g];
+    const x = xs[i];
+    const z = zs[j];
+    const h = height(x, z);
+    grid[g] = soup.vert(x, h, z, color(x, z, h));
+    return grid[g];
+  };
+  for (let j = 0; j + 1 < zs.length; j++) {
+    for (let i = 0; i + 1 < nx; i++) {
+      const cx = (xs[i] + xs[i + 1]) / 2;
+      const cz = (zs[j] + zs[j + 1]) / 2;
+      if (cx > inner.x0 && cx < inner.x1 && cz > inner.z0 && cz < inner.z1) continue;
+      const [x0, x1, z0, z1] = [xs[i], xs[i + 1], zs[j], zs[j + 1]];
+      if (water(x0, z0) && water(x1, z0) && water(x0, z1) && water(x1, z1)) continue;
+      const a = at(i, j);
+      const b = at(i + 1, j);
+      const c = at(i + 1, j + 1);
+      const d = at(i, j + 1);
+      soup.triUp(a, b, c);
+      soup.triUp(a, c, d);
+    }
+  }
+
+  const below = (top: number, y: number) => {
+    soup.pos.push(soup.pos[top * 3], y, soup.pos[top * 3 + 2]);
+    soup.col.push(soup.col[top * 3], soup.col[top * 3 + 1], soup.col[top * 3 + 2]);
+    return soup.pos.length / 3 - 1;
+  };
+  // Skirt the four inner edges: the 4 m seam to the far layer must read as ground, never water.
+  const curtain = (i0: number, i1: number, j: number, nx2: number, nz2: number) => {
+    for (let i = i0; i < i1; i++) {
+      const a = at(i, j);
+      const b = at(i + 1, j);
+      const ba = below(a, soup.pos[a * 3 + 1] - HORIZON_SEAM_DEPTH);
+      const bb = below(b, soup.pos[b * 3 + 1] - HORIZON_SEAM_DEPTH);
+      soup.triToward(a, b, bb, nx2, nz2);
+      soup.triToward(a, bb, ba, nx2, nz2);
+    }
+  };
+  const jx0 = xs.indexOf(inner.x0);
+  const jx1 = xs.indexOf(inner.x1);
+  const jz0 = zs.indexOf(inner.z0);
+  const jz1 = zs.indexOf(inner.z1);
+  curtain(jx0, jx1, jz0, 0, 1); // north inner edge, facing south into the far field
+  curtain(jx0, jx1, jz1, 0, -1); // south
+  const curtainZ = (j0: number, j1: number, i: number, nx2: number, nz2: number) => {
+    for (let j = j0; j < j1; j++) {
+      const a = at(i, j);
+      const b = at(i, j + 1);
+      const ba = below(a, soup.pos[a * 3 + 1] - HORIZON_SEAM_DEPTH);
+      const bb = below(b, soup.pos[b * 3 + 1] - HORIZON_SEAM_DEPTH);
+      soup.triToward(a, b, bb, nx2, nz2);
+      soup.triToward(a, bb, ba, nx2, nz2);
+    }
+  };
+  curtainZ(jz0, jz1, jx0, 1, 0); // west inner edge, facing east
+  curtainZ(jz0, jz1, jx1, -1, 0); // east
   return soup;
 }
 
@@ -423,7 +587,9 @@ function buildingHeight(tags: Record<string, string>, area: number, seed: number
   const height = parseFloat(tags.height ?? '');
   if (height > 2) return { h: height, tagged: true };
   const levels = parseFloat(tags['building:levels'] ?? '');
-  if (levels > 0) return { h: levels * LEVEL_H + 1, tagged: true };
+  // A tower's floors are office-high; 3.2 m would turn Bellevue's 25-floor towers into 80 m
+  // blocks when they are ~100-125 m. OSM usually has levels but not height out here.
+  if (levels > 0) return { h: levels * (levels >= TALL_LEVEL_MIN ? TALL_LEVEL_H : LEVEL_H) + 1, tagged: true };
   const type = tags.building ?? 'yes';
   const jitter = 0.85 + seed * 0.3;
   if (type === 'stadium') return { h: 35, tagged: false };
@@ -445,7 +611,50 @@ function buildingColors(tags: Record<string, string>, h: number, house: boolean,
   return { wall, roof };
 }
 
-function extrude(soup: Soup, ring: [number, number][], base: number, top: number, wall: THREE.Color, roof: THREE.Color) {
+/**
+ * A gable roof over a rectangular house: two slopes up to a ridge along the long axis and two
+ * triangular gable ends. The flat roof's two triangles become six, which is what makes a far
+ * house read as a house instead of a tan box, even at 3 km.
+ */
+function gableRoof(soup: Soup, ring: [number, number][], eave: number, wall: THREE.Color, roof: THREE.Color) {
+  let [p0, p1, p2, p3] = ring;
+  const len = (a: [number, number], b: [number, number]) => Math.hypot(b[0] - a[0], b[1] - a[1]);
+  // The ridge runs along the longer walls; the slopes fall to the two long eaves.
+  if (len(p0, p1) < len(p1, p2)) [p0, p1, p2, p3] = [p1, p2, p3, p0];
+  const ridge = eave + Math.min(len(p0, p1), len(p1, p2)) * GABLE_PITCH;
+  const m0: [number, number] = [(p0[0] + p3[0]) / 2, (p0[1] + p3[1]) / 2];
+  const m1: [number, number] = [(p1[0] + p2[0]) / 2, (p1[1] + p2[1]) / 2];
+  const r0 = soup.vert(m0[0], ridge, m0[1], roof);
+  const r1 = soup.vert(m1[0], ridge, m1[1], roof);
+  const e0 = soup.vert(p0[0], eave, p0[1], roof);
+  const e1 = soup.vert(p1[0], eave, p1[1], roof);
+  const e2 = soup.vert(p2[0], eave, p2[1], roof);
+  const e3 = soup.vert(p3[0], eave, p3[1], roof);
+  soup.triUp(e0, e1, r1);
+  soup.triUp(e0, r1, r0);
+  soup.triUp(e3, e2, r1);
+  soup.triUp(e3, r1, r0);
+  // Gable ends: wall-coloured triangles from the short walls up to the ridge, facing outward.
+  const cx = (p0[0] + p1[0] + p2[0] + p3[0]) / 4;
+  const cz = (p0[1] + p1[1] + p2[1] + p3[1]) / 4;
+  const cap = (a: [number, number], b: [number, number], r: number) => {
+    const ia = soup.vert(a[0], eave, a[1], wall);
+    const ib = soup.vert(b[0], eave, b[1], wall);
+    soup.triToward(ia, ib, r, (a[0] + b[0]) / 2 - cx, (a[1] + b[1]) / 2 - cz);
+  };
+  cap(p0, p3, r0);
+  cap(p1, p2, r1);
+}
+
+function extrude(
+  soup: Soup,
+  ring: [number, number][],
+  base: number,
+  top: number,
+  wall: THREE.Color,
+  roof: THREE.Color,
+  gable = false,
+) {
   if (ringArea(ring) < 0) ring = ring.slice().reverse();
   for (let i = 0; i < ring.length; i++) {
     const [ax, az] = ring[i];
@@ -456,6 +665,10 @@ function extrude(soup: Soup, ring: [number, number][], base: number, top: number
     const d = soup.vert(ax, top, az, wall);
     // Wound to face outward (see the ring orientation above).
     soup.idx.push(a, d, c, a, c, b);
+  }
+  if (gable && ring.length === 4) {
+    gableRoof(soup, ring, top, wall, roof);
+    return;
   }
   const first = soup.pos.length / 3;
   for (const [x, z] of ring) soup.vert(x, top, z, roof);
@@ -483,8 +696,9 @@ export interface FarBlock {
   yaw: number;
 }
 
-function buildBuildings(elements: OverpassElement[], groundAt: (x: number, z: number) => number, region?: FarRegion): { big: Soup; small: Soup; count: number; blocks: FarBlock[] } {
+function buildBuildings(elements: OverpassElement[], groundAt: (x: number, z: number) => number, region?: FarRegion): { big: Soup; tall: Soup; small: Soup; count: number; blocks: FarBlock[] } {
   const big = new Soup();
+  const tall = new Soup();
   const small = new Soup();
   const blocks: FarBlock[] = [];
   const seen = new Set<string>();
@@ -511,9 +725,14 @@ function buildBuildings(elements: OverpassElement[], groundAt: (x: number, z: nu
       base = Math.min(base, region?.inside(x, z) ? region.groundAt(x, z) : groundAt(x, z));
     }
     base = Math.max(base, 0) - 1; // houseboats and piers stand on the water, not the seabed
-    const house = !tagged && area < BIG_FOOTPRINT && h < 12;
+    const type = e.tags.building;
+    const residential = type === 'house' || type === 'detached' || type === 'semidetached_house' || type === 'terrace' || type === 'bungalow' || type === 'residential';
+    // Tagged or not, a small low mass on a residential footprint is a house: same siding and
+    // gable roof. Untagged small blocks in the suburbs are the bulk of the far field.
+    const house = area < BIG_FOOTPRINT && h < 14 && (residential || !tagged);
     const { wall, roof } = buildingColors(e.tags, h, house, seed);
-    extrude(house ? small : big, ring, base, base + 1 + h, wall, roof);
+    const mass = house ? small : h >= TALL_BUILDING ? tall : big;
+    extrude(mass, ring, base, base + 1 + h, wall, roof, house);
     // A building the car can reach from a highway gets a plain box collider. Far from a road it
     // is scenery only: the car cannot get there.
     if (region && inRegion && ring.some(([x, z]) => region.nearRoad(x, z, 80))) {
@@ -530,12 +749,17 @@ function buildBuildings(elements: OverpassElement[], groundAt: (x: number, z: nu
     }
     count++;
   }
-  return { big, small, count, blocks };
+  return { big, tall, small, count, blocks };
 }
 
 // ---------- packing ----------
-/** Sort triangles into FAR_TILE squares and emit one buffer set plus the tile table. */
-function pack(layers: { soup: Soup; range: number | ((minX: number, minZ: number, maxX: number, maxZ: number) => number) }[]): FarLayer {
+/** Sort triangles into tile squares and emit one buffer set plus the tile table. */
+function pack(layers: {
+  soup: Soup;
+  range: number | ((minX: number, minZ: number, maxX: number, maxZ: number) => number);
+  /** Tile square for this soup; the horizon ring is one coarse surface and needs few draws. */
+  tileSize?: number;
+}[]): FarLayer {
   const verts = layers.reduce((n, l) => n + l.soup.pos.length / 3, 0);
   const pos = new Float32Array(verts * 3);
   const col = new Uint8Array(verts * 3);
@@ -543,14 +767,14 @@ function pack(layers: { soup: Soup; range: number | ((minX: number, minZ: number
   const tiles: number[] = [];
   let base = 0;
   let at = 0;
-  for (const { soup, range } of layers) {
+  for (const { soup, range, tileSize = FAR_TILE } of layers) {
     const p = soup.pos;
     pos.set(p, base * 3);
     col.set(soup.col, base * 3);
     const byTile = new Map<string, number[]>();
     for (let t = 0; t < soup.idx.length; t += 3) {
       const [a, b, c] = [soup.idx[t] * 3, soup.idx[t + 1] * 3, soup.idx[t + 2] * 3];
-      const key = `${Math.floor((p[a] + p[b] + p[c]) / 3 / FAR_TILE)},${Math.floor((p[a + 2] + p[b + 2] + p[c + 2]) / 3 / FAR_TILE)}`;
+      const key = `${Math.floor((p[a] + p[b] + p[c]) / 3 / tileSize)},${Math.floor((p[a + 2] + p[b + 2] + p[c + 2]) / 3 / tileSize)}`;
       const list = byTile.get(key);
       if (list) list.push(t);
       else byTile.set(key, [t]);
@@ -579,10 +803,15 @@ function pack(layers: { soup: Soup; range: number | ((minX: number, minZ: number
 
 /**
  * `terrain`/`ground`: the finished playable terrain grid and its ground classes; the far field's
- * inner edge copies them so the two meet exactly.
+ * inner edge copies them so the two meet exactly. The horizon ring is a third, coarser layer from
+ * the far field's edge out to HORIZON_AREA, so the far shores are real ground.
  */
-export async function buildFarField(terrain: Float32Array, ground: Uint8Array, region?: FarRegion): Promise<{ ground: FarLayer; buildings: FarLayer; summary: string; blocks: FarBlock[] }> {
-  const dem = await loadFarDem();
+export async function buildFarField(
+  terrain: Float32Array,
+  ground: Uint8Array,
+  region?: FarRegion,
+): Promise<{ ground: FarLayer; buildings: FarLayer; horizon: FarLayer | null; summary: string; blocks: FarBlock[] }> {
+  const dem = await readDem('far-dem.json');
   const [fx0, fz0] = project(FAR_AREA.west, FAR_AREA.north);
   const [fx1, fz1] = project(FAR_AREA.east, FAR_AREA.south);
   const bounds = { x0: fx0, z0: fz0, x1: fx1, z1: fz1 };
@@ -601,8 +830,43 @@ export async function buildFarField(terrain: Float32Array, ground: Uint8Array, r
       pond.fill(lines, (x, z) => dem(x, z) >= LAKE_LEVEL_MAX);
     } else green.fill(lines);
   }
-  const isWater = (x: number, z: number) => dem(x, z) <= WATER_DEM || lake.at(x, z) > 0;
-  const height = (x: number, z: number) => (isWater(x, z) ? SEABED : dem(x, z));
+
+  // The horizon DEM and its lake masks: only read when `MAP_FETCH=horizon` has run.
+  const horizonReady = HORIZON_CACHE_FILES.every((f) => existsSync(new URL(f, CACHE_DIR)));
+  let hdem: ((x: number, z: number) => number) | null = null;
+  let hlake: Raster | null = null;
+  let hx0 = 0, hz0 = 0, hx1 = 0, hz1 = 0;
+  if (horizonReady) {
+    const horizonDem = await readDem('horizon-dem.json');
+    hdem = horizonDem;
+    [hx0, hz0] = project(HORIZON_AREA.west, HORIZON_AREA.north);
+    [hx1, hz1] = project(HORIZON_AREA.east, HORIZON_AREA.south);
+    // 3DEP hydro-flattens lakes to a constant surface; the Sound is at sea level. Sampling the
+    // DEM for flat low ground finds Lake Washington's north end (4.98 m) and Lake Sammamish
+    // (8.73 m) with no OSM fetch, and the whole ring's remaining flat low cells are ponds.
+    hlake = new Raster(hx0, hz0, hx1, hz1, HORIZON_DEM_RES);
+    for (let r = 0; r < hlake.h; r++) {
+      for (let c = 0; c < hlake.w; c++) {
+        const x = hx0 + (c + 0.5) * HORIZON_DEM_RES;
+        const z = hz0 + (r + 0.5) * HORIZON_DEM_RES;
+        const h = horizonDem(x, z);
+        if (h < LAKE_MIN_DEM || h > LAKE_LEVEL_MAX) continue;
+        const lo = Math.min(h, horizonDem(x - HORIZON_DEM_RES, z), horizonDem(x + HORIZON_DEM_RES, z), horizonDem(x, z - HORIZON_DEM_RES), horizonDem(x, z + HORIZON_DEM_RES));
+        const hi = Math.max(h, horizonDem(x - HORIZON_DEM_RES, z), horizonDem(x + HORIZON_DEM_RES, z), horizonDem(x, z - HORIZON_DEM_RES), horizonDem(x, z + HORIZON_DEM_RES));
+        if (hi - lo < LAKE_FLAT) hlake.data[r * hlake.w + c] = 1;
+      }
+    }
+  }
+
+  // Keep the horizon's inner band on the far DEM (clamped at its edge) so the two layers meet at
+  // the same height; only past that band does the coarse DEM take over.
+  const FAR_PAD = 600;
+  const farSide = (x: number, z: number) => x > fx0 && x < fx1 && z > fz0 && z < fz1;
+  const onFarDem = (x: number, z: number) => x > fx0 - FAR_PAD && x < fx1 + FAR_PAD && z > fz0 - FAR_PAD && z < fz1 + FAR_PAD;
+  const elev = (x: number, z: number) => (hdem && !onFarDem(x, z) ? hdem(x, z) : dem(x, z));
+  const lakeAt = (x: number, z: number) => (hdem && !farSide(x, z) ? hlake!.at(x, z) : lake.at(x, z));
+  const isWater = (x: number, z: number) => elev(x, z) <= WATER_DEM || lakeAt(x, z) > 0;
+  const height = (x: number, z: number) => (isWater(x, z) ? SEABED : elev(x, z));
 
   const elements = await readOverpass('far-buildings.json');
   const density = new Raster(fx0, fz0, fx1, fz1, DENSITY_RES);
@@ -618,29 +882,49 @@ export async function buildFarField(terrain: Float32Array, ground: Uint8Array, r
   for (let k = 0; k < coverage.length; k++) density.data[k] = Math.round(Math.min(1, coverage[k]) * 255);
 
   const out = new THREE.Color();
+  // Lake water reads blue wherever its surface survives (the horizon ring keeps lake levels).
   const color = (x: number, z: number, h: number) => {
+    if (lakeAt(x, z) > 0) return out.copy(GROUND_POND);
     if (h <= SEABED) return out.copy(GROUND_SEABED);
     if (pond.at(x, z)) return out.copy(GROUND_POND);
-    const slope = Math.hypot(dem(x + MASK_RES, z) - dem(x - MASK_RES, z), dem(x, z + MASK_RES) - dem(x, z - MASK_RES)) / (2 * MASK_RES);
+    const slope = Math.hypot(elev(x + MASK_RES, z) - elev(x - MASK_RES, z), elev(x, z + MASK_RES) - elev(x, z - MASK_RES)) / (2 * MASK_RES);
     const g = Math.max(green.mean(x, z, MASK_RES * 1.5), smoothstep(GREENBELT_SLOPE * 0.8, GREENBELT_SLOPE * 1.2, slope));
     // Dense blocks read as pavement and roofs; houses under street trees as grey-green.
     const built = smoothstep(0.12, 0.35, density.mean(x, z, DENSITY_RES) / 255);
     return out.copy(GROUND_LEAFY).lerp(GROUND_URBAN, built).lerp(GROUND_GREEN, g);
   };
-  const groundSoup = region
-    ? buildRegionOuterGround(region, height, color, bounds)
-    : buildGround(terrain, ground, height, color, bounds);
 
-  const groundAt = (x: number, z: number) => (isWater(x, z) ? 0 : dem(x, z));
-  const { big, small, count, blocks } = buildBuildings(elements, groundAt, region);
-  const lakeRange = (_minX: number, _minZ: number, maxX: number) => (maxX > 5200 ? LAKE_RANGE : GROUND_RANGE);
-  const groundLayer = pack([{ soup: groundSoup, range: lakeRange }]);
+  const groundBuilt = region
+    ? buildRegionOuterGround(region, height, color, isWater, bounds)
+    : buildGround(terrain, ground, height, color, isWater, bounds);
+
+  // The horizon ring: sea is left to the water plane/skirt; lakes keep their hydro-flattened
+  // surface and are tinted water-blue, which is what a reservoir at 9 m above the Sound needs.
+  const horizonSoup = hdem
+    ? buildHorizonGround(
+      groundBuilt.bounds,
+      { x0: hx0, z0: hz0, x1: hx1, z1: hz1 },
+      (x, z) => (elev(x, z) <= WATER_DEM ? SEABED : elev(x, z)),
+      color,
+      (x, z) => elev(x, z) <= WATER_DEM,
+    )
+    : null;
+
+  const groundAt = (x: number, z: number) => (isWater(x, z) ? 0 : elev(x, z));
+  const { big, tall, small, count, blocks } = buildBuildings(elements, groundAt, region);
+  const groundLayer = pack([{ soup: groundBuilt.soup, range: GROUND_RANGE }]);
   const buildingLayer = pack([
-    { soup: big, range: (_minX: number, _minZ: number, maxX: number) => (maxX > 5200 ? LAKE_RANGE : BIG_RANGE) },
+    { soup: tall, range: TALL_RANGE },
+    { soup: big, range: BIG_RANGE },
     { soup: small, range: SMALL_RANGE },
   ]);
+  const horizonLayer = horizonSoup ? pack([{ soup: horizonSoup, range: HORIZON_RANGE, tileSize: HORIZON_TILE }]) : null;
   const summary = `far field: ground ${(groundLayer.idx.length / 3 / 1000).toFixed(0)}k tris, ${count} buildings `
-    + `${(buildingLayer.idx.length / 3 / 1000).toFixed(0)}k tris (${(small.idx.length / 3 / 1000).toFixed(0)}k house-tier), `
-    + `${groundLayer.tiles.length / 9 + buildingLayer.tiles.length / 9} tiles`;
-  return { ground: groundLayer, buildings: buildingLayer, summary, blocks };
+    + `${(buildingLayer.idx.length / 3 / 1000).toFixed(0)}k tris (${(small.idx.length / 3 / 1000).toFixed(0)}k house-tier with gables, `
+    + `${(tall.idx.length / 3 / 1000).toFixed(1)}k skyline), `
+    + `${groundLayer.tiles.length / 9 + buildingLayer.tiles.length / 9} tiles`
+    + (horizonLayer
+      ? `; horizon ${(horizonLayer.idx.length / 3 / 1000).toFixed(0)}k tris, ${horizonLayer.tiles.length / 9} tiles`
+      : '; horizon SKIPPED, its data is not fetched (MAP_FETCH=horizon pnpm map:fetch)');
+  return { ground: groundLayer, buildings: buildingLayer, horizon: horizonLayer, summary, blocks };
 }

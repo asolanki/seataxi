@@ -17,13 +17,16 @@
  *              `geometry` (a lat/lon per node), relations carry `members[].geometry` for their way
  *              members, nodes carry `lat`/`lon`. (`out tags geom`, which the building fetch uses,
  *              drops the relation member list, so a lake multipolygon would arrive empty.)
- * Run: pnpm map:fetch (MAP_FETCH=osm|dem|far|region fetches just one part)
+ *  - horizon-dem.tif + horizon-dem.json: a ~90 m DEM out to HORIZON_AREA, so the far shores
+ *              (Bainbridge, Kitsap, West Seattle, the Eastside hills) are real ground behind the
+ *              haze. Its lakes are masked from the DEM itself: 3DEP hydro-flattens them.
+ * Run: pnpm map:fetch (MAP_FETCH=osm|dem|far|region|horizon fetches just one part)
  */
 import { existsSync, statSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { fromArrayBuffer } from 'geotiff';
 import { AREA, CACHE_DIR, REGION } from './area.ts';
-import { FAR_AREA, FAR_BUILDING_REACH, FAR_DEM_RES } from './lib/farfield.ts';
+import { FAR_AREA, FAR_BUILDING_REACH, FAR_DEM_RES, HORIZON_AREA, HORIZON_DEM_RES } from './lib/farfield.ts';
 import { M_PER_DEG_LAT, M_PER_DEG_LON } from './lib/mapdata.ts';
 
 const TILES = 2;
@@ -333,6 +336,31 @@ async function fetchFar(): Promise<void> {
   await dem;
 }
 
+/**
+ * The horizon ring: a ~90 m DEM out to ~30 km past the region. One 3DEP export; no Overpass
+ * work, because the ring's lakes are flat in the DEM and its sea is at sea level.
+ */
+async function fetchHorizon(): Promise<void> {
+  if (existsSync(new URL('horizon-dem.json', CACHE_DIR))) {
+    console.log('horizon-dem.json: cached');
+    return;
+  }
+  const { west, south, east, north } = HORIZON_AREA;
+  const w = Math.round(((east - west) * M_PER_DEG_LON) / HORIZON_DEM_RES);
+  const h = Math.round(((north - south) * M_PER_DEG_LAT) / HORIZON_DEM_RES);
+  await withRetry('horizon-dem.tif', async () => {
+    const buf = await export3dep([west, south, east, north], w, h);
+    // The service silently clamps oversized exports; check the pixel count rather than stretch
+    // the horizon ring over the wrong box. (adjustAspectRatio may grow the bbox; the pixel
+    // count is what must match, and its JSON sidecar carries the returned bbox.)
+    const img = await (await fromArrayBuffer(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer)).getImage();
+    if (img.getWidth() !== w || img.getHeight() !== h) throw new Error(`horizon-dem.tif: got ${img.getWidth()}x${img.getHeight()}, wanted ${w}x${h}`);
+    await writeFile(new URL('horizon-dem.tif', CACHE_DIR), buf);
+    await writeFile(new URL('horizon-dem.json', CACHE_DIR), JSON.stringify({ file: 'horizon-dem.tif', bbox: [west, south, east, north] }));
+    console.log(`horizon-dem.tif: ${w}x${h} @ ${HORIZON_DEM_RES} m, ${(buf.length / 1e6).toFixed(1)} MB`);
+  });
+}
+
 /** The region's DEM resolution in metres per pixel (the core is ~1 m; the region is seen from the freeway). */
 const REGION_DEM_RES = 4;
 /** Region DEM tiles per side: the 3DEP export endpoint silently clamps large requests, so we tile. */
@@ -464,14 +492,15 @@ async function fetchRegionDem(): Promise<void> {
 
 await mkdir(CACHE_DIR, { recursive: true });
 const which = process.env.MAP_FETCH;
-// Overpass work (osm, then far, then region) runs serially; 3DEP downloads run alongside it.
+// Overpass work (osm, then far, horizon, then region) runs serially; 3DEP downloads run alongside.
 const overpassJobs = async () => {
   if (!which || which === 'osm') await withRetry('overpass', fetchOsm);
   if (!which || which === 'far') await fetchFar();
+  if (which === 'horizon') await fetchHorizon();
   if (!which || which === 'region') await fetchRegionOsm();
 };
 const demJobs = async () => {
   if (!which || which === 'dem') await withRetry('3dep', fetchDem);
   if (!which || which === 'region') await withRetry('3dep', fetchRegionDem);
 };
-await Promise.all([overpassJobs(), demJobs()]);
+await Promise.all([overpassJobs(), demJobs]);

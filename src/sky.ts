@@ -12,6 +12,15 @@ import { LOOK } from './materials';
  */
 
 const RADIUS = 2900;
+/**
+ * The painted ranges stand beyond every real surface (the horizon ring reaches ~35 km) and
+ * inside the camera's far plane (60 km). They are transparent (they fade in overcast), so
+ * they draw after the opaque world: nearer than the real far shore, they would paint over it.
+ * Heights are elevation angles, so the distance does not change how big they look.
+ */
+const MOUNTAIN_RADIUS = 55000;
+/** How far below the horizon (degrees) each range's foot reaches, so it never shows a gap. */
+const FOOT_DIP = 0.79;
 const HORIZON = new THREE.Color('#d9e3ea');
 const HAZE = new THREE.Color('#9fb2c4');
 const ROCK = new THREE.Color('#5f7892');
@@ -57,7 +66,7 @@ function ridgeNoise(seed: number) {
 
 const RANGES: Range[] = [
   // A faint, taller back ridge to the Olympics: the gaps in the near range show blue depth.
-  { from: 228, to: 344, radius: RADIUS * 1.02, height: ((n) => (t: number) => 4.5 * n(t))(ridgeNoise(2.3)), snowline: 0.6, haze: 0.55, rock: ROCK },
+  { from: 228, to: 344, radius: MOUNTAIN_RADIUS * 1.02, height: ((n) => (t: number) => 4.5 * n(t))(ridgeNoise(2.3)), snowline: 0.6, haze: 0.55, rock: ROCK },
   // Olympics across Puget Sound.
   { from: 238, to: 336, height: ((n) => (t: number) => 3.8 * n(t))(ridgeNoise(3.1)), snowline: 0.55, haze: 0.3, rock: ROCK },
   // Cascades, low and far to the east.
@@ -69,17 +78,11 @@ const RANGES: Range[] = [
     height: (t) => 7.5 * Math.min(0.94, Math.pow(Math.max(0, 1 - Math.abs(t - 0.5) / 0.5), 1.35)) * (1 + 0.03 * Math.sin(t * 90)),
     snowline: 0.42, haze: 0.22, rock: new THREE.Color('#5d7088'),
   },
-  // Forested foothills in front of Rainier and the south Cascades.
-  {
-    from: 112, to: 190, radius: RADIUS * 0.96,
-    height: ((n) => (t: number) => 0.95 * n(t))(ridgeNoise(5.3)),
-    snowline: 2, haze: 0.38, rock: new THREE.Color('#3f5a55'),
-  },
   // Mount Baker, small and far north.
   { from: 351, to: 363, height: (t) => 2.2 * Math.pow(Math.max(0, 1 - Math.abs(t - 0.5) / 0.5), 1.5), snowline: 0.35, haze: 0.5, rock: ROCK },
-  // West Seattle and Magnolia: low green bluffs framing Elliott Bay.
-  { from: 196, to: 238, height: (t) => 0.55 * (0.7 + 0.3 * Math.sin(t * 9)) * THREE.MathUtils.smoothstep(t, 0, 0.15) * (1 - THREE.MathUtils.smoothstep(t, 0.85, 1)), snowline: 2, haze: 0.18, rock: new THREE.Color('#4f6a52') },
-  { from: 288, to: 318, height: (t) => 0.5 * THREE.MathUtils.smoothstep(t, 0, 0.3) * (1 - THREE.MathUtils.smoothstep(t, 0.7, 1)), snowline: 2, haze: 0.2, rock: new THREE.Color('#55705a') },
+  // West Seattle, Magnolia and the foothills in front of Rainier are no longer painted here:
+  // the far field and its horizon ring now carry the real terrain for them, right down to the
+  // waterline. A painted ridge in front would read as a second, doubled skyline.
 ];
 
 /** Sun-facing rock/snow tints, so the ridges catch the afternoon light instead of going flat. */
@@ -92,12 +95,12 @@ function mountainGeometry(sunDir: THREE.Vector3): THREE.BufferGeometry {
   const pos: number[] = [];
   const col: number[] = [];
   const idx: number[] = [];
-  const BASE = -40;
+  const BASE = -MOUNTAIN_RADIUS * Math.tan(THREE.MathUtils.degToRad(FOOT_DIP));
   sunAzimuth.set(sunDir.x, sunDir.z).normalize();
   const tint = new THREE.Color();
   for (const range of RANGES) {
     const steps = Math.max(14, Math.round((range.to - range.from) * 7));
-    const radius = range.radius ?? RADIUS;
+    const radius = range.radius ?? MOUNTAIN_RADIUS;
     const rock = range.rock.clone().lerp(HAZE, range.haze);
     const rockLit = rock.clone().lerp(ROCK_LIT, 0.34);
     const rockShade = rock.clone().multiplyScalar(0.7);

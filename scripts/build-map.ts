@@ -33,7 +33,7 @@ import { buildBuildings, collectFootprints, footprintRaster, NEIGHBORHOODS, plac
 import { buildLandmarks, LANDMARK_BUILDING_NAMES, PARK_LANDMARK_WAYS, RESERVOIR_WAY, type ParkLandmarks, type PikeCorner, type PoolRing } from './lib/landmarks.ts';
 import { buildRoutes, poiSigns } from './lib/routes.ts';
 import { buildSeawall, PROMENADE } from './lib/waterfront.ts';
-import { buildFarField, FAR_CACHE_FILES, type FarBlock } from './lib/farfield.ts';
+import { buildFarField, FAR_CACHE_FILES, type FarBlock, type FarLayer } from './lib/farfield.ts';
 import { buildRegion, type RegionBuild } from './lib/highways.ts';
 import { auditGrades } from './lib/grades.ts';
 import type { StreetNetwork } from './lib/streets.ts';
@@ -759,9 +759,13 @@ async function main() {
   // ---------- deferred far field: own file, fetched after the first frame ----------
   const farBin = new BinWriter();
   const farLayers: Record<string, unknown>[] = [];
-  for (const [name, layer, receiveShadow] of far
-    ? ([['far', far.ground, true], ['farBuildings', far.buildings, false]] as const)
-    : []) {
+  // The horizon ring is its own layer: its 60 km extent would coarsen the far ground's own
+  // Int16 quantisation past the precision its stitched inner edge needs.
+  const farParts: [string, FarLayer, boolean][] = far
+    ? [['far', far.ground, true], ['farBuildings', far.buildings, false]]
+    : [];
+  if (far?.horizon) farParts.push(['farHorizon', far.horizon, false]);
+  for (const [name, layer, receiveShadow] of farParts) {
     const quantized = quantizeGlobal(layer.pos);
     farLayers.push({
       pos: farBin.add(`${name}.pos`, quantized.data),
