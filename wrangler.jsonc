@@ -1,0 +1,14 @@
+// Cloudflare Workers static assets (the successor to Pages): dist/ is the whole site, no Worker code.
+// `pnpm release` builds and uploads it; the custom domain's DNS record and certificate are managed by
+// Cloudflare from the route below (the adarshsolanki.com zone is on this account).
+{
+  "name": "seataxi",
+  "compatibility_date": "2026-11-23",
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "none"
+  },
+  "routes": [{ "pattern": "seataxi.adarshsolanki.com", "custom_domain": true }],
+  "workers_dev": true,
+  "preview_urls": true
+}

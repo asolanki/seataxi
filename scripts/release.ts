@@ -1,25 +1,24 @@
 /**
- * Release to Cloudflare Pages by direct upload. The map is built locally from data/cache (not in
- * git), so Cloudflare's Git integration can't build it: build here, prune, check, upload.
+ * Release to Cloudflare (Workers static assets, configured in wrangler.jsonc). The map is built
+ * locally from data/cache (not in git), so Cloudflare can't build it from the repo: build here,
+ * prune, check, upload.
  *
  *   pnpm map:build             # public/map from data/cache (when the map changed)
- *   pnpm release               # vite build, then upload to production
- *                              #   https://seataxi.pages.dev and https://seataxi.adarshsolanki.com
- *   pnpm release --preview     # upload as the `preview` branch (its own *.seataxi.pages.dev URL)
+ *   pnpm release               # vite build, then deploy to production
+ *                              #   https://seataxi.adarshsolanki.com (and seataxi.<account>.workers.dev)
+ *   pnpm release --preview     # upload a version without deploying it; prints its preview URL
  *   pnpm release --dry-run     # prune and check only
  *
- * One-time: `pnpm dlx wrangler@4.168.0 login`, and the Pages project `seataxi` (production branch
- * main) with the custom domain attached in the Cloudflare dashboard.
+ * One-time: `pnpm dlx wrangler@4.168.0 login`.
  */
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 
 const WRANGLER = 'wrangler@4.168.0';
-const PROJECT = 'seataxi';
 const ROOT = new URL('..', import.meta.url).pathname;
 const DIST = join(ROOT, 'dist');
-/** Cloudflare Pages limits: https://developers.cloudflare.com/pages/platform/limits/ */
+/** Workers static asset limits (free plan): https://developers.cloudflare.com/workers/platform/limits/ */
 const MAX_FILE_BYTES = 25 * 1024 * 1024;
 const MAX_FILES = 20_000;
 /** Files the game can't start without. */
@@ -27,7 +26,7 @@ const REQUIRED = ['index.html', 'map/map.json.gz', 'map/map.bin.gz'];
 
 const args = new Set(process.argv.slice(2));
 const dryRun = args.has('--dry-run');
-const branch = args.has('--preview') ? 'preview' : 'main';
+const preview = args.has('--preview');
 
 const walk = (dir: string): string[] =>
   readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(dir, e.name)) : [join(dir, e.name)]));
@@ -59,14 +58,11 @@ if (files.length > MAX_FILES) throw new Error(`${files.length} files is over Clo
 if (dryRun) process.exit(0);
 
 const git = (...a: string[]) => execFileSync('git', a, { cwd: ROOT, encoding: 'utf8' }).trim();
-const sha = git('rev-parse', 'HEAD');
+const sha = git('rev-parse', '--short', 'HEAD');
 const dirty = git('status', '--porcelain', '--untracked-files=no') !== '';
-const deploy = spawnSync('pnpm', [
-  'dlx', WRANGLER, 'pages', 'deploy', DIST,
-  '--project-name', PROJECT,
-  '--branch', branch,
-  '--commit-hash', sha,
-  '--commit-message', git('log', '-1', '--format=%s'),
-  `--commit-dirty=${dirty}`,
-], { cwd: ROOT, stdio: 'inherit' });
-process.exit(deploy.status ?? 1);
+const message = `${sha}${dirty ? '+dirty' : ''} ${git('log', '-1', '--format=%s')}`.slice(0, 100);
+const command = preview
+  ? ['versions', 'upload', '--preview-alias', 'preview', '--tag', sha, '--message', message]
+  : ['deploy', '--tag', sha, '--message', message];
+const run = spawnSync('pnpm', ['dlx', WRANGLER, ...command], { cwd: ROOT, stdio: 'inherit' });
+process.exit(run.status ?? 1);
