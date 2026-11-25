@@ -301,6 +301,21 @@ export function lakeLevelRings(osm: OsmData, terrain: Float32Array): Ring[] {
   });
 }
 
+/**
+ * The inner rings of the core's water relations: islands, islets and the Arboretum's marsh inside
+ * Lake Washington, marinas inside Portage Bay. `waterRings` keeps only outer rings for the water
+ * surface, which is a flat plane the terrain pokes through; the terrain must not be dropped to the
+ * lake bed inside these rings, or Foster Island and the marsh would drown outright.
+ */
+export function waterHoles(osm: OsmData): Ring[] {
+  const byId = new Map(osm.ways.map((w) => [w.id, w]));
+  const holes: Ring[] = [];
+  for (const rel of osm.relations) {
+    if (rel.tags.natural === 'water') holes.push(...relationRings(rel, byId, osm.nodes, 'inner'));
+  }
+  return holes;
+}
+
 /** 0/1 raster of the terrain cells whose centre lies inside any of the rings. */
 export function ringMask(rings: Ring[]): Uint8Array {
   const mask = new Uint8Array(ROWS * COLS);

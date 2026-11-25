@@ -20,7 +20,7 @@ import { fromArrayBuffer } from 'geotiff';
 import * as THREE from 'three';
 import { CACHE_DIR, REGION } from '../area.ts';
 import {
-  CELL, COLS, LAKE_LEVEL, project, ROWS, SEABED, smoothstep, unproject,
+  CELL, COLS, LAKE_LEVEL, project, ringBounds, ROWS, SEABED, smoothstep, unproject,
   WATER_DEM, X0, X1, Z0, Z1, type Ring, type Tags,
 } from './mapdata.ts';
 import { endKey, isRoadway, isTunnel, roadWidth, solveEnds, type Road } from './streets.ts';
@@ -314,7 +314,7 @@ interface WaterFeature {
 }
 
 /** Every lake-level water feature in the region, outer rings for the surface and holes for the bed. */
-function regionLakes(osm: RegOsm, dem: (x: number, z: number) => number): { features: WaterFeature[]; holes: Ring[]; lakeLevel: number } {
+function regionLakes(osm: RegOsm, dem: (x: number, z: number) => number, coreLakes: Ring[]): { features: WaterFeature[]; holes: Ring[]; lakeLevel: number } {
   const features: WaterFeature[] = [];
   const isWater = (tags: Tags) => tags.natural === 'water' || tags.waterway === 'canal' || tags.waterway === 'riverbank' || tags.landuse === 'reservoir';
   for (const rel of osm.relations) {
@@ -347,11 +347,20 @@ function regionLakes(osm: RegOsm, dem: (x: number, z: number) => number): { feat
     const mean = sum / n;
     return mean > WATER_DEM + 1 && mean < 12;
   });
-  // Lake Union and Lake Washington already reach the region from the core's map.json (the core
-  // edge now sits in Lake Washington); drawing either again would z-fight. Their islands are
-  // still needed as holes in the region's water mask — Lake Washington's Mercer Island is a
-  // 1,092-point inner ring — so keep every chosen feature's inners and drop only the surfaces.
-  const surface = chosen.filter((f) => f.name !== 'Lake Union' && f.name !== 'Lake Washington');
+  // A water body the core already draws (Lake Union, Lake Washington, and with the grown city
+  // Portage Bay too) would z-fight with the core's own plane: the same OSM relation reaches the
+  // region builder and the core builder, and the two surfaces are coplanar at LAKE_LEVEL. Match
+  // them by outline extents — the same relation yields the same projected bounds — and keep only
+  // the bodies the core has no polygon for. Every chosen feature's islands are still needed as
+  // holes in the region's water mask (Lake Washington's Mercer Island is a 1,092-point inner
+  // ring), so only the surfaces go.
+  const coreLakeBounds = coreLakes.map((ring) => ringBounds(ring));
+  const drawnByCore = (f: WaterFeature) => f.outer.some((ring) => {
+    const b = ringBounds(ring);
+    return coreLakeBounds.some((c) => Math.abs(b.minX - c.minX) < 3 && Math.abs(b.maxX - c.maxX) < 3
+      && Math.abs(b.minZ - c.minZ) < 3 && Math.abs(b.maxZ - c.maxZ) < 3);
+  });
+  const surface = chosen.filter((f) => !drawnByCore(f));
   const holes = chosen.flatMap((f) => f.inner);
   return { features: surface, holes, lakeLevel: LAKE_LEVEL };
 }
@@ -2867,7 +2876,7 @@ export interface RegionBuild {
 export async function buildRegion(coreTerrain: Float32Array, coreRoads: Road[], coreLakes: Ring[], coreGround: Uint8Array): Promise<RegionBuild> {
   const t0 = performance.now();
   const [osm, dem] = await Promise.all([loadRegionOsm(), loadRegionDem()]);
-  const water = regionLakes(osm, dem);
+  const water = regionLakes(osm, dem, coreLakes);
   // Core lakes carry Lake Union and now Lake Washington; the region's own surfaces are the
   // remaining lakes, and every feature's inner rings are island holes.
   const lakeRings = [...coreLakes, ...water.features.flatMap((f) => f.outer)];

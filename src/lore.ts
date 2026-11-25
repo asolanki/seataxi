@@ -123,6 +123,11 @@ export const DISPATCH = [
   'Reminder: you are one missed rent payment from being out-of-distribution yourself. Drive safe.',
   'The camp under I-5 has a mutual-aid fridge and a shared phone charger. City Hall has a task force.',
   'Rent for a one-bedroom on Capitol Hill: $2,300. Your shift earnings: see receipt. Do the math somewhere private.',
+  // North of the Ship Canal, in the same voice.
+  'The Fremont Bridge opened 35 times today. The app still estimates "2 min." The bridge is not in the app.',
+  'Fremont has a troll, a rocket and a statue of Lenin. The startup incubator is still the weirdest thing on the block.',
+  'The U District has a new robotaxi lab. It is training the model that will replace this one. Everyone is very excited.',
+  'Gas Works Park: 35 feet of capped rubble, one kite, zero parking. The park is the only thing here that has been remediated.',
 ];
 
 /** Read on dispatch when a sweep moves an encampment between shifts. `{site}` and `{n}` are filled in. */
@@ -672,6 +677,137 @@ export const SCENARIOS: Scenario[] = [
     cheer: ['That is the fastest this car has moved all day. The boat is slower.', 'Tacking would have taken longer.'],
     crash: ['That is a collision. That is also a story for the club.'],
     thanks: ['Thanks. The lake was flat. The beer will be cold, and it will taste like a refund.'],
+  },
+  {
+    label: 'UW robotics student, training the rival', slots: ['mon', 'sat'], weight: 1.8,
+    profile: {
+      look: { outfit: '#4a5560', accessory: 'hoodie', bg: '#9fb4c7' }, age: [24, 32],
+      bios: [
+        'Third-year PhD. Her lab\'s robotaxi beats yours in simulation, where both cars are twelve polygons and nothing is raining.',
+        'The lab\'s compute grant is funded by a car company that has never made a car. Its safety driver is a sophomore with a clipboard.',
+        'Presents at demo day. The demo is a video of the simulation. The simulation is a video of the demo.',
+      ],
+    },
+    from: ['U District', 'University of Washington', 'Husky Stadium'],
+    to: ['Fremont Troll', 'Tableau Software', 'Google Fremont', 'Adobe Fremont'],
+    temperament: INSIDER,
+    hello: [
+      '{place}. Our model learned to drive from your clips. We are pretty sure that is legal.',
+      '{place}. I have a demo in forty minutes and the sim car is stuck on a cone again.',
+      '{place}. My lab is called "Safe Autonomy." The lab downstairs is called "Safer Autonomy."',
+    ],
+    cheer: ['That is going in the paper. As a limitation.', 'I am labeling that "emergent behavior."', 'Our sim would never.'],
+    crash: ['That is a negative result. Negative results are still results.'],
+    thanks: ['Thanks. I am citing this ride in the acknowledgements. Or the limitations.'],
+  },
+  {
+    label: 'Fremont tech commuter, badge in hand', slots: ['mon', 'sat'], weight: 2.2, comfortRouting: true,
+    profile: {
+      look: { outfit: '#3d4f63', accessory: 'lanyard', bg: '#f2b33d' }, age: [26, 44],
+      bios: [
+        'Works at a company that pays for dinner if you stay past seven and has a meditation room nobody can book.',
+        'Lives in Wallingford, works in Fremont, drives 1.4 miles. The commute is the only part of the day with a clear objective.',
+        'His team\'s OKR is "reduce latency." The latency is the commute. The commute is also the office.',
+        'The office has a rooftop, a barista and a mandatory fun committee. The badge opens the door and nothing else.',
+      ],
+    },
+    from: ['Wallingford', 'Fremont', 'U District', 'University Village'],
+    to: ['Tableau Software', 'Google Fremont', 'Adobe Fremont', 'Gas Works Park'],
+    temperament: { ...COMMUTER, urgency: 1.1 },
+    hello: [
+      '{place}. If I badge in after nine the coffee machine knows.',
+      '{place}. The shuttle was cancelled in 2023. The calendar invite survived. It is still recurring.',
+      '{place}. I could walk this in twenty. I am paying to arrive uncreased.',
+    ],
+    cheer: ['That was faster than the Burke-Gilman.', 'Our platform team would call this "delightful."', 'Please do not put this in the retro.'],
+    crash: ['That is a Sev 2. Maybe a Sev 3 if nobody saw.'],
+    thanks: ['Thanks. I will expense it. As "team building."'],
+  },
+  {
+    label: 'Husky game-day dad, sailgate', slots: ['sun', 'sat'], weight: 2.4,
+    profile: {
+      look: { outfit: '#001628', accessory: 'jersey', bg: '#68a2b9' }, age: [38, 62],
+      bios: [
+        'Parks his boat on Lake Washington for the game, because parking near the stadium is $60 and the boat is already paid for.',
+        'Has a purple jacket, a gold jacket and a strong opinion about the 1987 north grandstand.',
+        'Season tickets since 1996. The team is 7-4. The tailgate is undefeated.',
+      ],
+    },
+    from: ['University Village', 'U District', 'Wallingford', 'Eastlake'],
+    to: ['Husky Stadium', 'Blue Moon Tavern', 'Gas Works Park'],
+    temperament: { ...THRILL, tipShare: 0.3, urgency: 1.4 },
+    hello: [
+      '{place}. Kickoff is in forty and the boat has a better parking spot than I do.',
+      '{place}. The stadium is loud because the roof traps it. The roof is also why it rains on us.',
+      '{place}. We are not rushing. We are "establishing the run game."',
+    ],
+    cheer: ['THAT IS A HUSKY FIRST DOWN!', 'Do that again and the whole boat will hear it.', 'Louder than the stadium. Almost.'],
+    crash: ['That is a personal foul. On you.'],
+    thanks: ['Good ride. Go Dawgs. Also, go find a parking spot.'],
+  },
+  {
+    label: 'Gas Works kite flyer, wind dependent', slots: ['sat', 'sun'], weight: 1.6,
+    profile: {
+      look: { outfit: '#4f5b52', accessory: 'raincoat', bg: '#b8cdb0' }, age: [34, 71],
+      bios: [
+        'Owns eleven kites and one sincere belief that the Great Mound has the best wind in the city.',
+        'Has been flying on the mound since the soil was still being "remediated." The kite has outlived three parks superintendents.',
+        'Brings a thermos, a folding chair and a book about wind. The wind is the only thing in the park that is free.',
+      ],
+    },
+    from: ['Gas Works Park', 'Wallingford', 'Fremont'],
+    to: ["Dick's Drive-In Wallingford", 'Theo Chocolate', 'Gas Works Park', 'Wallingford'],
+    temperament: COMMUTER,
+    hello: [
+      '{place}. The wind off the lake is doing all the work. Unlike the city.',
+      '{place}. If the kite comes down, it is the park\'s fault. The park is capped.',
+      '{place}. The mound is 35 feet of old foundations with a sundial on top. It is the most honest hill in Seattle.',
+    ],
+    cheer: ['That is the fastest this car has moved since the bridge opened.', 'The kite would have loved that.'],
+    crash: ['The kite has survived worse. The kite is a professional.'],
+    thanks: ['Thanks. If the wind turns, I will be here until dark.'],
+  },
+  {
+    label: 'Wallingford parent, stroller in the trunk', slots: ['mon', 'sat'], weight: 2,
+    profile: {
+      look: { outfit: '#3f5a4a', accessory: 'flannel', bg: '#c9d8c2' }, age: [32, 46],
+      bios: [
+        'Two kids, one stroller, and a nine-year-old SUV that has never carried anything larger than a stroller.',
+        'Moved to Wallingford for the schools, the sidewalks and the Dick\'s. In that order, depending on the day.',
+        'Has a strong opinion about the size of cars on 45th, and a car the size of a small room.',
+      ],
+    },
+    from: ['Wallingford', "Dick's Drive-In Wallingford", 'Gas Works Park'],
+    to: ['University Village', 'Theo Chocolate', "Dick's Drive-In Wallingford", 'Blue Moon Tavern'],
+    temperament: { ...COMMUTER, comfortLoss: 1.2, urgency: 1.3 },
+    hello: [
+      '{place}. The stroller has a better turning radius than the school pickup line.',
+      '{place}. Dick\'s, then the U Village, then home before the toddler figures out what a car is.',
+      '{place}. I am not saying the SUV is too big. I am saying the stroller is more aerodynamic.',
+    ],
+    cheer: ['The kids think this is a spaceship. The kids are not wrong.', 'That was smoother than 45th at 3 PM.'],
+    crash: ['That is coming out of the college fund.'],
+    thanks: ['Thanks. The stroller is still in the trunk. The children are still in the children.'],
+  },
+  {
+    label: 'Eastlake houseboat, bridge is up', slots: ['mon', 'fri', 'sun'], weight: 1.5,
+    profile: {
+      look: { outfit: '#2f4f6a', accessory: 'raincoat', bg: '#a9c7d0' }, age: [29, 58],
+      bios: [
+        'Lives on a houseboat on Portage Bay. The moorage costs more than the boat, and the boat costs more than the car, which is a kayak.',
+        'Can hear the Montlake Bridge open from the galley. Has learned to schedule everything around a four-minute bridge opening.',
+      ],
+    },
+    from: ['Eastlake', 'Montlake'],
+    to: ['Husky Stadium', 'Montlake Bridge', 'Blue Moon Tavern', 'U District'],
+    temperament: NERVOUS,
+    hello: [
+      '{place}. The bridge is up. The bridge is always up. The bridge is a personality.',
+      '{place}. I live on the water and I still cannot get across it.',
+    ],
+    cheer: ['Faster than the bridge. Everything is faster than the bridge.'],
+    crash: ['The houseboat insurance does not cover this.'],
+    thanks: ['Thanks. If the bridge is still up, I am sleeping in the car. Which is a kayak.'],
   },
 ];
 

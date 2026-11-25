@@ -4,7 +4,9 @@
  * Each is keyed to real coordinates so the city reads as Seattle from the road.
  */
 import * as THREE from 'three';
-import { CELL, COLS, MeshData, mulberry32, pointInRing, project, ROWS, sampleGrid, type Ring, type Tags, signedArea, SEABED, smoothstep, X0, Z0 } from './mapdata.ts';
+import { AREA } from '../area.ts';
+import { CELL, COLS, hash01, LAKE_LEVEL, MeshData, mulberry32, pointInRing, project, relationRings, ROWS, sampleGrid, type OsmData, type Ring, type Tags, signedArea, SEABED, smoothstep, wayRing, X0, Z0 } from './mapdata.ts';
+import type { Road } from './streets.ts';
 import { PROMENADE } from './waterfront.ts';
 
 const STEEL = new THREE.Color('#dde1e4');
@@ -939,6 +941,67 @@ export const PARK_LANDMARK_WAYS = { conservatory: 40790435, waterTower: 40790430
 /** OSM buildings drawn by hand (here or by city.ts), never extruded from OSM; their parts go too. */
 export const LANDMARK_WAYS = new Set([SPHERES.way, ARENA.way, FOUNTAIN_DOME_WAY, ...Object.values(PARK_LANDMARK_WAYS)]);
 
+// ---------- north of the Ship Canal ----------
+/**
+ * The new area's hand-built sites, at their OSM coordinates. OSM ids are in each comment so a
+ * data move upstream is traceable. `northSites()` resolves the outlines that need the OSM
+ * geometry (Suzzallo, Red Square, the bridges); when the fetched area does not reach a site yet
+ * the builders skip it, so the old map still builds.
+ */
+const NORTH_SITE = {
+  /** OSM node 2485251324: under the Aurora Bridge's north end. */
+  troll: project(-122.347234, 47.6510483),
+  /** OSM node 1300908709, at 3526 Fremont Pl N. */
+  lenin: project(-122.350947, 47.65136),
+  /** OSM node 1855132272, N 35th St at Evanston Ave N. */
+  rocket: project(-122.351184, 47.6506264),
+  /** OSM node 1322649036, N 34th St at Fremont Ave N. */
+  interurban: project(-122.3494782, 47.6494562),
+  /** OSM node 9331087056 "Kite Hill" and the 1978 sundial (node 31096103). */
+  kiteHill: project(-122.336509, 47.645318),
+  /** OSM way 4835090 "Gas Works Structure": the fenced generator cluster. */
+  gasTowers: project(-122.334904, 47.64513),
+  /** OSM relation 5636648 centroid; the OSM extract carries no stadium areas, so this is fixed by source. */
+  husky: project(-122.301836, 47.650374),
+  /** OSM relation 2955450, the Suzzallo/Allen quadrangle. */
+  suzzallo: project(-122.308074, 47.655779),
+  /** OSM relation 7779519, Central Plaza ("Red Square"). */
+  redSquare: project(-122.309407, 47.656045),
+  /** OSM way 8097377, the fountain basin. */
+  drumheller: project(-122.307805, 47.653811),
+} as const;
+
+/**
+ * Red Square's OSM outline is a place=square relation whose member ways carry no tags, so the
+ * core Overpass query (tagged ways only) does not fetch it. This is the relation's outer ring
+ * (way 1491155049), Douglas-Peucker-simplified to 2 m in game coordinates, kept as a documented
+ * data override so the plaza paves even though the relation itself is absent.
+ */
+const RED_SQUARE_FALLBACK: Ring = [
+  [1846.9, -4740.3], [1863.0, -4747.8], [1866.6, -4757.1], [1871.5, -4757.0], [1874.1, -4772.4],
+  [1868.6, -4773.1], [1864.1, -4779.6], [1868.5, -4799.6], [1876.9, -4802.6], [1882.7, -4826.9],
+  [1869.1, -4838.1], [1862.8, -4831.4], [1855.6, -4832.8], [1857.0, -4840.6], [1853.9, -4841.0],
+  [1847.6, -4828.6], [1805.3, -4850.6], [1812.4, -4864.1], [1807.4, -4866.7], [1807.5, -4877.4],
+  [1787.2, -4877.5], [1786.9, -4860.4], [1778.7, -4860.5], [1778.4, -4823.3], [1772.1, -4817.0],
+  [1767.6, -4817.0], [1767.0, -4751.9], [1840.4, -4741.5],
+];
+
+/** The Suzzallo/Allen relation, skipped by the extruder because the whole library is hand-built. */
+export const SUZZALLO_RELATION = 2955450;
+LANDMARK_WAYS.add(SUZZALLO_RELATION);
+/**
+ * The Gas Works generators and scrubbers are mapped as `building=yes` circles. The hand-built
+ * towers replace them, so their footprints must not also be extruded as little houses inside the
+ * works. These are the tower/scrubber/chimney ways inside the fenced yard (labels in the OSM
+ * inspector: the 17-node circles at x -75..-106, z -3560..-3628).
+ */
+const GAS_TOWER_WAYS = [
+  191328724, 191328729, 191328731, 191328732, 191328734, 191328736,
+  449626306, 449626307, 449626308, 449626309, 449626310, 449626311, 449626312, 449626313, 449626314, 449626315,
+  986412515,
+];
+for (const id of GAS_TOWER_WAYS) LANDMARK_WAYS.add(id);
+
 /** The International Fountain's dome (Wikipedia's coordinates, on OSM's dome way). */
 const [FOUNTAIN_X, FOUNTAIN_Z] = project(-122.352032, 47.622519);
 
@@ -959,6 +1022,18 @@ export const LANDMARK_CLEARINGS = [
   // Volunteer Park Reservoir's walkway and parapet (OSM way 160552456, centre of its ring).
   // The water ring itself is blocked in build-map; this clears the concrete rim and the fence.
   { x: 1289.4, z: -1856.6, r: 88 },
+  // The north area's sculptures and plazas (see NORTH_SITE): no tree inside the works, the
+  // stadium bowl, the library, Red Square or the fountain.
+  { x: NORTH_SITE.troll[0], z: NORTH_SITE.troll[1], r: 9 },
+  { x: NORTH_SITE.lenin[0], z: NORTH_SITE.lenin[1], r: 8 },
+  { x: NORTH_SITE.rocket[0], z: NORTH_SITE.rocket[1], r: 7 },
+  { x: NORTH_SITE.interurban[0], z: NORTH_SITE.interurban[1], r: 10 },
+  { x: NORTH_SITE.gasTowers[0], z: NORTH_SITE.gasTowers[1], r: 46 },
+  { x: NORTH_SITE.kiteHill[0], z: NORTH_SITE.kiteHill[1], r: 40 },
+  { x: NORTH_SITE.husky[0], z: NORTH_SITE.husky[1], r: 150 },
+  { x: NORTH_SITE.suzzallo[0], z: NORTH_SITE.suzzallo[1], r: 70 },
+  { x: NORTH_SITE.redSquare[0], z: NORTH_SITE.redSquare[1], r: 80 },
+  { x: NORTH_SITE.drumheller[0], z: NORTH_SITE.drumheller[1], r: 40 },
 ];
 
 // ---------- registry ----------
@@ -1004,6 +1079,1043 @@ function japaneseGardenGate(mesh: MeshData, x: number, z: number, ground: number
   const px = 0.075;
   const width = ('GARDEN'.length * 4 - 1) * px;
   blockText(mesh, 'GARDEN', board.clone().addScaledVector(right, -width / 2).addScaledVector(facing, 0.07).addScaledVector(up, -0.32), { right, up, q }, px, 0.04, GATE_STONE);
+}
+
+// ---------- north of the Ship Canal: site resolution ----------
+/** The playable box in game metres, so a builder can skip before the map grows north. */
+const AREA_BOX = (() => {
+  const [w, n] = project(AREA.west, AREA.north);
+  const [e, s] = project(AREA.east, AREA.south);
+  return { x0: Math.min(w, e), x1: Math.max(w, e), z0: Math.min(n, s), z1: Math.max(n, s) };
+})();
+const inArea = (x: number, z: number) => x >= AREA_BOX.x0 && x <= AREA_BOX.x1 && z >= AREA_BOX.z0 && z <= AREA_BOX.z1;
+
+/** A bascule bridge's deck at its two piers, enough to stand towers on the piers. */
+export interface BridgeSite {
+  /** Deck height at the middle of the span. */
+  deck: number;
+  /** Unit vector along the deck. */
+  dx: number;
+  dz: number;
+  /** Curb-to-curb width. */
+  width: number;
+  /** The bascule's two piers: plan position and deck height at each. */
+  piers: { x: number; z: number; y: number }[];
+}
+
+/** The OSM outlines and bridge decks the north builders need; any missing item skips its builder. */
+export interface NorthSites {
+  troll: [number, number];
+  lenin: [number, number];
+  rocket: [number, number];
+  interurban: [number, number];
+  gasWorks: Ring | null;
+  suzzallo: { outer: Ring; inner: Ring | null } | null;
+  redSquare: Ring | null;
+  drumheller: Ring | null;
+  husky: [number, number];
+  fremont: BridgeSite | null;
+  montlake: BridgeSite | null;
+}
+
+const largestRing = (rings: Ring[]): Ring | null =>
+  rings.reduce<Ring | null>((best, ring) => (!best || Math.abs(signedArea(ring)) > Math.abs(signedArea(best)) ? ring : best), null);
+
+/** A named artwork node, or its published coordinate when OSM has no node for it. */
+function namedNode(osm: OsmData, name: string): [number, number] | null {
+  for (const [id, tags] of osm.nodeTags) {
+    if (tags.name !== name) continue;
+    const p = osm.nodes.get(id);
+    if (p) return p;
+  }
+  return null;
+}
+
+/**
+ * One bridge's bascule span from the core road set. OSM splits a bridge into short ways (movable
+ * leaves, approaches, lane changes), so no single way spans the cut: every bridge-classed road
+ * point within 150 m is collected, the principal axis gives the deck direction, and the piers
+ * stand `halfSpan` either side of the chain's midpoint. `halfSpan` is the published bascule
+ * half-span (Fremont 37 m for its 74 m main span, Montlake 23 m for 46 m).
+ */
+function bridgeSite(roads: Road[], lon: number, lat: number, halfSpan: number): BridgeSite | null {
+  const [ax, az] = project(lon, lat);
+  const points: { x: number; z: number; y: number }[] = [];
+  let width = 0;
+  for (const r of roads) {
+    if (!r.bridge || r.rank < 2) continue;
+    if (/Cheshiahud|trail|loop|foot/i.test(r.name)) continue;
+    let near = false;
+    for (const [x, z] of r.pts) {
+      if (Math.hypot(x - ax, z - az) < 150) { near = true; break; }
+    }
+    if (!near) continue;
+    width = Math.max(width, r.width);
+    for (let i = 0; i < r.pts.length; i++) points.push({ x: r.pts[i][0], z: r.pts[i][1], y: r.heights[i] });
+  }
+  if (points.length < 4 || width === 0) return null;
+  let cx = 0, cz = 0;
+  for (const p of points) { cx += p.x; cz += p.z; }
+  cx /= points.length;
+  cz /= points.length;
+  let sxx = 0, szz = 0, sxz = 0;
+  for (const p of points) {
+    sxx += (p.x - cx) ** 2;
+    szz += (p.z - cz) ** 2;
+    sxz += (p.x - cx) * (p.z - cz);
+  }
+  const angle = 0.5 * Math.atan2(2 * sxz, sxx - szz);
+  const dx = Math.cos(angle), dz = Math.sin(angle);
+  let lo = Infinity, hi = -Infinity, perp = 0;
+  for (const p of points) {
+    const s = p.x * dx + p.z * dz;
+    lo = Math.min(lo, s);
+    hi = Math.max(hi, s);
+    perp += -p.x * dz + p.z * dx;
+  }
+  perp /= points.length;
+  const mid = (lo + hi) / 2;
+  const centre = { x: mid * dx - perp * dz, z: mid * dz + perp * dx };
+  const span = Math.max(8, Math.min(halfSpan, (hi - lo) / 2 - 4));
+  const pier = (side: number) => {
+    const x = centre.x + dx * side * span, z = centre.z + dz * side * span;
+    let best = points[0], bestD = Infinity;
+    for (const p of points) {
+      const d = (p.x - x) ** 2 + (p.z - z) ** 2;
+      if (d < bestD) { bestD = d; best = p; }
+    }
+    return { x, z, y: best.y };
+  };
+  const a = pier(-1);
+  const b = pier(1);
+  return { deck: (a.y + b.y) / 2, dx, dz, width, piers: [a, b] };
+}
+
+/**
+ * Resolve the north sites against the fetched OSM and the solved street decks. The artworks and
+ * the two campus buildings are keyed by name; the bridge deck heights come from the street
+ * solver, so the towers sit exactly on the deck the car drives.
+ */
+export function northSites(osm: OsmData, roads: Road[]): NorthSites {
+  const byId = new Map(osm.ways.map((w) => [w.id, w]));
+  const relationRing = (name: string, role: 'outer' | 'inner' = 'outer', extra?: (tags: Tags) => boolean): Ring | null => {
+    const rel = osm.relations.find((r) => r.tags.name === name && (!extra || extra(r.tags)));
+    return rel ? largestRing(relationRings(rel, byId, osm.nodes, role)) : null;
+  };
+  const gasWorks = relationRing('Gas Works Park');
+  const suzOuter = relationRing('Suzzallo Library');
+  const suzInner = relationRing('Suzzallo Library', 'inner');
+  const drumWay = osm.ways.find((w) => w.tags.name === 'Drumheller Fountain');
+  return {
+    troll: namedNode(osm, 'Fremont Troll') ?? NORTH_SITE.troll,
+    lenin: namedNode(osm, 'Lenin') ?? NORTH_SITE.lenin,
+    rocket: namedNode(osm, 'Fremont Rocket') ?? NORTH_SITE.rocket,
+    interurban: namedNode(osm, 'Waiting for the Interurban') ?? NORTH_SITE.interurban,
+    gasWorks,
+    suzzallo: suzOuter ? { outer: suzOuter, inner: suzInner } : null,
+    redSquare: relationRing('Red Square', 'outer', (t) => t.place === 'square') ?? RED_SQUARE_FALLBACK,
+    drumheller: drumWay ? wayRing(drumWay, osm.nodes) : null,
+    husky: NORTH_SITE.husky,
+    fremont: bridgeSite(roads, -122.34976, 47.6483, 37),
+    montlake: bridgeSite(roads, -122.30462, 47.64729, 23),
+  };
+}
+
+// ---------- north of the Ship Canal: Fremont's street art ----------
+const CRETE = new THREE.Color('#8b8477');
+const CRETE_DARK = new THREE.Color('#6c665b');
+const HUB = new THREE.Color('#c9cbc8');
+const BRONZE = new THREE.Color('#3e4a42');
+const BRONZE_DARK = new THREE.Color('#2c3630');
+const ROCKET_SILVER = new THREE.Color('#b7bcc0');
+const ROCKET_RED = new THREE.Color('#a63a2c');
+const PERGOLA_GREEN = new THREE.Color('#2f9e44');
+const PERGOLA_DARK = new THREE.Color('#1f6b30');
+const CAST_ALUMINIUM = [new THREE.Color('#7c8078'), new THREE.Color('#71756d'), new THREE.Color('#858980')];
+
+/** A quad drawn both ways, for a top or side surface a low camera can see from either side. */
+function quadBoth(mesh: MeshData, a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3, d: THREE.Vector3, color: THREE.Color) {
+  const v = [a, b, c, d].map((p) => mesh.vert(p.x, p.y, p.z, color));
+  mesh.quad(v[0], v[1], v[2], v[3]);
+  mesh.quad(v[0], v[3], v[2], v[1]);
+}
+
+/** A tapered cylinder between two arbitrary points (rocket fuselage, fin roots). */
+function cylinderBetween(mesh: MeshData, a: THREE.Vector3, b: THREE.Vector3, r0: number, r1: number, color: THREE.Color, segments = 12) {
+  const d = b.clone().sub(a);
+  const len = d.length();
+  if (len < 0.01) return;
+  const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.normalize());
+  mesh.append(
+    new THREE.CylinderGeometry(r1, r0, len, segments, 1, false),
+    new THREE.Matrix4().compose(a.clone().add(b).multiplyScalar(0.5), q, new THREE.Vector3(1, 1, 1)),
+    color,
+  );
+}
+
+/**
+ * The Fremont Troll: 18 ft (5.5 m) of steel rebar, wire and concrete under the Aurora Bridge's
+ * north end, one hand on a real VW Beetle encased in the sculpture, one eye a domed hubcap.
+ * Sculpted in 1990 by Badanes, Martin, Walter and Whitehead.
+ * https://en.wikipedia.org/wiki/Fremont_Troll
+ */
+function fremontTroll(mesh: MeshData, terrain: Float32Array, x: number, z: number) {
+  // The abutment bank rises under the sculpture; sit on its highest ground so no haunch is buried.
+  let g = sampleGrid(terrain, x, z);
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2;
+    g = Math.max(g, sampleGrid(terrain, x + Math.cos(a) * 4.5, z + Math.sin(a) * 4.5));
+  }
+  g += 0.15;
+  const blob = (px: number, py: number, pz: number, sx: number, sy: number, sz: number, color: THREE.Color, seg = 14) =>
+    mesh.append(
+      new THREE.SphereGeometry(1, seg, Math.max(8, seg - 4)),
+      new THREE.Matrix4().compose(new THREE.Vector3(px, py, pz), new THREE.Quaternion(), new THREE.Vector3(sx, sy, sz)),
+      color,
+    );
+  // It crouches against the abutment (north, -z) and faces N 36th Street (+z). The body is a low
+  // mound, the head about 4.2 m up, the whole thing 5.5 m.
+  blob(x, g + 1.45, z - 0.25, 3.7, 1.7, 2.7, CRETE, 18);
+  blob(x + 0.35, g + 2.75, z + 0.1, 2.7, 1.5, 2.15, CRETE, 16);
+  blob(x + 0.55, g + 4.2, z + 0.85, 1.5, 1.45, 1.3, CRETE, 18);
+  // Hair and beard: the dark shaggy masses that make the silhouette.
+  blob(x + 0.15, g + 4.6, z + 0.95, 1.55, 0.85, 1.25, CRETE_DARK, 14);
+  blob(x - 0.45, g + 4.5, z + 0.75, 0.95, 0.85, 1.1, CRETE_DARK, 12);
+  box(mesh, new THREE.Vector3(x + 0.45, g + 4.0, z + 1.85), new THREE.Vector3(0.55, 0.95, 1.0), 0, CRETE);
+  box(mesh, new THREE.Vector3(x + 0.38, g + 3.15, z + 1.6), new THREE.Vector3(1.15, 0.95, 0.7), 0, CRETE_DARK);
+  // The hubcap eye (its left, east side) and the carved one.
+  mesh.append(new THREE.SphereGeometry(0.5, 16, 12), new THREE.Matrix4().makeTranslation(x + 0.95, g + 4.35, z + 1.72), HUB);
+  box(mesh, new THREE.Vector3(x + 0.0, g + 4.3, z + 1.75), new THREE.Vector3(0.34, 0.22, 0.18), 0, CRETE_DARK);
+  // Arms: right fist planted on the ground, left hand on the Beetle.
+  rod(mesh, new THREE.Vector3(x - 2.0, g + 2.9, z + 0.3), new THREE.Vector3(x - 2.55, g + 0.85, z + 1.35), 0.55, CRETE, 10);
+  blob(x - 2.6, g + 0.72, z + 1.5, 0.78, 0.7, 0.82, CRETE, 12);
+  rod(mesh, new THREE.Vector3(x + 2.1, g + 2.8, z + 0.3), new THREE.Vector3(x + 2.35, g + 1.2, z + 1.9), 0.5, CRETE, 10);
+  // The Beetle: a rounded concrete shell, four fenders and wheels, under the left hand.
+  const carX = x + 2.35, carZ = z + 2.2;
+  blob(carX, g + 0.72, carZ, 1.05, 0.52, 2.05, CRETE_DARK, 14);
+  blob(carX, g + 1.2, carZ - 0.25, 0.9, 0.5, 1.15, CRETE, 12);
+  for (const [dx, dz] of [[-0.95, -1.3], [0.95, -1.3], [-0.95, 1.3], [0.95, 1.3]] as const) {
+    blob(carX + dx, g + 0.55, carZ + dz, 0.34, 0.34, 0.55, CRETE, 10);
+    mesh.append(
+      new THREE.CylinderGeometry(0.28, 0.28, 0.16, 12).rotateZ(Math.PI / 2),
+      new THREE.Matrix4().makeTranslation(carX + dx, g + 0.3, carZ + dz),
+      CRETE_DARK,
+    );
+  }
+  blob(x + 2.25, g + 1.55, z + 1.85, 0.55, 0.4, 0.55, CRETE, 10);
+}
+
+/**
+ * The Statue of Lenin: a 16 ft (5 m) bronze by Emil Venkov, standing at 3526 Fremont Pl N since
+ * 1996 amid his own angular relief of flames and guns. It faces Fremont Place N.
+ * https://en.wikipedia.org/wiki/Statue_of_Lenin_(Seattle)
+ */
+function leninStatue(mesh: MeshData, terrain: Float32Array, x: number, z: number) {
+  const g = sampleGrid(terrain, x, z);
+  const yaw = -1.95;
+  const fx = Math.sin(yaw), fz = Math.cos(yaw);
+  const rx = Math.cos(yaw), rz = -Math.sin(yaw);
+  const P = (a: number, b: number, y: number) => new THREE.Vector3(x + rx * a + fx * b, g + y, z + rz * a + fz * b);
+  box(mesh, new THREE.Vector3(x, g + 0.25, z), new THREE.Vector3(3.0, 0.5, 3.0), yaw, new THREE.Color('#8b8880'));
+  // The relief: seven leaning plates of stylised flames and rifles behind the figure.
+  for (let i = 0; i < 7; i++) {
+    const h = 2.3 + (i % 3) * 0.45;
+    box(mesh, P(-1.5 + i * 0.5, -0.55, 0.5 + h / 2), new THREE.Vector3(0.52, h, 0.2), yaw + (i % 2 ? 0.13 : -0.13), BRONZE_DARK);
+  }
+  // Coat, torso and shoulders: a vertical tapered mass, as Venkov's striding figure reads at 200 m.
+  frustum(mesh, x, z, g + 0.5, g + 2.1, 0.85, 0.6, BRONZE, 12);
+  frustum(mesh, x, z, g + 2.1, g + 3.45, 0.6, 0.5, BRONZE, 12);
+  box(mesh, P(0, 0, 3.4), new THREE.Vector3(1.15, 0.26, 0.55), yaw, BRONZE);
+  // Head, cap, brim and nose.
+  mesh.append(new THREE.SphereGeometry(0.31, 12, 9), new THREE.Matrix4().makeTranslation(x + fx * 0.05, g + 3.87, z + fz * 0.05), BRONZE);
+  mesh.append(new THREE.CylinderGeometry(0.34, 0.34, 0.2, 12), new THREE.Matrix4().makeTranslation(x + fx * 0.03, g + 4.16, z + fz * 0.03), BRONZE_DARK);
+  mesh.append(new THREE.CylinderGeometry(0.42, 0.42, 0.05, 12), new THREE.Matrix4().makeTranslation(x + fx * 0.08, g + 4.06, z + fz * 0.08), BRONZE_DARK);
+  box(mesh, P(0, 0.32, 3.87), new THREE.Vector3(0.16, 0.18, 0.24), yaw, BRONZE);
+  // Right arm at his side, left arm held slightly out and forward.
+  rod(mesh, P(-0.55, 0, 3.3), P(-0.76, 0.12, 2.2), 0.16, BRONZE, 7);
+  rod(mesh, P(0.55, 0, 3.3), P(0.86, 0.8, 2.5), 0.16, BRONZE, 7);
+  const hand = P(0.9, 0.86, 2.42);
+  mesh.append(new THREE.SphereGeometry(0.18, 8, 6), new THREE.Matrix4().makeTranslation(hand.x, hand.y, hand.z), BRONZE);
+}
+
+/**
+ * The Fremont Rocket: a 16 m (53 ft) Cold War surplus tail boom from a C-119, bought for $750,
+ * erected at N 35th St & Evanston Ave N in 1994 and bolted to the corner of the building.
+ * https://en.wikipedia.org/wiki/Fremont_Rocket
+ */
+function fremontRocket(mesh: MeshData, terrain: Float32Array, x: number, z: number) {
+  const g = sampleGrid(terrain, x, z);
+  const tilt = 0.18;
+  const lean = -2.25; // toward N 35th and a little west
+  const dir = new THREE.Vector3(Math.sin(tilt) * Math.sin(lean), Math.cos(tilt), Math.sin(tilt) * Math.cos(lean)).normalize();
+  const base = new THREE.Vector3(x, g + 7.6, z);
+  const at = (s: number) => base.clone().addScaledVector(dir, s);
+  // Fuselage: a slightly swelling body, then a long nose cone and a red tip.
+  const stations: [s: number, r: number][] = [[0, 0.78], [1.2, 0.92], [4, 0.88], [7.5, 0.76], [10.5, 0.6], [12, 0.5]];
+  for (let i = 1; i < stations.length; i++) {
+    cylinderBetween(mesh, at(stations[i - 1][0]), at(stations[i][0]), stations[i - 1][1], stations[i][1], ROCKET_SILVER, 14);
+  }
+  cylinderBetween(mesh, at(12), at(15.5), 0.5, 0.04, ROCKET_SILVER, 14);
+  cylinderBetween(mesh, at(15.4), at(16), 0.09, 0.0, ROCKET_RED, 8);
+  // Three swept fins and two darker bands.
+  for (let k = 0; k < 3; k++) {
+    const angle = k * (Math.PI * 2) / 3 + 0.4;
+    const side = new THREE.Vector3(Math.cos(angle), 0, Math.sin(angle));
+    const q = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(side, dir, new THREE.Vector3().crossVectors(side, dir)));
+    mesh.append(
+      new THREE.BoxGeometry(0.1, 3.2, 1.35),
+      new THREE.Matrix4().compose(at(2.2).addScaledVector(side, 1.05), q, new THREE.Vector3(1, 1, 1)),
+      ROCKET_RED,
+    );
+  }
+  for (const s of [2.4, 8.6]) {
+    cylinderBetween(mesh, at(s - 0.1), at(s + 0.1), 0.95, 0.95, new THREE.Color('#6f7478'), 14);
+  }
+  // The "neon laser pods": three small raygun pods near the nose, bright even in daylight.
+  const podColours = [new THREE.Color('#e045b8'), new THREE.Color('#45c8e0'), new THREE.Color('#e0c045')];
+  for (let k = 0; k < 3; k++) {
+    const angle = k * (Math.PI * 2) / 3;
+    const side = new THREE.Vector3(Math.cos(angle), 0, Math.sin(angle));
+    const p = at(12.8).addScaledVector(side, 0.62);
+    mesh.append(new THREE.SphereGeometry(0.16, 8, 6), new THREE.Matrix4().makeTranslation(p.x, p.y, p.z), podColours[k]);
+    rod(mesh, at(12.3).addScaledVector(side, 0.48), p, 0.05, new THREE.Color('#4a4f53'), 5);
+  }
+  // The mounting bracket into the building, and the hidden lower mast.
+  cylinderBetween(mesh, base.clone().add(new THREE.Vector3(0, -2.4, 0)), base, 0.14, 0.14, new THREE.Color('#3f4448'), 8);
+  rod(mesh, base.clone().add(new THREE.Vector3(0, 1.8, 0)), base.clone().add(new THREE.Vector3(-1.8, 2.4, 0.7)), 0.1, new THREE.Color('#3f4448'), 6);
+}
+
+/**
+ * "Waiting for the Interurban": six cast-aluminium commuters and a dog under a green steel
+ * pergola at N 34th St & Fremont Ave N, facing the street. Richard Beyer, 1978; the figures are
+ * periodically dressed by the neighbourhood, which the model declines to comment on.
+ * https://en.wikipedia.org/wiki/Waiting_for_the_Interurban
+ */
+function interurban(mesh: MeshData, terrain: Float32Array, x: number, z: number) {
+  const g = sampleGrid(terrain, x, z);
+  const plinth = 0.16;
+  box(mesh, new THREE.Vector3(x, g + plinth / 2, z), new THREE.Vector3(10.2, plinth, 5.0), 0, new THREE.Color('#b9b4aa'));
+  const top = g + plinth;
+  // Pergola: four posts with curved brackets, a lattice roof and hanging white globes.
+  for (const px of [-4.5, 4.5]) {
+    for (const pz of [-2.05, 2.05]) {
+      box(mesh, new THREE.Vector3(x + px, top + 2.2, z + pz), new THREE.Vector3(0.2, 4.4, 0.2), 0, PERGOLA_GREEN);
+      for (const sx of [-1, 1]) {
+        rod(mesh, new THREE.Vector3(x + px + sx * 0.1, top + 3.5, z + pz), new THREE.Vector3(x + px + sx * 0.95, top + 4.15, z + pz), 0.055, PERGOLA_GREEN, 5);
+      }
+      for (const sz of [-1, 1]) {
+        rod(mesh, new THREE.Vector3(x + px, top + 3.5, z + pz + sz * 0.1), new THREE.Vector3(x + px, top + 4.15, z + pz + sz * 0.95), 0.055, PERGOLA_GREEN, 5);
+      }
+    }
+  }
+  for (const pz of [-2.05, 2.05]) box(mesh, new THREE.Vector3(x, top + 4.32, z + pz), new THREE.Vector3(10.4, 0.16, 0.2), 0, PERGOLA_GREEN);
+  for (const px of [-4.5, 4.5]) box(mesh, new THREE.Vector3(x + px, top + 4.32, z), new THREE.Vector3(0.2, 0.16, 4.4), 0, PERGOLA_GREEN);
+  for (let px = -4.3; px <= 4.31; px += 0.55) {
+    box(mesh, new THREE.Vector3(x + px, top + 4.42, z), new THREE.Vector3(0.12, 0.12, 4.5), 0, PERGOLA_DARK);
+  }
+  for (const px of [-3.4, 3.4]) {
+    for (const pz of [-1.2, 1.2]) {
+      rod(mesh, new THREE.Vector3(x + px, top + 4.2, z + pz), new THREE.Vector3(x + px, top + 3.95, z + pz), 0.03, PERGOLA_DARK, 4);
+      mesh.append(new THREE.SphereGeometry(0.24, 10, 8), new THREE.Matrix4().makeTranslation(x + px, top + 3.72, z + pz), WHITE);
+    }
+  }
+  // The group: adults, a child, a bag, and the dog whose face is said to be a local politician.
+  const people: [px: number, pz: number, h: number, idx: number][] = [
+    [-2.9, 0.3, 1.82, 0], [-1.8, -0.35, 1.9, 1], [-0.6, 0.25, 1.74, 2],
+    [0.5, -0.3, 1.86, 0], [1.55, 0.3, 1.66, 1], [0.35, -0.95, 1.3, 2],
+  ];
+  for (const [px, pz, h, idx] of people) {
+    const colour = CAST_ALUMINIUM[idx];
+    const fx = x + px, fz = z + pz;
+    for (const s of [-0.11, 0.11]) rod(mesh, new THREE.Vector3(fx + s, top, fz), new THREE.Vector3(fx + s, top + h * 0.48, fz + 0.04), 0.072, colour, 6);
+    mesh.append(new THREE.CylinderGeometry(0.23, 0.3, h * 0.4, 8), new THREE.Matrix4().makeTranslation(fx, top + h * 0.68, fz), colour);
+    mesh.append(new THREE.SphereGeometry(0.145, 9, 7), new THREE.Matrix4().makeTranslation(fx, top + h * 0.92, fz + 0.02), colour);
+    rod(mesh, new THREE.Vector3(fx - 0.24, top + h * 0.8, fz), new THREE.Vector3(fx - 0.33, top + h * 0.5, fz + 0.08), 0.06, colour, 5);
+    rod(mesh, new THREE.Vector3(fx + 0.24, top + h * 0.8, fz), new THREE.Vector3(fx + 0.3, top + h * 0.52, fz + 0.1), 0.06, colour, 5);
+    // A hat on one, a shoulder bag on another, a coat hem on all.
+    if (idx === 1) mesh.append(new THREE.CylinderGeometry(0.18, 0.18, 0.08, 10), new THREE.Matrix4().makeTranslation(fx, top + h * 1.02, fz), colour);
+    if (idx === 2 && h > 1.5) box(mesh, new THREE.Vector3(fx + 0.32, top + 0.85, fz - 0.08), new THREE.Vector3(0.26, 0.4, 0.18), 0, colour);
+  }
+  // The dog, sitting at the east end and facing the street.
+  const dx = x + 2.75, dz = z + 0.45;
+  box(mesh, new THREE.Vector3(dx, top + 0.42, dz), new THREE.Vector3(0.62, 0.36, 0.3), 0, CAST_ALUMINIUM[1]);
+  mesh.append(new THREE.SphereGeometry(0.17, 9, 7), new THREE.Matrix4().makeTranslation(dx - 0.3, top + 0.66, dz), CAST_ALUMINIUM[1]);
+  for (const sx of [-0.22, 0.22]) rod(mesh, new THREE.Vector3(dx + sx, top + 0.05, dz), new THREE.Vector3(dx + sx, top + 0.3, dz), 0.05, CAST_ALUMINIUM[1], 5);
+  rod(mesh, new THREE.Vector3(dx + 0.3, top + 0.5, dz), new THREE.Vector3(dx + 0.48, top + 0.68, dz), 0.045, CAST_ALUMINIUM[1], 5);
+}
+
+// ---------- Gas Works Park ----------
+const GAS_RUST = new THREE.Color('#4a3a30');
+const GAS_RUST_DARK = new THREE.Color('#30261f');
+const GAS_RUST_LIGHT = new THREE.Color('#6b4a34');
+const GAS_STEEL = new THREE.Color('#585b5b');
+const GAS_CONCRETE = new THREE.Color('#a8a294');
+const MOUND_GRASS = new THREE.Color('#4d7a3b');
+const MOUND_GRASS_TOP = new THREE.Color('#5f8c48');
+const MOUND_PATH = new THREE.Color('#b8a98c');
+const SUNDIAL_CONCRETE = new THREE.Color('#b4ab99');
+
+/**
+ * One gas generator: a steel shell on a concrete pedestal, vertical seams, two catwalk rings,
+ * a ladder and an open top. Dimensions from the park's National Register nomination: Towers 1
+ * and 2 are 80 ft (24 m) and 75 ft (23 m); Towers 3-6 are 50 ft (15 m) with a 22 ft (6.7 m)
+ * outside diameter; the scrubbers are 48 ft and 68 ft.
+ * https://www.tclf.org/sites/default/files/2025-10/GAS%20WORKS%20PARK%20NATIONAL%20REGISTER%20NOMINATION.pdf
+ */
+function gasTower(mesh: MeshData, x: number, z: number, g: number, h: number, r: number, color: THREE.Color) {
+  frustum(mesh, x, z, g - 0.5, g + 0.9, r + 0.65, r + 0.5, GAS_CONCRETE, 16);
+  frustum(mesh, x, z, g + 0.9, g + h, r, r * 0.96, color, 16);
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2;
+    rod(
+      mesh,
+      new THREE.Vector3(x + Math.cos(a) * (r + 0.03), g + 1.1, z + Math.sin(a) * (r + 0.03)),
+      new THREE.Vector3(x + Math.cos(a) * (r * 0.97 + 0.03), g + h - 0.4, z + Math.sin(a) * (r * 0.97 + 0.03)),
+      0.055,
+      GAS_RUST_DARK,
+      4,
+    );
+  }
+  for (const y of [g + h * 0.55, g + h - 1.3]) {
+    mesh.append(
+      new THREE.TorusGeometry(r + 0.28, 0.09, 4, 22),
+      new THREE.Matrix4().makeRotationX(Math.PI / 2).setPosition(x, y, z),
+      GAS_STEEL,
+    );
+  }
+  mesh.append(
+    new THREE.CylinderGeometry(r * 0.86, r * 0.86, 0.12, 16),
+    new THREE.Matrix4().makeTranslation(x, g + h - 0.25, z),
+    GAS_RUST_DARK,
+  );
+  // A ladder up the south face: two rails and rungs, the park's most-litigated catwalk detail.
+  const lx = x + r * 0.98;
+  for (const s of [-0.22, 0.22]) rod(mesh, new THREE.Vector3(lx, g + 1, z + s), new THREE.Vector3(lx, g + h, z + s), 0.05, GAS_STEEL, 4);
+  for (let y = g + 2; y < g + h - 1; y += 2) rod(mesh, new THREE.Vector3(lx, y, z - 0.22), new THREE.Vector3(lx, y, z + 0.22), 0.035, GAS_STEEL, 4);
+}
+
+/**
+ * The Gas Works cluster and the Great Mound. Tower heights, diameters and the 35 ft (10.7 m)
+ * mound are from the National Register nomination; the layout is the real fenced generator yard
+ * south of the mound, on Lake Union's north shore.
+ */
+function gasWorks(mesh: MeshData, terrain: Float32Array) {
+  const [cx, cz] = NORTH_SITE.gasTowers;
+  const g = sampleGrid(terrain, cx, cz);
+  // [dx, dz, height, radius] in metres; +z is south, toward the lake, where the tallest pair is.
+  const towers: [number, number, number, number][] = [
+    [-9, 12, 24, 4.2], [4, 14, 23, 4.05],
+    [-10, 2, 15, 3.3], [2, 4, 15, 3.3],
+    [-10, -9, 15, 3.3], [2, -11, 15, 3.3],
+    [11, 5, 15, 1.8], [14, -5, 21, 1.9],
+    [-18, -3, 24, 2.7], [-16, -15, 12, 2.1],
+  ];
+  for (const [dx, dz, h, r] of towers) {
+    const x = cx + dx, z = cz + dz;
+    gasTower(mesh, x, z, sampleGrid(terrain, x, z), h, r, h > 20 ? GAS_RUST : GAS_RUST_DARK);
+  }
+  // Interconnecting mains: thick welded pipe runs at 4-8 m, the horizontal rust-brown lines that
+  // make the cluster read from across the lake.
+  const pipes: [number, number, number, number, number][] = [
+    [-9, 12, 4, 14, 6.5], [-10, 2, 2, 4, 5.5], [-10, -9, 2, -11, 5],
+    [4, 14, 11, 5, 6], [11, 5, 14, -5, 7.2], [-18, -3, 14, -5, 8],
+    [-9, 12, -18, -3, 7], [-16, -15, 14, -5, 5.2],
+  ];
+  for (const [x1, z1, x2, z2, y] of pipes) {
+    rod(mesh, new THREE.Vector3(cx + x1, g + y, cz + z1), new THREE.Vector3(cx + x2, g + y, cz + z2), 0.34, GAS_RUST_LIGHT, 8);
+    for (const [x, z] of [[x1, z1], [x2, z2]] as const) {
+      rod(mesh, new THREE.Vector3(cx + x, g + 1.2, cz + z), new THREE.Vector3(cx + x, g + y, cz + z), 0.26, GAS_RUST, 8);
+    }
+  }
+  // The chain-link fence around the works: posts, two rails, and a gate gap on the north side.
+  const fence = (ax: number, az: number, bx: number, bz: number, gate: boolean) => {
+    const len = Math.hypot(bx - ax, bz - az);
+    const steps = Math.max(1, Math.round(len / 5));
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      if (gate && t > 0.42 && t < 0.58) continue;
+      rod(mesh, new THREE.Vector3(cx + ax + (bx - ax) * t, g - 0.2, cz + az + (bz - az) * t), new THREE.Vector3(cx + ax + (bx - ax) * t, g + 2.1, cz + az + (bz - az) * t), 0.05, GAS_STEEL, 4);
+    }
+    for (const y of [1.0, 2.05]) rod(mesh, new THREE.Vector3(cx + ax, g + y, cz + az), new THREE.Vector3(cx + bx, g + y, cz + bz), 0.035, GAS_STEEL, 4);
+  };
+  fence(-28, 31, 28, 31, false);
+  fence(-28, -31, 28, -31, false);
+  fence(-28, -31, -28, 31, true);
+  fence(28, -31, 28, 31, true);
+}
+
+/**
+ * The Great Mound: 35 ft (10.7 m) of rubble and topsoil with paths spiralling to Chuck Greening
+ * and Kim Lazare's 1978 sundial (27 ft 9 in across, its gnomon the visitor's own shadow).
+ * 3DEP is bare earth and the mound is ground, so the DEM usually already carries the hill; the
+ * cone is only drawn when the lidar under the site is flat, never stacked on top of it.
+ */
+function greatMound(mesh: MeshData, terrain: Float32Array) {
+  const [x, z] = NORTH_SITE.kiteHill;
+  const g = sampleGrid(terrain, x, z);
+  let ring = 0;
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2;
+    ring += sampleGrid(terrain, x + Math.cos(a) * 30, z + Math.sin(a) * 30);
+  }
+  const rise = g - ring / 8;
+  const build = rise < 6;
+  const summit = build ? g + 10.7 : g;
+  if (build) {
+    frustum(mesh, x, z, g - 1.2, summit, 31, 7, MOUND_GRASS, 40);
+    frustum(mesh, x, z, summit - 0.15, summit + 0.02, 7.1, 7.1, MOUND_GRASS_TOP, 24);
+    // Spiral path, 1.8 m wide, from the base to the summit plateau.
+    let prev: THREE.Vector3 | null = null;
+    for (let i = 0; i <= 28; i++) {
+      const t = i / 28;
+      const r = 31 - 24 * t;
+      const a = -1.1 + t * Math.PI * 3.4;
+      const p = new THREE.Vector3(x + Math.cos(a) * r, g + 10.7 * ((31 - r) / 24) + 0.06, z + Math.sin(a) * r);
+      if (prev) {
+        const tx = p.x - prev.x, tz = p.z - prev.z;
+        const len = Math.hypot(tx, tz) || 1;
+        const nx = (-tz / len) * 0.9, nz = (tx / len) * 0.9;
+        quadBoth(
+          mesh,
+          new THREE.Vector3(prev.x + nx, prev.y, prev.z + nz),
+          new THREE.Vector3(p.x + nx, p.y, p.z + nz),
+          new THREE.Vector3(p.x - nx, p.y, p.z - nz),
+          new THREE.Vector3(prev.x - nx, prev.y, prev.z - nz),
+          MOUND_PATH,
+        );
+      }
+      prev = p;
+    }
+  }
+  // The sundial: an 8.46 m concrete disc with twelve marker stones around a central gnomon.
+  mesh.append(
+    new THREE.CylinderGeometry(4.23, 4.23, 0.18, 28),
+    new THREE.Matrix4().makeTranslation(x, summit + 0.08, z),
+    SUNDIAL_CONCRETE,
+  );
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2;
+    box(
+      mesh,
+      new THREE.Vector3(x + Math.cos(a) * 3.55, summit + 0.2, z + Math.sin(a) * 3.55),
+      new THREE.Vector3(0.34, 0.22, 0.9),
+      -a,
+      new THREE.Color(i % 3 ? '#8f887a' : '#6f6a5f'),
+    );
+  }
+  box(mesh, new THREE.Vector3(x, summit + 0.55, z), new THREE.Vector3(0.38, 0.95, 0.38), 0, new THREE.Color('#6a5f4d'));
+}
+
+// ---------- University of Washington ----------
+/** Red Square's brick: one tone, each terrain cell shaded within a few percent of it. */
+const RED_BRICK = new THREE.Color('#8e5a4e');
+const BENCH_BLACK = new THREE.Color('#22252a');
+
+/**
+ * Red Square (Central Plaza): 116 x 137 m of brick paving on the slope between Suzzallo and
+ * Kane Hall, at the OSM pedestrian square's outline. The paving follows the terrain in 5 m
+ * cells, so the slope never clips through a flat slab.
+ * https://en.wikipedia.org/wiki/Red_Square_(University_of_Washington)
+ */
+function redSquare(mesh: MeshData, terrain: Float32Array, ring: Ring) {
+  const xs = ring.map((p) => p[0]);
+  const zs = ring.map((p) => p[1]);
+  const [x0, x1, z0, z1] = [Math.min(...xs), Math.max(...xs), Math.min(...zs), Math.max(...zs)];
+  // Cells sit on the terrain's own 2 m vertices, so the terrain between corners can never rise
+  // above the paving (a 4 m off-grid quad let it poke through as dark triangles).
+  const c0 = Math.ceil((x0 - X0) / CELL), c1 = Math.floor((x1 - X0) / CELL);
+  const r0 = Math.ceil((z0 - Z0) / CELL), r1 = Math.floor((z1 - Z0) / CELL);
+  const y = (x: number, z: number) => sampleGrid(terrain, x, z) + 0.08;
+  for (let r = r0; r < r1; r++) {
+    for (let c = c0; c < c1; c++) {
+      const x = X0 + c * CELL, z = Z0 + r * CELL;
+      const corners: [number, number][] = [[x, z], [x + CELL, z], [x + CELL, z + CELL], [x, z + CELL]];
+      if (!corners.every(([px, pz]) => pointInRing(px, pz, ring))) continue;
+      const colour = RED_BRICK.clone().multiplyScalar(0.96 + hash01(c * 7919 + r) * 0.07);
+      // One upward winding only: quadBoth shares the vertices between both windings, so their
+      // normals cancel and the toon ramp speckles the plaza light and dark.
+      const v = corners.map(([px, pz]) => mesh.vert(px, y(px, pz), pz, colour));
+      mesh.quad(v[0], v[3], v[2], v[1]);
+    }
+  }
+  // The black granite benches along the library edge.
+  for (let i = 0; i < 7; i++) {
+    const bx = x0 + 7.5;
+    const bz = z0 + ((i + 1) / 8) * (z1 - z0);
+    if (!pointInRing(bx, bz, ring)) continue;
+    box(mesh, new THREE.Vector3(bx, y(bx, bz) + 0.22, bz), new THREE.Vector3(0.8, 0.44, 3.0), 0, BENCH_BLACK);
+  }
+}
+
+// ---------- Suzzallo Library and the UW campus ----------
+const SANDSTONE = new THREE.Color('#c2ad92');
+const SANDSTONE_DARK = new THREE.Color('#a58f76');
+const SANDSTONE_LIGHT = new THREE.Color('#d6c4a9');
+const SLATE = new THREE.Color('#3f4a55');
+const GOTHIC_DARK = new THREE.Color('#24282c');
+const ENTRANCE_STONE = new THREE.Color('#cdbb9f');
+
+/**
+ * A dark pointed window recess on a wall whose tangent is (tx, tz) and outward normal (nx, nz),
+ * centred at (x, z), spanning y0..y1; both windings so it reads from the plaza at any angle.
+ */
+function pointedWindow(
+  mesh: MeshData, x: number, z: number, y0: number, y1: number, width: number,
+  yaw: number, tx: number, tz: number, nx: number, nz: number, color: THREE.Color,
+) {
+  const rectTop = y0 + (y1 - y0) * 0.76;
+  box(mesh, new THREE.Vector3(x + nx * 0.03, (y0 + rectTop) / 2, z + nz * 0.03), new THREE.Vector3(width, rectTop - y0, 0.14), yaw, color);
+  const hw = width / 2;
+  const a = mesh.vert(x - tx * hw + nx * 0.12, rectTop, z - tz * hw + nz * 0.12, color);
+  const b = mesh.vert(x + nx * 0.12, y1, z + nz * 0.12, color);
+  const c = mesh.vert(x + tx * hw + nx * 0.12, rectTop, z + tz * hw + nz * 0.12, color);
+  mesh.tri(a, b, c);
+  mesh.tri(a, c, b);
+}
+
+/**
+ * Suzzallo Library: the 1926 Collegiate Gothic west front along Red Square, the 250 ft (76 m)
+ * Graduate Reading Room behind it and the Allen wing around the courtyard. OSM relation 2955450
+ * gives the 104 x 92 m quadrangle and its 22 x 23 m court; the extruder is told to skip it.
+ * https://en.wikipedia.org/wiki/Suzzallo_Library
+ */
+function suzzallo(mesh: MeshData, terrain: Float32Array, outer: Ring, inner: Ring | null) {
+  // The library stands on the Red Square side of a slope. Use the highest ground in the west
+  // band (the plaza) as the architectural base, and carry a foundation down to the lowest ground
+  // so the east wing never floats over the hillside. This is what makes the Gothic front sit at
+  // eye level from Red Square instead of half-buried below it.
+  const minX = Math.min(...outer.map(([x]) => x));
+  const gMin = Math.min(...outer.map(([x, z]) => sampleGrid(terrain, x, z)));
+  const g = Math.max(...outer.filter(([x]) => x < minX + 30).map(([x, z]) => sampleGrid(terrain, x, z)));
+  const WALL = g + 21.2;
+  // Three stone bands around the whole quadrangle: rusticated base, ashlar middle, cornice.
+  for (let i = 0; i < outer.length; i++) {
+    const p = outer[i], q = outer[(i + 1) % outer.length];
+    alsoSides(mesh, p, q, gMin - 0.8, g + 2.2, SANDSTONE_DARK, SANDSTONE_DARK);
+    alsoSides(mesh, p, q, g + 2.2, g + 19.6, SANDSTONE, SANDSTONE);
+    alsoSides(mesh, p, q, g + 19.6, WALL, SANDSTONE_LIGHT, SANDSTONE_LIGHT);
+  }
+  if (inner) {
+    for (let i = 0; i < inner.length; i++) alsoSides(mesh, inner[i], inner[(i + 1) % inner.length], g, g + 18, SANDSTONE_DARK, SANDSTONE);
+    const court = (signedArea(inner) < 0 ? inner : inner.slice().reverse()).map(([x, z]) => new THREE.Vector2(x, z));
+    const cv = court.map((p) => mesh.vert(p.x, g + 0.06, p.y, new THREE.Color('#557046')));
+    for (const [a, b, c] of THREE.ShapeUtils.triangulateShape(court, [])) {
+      mesh.tri(cv[a], cv[b], cv[c]);
+      mesh.tri(cv[a], cv[c], cv[b]);
+    }
+  }
+  // Flat roof, with the courtyard left open.
+  const contour = (signedArea(outer) < 0 ? outer : outer.slice().reverse()).map(([x, z]) => new THREE.Vector2(x, z));
+  const rv = contour.map((p) => mesh.vert(p.x, WALL + 0.12, p.y, SLATE));
+  for (const [a, b, c] of THREE.ShapeUtils.triangulateShape(contour, [])) {
+    const cx = (contour[a].x + contour[b].x + contour[c].x) / 3;
+    const cz = (contour[a].y + contour[b].y + contour[c].y) / 3;
+    if (inner && pointInRing(cx, cz, inner)) continue;
+    mesh.tri(rv[a], rv[b], rv[c]);
+    mesh.tri(rv[a], rv[c], rv[b]);
+  }
+  // The Red Square front: the longest run of consecutive ring edges facing west. Each edge's outward
+  // normal is tested 1 m off its own midpoint (unambiguous, unlike a corner), and a run continues
+  // while the normals stay within ~20 degrees. The OSM quadrangle is rotated (the facade runs
+  // NNW-SSE), so every detail below is placed on this wall's tangent (tx, tz) and normal (nx, nz).
+  const edges = outer.map((p, i) => {
+    const q = outer[(i + 1) % outer.length];
+    const len = Math.hypot(q[0] - p[0], q[1] - p[1]) || 1;
+    let enx = -(q[1] - p[1]) / len, enz = (q[0] - p[0]) / len;
+    if (pointInRing((p[0] + q[0]) / 2 + enx, (p[1] + q[1]) / 2 + enz, outer)) { enx = -enx; enz = -enz; }
+    return { p, q, len, nx: enx, nz: enz };
+  });
+  // A run may not bend more than ~16 degrees from its first edge either, or a short wing turned off
+  // the reading room (OSM's north end) drags the chord off the real wall. Every west-facing edge
+  // starts a candidate run; the ring is ~35 edges, so trying them all is free.
+  const SAME_WALL = 0.96;
+  const dot = (a: { nx: number; nz: number }, b: { nx: number; nz: number }) => a.nx * b.nx + a.nz * b.nz;
+  let best: { from: number; to: number; len: number } | null = null;
+  for (let i = 0; i < edges.length; i++) {
+    if (edges[i].nx > -0.6) continue;
+    let j = i, len = edges[i].len;
+    while (true) {
+      const next = edges[(j + 1) % edges.length];
+      const cur = edges[j % edges.length];
+      if ((j + 1) % edges.length === i || next.nx > -0.6 || dot(next, cur) <= SAME_WALL || dot(next, edges[i]) <= SAME_WALL) break;
+      j++;
+      len += next.len;
+    }
+    if (!best || len > best.len) best = { from: i, to: j % edges.length, len };
+  }
+  if (!best) return;
+  const wp0: [number, number] = [edges[best.from].p[0], edges[best.from].p[1]];
+  const wp1: [number, number] = [edges[best.to].q[0], edges[best.to].q[1]];
+  const wallLen = Math.max(8, Math.hypot(wp1[0] - wp0[0], wp1[1] - wp0[1]));
+  const tx = (wp1[0] - wp0[0]) / wallLen;
+  const tz = (wp1[1] - wp0[1]) / wallLen;
+  let nx = -tz, nz = tx;
+  if (nx * edges[best.from].nx + nz * edges[best.from].nz < 0) { nx = -nx; nz = -nz; }
+  const yaw = -Math.atan2(tz, tx);
+  // The run bends slightly (OSM: up to ~1 m off the chord), so every detail rides on the real wall:
+  // its offset from the chord at t, maxed over a window's half-width so flat panels never sink in.
+  const runPts: [number, number][] = [wp0];
+  for (let k = best.from; ; k = (k + 1) % edges.length) {
+    runPts.push(edges[k].q);
+    if (k === best.to) break;
+  }
+  const prof = runPts
+    .map(([x, z]) => [(x - wp0[0]) * tx + (z - wp0[1]) * tz, (x - wp0[0]) * nx + (z - wp0[1]) * nz] as const)
+    .sort((a, b) => a[0] - b[0]);
+  const offAt = (t: number) => {
+    if (t <= prof[0][0]) return prof[0][1];
+    for (let k = 1; k < prof.length; k++) {
+      if (t <= prof[k][0]) {
+        const [s0, d0] = prof[k - 1], [s1, d1] = prof[k];
+        return d0 + ((d1 - d0) * (t - s0)) / Math.max(1e-6, s1 - s0);
+      }
+    }
+    return prof[prof.length - 1][1];
+  };
+  const wallOff = (t: number) => Math.max(offAt(t - 1.3), offAt(t), offAt(t + 1.3));
+  // The entrance bay is one flat block: its doors, window and statues share the bay's offset.
+  const ENTRANCE_HALF = 5.6;
+  const wallAt = (t: number, out = 0): [number, number] => {
+    const o = out + wallOff(Math.abs(t - wallLen / 2) <= ENTRANCE_HALF ? wallLen / 2 : t);
+    return [wp0[0] + tx * t + nx * o, wp0[1] + tz * t + nz * o];
+  };
+  const V = (p: [number, number], y: number) => new THREE.Vector3(p[0], y, p[1]);
+  const midT = wallLen / 2;
+  const bays = Math.max(4, Math.round(wallLen / 6.2));
+  const step = wallLen / bays;
+  const central = Math.floor(bays / 2);
+
+  // The reading-room roof: a 16 m slate gable behind the west parapet, ridge 6.3 m above the wall.
+  const eave = WALL, apex = WALL + 6.3;
+  const outEave0 = wallAt(-0.6, 0.5), outEave1 = wallAt(wallLen + 0.6, 0.5);
+  const ridge0 = wallAt(-0.6, -7.75), ridge1 = wallAt(wallLen + 0.6, -7.75);
+  const inEave0 = wallAt(-0.6, -16), inEave1 = wallAt(wallLen + 0.6, -16);
+  quadBoth(mesh, V(outEave0, eave), V(outEave1, eave), V(ridge1, apex), V(ridge0, apex), SLATE);
+  quadBoth(mesh, V(ridge0, apex), V(ridge1, apex), V(inEave1, eave), V(inEave0, eave), SLATE);
+  for (const [a, b, c] of [[outEave0, ridge0, inEave0], [outEave1, ridge1, inEave1]]) {
+    const v = [V(a, eave), V(b, apex), V(c, eave)].map((p) => mesh.vert(p.x, p.y, p.z, SANDSTONE_DARK));
+    mesh.tri(v[0], v[1], v[2]);
+    mesh.tri(v[0], v[2], v[1]);
+  }
+  rod(mesh, V(ridge0, apex + 0.05), V(ridge1, apex + 0.05), 0.13, new THREE.Color('#2d343b'), 6);
+
+  // Buttresses, windows, coats of arms and merlons down the west front, on the wall basis.
+  for (let i = 0; i <= bays; i++) {
+    const p = wallAt(i * step, 0.35);
+    box(mesh, V(p, g + 10.4), new THREE.Vector3(0.9, 19.2, 1.4), yaw, SANDSTONE_DARK);
+    mesh.append(
+      new THREE.ConeGeometry(0.72, 1.7, 4).rotateY(Math.PI / 4),
+      new THREE.Matrix4().makeTranslation(p[0], g + 20.75, p[1]),
+      SANDSTONE_DARK,
+    );
+  }
+  for (let i = 0; i < bays; i++) {
+    if (i === central) continue;
+    const t = (i + 0.5) * step;
+    const w = wallAt(t, 0.02);
+    pointedWindow(mesh, w[0], w[1], g + 7.6, g + 16.6, 2.35, yaw, tx, tz, nx, nz, GOTHIC_DARK);
+    const transom = wallAt(t, 0.04);
+    box(mesh, V(transom, g + 9.7), new THREE.Vector3(2.35, 0.18, 0.16), yaw, SANDSTONE_LIGHT);
+    box(mesh, V(transom, g + 13.3), new THREE.Vector3(2.35, 0.18, 0.16), yaw, SANDSTONE_LIGHT);
+    box(mesh, V(transom, g + 12.0), new THREE.Vector3(0.16, 8.9, 0.18), yaw, SANDSTONE_LIGHT);
+    const low = wallAt(t, 0.03);
+    box(mesh, V(low, g + 4.6), new THREE.Vector3(1.5, 2.5, 0.12), yaw, GOTHIC_DARK);
+    const crest = wallAt(t, 0.06);
+    box(mesh, V(crest, g + 18.5), new THREE.Vector3(0.8, 1.1, 0.1), yaw, SANDSTONE_LIGHT);
+  }
+  for (let t = 1.4; t < wallLen - 1; t += 2.7) {
+    const p = wallAt(t, 0.15);
+    box(mesh, V(p, WALL + 0.45), new THREE.Vector3(1.15, 0.9, 0.8), yaw, SANDSTONE_LIGHT);
+  }
+  for (const t of [0, wallLen]) {
+    const p = wallAt(t, 0.35);
+    box(mesh, V(p, WALL + 1.6), new THREE.Vector3(1.7, 3.2, 1.7), yaw, SANDSTONE_DARK);
+    mesh.append(new THREE.ConeGeometry(1.25, 2.6, 8), new THREE.Matrix4().makeTranslation(p[0], WALL + 4.5, p[1]), SANDSTONE_LIGHT);
+  }
+
+  // The main entrance: a projecting bay with three arched doors, the great window, and the three
+  // cast-stone figures (Thought, Inspiration and Mastery) above.
+  const bayMid = wallAt(midT, 0.85);
+  box(mesh, V(bayMid, g + 10.6), new THREE.Vector3(10.8, 21.6, 1.7), yaw, ENTRANCE_STONE);
+  for (const dt of [-3.2, 0, 3.2]) {
+    const door = wallAt(midT + dt, 1.68);
+    box(mesh, V(door, g + 2.2), new THREE.Vector3(2.0, 4.0, 0.14), yaw, GOTHIC_DARK);
+    const a = wallAt(midT + dt - 1.0, 1.78), b = wallAt(midT + dt, 1.78), c = wallAt(midT + dt + 1.0, 1.78);
+    const va = mesh.vert(a[0], g + 4.2, a[1], GOTHIC_DARK);
+    const vb = mesh.vert(b[0], g + 5.4, b[1], GOTHIC_DARK);
+    const vc = mesh.vert(c[0], g + 4.2, c[1], GOTHIC_DARK);
+    mesh.tri(va, vb, vc);
+    mesh.tri(va, vc, vb);
+  }
+  const great = wallAt(midT, 1.72);
+  pointedWindow(mesh, great[0], great[1], g + 7.0, g + 17.4, 5.4, yaw, tx, tz, nx, nz, GOTHIC_DARK);
+  for (const dt of [-1.8, 0, 1.8]) {
+    const m = wallAt(midT + dt, 1.76);
+    box(mesh, V(m, g + 12.2), new THREE.Vector3(0.18, 9.2, 0.18), yaw, SANDSTONE_LIGHT);
+  }
+  for (const y of [10.5, 13.8]) {
+    const m = wallAt(midT, 1.76);
+    box(mesh, V(m, g + y), new THREE.Vector3(5.4, 0.18, 0.18), yaw, SANDSTONE_LIGHT);
+  }
+  for (const dt of [-2.6, 0, 2.6]) {
+    const s = wallAt(midT + dt, 1.8);
+    mesh.append(new THREE.CylinderGeometry(0.34, 0.44, 1.85, 8), new THREE.Matrix4().makeTranslation(s[0], g + 18.9, s[1]), SANDSTONE_LIGHT);
+    mesh.append(new THREE.SphereGeometry(0.2, 8, 6), new THREE.Matrix4().makeTranslation(s[0], g + 19.95, s[1]), SANDSTONE_LIGHT);
+    box(mesh, V(s, g + 20.55), new THREE.Vector3(0.9, 0.2, 1.0), yaw, SANDSTONE_DARK);
+  }
+  for (let i = 0; i < 3; i++) {
+    const s = wallAt(midT, 2.4 + i * 0.5);
+    box(mesh, V(s, g + 0.12 + i * 0.16), new THREE.Vector3(11.0, 0.24, 1.0), yaw, new THREE.Color('#aaa397'));
+  }
+}
+
+/**
+ * Drumheller Fountain ("Frosh Pond"): a 60 m basin on the Rainier Vista with a stone centre bowl
+ * and its tall jet. The basin and curb are drawn by the pool pass from the OSM water way; this
+ * adds the bowl and the water column the aerial photos lead with.
+ * https://en.wikipedia.org/wiki/Drumheller_Fountain
+ */
+function drumhellerFountain(mesh: MeshData, terrain: Float32Array, ring: Ring) {
+  const x = ring.reduce((s, p) => s + p[0], 0) / ring.length;
+  const z = ring.reduce((s, p) => s + p[1], 0) / ring.length;
+  const water = Math.max(...ring.map(([px, pz]) => sampleGrid(terrain, px, pz))) + 0.09;
+  const stone = new THREE.Color('#a8a294');
+  const pale = new THREE.Color('#c7c2b5');
+  const jet = new THREE.Color('#dcebed');
+  frustum(mesh, x, z, water - 0.2, water + 0.95, 4.8, 4.3, stone, 24);
+  frustum(mesh, x, z, water + 0.95, water + 1.2, 4.3, 3.7, pale, 24);
+  frustum(mesh, x, z, water + 1.2, water + 9.6, 0.3, 0.12, jet, 8);
+  mesh.append(new THREE.SphereGeometry(0.7, 10, 8), new THREE.Matrix4().makeTranslation(x, water + 9.7, z), jet);
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2;
+    const px = x + Math.cos(a) * 3.1, pz = z + Math.sin(a) * 3.1;
+    rod(mesh, new THREE.Vector3(px, water + 1.3, pz), new THREE.Vector3(x + Math.cos(a) * 2.2, water + 3.2, z + Math.sin(a) * 2.2), 0.07, jet, 5);
+  }
+}
+
+// ---------- Husky Stadium ----------
+const STADIUM_CONCRETE = new THREE.Color('#b9b6ab');
+const STADIUM_GLASS = new THREE.Color('#435a68');
+const STADIUM_STEEL = new THREE.Color('#4a5158');
+const STADIUM_UNDERSIDE = new THREE.Color('#c3c8cc');
+const STADIUM_PURPLE = new THREE.Color('#3b2d5c');
+const STADIUM_GOLD = new THREE.Color('#b99748');
+const TURF = new THREE.Color('#3c6b43');
+
+/**
+ * Husky Stadium: the 1920 bowl at the southeast corner of campus, its long axis 18.167° south of
+ * due east, with the 1987 cantilevered steel roofs over the north and south stands and the open
+ * east end to Union Bay. Capacity 70,138 after the 2013 renovation.
+ * https://en.wikipedia.org/wiki/Husky_Stadium
+ */
+function huskyStadium(mesh: MeshData, terrain: Float32Array, x: number, z: number) {
+  const bearing = (108.167 * Math.PI) / 180;
+  const ux = Math.sin(bearing), uz = -Math.cos(bearing);
+  const vx = -uz, vz = ux;
+  const g = sampleGrid(terrain, x, z);
+  const field = g + 0.2;
+  const P = (u: number, v: number, y: number) => new THREE.Vector3(x + ux * u + vx * v, y, z + uz * u + vz * v);
+  // The field, 110 x 49 m, with gold end zones and white yard lines. The DEM already carries the
+  // graded field surface, so it is lifted 20 cm rather than dug below the lidar.
+  const FU = 55, FV = 24.5;
+  quadBoth(mesh, P(-FU, -FV, field), P(FU, -FV, field), P(FU, FV, field), P(-FU, FV, field), TURF);
+  for (const s of [-1, 1]) quadBoth(mesh, P(s * FU, -FV, field + 0.02), P(s * (FU - 9), -FV, field + 0.02), P(s * (FU - 9), FV, field + 0.02), P(s * FU, FV, field + 0.02), STADIUM_GOLD);
+  for (let u = -FU + 5; u < FU - 4.9; u += 4.572) {
+    quadBoth(mesh, P(u, -FV, field + 0.03), P(u + 0.12, -FV, field + 0.03), P(u + 0.12, FV, field + 0.03), P(u, FV, field + 0.03), WHITE);
+  }
+  // Bowl: a 48-segment ellipse. The east 57° sector is the open end to the lake, kept low.
+  const A = 110, B = 84, ia = 64, ib = 30;
+  const N = 48;
+  for (let i = 0; i < N; i++) {
+    const a0 = (i / N) * Math.PI * 2, a1 = ((i + 1) / N) * Math.PI * 2;
+    const open0 = Math.cos(a0) > 0.55, open1 = Math.cos(a1) > 0.55;
+    const o0 = [Math.cos(a0) * A, Math.sin(a0) * B] as const;
+    const o1 = [Math.cos(a1) * A, Math.sin(a1) * B] as const;
+    const i0 = [Math.cos(a0) * ia, Math.sin(a0) * ib] as const;
+    const i1 = [Math.cos(a1) * ia, Math.sin(a1) * ib] as const;
+    // Outer concourse wall, glass and cap.
+    quadBoth(mesh, P(o0[0], o0[1], g - 1.5), P(o1[0], o1[1], g - 1.5), P(o1[0], o1[1], g + 9), P(o0[0], o0[1], g + 9), STADIUM_CONCRETE);
+    quadBoth(mesh, P(o0[0], o0[1], g + 9), P(o1[0], o1[1], g + 9), P(o1[0], o1[1], g + 12), P(o0[0], o0[1], g + 12), STADIUM_GLASS);
+    quadBoth(mesh, P(o0[0], o0[1], g + 12), P(o1[0], o1[1], g + 12), P(o1[0], o1[1], g + 13.5), P(o0[0], o0[1], g + 13.5), STADIUM_CONCRETE);
+    if (open0 && open1) continue;
+    // Seating: from the field edge up to the concourse, purple with two gold bands.
+    quadBoth(mesh, P(i0[0], i0[1], g), P(i1[0], i1[1], g), P(o1[0] * 0.93, o1[1] * 0.93, g + 12.5), P(o0[0] * 0.93, o0[1] * 0.93, g + 12.5), STADIUM_PURPLE);
+    for (const [t, y] of [[0.38, 5.6], [0.72, 9.4]] as const) {
+      const ax = i0[0] + (o0[0] * 0.93 - i0[0]) * t, az = i0[1] + (o0[1] * 0.93 - i0[1]) * t;
+      const bx = i1[0] + (o1[0] * 0.93 - i1[0]) * t, bz = i1[1] + (o1[1] * 0.93 - i1[1]) * t;
+      quadBoth(mesh, P(ax, az, g + y), P(bx, bz, g + y), P(bx, bz, g + y + 0.5), P(ax, az, g + y + 0.5), STADIUM_GOLD);
+    }
+  }
+  // The two cantilevered roofs: back edge over the concourse, leading edge 6.5 m higher and 21 m
+  // toward the field, so the folded plates read from Montlake Blvd and from the water.
+  for (const s of [-1, 1]) {
+    const back = s * 76, front = s * 55, yBack = g + 20, yFront = g + 26.5;
+    quadBoth(mesh, P(-92, back, yBack), P(86, back, yBack), P(86, front, yFront), P(-92, front, yFront), STADIUM_STEEL);
+    quadBoth(mesh, P(-92, back, yBack - 0.7), P(86, back, yBack - 0.7), P(86, front, yFront - 0.7), P(-92, front, yFront - 0.7), STADIUM_UNDERSIDE);
+    quadBoth(mesh, P(-92, front, yFront - 0.7), P(86, front, yFront - 0.7), P(86, front, yFront), P(-92, front, yFront), STADIUM_STEEL);
+    for (let u = -88; u <= 82; u += 14) {
+      rod(mesh, P(u, back, yBack - 0.7), P(u, front, yFront - 0.7), 0.18, STADIUM_STEEL, 5);
+      rod(mesh, P(u, back, yBack - 0.7), P(u + 7, front, yFront - 0.7), 0.1, STADIUM_STEEL, 4);
+    }
+  }
+  // Press box on the south roof, the HuskyTron at the open east end, four corner light masts.
+  box(mesh, P(30, 65, g + 26.5), new THREE.Vector3(34, 6, 7), -Math.atan2(uz, ux), STADIUM_CONCRETE);
+  box(mesh, P(30, 61.4, g + 27.0), new THREE.Vector3(34, 2.2, 0.2), -Math.atan2(uz, ux), STADIUM_GLASS);
+  for (const v of [-8, 8]) rod(mesh, P(112, v, g), P(112, v, g + 20), 0.55, STADIUM_STEEL, 6);
+  box(mesh, P(112, 0, g + 25.4), new THREE.Vector3(0.6, 11, 22), -Math.atan2(uz, ux), new THREE.Color('#1b2025'));
+  box(mesh, P(111.6, 0, g + 25.4), new THREE.Vector3(0.3, 9.4, 20.2), -Math.atan2(uz, ux), new THREE.Color('#2d3a44'));
+  for (const u of [-100, 100]) {
+    for (const v of [-74, 74]) {
+      rod(mesh, P(u, v, g), P(u, v, g + 38), 0.45, STADIUM_STEEL, 6);
+      box(mesh, P(u, v, g + 39.2), new THREE.Vector3(0.7, 2.0, 6.0), -Math.atan2(uz, ux), STADIUM_STEEL);
+    }
+  }
+}
+
+// ---------- the two bascules ----------
+const FREMONT_BLUE = new THREE.Color('#1d4f9e');
+const FREMONT_BLUE_LIGHT = new THREE.Color('#3f79c8');
+const FREMONT_ORANGE = new THREE.Color('#c2552b');
+const MONTLAKE_GREEN = new THREE.Color('#2f6b45');
+const MONTLAKE_GREEN_DARK = new THREE.Color('#245236');
+
+/**
+ * The Fremont Bridge's bascule: four blue steel towers on the piers, orange bascule trusses and
+ * counterweights, blue railings, and the neon Rapunzel and elephant that hang on the north
+ * towers. 502 ft (153 m) total, 242 ft (74 m) main span, 30 ft (9.1 m) clearance; painted blue
+ * and orange since a 1985 street-fair vote.
+ * https://en.wikipedia.org/wiki/Fremont_Bridge_(Seattle)
+ */
+function fremontBridgeLook(mesh: MeshData, site: BridgeSite) {
+  const { dx, dz, width, piers } = site;
+  const nx = -dz, nz = dx;
+  const yawX = -Math.atan2(dz, dx);
+  const yawN = -Math.atan2(nz, nx);
+  const half = width / 2 + 1.5;
+  const span = Math.hypot(piers[1].x - piers[0].x, piers[1].z - piers[0].z);
+  const s = span / 9;
+  for (const [pi, pier] of piers.entries()) {
+    for (const side of [-1, 1]) {
+      const x = pier.x + nx * side * half, z = pier.z + nz * side * half, y = pier.y;
+      box(mesh, new THREE.Vector3(x, y + 4.9, z), new THREE.Vector3(1.7, 11.2, 1.7), yawX, FREMONT_BLUE);
+      box(mesh, new THREE.Vector3(x, y + 10.65, z), new THREE.Vector3(2.1, 0.55, 2.1), yawX, FREMONT_BLUE_LIGHT);
+      mesh.append(new THREE.ConeGeometry(1.45, 1.2, 4).rotateY(Math.PI / 4), new THREE.Matrix4().makeTranslation(x, y + 11.5, z), FREMONT_BLUE_LIGHT);
+      for (const along of [-0.55, 0.55]) {
+        box(
+          mesh,
+          new THREE.Vector3(x - nx * side * 0.86 + dx * along, y + 5.4, z - nz * side * 0.86 + dz * along),
+          new THREE.Vector3(0.18, 9.4, 0.34),
+          yawX,
+          new THREE.Color('#6f9bda'),
+        );
+      }
+      box(mesh, new THREE.Vector3(x - nx * side * 1.0, y + 6.6, z - nz * side * 1.0), new THREE.Vector3(0.12, 1.2, 0.9), yawX, new THREE.Color('#1a2430'));
+      // The counterweight arm, a thick orange box under the deck, inboard toward the span centre.
+      const inward = pi === 0 ? 1 : -1;
+      box(mesh, new THREE.Vector3(x + dx * inward * 4, y - 3.4, z + dz * inward * 4), new THREE.Vector3(1.0, 5.6, 1.3), yawX, FREMONT_ORANGE);
+    }
+    // The top beam across the pair, and the neon figures on the two north towers.
+    box(mesh, new THREE.Vector3(pier.x, pier.y + 9.7, pier.z), new THREE.Vector3(width + 3.2, 0.5, 0.55), yawN, FREMONT_BLUE);
+    if (pi === 0) {
+      const x = pier.x + nx * half, z = pier.z + nz * half;
+      let prev = new THREE.Vector3(x - nx * 0.9, pier.y + 8.3, z - nz * 0.9);
+      for (let i = 0; i < 5; i++) {
+        const next = new THREE.Vector3(x - nx * (0.9 + (i % 2) * 0.25) + dx * (i - 2) * 0.35, pier.y + 8.1 - i * 0.55, z - nz * (0.9 + (i % 2) * 0.25) + dz * (i - 2) * 0.35);
+        rod(mesh, prev, next, 0.05, new THREE.Color('#e06bb5'), 4);
+        prev = next;
+      }
+    } else {
+      const x = pier.x + nx * half, z = pier.z + nz * half;
+      const curve = new THREE.Color('#6bcf9a');
+      let prev = new THREE.Vector3(x - nx * 0.9, pier.y + 7.4, z - nz * 0.9);
+      for (let i = 0; i < 4; i++) {
+        const next = new THREE.Vector3(x - nx * (0.9 + i * 0.35) + dx * (i + 1) * 0.25, pier.y + 6.9 - i * 0.18, z - nz * (0.9 + i * 0.35) + dz * (i + 1) * 0.25);
+        rod(mesh, prev, next, 0.06, curve, 4);
+        prev = next;
+      }
+    }
+  }
+  for (const side of [-1, 1]) {
+    const ox = nx * side * (width / 2 + 0.35), oz = nz * side * (width / 2 + 0.35);
+    // Orange bascule truss between the piers, with blue railing above.
+    for (let i = 0; i < 9; i++) {
+      const ax = piers[0].x + dx * s * i + ox, az = piers[0].z + dz * s * i + oz;
+      const bx = piers[0].x + dx * s * (i + 1) + ox, bz = piers[0].z + dz * s * (i + 1) + oz;
+      const ya = piers[0].y + (i % 2 ? 0.2 : 0.9), yb = piers[0].y + ((i + 1) % 2 ? 0.2 : 0.9);
+      rod(mesh, new THREE.Vector3(ax, ya, az), new THREE.Vector3(bx, yb, bz), 0.16, FREMONT_ORANGE, 5);
+      rod(mesh, new THREE.Vector3(ax, piers[0].y + 1.0, az), new THREE.Vector3(ax, piers[0].y - 1.4, az), 0.13, FREMONT_ORANGE, 4);
+    }
+    rod(mesh, new THREE.Vector3(piers[0].x + ox, piers[0].y - 1.3, piers[0].z + oz), new THREE.Vector3(piers[1].x + ox, piers[1].y - 1.3, piers[1].z + oz), 0.3, FREMONT_ORANGE, 6);
+    box(
+      mesh,
+      new THREE.Vector3((piers[0].x + piers[1].x) / 2 + ox, piers[0].y + 1.35, (piers[0].z + piers[1].z) / 2 + oz),
+      new THREE.Vector3(span, 0.75, 0.12),
+      yawX,
+      FREMONT_BLUE,
+    );
+    box(
+      mesh,
+      new THREE.Vector3((piers[0].x + piers[1].x) / 2 + ox, piers[0].y + 1.78, (piers[0].z + piers[1].z) / 2 + oz),
+      new THREE.Vector3(span, 0.12, 0.16),
+      yawX,
+      FREMONT_ORANGE,
+    );
+  }
+}
+
+/**
+ * The Montlake Bridge's Collegiate Gothic towers: four light concrete piers with green pyramid
+ * caps at the bascule span, and the green steel through-truss and railing between them. 344 ft
+ * (105 m) long, 46 ft (14 m) clearance, 1925, designed to match Carl Gould's campus.
+ * https://en.wikipedia.org/wiki/Montlake_Bridge
+ */
+function montlakeBridgeLook(mesh: MeshData, site: BridgeSite) {
+  const { dx, dz, width, piers } = site;
+  const nx = -dz, nz = dx;
+  const yawX = -Math.atan2(dz, dx);
+  const half = width / 2 + 1.7;
+  const span = Math.hypot(piers[1].x - piers[0].x, piers[1].z - piers[0].z);
+  const s = span / 8;
+  const base = LAKE_LEVEL - 1.2;
+  for (const pier of piers) {
+    for (const side of [-1, 1]) {
+      const x = pier.x + nx * side * half, z = pier.z + nz * side * half;
+      const top = pier.y + 10.2;
+      box(mesh, new THREE.Vector3(x, (base + top) / 2, z), new THREE.Vector3(3.8, top - base, 3.8), yawX, new THREE.Color('#b9b5aa'));
+      box(mesh, new THREE.Vector3(x, top - 0.4, z), new THREE.Vector3(4.2, 0.8, 4.2), yawX, new THREE.Color('#cbc6b9'));
+      mesh.append(new THREE.ConeGeometry(2.7, 2.5, 4).rotateY(Math.PI / 4), new THREE.Matrix4().makeTranslation(x, top + 1.25, z), MONTLAKE_GREEN);
+      box(mesh, new THREE.Vector3(x, top + 2.7, z), new THREE.Vector3(0.25, 0.9, 0.25), yawX, MONTLAKE_GREEN_DARK);
+      // The pointed niche on the outward face, and a narrow window above the deck.
+      const ox = x + nx * side * 1.95, oz = z + nz * side * 1.95;
+      box(mesh, new THREE.Vector3(ox, pier.y + 5.0, oz), new THREE.Vector3(0.16, 4.0, 1.5), 0, new THREE.Color('#3f4642'));
+      const a = mesh.vert(ox, pier.y + 7.0, oz - 0.75, new THREE.Color('#3f4642'));
+      const b = mesh.vert(ox, pier.y + 8.3, oz, new THREE.Color('#3f4642'));
+      const c = mesh.vert(ox, pier.y + 7.0, oz + 0.75, new THREE.Color('#3f4642'));
+      mesh.tri(a, b, c);
+      mesh.tri(a, c, b);
+      box(mesh, new THREE.Vector3(ox, pier.y + 1.5, oz), new THREE.Vector3(0.14, 1.4, 0.9), 0, new THREE.Color('#3f4642'));
+    }
+  }
+  for (const side of [-1, 1]) {
+    const ox = nx * side * (width / 2 + 0.3), oz = nz * side * (width / 2 + 0.3);
+    // Green through-truss: a gently arched top chord over verticals and zig-zag diagonals.
+    const chord = (i: number) => piers[0].y + 3.4 + Math.sin((i / 8) * Math.PI) * 1.0;
+    for (let i = 0; i < 8; i++) {
+      const ax = piers[0].x + dx * s * i + ox, az = piers[0].z + dz * s * i + oz;
+      const bx = piers[0].x + dx * s * (i + 1) + ox, bz = piers[0].z + dz * s * (i + 1) + oz;
+      rod(mesh, new THREE.Vector3(ax, chord(i), az), new THREE.Vector3(bx, chord(i + 1), bz), 0.16, MONTLAKE_GREEN, 5);
+      rod(mesh, new THREE.Vector3(ax, piers[0].y + 0.4, az), new THREE.Vector3(bx, piers[0].y + 0.4, bz), 0.12, MONTLAKE_GREEN_DARK, 4);
+      rod(mesh, new THREE.Vector3(ax, piers[0].y + 0.4, az), new THREE.Vector3(ax, chord(i), az), 0.1, MONTLAKE_GREEN, 4);
+      rod(mesh, new THREE.Vector3(ax, piers[0].y + 0.4, az), new THREE.Vector3(bx, chord(i + 1) - 0.2, bz), 0.07, MONTLAKE_GREEN_DARK, 4);
+    }
+    box(
+      mesh,
+      new THREE.Vector3((piers[0].x + piers[1].x) / 2 + ox, piers[0].y + 1.1, (piers[0].z + piers[1].z) / 2 + oz),
+      new THREE.Vector3(span, 0.9, 0.1),
+      yawX,
+      MONTLAKE_GREEN,
+    );
+  }
 }
 
 export interface LandmarkResult {
@@ -1260,6 +2372,7 @@ export function buildLandmarks(
   pioneer: { pergola: Ring | null; totems: [number, number][] },
   poolRings: PoolRing[],
   park: ParkLandmarks,
+  north: NorthSites,
 ): LandmarkResult {
   const mesh = new MeshData();
   const names: string[] = [];
@@ -1317,6 +2430,38 @@ export function buildLandmarks(
   if (pioneer.totems.length) names.push(`${pioneer.totems.length} totem poles`);
   pools(mesh, poolRings, terrain);
   names.push(`${poolRings.length} pools`);
+
+  // North of the Ship Canal. Every site is gated on AREA, so the old map builds unchanged until
+  // the fetch and the terrain reach these places; a missing outline skips only its own builder.
+  const ringInside = (ring: Ring) => {
+    let x = 0, z = 0;
+    for (const p of ring) { x += p[0]; z += p[1]; }
+    return inArea(x / ring.length, z / ring.length);
+  };
+  if (inArea(north.troll[0], north.troll[1])) { fremontTroll(mesh, terrain, north.troll[0], north.troll[1]); names.push('Fremont Troll'); }
+  if (inArea(north.lenin[0], north.lenin[1])) { leninStatue(mesh, terrain, north.lenin[0], north.lenin[1]); names.push('Lenin statue'); }
+  if (inArea(north.rocket[0], north.rocket[1])) { fremontRocket(mesh, terrain, north.rocket[0], north.rocket[1]); names.push('Fremont Rocket'); }
+  if (inArea(north.interurban[0], north.interurban[1])) { interurban(mesh, terrain, north.interurban[0], north.interurban[1]); names.push('Waiting for the Interurban'); }
+  if (north.gasWorks && ringInside(north.gasWorks)) {
+    gasWorks(mesh, terrain);
+    greatMound(mesh, terrain);
+    names.push('Gas Works towers', 'Great Mound');
+  }
+  if (north.suzzallo && ringInside(north.suzzallo.outer)) {
+    suzzallo(mesh, terrain, north.suzzallo.outer, north.suzzallo.inner);
+    names.push('Suzzallo Library');
+  }
+  if (north.redSquare && ringInside(north.redSquare)) { redSquare(mesh, terrain, north.redSquare); names.push('Red Square'); }
+  if (north.drumheller && ringInside(north.drumheller)) { drumhellerFountain(mesh, terrain, north.drumheller); names.push('Drumheller Fountain'); }
+  if (inArea(north.husky[0], north.husky[1])) { huskyStadium(mesh, terrain, north.husky[0], north.husky[1]); names.push('Husky Stadium'); }
+  if (north.fremont && inArea(north.fremont.piers[0].x, north.fremont.piers[0].z)) {
+    fremontBridgeLook(mesh, north.fremont);
+    names.push('Fremont Bridge bascule');
+  }
+  if (north.montlake && inArea(north.montlake.piers[0].x, north.montlake.piers[0].z)) {
+    montlakeBridgeLook(mesh, north.montlake);
+    names.push('Montlake Bridge towers');
+  }
   const round = (v: number) => Math.round(v * 100) / 100;
   return { mesh, names, monorail: tracks.map((t) => t.flatMap((p) => [round(p.x), round(p.y), round(p.z)])) };
 }

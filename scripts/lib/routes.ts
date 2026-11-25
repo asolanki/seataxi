@@ -18,6 +18,12 @@ const DESTINATIONS = new Map([
   ['Volunteer Park', 'Volunteer Park'], ['Seattle Asian Art Museum', 'Seattle Asian Art Museum'],
   ['Volunteer Park Water Tower', 'Volunteer Park Water Tower'], ['Bullitt Center', 'Bullitt Center'],
   ['Miller Playfield', 'Miller Park'], ['Pratt Park', 'Pratt Park'], ["Ezell's Chicken", "Ezell's Famous Chicken"],
+  // North of the Ship Canal: the artworks and venues OSM names itself.
+  ['Fremont Troll', 'Fremont Troll'], ['Waiting for the Interurban', 'Waiting for the Interurban'],
+  ['Fremont Rocket', 'Fremont Rocket'], ['Lenin', 'Lenin Statue'],
+  ["Dick's Drive-In - Wallingford", "Dick's Drive-In Wallingford"], ['Blue Moon Tavern', 'Blue Moon Tavern'],
+  ['Burke Museum of Natural History and Culture', 'Burke Museum'], ['Henry Art Gallery', 'Henry Art Gallery'],
+  ['Drumheller Fountain', 'Drumheller Fountain'], ['Montlake Bridge', 'Montlake Bridge'], ['Fremont Bridge', 'Fremont Bridge'],
 ]);
 /**
  * Venues the OSM extract doesn't carry, at their street addresses (geocoded by hand; the place
@@ -50,6 +56,26 @@ const VENUES: { name: string; lon: number; lat: number; address: string }[] = [
   // The Arboretum's Graham Visitors Center, 2300 Arboretum Dr E: Arboretum Drive is pedestrian
   // in OSM, so the place snaps to Lake Washington Blvd E at the garden gate instead.
   { name: 'Washington Park Arboretum', lon: -122.2962, lat: 47.6360, address: '2300 Arboretum Dr E' },
+  // North of the Ship Canal. The relations (Gas Works, Suzzallo, Red Square, Husky Stadium) and
+  // the un-mapped venues are hand-geocoded to their entrances; the campus places sit inside the
+  // walkable core, and their nearest lane is within 50 m (Spokane, Pierce, Lewis lanes).
+  { name: 'Gas Works Park', lon: -122.3352, lat: 47.6468, address: '2101 N Northlake Way' },
+  { name: 'Suzzallo Library', lon: -122.308074, lat: 47.655779, address: '4000 15th Ave NE' },
+  { name: 'Red Square', lon: -122.309407, lat: 47.656045, address: 'Central Plaza' },
+  { name: 'Husky Stadium', lon: -122.301836, lat: 47.650374, address: '3800 Montlake Blvd NE' },
+  { name: 'University of Washington', lon: -122.3118, lat: 47.6555, address: '1410 NE Campus Pkwy' },
+  { name: 'U District', lon: -122.313152, lat: 47.661298, address: 'University Way NE & NE 45th St' },
+  { name: 'Theo Chocolate', lon: -122.354073, lat: 47.651002, address: '3400 Phinney Ave N' },
+  { name: 'Tableau Software', lon: -122.338384, lat: 47.647615, address: '1621 N 34th St' },
+  { name: 'Google Fremont', lon: -122.350463, lat: 47.649219, address: '601 N 34th St' },
+  { name: 'Adobe Fremont', lon: -122.348032, lat: 47.648043, address: '801 N 34th St' },
+  { name: 'University Village', lon: -122.299114, lat: 47.662674, address: '2623 NE University Village St' },
+  // The neighbourhood pickups themselves, so a fare can start on Fremont's or Wallingford's
+  // spine without inventing a shop address.
+  { name: 'Fremont', lon: -122.34999, lat: 47.65045, address: 'N 34th St & Fremont Ave N' },
+  { name: 'Wallingford', lon: -122.33434, lat: 47.65946, address: 'N 45th St & Wallingford Ave N' },
+  { name: 'Montlake', lon: -122.30304, lat: 47.64141, address: '24th Ave E & E Louisa St' },
+  { name: 'Eastlake', lon: -122.3265, lat: 47.6425, address: 'Eastlake Ave E & E Lynn St' },
 ];
 /**
  * Places the core fetch's named shop/amenity/tourism nodes carry (fetch-data.ts fetches the full
@@ -132,6 +158,9 @@ const SHOP_SIGNS: { text: string; osm: string[]; near: [number, number] }[] = [
   { text: 'SMITH', osm: ['Smith'], near: [-122.312523, 47.621535] },
   { text: 'LADRO', osm: ['Caffe Ladro'], near: [-122.312817, 47.622988] },
   { text: 'SPICE WAALA', osm: ['Spice Waala'], near: [-122.312486, 47.621701] },
+  // North of the canal: the two Wallingford storefronts visitors ask for by name.
+  { text: "DICK'S", osm: ["Dick's Drive-In - Wallingford"], near: [-122.327813, 47.661062] },
+  { text: 'BLUE MOON', osm: ['Blue Moon Tavern'], near: [-122.320028, 47.661524] },
 ];
 /**
  * The far side of the service area. Each is a real named place at the end of an exit stub, just
@@ -141,8 +170,8 @@ const REGION_PLACES: { name: string; lon: number; lat: number }[] = [
   // I-90 exit 6 (West Mercer Way), the first Mercer Island exit: a real island address, and the
   // one stub out there whose on-ramp is in the graph, so a fare can leave after dropping off.
   { name: 'Mercer Island', lon: -122.24783, lat: 47.5907 },
-  // I-5 exit 169 (NE 45th St), east stub: the U District's west edge, a block off campus.
-  { name: 'U District', lon: -122.31759, lat: 47.6613 },
+  // The U District used to be the region's east stub at I-5 exit 169. AREA now reaches it, and
+  // the exit is a real street, so its place is a core venue above (see VENUES).
   // I-90 exit 3 (Rainier Ave S), south stub: Beacon Hill at Rainier Ave S & S Genesee St.
   { name: 'Beacon Hill', lon: -122.30463, lat: 47.58682 },
 ];
@@ -180,6 +209,8 @@ const key = (x: number, z: number) => `${x.toFixed(4)},${z.toFixed(4)}`;
 /** Signs the OSM extract does not carry (see VENUES); lon/lat, not projected metres. */
 const EXTRA_SIGNS: { text: string; lon: number; lat: number }[] = [
   { text: "ADA'S", lon: -122.3128, lat: 47.6226 },
+  // Theo Chocolate's factory storefront on Phinney Ave N: no OSM shop node carries the name.
+  { text: 'THEO', lon: -122.354073, lat: 47.651002 },
 ];
 
 /**

@@ -8,7 +8,7 @@
  * Source for the extent: https://www.seattle.gov/transportation/projects-and-programs/programs/seawall
  */
 import * as THREE from 'three';
-import { CELL, COLS, ROWS, SEABED, X0, Z0, MeshData, pointInRing, ringBounds, sampleGrid, type OsmWay, type Ring } from './mapdata.ts';
+import { CELL, COLS, ROWS, LAKE_LEVEL, SEABED, X0, Z0, MeshData, hash01, pointInRing, ringBounds, sampleGrid, type OsmWay, type Ring, type Tags } from './mapdata.ts';
 
 /** The seawall's stretch of shoreline, in map meters (Pier 70 at Broad St to S Washington St). */
 const ZONE = { x0: -1180, x1: -150, z0: 220, z1: 1400 };
@@ -145,4 +145,161 @@ export function buildSeawall(terrain: Float32Array, ways: OsmWay[], nodes: Map<n
     );
   }
   return meters;
+}
+
+// ---------- houseboats and floating docks ----------
+/** A floating structure's footprint, in map meters, with the tags that identify it. */
+export interface FloatingHome {
+  id: number;
+  ring: Ring;
+  tags: Tags;
+}
+
+/**
+ * OSM's floating structures: a houseboat, a floating home, or anything tagged floating (a
+ * marina's pontoon, a floating shed). The building pipeline would extrude these from the lake
+ * bed, so build-map hands them here instead.
+ */
+export const isFloatingStructure = (tags: Tags) =>
+  tags.building === 'houseboat' || tags.building === 'floating_home' ||
+  tags.floating === 'yes' || tags.houseboat === 'yes' || tags.mooring === 'houseboat';
+
+/** Siding paints around Portage Bay and Eastlake: white, sage, weathered cedar, blue-grey. */
+const HOUSEBOAT_PAINT = ['#d0cabb', '#8d9c8f', '#a8826c', '#6e8290', '#b5a88d', '#7d8a6b', '#c4b6a3'].map((c) => new THREE.Color(c));
+const HOUSEBOAT_ROOF = ['#4c5154', '#5d5147', '#6a6a66'].map((c) => new THREE.Color(c));
+const FLOAT_HULL = new THREE.Color('#4b5257');
+const FLOAT_DECK = new THREE.Color('#a79f90');
+const WINDOW_BAND = new THREE.Color('#2e3438');
+/** Freeboard and hull depth around the lake surface, and one storey of wall. */
+const HOUSEBOAT_DECK = 0.3;
+const HOUSEBOAT_HULL = 0.85;
+const HOUSEBOAT_STOREY = 2.45;
+
+/**
+ * Portage Bay's, Eastlake's and Union Bay's houseboats. OSM draws every hull; each gets a float
+ * at the lake surface, a painted body with a window band, and a low gable or flat roof. Pontoons
+ * (`floating=yes` with no building) get the float and its deck only.
+ */
+export function buildHouseboats(homes: FloatingHome[], marks: MeshData): number {
+  let built = 0;
+  for (const home of homes) {
+    const ring = home.ring;
+    if (ring.length < 3) continue;
+    // The longest wall sets the frame: a houseboat is a rectangle and its long side faces the water.
+    let ax = 0;
+    let az = 0;
+    let bx = 0;
+    let bz = 0;
+    let best = 0;
+    for (let i = 0; i < ring.length; i++) {
+      const [x0, z0] = ring[i];
+      const [x1, z1] = ring[(i + 1) % ring.length];
+      const d = Math.hypot(x1 - x0, z1 - z0);
+      if (d > best) { best = d; ax = x0; az = z0; bx = x1; bz = z1; }
+    }
+    if (best < 2) continue;
+    const ux = (bx - ax) / best;
+    const uz = (bz - az) / best;
+    const vx = -uz;
+    const vz = ux;
+    let u0 = Infinity, u1 = -Infinity, v0 = Infinity, v1 = -Infinity;
+    for (const [x, z] of ring) {
+      const u = (x - ax) * ux + (z - az) * uz;
+      const v = (x - ax) * vx + (z - az) * vz;
+      u0 = Math.min(u0, u);
+      u1 = Math.max(u1, u);
+      v0 = Math.min(v0, v);
+      v1 = Math.max(v1, v);
+    }
+    if (u1 - u0 < 2 || v1 - v0 < 1.5) continue;
+    const seed = hash01(home.id);
+    const surface = LAKE_LEVEL;
+    const P = (u: number, v: number): [number, number] => [ax + ux * u + vx * v, az + uz * u + vz * v];
+    // Walls and roofs are drawn both ways: a houseboat is seen from the water and from the marina
+    // walkway, and the OSM ring's winding is not worth trusting.
+    const face = (a: [number, number], b: [number, number], y0: number, y1: number, color: THREE.Color) => {
+      const ia = marks.vert(a[0], y0, a[1], color);
+      const ib = marks.vert(b[0], y0, b[1], color);
+      const ic = marks.vert(b[0], y1, b[1], color);
+      const id = marks.vert(a[0], y1, a[1], color);
+      marks.quad(ia, ib, ic, id);
+      marks.quad(ia, id, ic, ib);
+    };
+    const slab = (uA: number, uB: number, vA: number, vB: number, y0: number, y1: number, color: THREE.Color) => {
+      face(P(uA, vA), P(uB, vA), y0, y1, color);
+      face(P(uB, vA), P(uB, vB), y0, y1, color);
+      face(P(uB, vB), P(uA, vB), y0, y1, color);
+      face(P(uA, vB), P(uA, vA), y0, y1, color);
+      for (const y of [y0, y1]) {
+        const a = P(uA, vA);
+        const b = P(uB, vA);
+        const c = P(uB, vB);
+        const d = P(uA, vB);
+        marks.quad(marks.vert(a[0], y, a[1], color), marks.vert(b[0], y, b[1], color),
+          marks.vert(c[0], y, c[1], color), marks.vert(d[0], y, d[1], color));
+        marks.quad(marks.vert(a[0], y, a[1], color), marks.vert(d[0], y, d[1], color),
+          marks.vert(c[0], y, c[1], color), marks.vert(b[0], y, b[1], color));
+      }
+    };
+    // Float: a slab from below the waterline to the deck, a little proud of the walls.
+    const mu = 0.2;
+    const mv = 0.15;
+    slab(u0 - mu, u1 + mu, v0 - mv, v1 + mv, surface - HOUSEBOAT_HULL, surface + HOUSEBOAT_DECK, FLOAT_HULL);
+    if (!home.tags.building) {
+      // A pontoon or a floating dock: the timber deck on top, nothing else.
+      slab(u0 - mu, u1 + mu, v0 - mv, v1 + mv, surface + HOUSEBOAT_DECK, surface + HOUSEBOAT_DECK + 0.06, FLOAT_DECK);
+      built++;
+      continue;
+    }
+    const base = surface + HOUSEBOAT_DECK;
+    const storeys = u1 - u0 > 12 || (u1 - u0) * (v1 - v0) > 70 ? (seed > 0.4 ? 2 : 1) : 1;
+    const top = base + storeys * HOUSEBOAT_STOREY;
+    const paint = HOUSEBOAT_PAINT[Math.floor(seed * HOUSEBOAT_PAINT.length) % HOUSEBOAT_PAINT.length];
+    const roof = HOUSEBOAT_ROOF[Math.floor(seed * 7.3) % HOUSEBOAT_ROOF.length];
+    slab(u0, u1, v0, v1, base, top, paint);
+    // The window band, a hand's width proud of the wall, split by storey.
+    for (let storey = 0; storey < storeys; storey++) {
+      const y0 = base + storey * HOUSEBOAT_STOREY + 0.85;
+      const y1 = y0 + 1.05;
+      const band = (a: [number, number], b: [number, number]) => face(
+        [a[0] + (b[0] - a[0]) * 0.06, a[1] + (b[1] - a[1]) * 0.06],
+        [a[0] + (b[0] - a[0]) * 0.94, a[1] + (b[1] - a[1]) * 0.94],
+        y0, y1, WINDOW_BAND,
+      );
+      if (u1 - u0 > 4) { band(P(u0, v0), P(u1, v0)); band(P(u1, v1), P(u0, v1)); }
+      if (v1 - v0 > 3) { band(P(u0, v0), P(u0, v1)); band(P(u1, v1), P(u1, v0)); }
+    }
+    // Roof: a shallow gable across the short side for most, a flat membrane cap for the long ones.
+    const over = 0.35;
+    if (v1 - v0 < 9 && seed > 0.3) {
+      const midV = (v0 + v1) / 2;
+      const ridgeY = top + Math.min(1.1, (v1 - v0) * 0.16);
+      const ra = P(u0 - over, midV);
+      const rb = P(u1 + over, midV);
+      const va0 = P(u0 - over, v0 - over);
+      const va1 = P(u1 + over, v0 - over);
+      const vb0 = P(u0 - over, v1 + over);
+      const vb1 = P(u1 + over, v1 + over);
+      const v = (p: [number, number], y: number) => marks.vert(p[0], y, p[1], roof);
+      const rai = v(ra, ridgeY);
+      const rbi = v(rb, ridgeY);
+      const a0 = v(va0, top);
+      const a1 = v(va1, top);
+      const b0 = v(vb0, top);
+      const b1 = v(vb1, top);
+      // Two roof planes and the gable ends, each drawn both ways: the ring's winding is unknown.
+      for (const [p, q, r, s] of [[a0, a1, rbi, rai], [b1, b0, rai, rbi]] as const) {
+        marks.quad(p, q, r, s);
+        marks.quad(p, s, r, q);
+      }
+      for (const [p, q, r] of [[a0, b0, rai], [a1, rbi, b1]] as const) {
+        marks.tri(p, q, r);
+        marks.tri(p, r, q);
+      }
+    } else {
+      slab(u0 - over, u1 + over, v0 - over, v1 + over, top, top + 0.18, roof);
+    }
+    built++;
+  }
+  return built;
 }

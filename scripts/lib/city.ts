@@ -103,7 +103,19 @@ export const NEIGHBORHOODS = [
   // names, so a Madison Valley address never reads "Madrona" from a shared coordinate.
   ...DISTRICT_CENTERS.filter((c) => c.d !== 'east').map((c) => ({ name: DISTRICT_LABEL[c.d], x: c.x, z: c.z, maxR: c.maxR })),
   { name: 'Lake Union', x: 0, z: -1900, maxR: 900 },
-  { name: 'Eastlake', x: 380, z: -1600, maxR: 1900 },
+  { name: 'Eastlake', x: 544, z: -3303, maxR: 1100 },
+  // North of the Ship Canal. The new area reads as its own places: Fremont and Wallingford on
+  // their commercial spines, the U District and the campus, Montlake below the cut, the park on
+  // the lake's north shore. Laurelhurst's centre (x 4230) is 50 m outside AREA's east edge, so
+  // it is deliberately not a seed; the east edge stays Union Bay water.
+  { name: 'Fremont', x: -1217, z: -4187, maxR: 950 },
+  { name: 'Wallingford', x: -44, z: -5189, maxR: 1050 },
+  { name: 'U District', x: 1544, z: -5393, maxR: 1500 },
+  { name: 'University of Washington', x: 1930, z: -4748, maxR: 800 },
+  { name: 'Montlake', x: 2302, z: -3181, maxR: 750 },
+  { name: 'Gas Works Park', x: -86, z: -3636, maxR: 380 },
+  { name: 'Lake Union north shore', x: 446, z: -3748, maxR: 650 },
+  { name: 'Union Bay', x: 3130, z: -4248, maxR: 900 },
   // The park, its cemetery and Roanoke Park are their own places to a local, not "Eastlake".
   // The east slope keeps its own names: a Madison Valley address is not "Central District",
   // and the Arboretum, Madrona and Leschi are distinct places to a local.
@@ -1946,17 +1958,21 @@ const MAPPED_TREE_CLEARANCE = 14;
  * Whole-city tree budget. Instanced trees cost no extra draw call per tree (one mesh per 300 m
  * tile per silhouette), so this is a triangle/instance budget; the mapped/street trees and the
  * house-block yards spend it where a local sees canopy, and the parks and generic lawn scatter
- * take what is left.
+ * take what is left. AREA grew 1.78x north of the Ship Canal; the old 30k cap dropped all 2,731
+ * mapped north trees, so the budget scales with the area (52k, not 53.4k, to hold the instance
+ * growth near +70% for the 120 fps budget).
  */
-const MAX_TREES = 30000;
+const MAX_TREES = 52000;
 /**
  * Mapped, street and yard trees get this much of the budget; the rest belongs to the named
  * parks. Street trees in the house blocks are denser than on the arterials, and the yards pass
- * is new: Seattle's leafiest blocks (Madrona, Queen Anne, the CD) read by their canopy.
+ * is new: Seattle's leafiest blocks (Madrona, Queen Anne, Wallingford, the U District) read by
+ * their canopy. Both caps scaled with the grown area so the new neighbourhoods are not thinned
+ * to fit the old city's ceiling.
  */
-const FIXED_TREE_CAP = 14500;
+const FIXED_TREE_CAP = 25000;
 /** Inferred yard trees in house blocks: one canopy candidate per 8 m, capped and thinned by hash. */
-const YARD_TREE_CAP = 12000;
+const YARD_TREE_CAP = 20500;
 /**
  * Named parks whose OSM outline gets a dense canopy pass rather than the generic lawn dice.
  * The east slope's parks join for the same reason as Volunteer Park: a Seattleite judges the
@@ -1975,6 +1991,58 @@ const CANOPY_STYLE = (name: string): { step: number; conifer: number; scale: num
   if (name === 'Madrona Park' || name === 'Leschi Park') return { step: 7, conifer: 0.55, scale: 1 };
   return { step: 7, conifer: 0.48, scale: 1 };
 };
+
+/** Bucket size (m) for the bridge-deck probe. */
+const DECK_BUCKET = 32;
+/** A deck's structure below its road surface (slab and girders, m): a canopy must stay under this. */
+const DECK_DEPTH = 2.5;
+
+/**
+ * Probe for trees under bridge decks. The street index skips bridges, so without this a tree on the
+ * bank under a low approach (the Aurora Bridge over the Fremont Troll) grows up through the deck.
+ * Returns whether a deck passes within `reach` of the deck's edge over (x, z), below `y + top`.
+ */
+function deckOverhead(roads: Road[]) {
+  type Seg = { ax: number; az: number; bx: number; bz: number; ha: number; hb: number; half: number };
+  const cells = new Map<number, Seg[]>();
+  const key = (c: number, r: number) => c * 65536 + r;
+  const PAD = 7;
+  for (const road of roads) {
+    if (!road.bridge || road.heights.length !== road.pts.length) continue;
+    const half = road.width / 2;
+    for (let i = 1; i < road.pts.length; i++) {
+      const [ax, az] = road.pts[i - 1];
+      const [bx, bz] = road.pts[i];
+      const seg = { ax, az, bx, bz, ha: road.heights[i - 1], hb: road.heights[i], half };
+      const pad = half + PAD;
+      const c0 = Math.floor((Math.min(ax, bx) - pad) / DECK_BUCKET);
+      const c1 = Math.floor((Math.max(ax, bx) + pad) / DECK_BUCKET);
+      const r0 = Math.floor((Math.min(az, bz) - pad) / DECK_BUCKET);
+      const r1 = Math.floor((Math.max(az, bz) + pad) / DECK_BUCKET);
+      for (let c = c0; c <= c1; c++) {
+        for (let r = r0; r <= r1; r++) {
+          const list = cells.get(key(c, r));
+          if (list) list.push(seg);
+          else cells.set(key(c, r), [seg]);
+        }
+      }
+    }
+  }
+  return (x: number, z: number, y: number, top: number, reach: number): boolean => {
+    const list = cells.get(key(Math.floor(x / DECK_BUCKET), Math.floor(z / DECK_BUCKET)));
+    if (!list) return false;
+    for (const s of list) {
+      const dx = s.bx - s.ax;
+      const dz = s.bz - s.az;
+      const l2 = dx * dx + dz * dz || 1;
+      const t = Math.min(1, Math.max(0, ((x - s.ax) * dx + (z - s.az) * dz) / l2));
+      if (Math.hypot(x - (s.ax + dx * t), z - (s.az + dz * t)) > s.half + Math.min(reach, PAD)) continue;
+      const deck = s.ha + (s.hb - s.ha) * t;
+      if (deck > y - 1 && deck - DECK_DEPTH < y + top) return true;
+    }
+    return false;
+  };
+}
 
 /**
  * Trees: OSM-mapped trees and tree rows, street trees along named streets, and canopy scattered over
@@ -2008,16 +2076,19 @@ export function placeTrees(
     if (sampleGrid(terrain, x, z) <= SEABED + 0.5) return true;
     return occupied[r * COLS + c] === 1 || streets.clearance(x, z, -1) < 0.8;
   };
+  const underDeck = deckOverhead(roads);
   const push = (x: number, z: number, seed: number, coniferBias: number, grate?: number, size = 1, out: Tree[] = trees) => {
     if (blocked(x, z)) return;
     const h = hash01(seed);
-    out.push({
-      x, y: sampleGrid(terrain, x, z), z,
-      s: (0.75 + hash01(seed + 3) * 0.6) * size,
-      t: h < coniferBias ? 1 : 0,
-      r: hash01(seed + 7) * Math.PI * 2,
-      g: grate,
-    });
+    const y = sampleGrid(terrain, x, z);
+    const s = (0.75 + hash01(seed + 3) * 0.6) * size;
+    const t = h < coniferBias ? 1 : 0;
+    // Mirrors the canopy src/map.ts draws. Fir: cones from y + 1.2 up ~(7 + 7s), radius 1.9s.
+    // Broadleaf: lumps (1.37 high, 0.9 wide) scaled 3.6s from a trunk 2.2s tall, less 0.4.
+    const top = t === 1 ? 8.2 + 7 * s : 6.9 * s - 0.4;
+    const reach = (t === 1 ? 1.9 * s : 3.3 * s) + 0.5;
+    if (underDeck(x, z, y, top, reach)) return;
+    out.push({ x, y, z, s, t, r: hash01(seed + 7) * Math.PI * 2, g: grate });
   };
   const coniferBias = (tags: Tags) => (CONIFER.test(`${tags.genus ?? ''} ${tags.species ?? ''} ${tags.taxon ?? ''}`) ? 0.95 : 0.1);
 

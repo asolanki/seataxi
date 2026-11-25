@@ -11,6 +11,7 @@
 import * as THREE from 'three';
 import { CELL, COLS, ROWS, X0, Z0, MeshData, pointInRing, sampleGrid, type OsmWay, type Ring } from './mapdata.ts';
 import { centerlineRuns, endKey, isRoadway, isTunnel, roadWidth, solveEnds, type Road, type SegmentIndex } from './streets.ts';
+import { stationNormal } from './barriers.ts';
 
 /** Ways that run in the I-5 trench: the only tubes the DEM shows uncovered. */
 const FREEWAY = /^(motorway|motorway_link|trunk|trunk_link)$/;
@@ -475,6 +476,11 @@ export function buildPiers(roads: Road[], terrain: Float32Array, index: SegmentI
       const cols = offsets
         .map((o) => ({ o, x: x - uz * o, z: z + ux * o }))
         .filter((c) => index.clearance(c.x, c.z, -1) > PIER_SIZE)
+        // A column rising to an upper deck would spear a lower deck of the same structure: OSM
+        // draws the Ship Canal Bridge's express lanes beside the mainline, not under it, so the
+        // mainline's piers land on the lower roadway. That deck's own columns carry the stack.
+        .filter((c) => !roads.some((o) => o !== road && o.bridge && o.layer < road.layer && o.name === road.name
+          && o.heights.length === o.pts.length && o.pts.some(([ox, oz]) => Math.hypot(ox - c.x, oz - c.z) < o.width / 2)))
         .map((c) => ({ ...c, g: sampleGrid(terrain, c.x, c.z) }))
         .filter((c) => soffit - c.g > PIER_MIN_GAP);
       if (!cols.length) continue;
@@ -488,4 +494,93 @@ export function buildPiers(roads: Road[], terrain: Float32Array, index: SegmentI
     }
   }
   return n;
+}
+
+/** One square-section steel member, as four flat faces between its ends. */
+function member(m: MeshData, a: [number, number, number], b: [number, number, number], r: number, color: THREE.Color) {
+  const dx = b[0] - a[0];
+  const dy = b[1] - a[1];
+  const dz = b[2] - a[2];
+  const len = Math.hypot(dx, dy, dz) || 1;
+  const ux = dx / len;
+  const uy = dy / len;
+  const uz = dz / len;
+  // Two perpendiculars for the section: the world up (unless the member is vertical) and its cross.
+  let sx = -uz;
+  let sy = 0;
+  let sz = ux;
+  if (Math.hypot(sx, sz) < 1e-3) {
+    sx = 1;
+    sz = 0;
+  }
+  const sn = Math.hypot(sx, sy, sz);
+  sx /= sn;
+  sz /= sn;
+  const tx = uy * sz - uz * sy;
+  const ty = uz * sx - ux * sz;
+  const tz = ux * sy - uy * sx;
+  const corner = (p: [number, number, number], i: number, j: number) => m.vert(
+    p[0] + sx * r * i + tx * r * j,
+    p[1] + sy * r * i + ty * r * j,
+    p[2] + sz * r * i + tz * r * j,
+    color,
+  );
+  const quads: [number, number][] = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
+  for (let k = 0; k < 4; k++) {
+    const [i0, j0] = quads[k];
+    const [i1, j1] = quads[(k + 1) % 4];
+    m.quad(corner(a, i0, j0), corner(b, i0, j0), corner(b, i1, j1), corner(a, i1, j1));
+  }
+}
+
+const TRUSS_PANEL = 12;
+/** Truss depth (m): a mainline's road deck to its top chord, and the Ship Canal lower deck's. */
+const TRUSS_HEIGHT = 6.4;
+const TRUSS_HEIGHT_LOWER = 4.6;
+const TRUSS_STEEL = new THREE.Color('#8d979c');
+const TRUSS_STEEL_DARK = new THREE.Color('#67737a');
+
+/**
+ * Steel trusses along the high bridges' deck edges. Their parapets alone read as a concrete
+ * viaduct; the Ship Canal Bridge and the Aurora Bridge are steel truss spans, and the chords and
+ * Warren diagonals are what makes them recognisable from the water or the opposite shore.
+ * `highway` way names carry the structure name on some ways and `bridge:name` on others.
+ */
+export function buildTrusses(roads: Road[], marks: MeshData): number {
+  let panels = 0;
+  for (const road of roads) {
+    if (!road.bridge || road.heights.length !== road.pts.length) continue;
+    const tags = road.way.tags;
+    const name = `${tags.name ?? ''} ${tags['bridge:name'] ?? ''}`;
+    const lower = /Ship Canal Bridge/.test(name) && /Express/.test(tags.ref ?? '');
+    if (!/Ship Canal Bridge|Aurora Bridge/.test(name)) continue;
+    const height = lower ? TRUSS_HEIGHT_LOWER : TRUSS_HEIGHT;
+    const along = [0];
+    for (let i = 1; i < road.pts.length; i++) along.push(along[i - 1] + Math.hypot(road.pts[i][0] - road.pts[i - 1][0], road.pts[i][1] - road.pts[i - 1][1]));
+    const total = along[along.length - 1];
+    const half = road.width / 2 + 0.55;
+    for (const side of [1, -1] as const) {
+      let prevBase: [number, number, number] | null = null;
+      let prevTop: [number, number, number] | null = null;
+      for (let station = 0; station <= total; station += TRUSS_PANEL) {
+        let i = 1;
+        while (i < road.pts.length - 1 && along[i] < station) i++;
+        const [nx, nz] = stationNormal(road, i);
+        const [x, z] = road.pts[i];
+        const y = road.heights[i];
+        const base: [number, number, number] = [x + nx * half * side, y + 0.1, z + nz * half * side];
+        const top: [number, number, number] = [base[0], y + height, base[2]];
+        member(marks, base, top, 0.15, TRUSS_STEEL_DARK);
+        if (prevBase && prevTop) {
+          // Top chord and one diagonal per panel: a Warren truss reads at a glance.
+          member(marks, prevTop, top, 0.13, TRUSS_STEEL);
+          member(marks, prevBase, top, 0.11, TRUSS_STEEL);
+        }
+        prevBase = base;
+        prevTop = top;
+        panels++;
+      }
+    }
+  }
+  return panels;
 }

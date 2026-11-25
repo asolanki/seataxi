@@ -12,7 +12,8 @@
  * traffic never hits a 15 cm lip; the fade reads as real curb ramps.
  */
 import * as THREE from 'three';
-import { MeshData, X0, Z0, CELL, COLS, ROWS, smoothstep, sampleGrid, type OsmWay, type Tags, type Ring, wayRing, pointInRing, ringBounds } from './mapdata.ts';
+import { MeshData, X0, Z0, CELL, COLS, ROWS, LAKE_LEVEL, smoothstep, sampleGrid, type OsmWay, type Tags, type Ring, wayRing, pointInRing, ringBounds } from './mapdata.ts';
+import { AREA, REGION } from '../area.ts';
 import {
   auditLaneClearance, barrierRuns, BarrierRoadIndex, BarrierSoup, removeTrianglesByKind, stationNormal, sweepWall,
   type BarrierBan,
@@ -74,6 +75,8 @@ export interface Road {
   name: string;
   width: number;
   bridge: boolean;
+  /** OSM `layer`: a deck's place in a stack (the Ship Canal Bridge's mainline is 3, its express lanes 1–2). */
+  layer: number;
   oneway: boolean;
   rank: number;
   sidewalk: number;
@@ -167,12 +170,14 @@ export function buildRoads(ways: OsmWay[], nodes: Map<number, [number, number]>)
   const roads: Road[] = [];
   for (const way of ways) {
     if (!isDrivable(way.tags)) continue;
+    const layer = Number.parseInt(way.tags.layer ?? '0', 10);
     for (const run of centerlineRuns(way, nodes)) {
       roads.push({
         way,
         name: way.tags.name ?? '',
         width: roadWidth(way.tags),
         bridge: !!way.tags.bridge && way.tags.bridge !== 'no',
+        layer: Number.isFinite(layer) ? layer : 0,
         oneway: way.tags.oneway === 'yes' || way.tags.oneway === '1' || way.tags.junction === 'roundabout',
         rank: ROAD_RANK[way.tags.highway] ?? 1,
         sidewalk: SIDEWALK[way.tags.highway] ?? 3,
@@ -453,6 +458,26 @@ const OVERPASS_CLEARANCE = 4.9 + 1.3;
  * be a ramp, not a bridge.
  */
 const OVERPASS_GRADE = 0.16;
+/**
+ * Water has no street under a deck to set its headroom, so a deck crossing it gets a floor:
+ * a boat's clearance under a low bascule or girder bridge. The two high crossings — the Ship
+ * Canal Bridge's mainline and the Aurora Bridge — stand 167 ft (51 m) over the water, and the
+ * Ship Canal express lanes ride one full structure below the mainline, converging at the
+ * abutments as the real ones do.
+ */
+const WATER_DECK_CLEARANCE = 2.4;
+const HIGH_DECK_CLEARANCE = 50;
+const SHIP_CANAL_STACK = 8;
+/** A deck OSM marks as one of the two high crossings. */
+const isHighDeck = (road: Road) =>
+  (road.name.includes('Ship Canal Bridge') && road.layer >= 3) || road.way.tags['bridge:name'] === 'Aurora Bridge';
+/**
+ * A high span lifts off its abutments at no more than a steep arterial's grade, not a stair at
+ * the shore: the Aurora Bridge has to reach its 50 m clearance from a low Fremont abutment.
+ */
+const HIGH_BRIDGE_GRADE = 0.08;
+/** The express deck tracks the mainline while the two are this close in plan. */
+const SHIP_CANAL_REACH = 45;
 
 /** One bridge run, oriented along the chain it belongs to. */
 interface DeckStep {
@@ -510,9 +535,10 @@ function deckProfile(s: Float64Array, h0: number, h1: number, bounds: Float64Arr
  * Lowest deck top (m) each station must reach. A road whose surface is within half a metre of
  * the deck's straight grade meets it at a junction, so it needs no headroom; a road meaningfully
  * below passes under and needs OVERPASS_CLEARANCE. Terrain (a lid over the freeway, a hillside)
- * is not used as the obstacle's height: only the street a car can actually drive on is.
+ * is not used as the obstacle's height: only the street a car can actually drive on is — except
+ * over water, where the floor is the boat clearance (or the Ship Canal Bridge's high deck).
  */
-function deckBounds(index: SegmentIndex, pts: [number, number][], s: Float64Array, dirs: [number, number][], h0: number, h1: number, roadAt: Road[]): Float64Array {
+function deckBounds(index: SegmentIndex, terrain: Float32Array, pts: [number, number][], s: Float64Array, dirs: [number, number][], h0: number, h1: number, roadAt: Road[]): Float64Array {
   const n = pts.length;
   const bounds = new Float64Array(n).fill(-Infinity);
   const total = s[n - 1] || 1;
@@ -534,6 +560,16 @@ function deckBounds(index: SegmentIndex, pts: [number, number][], s: Float64Arra
     for (const o of index.overlapping(pts[i][0], pts[i][1], roadAt[i].way.id, 0.5)) {
       if (!Number.isFinite(o.h) || o.h < base - 2 || o.h > base + 3) continue;
       bounds[i] = Math.max(bounds[i], o.h + 0.05);
+    }
+    // Water: a boat needs headroom, and a high-level crossing has a real deck height. The lift
+    // is spread over the span at a freeway grade so a deck that lands low at both shores still
+    // climbs in a curve instead of stepping up at the first station over the water. The test is
+    // the lake surface, not just the dropped bed: 3DEP hydro-flattens the cuts to ~5 m, so the
+    // Fremont Cut's bed reads as land at 0.2 m.
+    if (sampleGrid(terrain, pts[i][0], pts[i][1]) < LAKE_LEVEL - 0.5) {
+      const high = isHighDeck(roadAt[i]);
+      const floor = LAKE_LEVEL + (high ? HIGH_DECK_CLEARANCE : WATER_DECK_CLEARANCE);
+      bounds[i] = Math.max(bounds[i], high ? Math.min(floor, Math.min(h0 + HIGH_BRIDGE_GRADE * s[i], h1 + HIGH_BRIDGE_GRADE * (total - s[i]))) : floor);
     }
   }
   return bounds;
@@ -877,7 +913,10 @@ function solveBridges(roads: Road[], terrain: Float32Array, street: Uint8Array) 
   const boundary = (k: string) => ground.has(k) || (at.get(k)?.length ?? 0) !== 2;
 
   const solved = new Set<Road>();
-  for (const seed of bridges) {
+  // Higher decks first: the Ship Canal Bridge's express lanes read the mainline's solved profile
+  // to ride one structure below it, so the mainline has to be laid before them.
+  const shipMain = bridges.filter((r) => r.name.includes('Ship Canal Bridge') && r.layer >= 3);
+  for (const seed of [...bridges].sort((a, b) => b.layer - a.layer)) {
     if (solved.has(seed)) continue;
     const chain: DeckStep[] = [deckStep(seed, deckKey(seed, true))!];
     let simple = true;
@@ -914,7 +953,7 @@ function solveBridges(roads: Road[], terrain: Float32Array, street: Uint8Array) 
       const [h0, h1] = ends.get(seed)!;
       const s = cumulativeLengths(seed.pts);
       const dirs = directions(seed.pts);
-      const bounds = deckBounds(index, seed.pts, s, dirs, h0, h1, seed.pts.map(() => seed));
+      const bounds = deckBounds(index, terrain, seed.pts, s, dirs, h0, h1, seed.pts.map(() => seed));
       seed.heights = [...deckProfile(s, h0, h1, bounds)];
       continue;
     }
@@ -946,7 +985,27 @@ function solveBridges(roads: Road[], terrain: Float32Array, street: Uint8Array) 
     const h1 = ends.get(lastStep.road)![lastStep.reverse ? 0 : 1];
     const s = cumulativeLengths(pts);
     const dirs = directions(pts);
-    const bounds = deckBounds(index, pts, s, dirs, h0, h1, stationRoad);
+    const bounds = deckBounds(index, terrain, pts, s, dirs, h0, h1, stationRoad);
+    // The Ship Canal Bridge's express lanes are drawn beside the mainline in OSM, not under it
+    // (layers 1–2 vs the mainline's 3, at nearly the same plan position). Where an express span
+    // runs under the mainline, hold it a full structure below the mainline's solved profile. Both
+    // ends stay pinned to the ground the OSM ways land on, so the decks converge at the
+    // abutments and the approaches climb in one continuous curve.
+    if (shipMain.length) {
+      for (let i = 1; i < pts.length - 1; i++) {
+        const host = stationRoad[i];
+        if (!host.name.includes('Ship Canal Bridge') || host.layer >= 3) continue;
+        let mainH = -Infinity;
+        for (const main of shipMain) {
+          if (main.heights.length !== main.pts.length) continue;
+          for (let j = 0; j < main.pts.length; j++) {
+            if (Math.hypot(main.pts[j][0] - pts[i][0], main.pts[j][1] - pts[i][1]) > SHIP_CANAL_REACH) continue;
+            mainH = Math.max(mainH, main.heights[j]);
+          }
+        }
+        if (Number.isFinite(mainH)) bounds[i] = Math.max(bounds[i], mainH - SHIP_CANAL_STACK);
+      }
+    }
     const h = deckProfile(s, h0, h1, bounds);
     for (const a of assign) a.road.heights[a.index] = h[a.station];
   }
@@ -1562,6 +1621,99 @@ export interface CoreBarrierAudit {
   samples: string[];
   /** Offenders left after the last pass: the acceptance gate. */
   left: number;
+}
+
+// ---------- map-edge barricades ----------
+/** A road run ending this close (m) to the terrain grid's edge was cut there by the map, not by OSM. */
+const EDGE_REACH = 12;
+const BARRICADE_ORANGE = new THREE.Color('#f26a1b');
+const BARRICADE_WHITE = new THREE.Color('#f2f0ea');
+const BARRICADE_LEG = new THREE.Color('#5c5a55');
+/** Rails of a Type III barricade: [bottom, top] above the road (m). Solid boxes, not panels. */
+const BARRICADE_RAILS: [number, number][] = [[0.45, 0.75], [0.85, 1.15], [1.25, 1.55]];
+const BARRICADE_DEPTH = 0.25;
+/** Width (m) of each orange or white stripe across a rail. */
+const BARRICADE_STRIPE = 0.9;
+
+/**
+ * Grid sides with nothing drivable beyond them: the highway region does not extend past AREA
+ * there, so a road cut by the map edge would run off the end of the world into the far field
+ * (which has no colliders).
+ */
+function openSides() {
+  return {
+    north: REGION.north <= AREA.north,
+    south: REGION.south >= AREA.south,
+    west: REGION.west >= AREA.west,
+    east: REGION.east <= AREA.east,
+  };
+}
+
+/**
+ * A striped ROAD CLOSED barricade across every road run the map edge cuts on an open side, in
+ * the collidable deck layer: the city ends at a closed road, not a drop. Returns how many.
+ */
+export function buildEdgeBarricades(roads: Road[], decks: MeshData): number {
+  const open = openSides();
+  const x1 = X0 + (COLS - 1) * CELL;
+  const z1 = Z0 + (ROWS - 1) * CELL;
+  const atOpenEdge = (x: number, z: number) =>
+    (open.west && x - X0 < EDGE_REACH) || (open.east && x1 - x < EDGE_REACH)
+    || (open.north && z - Z0 < EDGE_REACH) || (open.south && z1 - z < EDGE_REACH);
+  let count = 0;
+  for (const road of roads) {
+    if (road.pts.length < 2 || road.heights.length !== road.pts.length) continue;
+    for (const e of [0, 1] as const) {
+      const i = e === 0 ? 0 : road.pts.length - 1;
+      const [x, z] = road.pts[i];
+      if (!atOpenEdge(x, z)) continue;
+      const [ox, oz] = road.pts[e === 0 ? 1 : road.pts.length - 2];
+      const len = Math.hypot(x - ox, z - oz) || 1;
+      const dx = (x - ox) / len; // along the road, outward
+      const dz = (z - oz) / len;
+      const nx = -dz; // across the road
+      const nz = dx;
+      const h = road.heights[i];
+      const corner = (o: number, s: number, y: number): [number, number, number] => [x + nx * o + dx * s, y, z + nz * o + dz * s];
+      // A box over [o0, o1] across, [-t, t] along, [y0, y1] up; each face wound to face outward.
+      const box = (o0: number, o1: number, t: number, y0: number, y1: number, c: THREE.Color) => {
+        const faces: [number, number, number][][] = [
+          [[o0, -t, y0], [o1, -t, y0], [o1, -t, y1], [o0, -t, y1]],
+          [[o0, t, y0], [o0, t, y1], [o1, t, y1], [o1, t, y0]],
+          [[o0, -t, y0], [o0, -t, y1], [o0, t, y1], [o0, t, y0]],
+          [[o1, -t, y0], [o1, t, y0], [o1, t, y1], [o1, -t, y1]],
+          [[o0, -t, y1], [o1, -t, y1], [o1, t, y1], [o0, t, y1]],
+          [[o0, -t, y0], [o0, t, y0], [o1, t, y0], [o1, -t, y0]],
+        ];
+        const mid = corner((o0 + o1) / 2, 0, (y0 + y1) / 2);
+        for (const f of faces) {
+          const v = f.map(([o, s, y]) => corner(o, s, y));
+          const ux = v[1][0] - v[0][0], uy = v[1][1] - v[0][1], uz = v[1][2] - v[0][2];
+          const wx = v[2][0] - v[0][0], wy = v[2][1] - v[0][1], wz = v[2][2] - v[0][2];
+          const fx = uy * wz - uz * wy, fy = uz * wx - ux * wz, fz = ux * wy - uy * wx;
+          const cx = (v[0][0] + v[2][0]) / 2 - mid[0], cy = (v[0][1] + v[2][1]) / 2 - mid[1], cz = (v[0][2] + v[2][2]) / 2 - mid[2];
+          const q = v.map(([vx, vy, vz]) => decks.vert(vx, vy, vz, c));
+          if (fx * cx + fy * cy + fz * cz >= 0) decks.quad(q[0], q[1], q[2], q[3]);
+          else decks.quad(q[3], q[2], q[1], q[0]);
+        }
+      };
+      const half = road.width / 2 + 0.3;
+      const strips = Math.max(2, Math.round((half * 2) / BARRICADE_STRIPE));
+      for (const [y0, y1] of BARRICADE_RAILS) {
+        for (let k = 0; k < strips; k++) {
+          const o0 = -half + (k * 2 * half) / strips;
+          const o1 = -half + ((k + 1) * 2 * half) / strips;
+          box(o0, o1, BARRICADE_DEPTH / 2, h + y0, h + y1, k % 2 ? BARRICADE_WHITE : BARRICADE_ORANGE);
+        }
+      }
+      for (const side of [1, -1] as const) {
+        const o = (half - 0.4) * side;
+        box(o - 0.08, o + 0.08, 0.08, h, h + BARRICADE_RAILS[BARRICADE_RAILS.length - 1][1], BARRICADE_LEG);
+      }
+      count++;
+    }
+  }
+  return count;
 }
 
 /**

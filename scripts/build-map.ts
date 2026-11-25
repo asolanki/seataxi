@@ -27,15 +27,15 @@ import * as THREE from 'three';
 import { existsSync } from 'node:fs';
 import { CACHE_DIR, OUT_DIR } from './area.ts';
 import {
-  buildTerrain, CELL, COLS, DEPTH, LAKE_LEVEL, lakeLevelRings, MeshData, pointInRing, rawDem, ringMask, ROWS, sampleGrid, SEABED, WIDTH, wayRing, X0, Z0, loadOsm,
+  buildTerrain, CELL, COLS, DEPTH, LAKE_LEVEL, lakeLevelRings, MeshData, pointInRing, rawDem, ringMask, ROWS, sampleGrid, SEABED, waterHoles, WIDTH, wayRing, X0, Z0, loadOsm,
   type Ring,
 } from './lib/mapdata.ts';
-import { buildCoreFreewayBarriers, buildRoads, buildStreetMesh, carveRoads, exportStreets, freewayRoads, groundBridges, parkRings, placeFurniture, roadRoughness, SegmentIndex, type Road } from './lib/streets.ts';
-import { buildPassages, buildPiers, buildPortals, buildTubes, raiseLids } from './lib/structures.ts';
+import { buildCoreFreewayBarriers, buildEdgeBarricades, buildRoads, buildStreetMesh, carveRoads, exportStreets, freewayRoads, groundBridges, parkRings, placeFurniture, roadRoughness, SegmentIndex, type Road } from './lib/streets.ts';
+import { buildPassages, buildPiers, buildPortals, buildTrusses, buildTubes, raiseLids } from './lib/structures.ts';
 import { buildBuildings, collectFootprints, footprintRaster, NEIGHBORHOODS, placeTrees, residentialLand, SHOPFRONT_AREA, StreetPoints, type ResidentialLand } from './lib/city.ts';
-import { buildLandmarks, LANDMARK_BUILDING_NAMES, PARK_LANDMARK_WAYS, RESERVOIR_WAY, type ParkLandmarks, type PikeCorner, type PoolRing } from './lib/landmarks.ts';
+import { buildLandmarks, LANDMARK_BUILDING_NAMES, northSites, PARK_LANDMARK_WAYS, RESERVOIR_WAY, type ParkLandmarks, type PikeCorner, type PoolRing } from './lib/landmarks.ts';
 import { buildRoutes, poiSigns } from './lib/routes.ts';
-import { buildSeawall, PROMENADE } from './lib/waterfront.ts';
+import { buildHouseboats, buildSeawall, isFloatingStructure, PROMENADE } from './lib/waterfront.ts';
 import { buildFarField, FAR_CACHE_FILES, type FarBlock, type FarLayer } from './lib/farfield.ts';
 import { buildRegion, type RegionBuild } from './lib/highways.ts';
 import { auditGrades } from './lib/grades.ts';
@@ -646,9 +646,12 @@ async function main() {
   // second water surface over them at LAKE_LEVEL.
   const lakes = lakeLevelRings(osm, terrain);
   const lakeCells = ringMask(lakes);
+  // Islands and marsh inside a lake are inner rings of its multipolygon: their terrain stays, and
+  // the lake plane covers only the part of them that really lies below the surface.
+  const lakeHoles = ringMask(waterHoles(osm));
   let lakeArea = 0;
   for (let k = 0; k < terrain.length; k++) {
-    if (!lakeCells[k]) continue;
+    if (!lakeCells[k] || lakeHoles[k]) continue;
     terrain[k] = SEABED;
     lakeArea++;
   }
@@ -679,24 +682,30 @@ async function main() {
       `core freeway lane audit: ${Object.entries(barrierAudit.counts).map(([k, v]) => `${k} ${v}`).join(', ') || 'clear'} ` +
       `(${barrierAudit.left} live-lane barrier triangles)${barrierAudit.samples.length ? ` — ${barrierAudit.samples.join(' | ')}` : ''}`,
   );
+  // Where no region continues past the map (north and west today), roads end at a barricade.
+  console.log(`map-edge barricades: ${buildEdgeBarricades(roads, decks)}`);
   const streetIndex = new SegmentIndex();
   for (const r of roads) streetIndex.add(r);
   const portalCount = buildPortals(lids.portals, terrain, decks);
   const passageCount = buildPassages(lids.tubes, terrain, decks);
   const pierCount = buildPiers(roads, terrain, streetIndex, decks);
+  const trussPanels = buildTrusses(roads, marks);
   const piers = osm.ways
     .filter((w) => w.tags.man_made === 'pier' || w.tags.man_made === 'breakwater')
     .map((w) => ({ ring: w.nodes.slice(0, -1).map((id) => osm.nodes.get(id)).filter((p): p is [number, number] => !!p), tags: w.tags }))
     .filter((p) => p.ring.length >= 3);
   const seawall = buildSeawall(terrain, osm.ways, osm.nodes, decks, piers.map((p) => p.ring));
   console.log(`seawall: ${seawall.toFixed(0)} m`);
-  console.log(`markings ${(marks.idx.length / 3 / 1000).toFixed(0)}k tris, decks ${(decks.idx.length / 3 / 1000).toFixed(1)}k tris (${portalCount} portals, ${passageCount} lit passages, ${pierCount} bridge piers, ${deckGaps.openings} deck junction openings on ${deckGaps.runs} runs)`);
+  console.log(`markings ${(marks.idx.length / 3 / 1000).toFixed(0)}k tris, decks ${(decks.idx.length / 3 / 1000).toFixed(1)}k tris (${portalCount} portals, ${passageCount} lit passages, ${pierCount} bridge piers, ${trussPanels} truss panels, ${deckGaps.openings} deck junction openings on ${deckGaps.runs} runs)`);
 
   // OSM ponds, reflecting pools and fountain basins on land (the bay comes from the DEM).
   // The Volunteer Park Reservoir is flagged so landmarks.ts gives it the 22-ft basin and
-  // parapet walkway rather than a generic 0.35 m pool curb.
+  // parapet walkway rather than a generic 0.35 m pool curb. A navigation cut (the Fremont Cut is
+  // one closed water way) is the ship canal, not a pond: its water is the lake plane's, and a
+  // pool curb across it would be both invisible and wrong.
   const poolRings: PoolRing[] = osm.ways
-    .filter((w) => w.tags.natural === 'water' && w.nodes[0] === w.nodes[w.nodes.length - 1])
+    .filter((w) => w.tags.natural === 'water' && w.tags.water !== 'canal' && w.tags.waterway !== 'canal'
+      && w.nodes[0] === w.nodes[w.nodes.length - 1])
     .map((w) => ({
       ring: w.nodes.slice(0, -1).map((id) => osm.nodes.get(id)).filter((p): p is [number, number] => !!p),
       reservoir: w.id === RESERVOIR_WAY,
@@ -714,9 +723,40 @@ async function main() {
     );
   };
   const collected = collectFootprints(osm.ways, osm.relations, osm.nodes, byId);
-  const outlines = collected.outlines.filter(outsidePools);
-  const parts = collected.parts.filter(outsidePools);
-  const skippedInPools = collected.outlines.length + collected.parts.length - outlines.length - parts.length;
+  const poolOutlines = collected.outlines.filter(outsidePools);
+  const poolParts = collected.parts.filter(outsidePools);
+  // Houseboats, floating homes and marina pontoons: their OSM footprint sits on the water, and the
+  // building pipeline would extrude them from the lake bed. waterfront.ts builds them at the lake
+  // surface instead. A `floating=yes` structure on dry land (a boatyard shed) stays a building.
+  const floating: { id: number; ring: Ring; tags: Record<string, string> }[] = [];
+  const floatRings: Ring[] = [];
+  const centroidOnWater = (ring: Ring) => {
+    let x = 0;
+    let z = 0;
+    for (const [px, pz] of ring) { x += px; z += pz; }
+    return sampleGrid(terrain, x / ring.length, z / ring.length) <= LAKE_LEVEL - 0.5;
+  };
+  const outlines = poolOutlines.filter((f) => {
+    if (isFloatingStructure(f.tags) && centroidOnWater(f.outer)) {
+      floating.push({ id: f.id, ring: f.outer, tags: f.tags });
+      floatRings.push(f.outer);
+      return false;
+    }
+    return true;
+  });
+  const parts = poolParts.filter((p) => {
+    if (isFloatingStructure(p.tags)) {
+      if (!centroidOnWater(p.outer)) return true;
+      floating.push({ id: p.id, ring: p.outer, tags: p.tags });
+      return false;
+    }
+    // An untagged building:part of a floating home stands on that home's float.
+    let x = 0;
+    let z = 0;
+    for (const [px, pz] of p.outer) { x += px; z += pz; }
+    return !floatRings.some((ring) => pointInRing(x / p.outer.length, z / p.outer.length, ring));
+  });
+  const skippedInPools = collected.outlines.length + collected.parts.length - outlines.length - parts.length - floating.length;
   const skip = new Set(LANDMARK_BUILDING_NAMES);
   // The house-block context: the block footprint mix and the shop clusters, read once and shared
   // by the building styler, the ground class and the tree pass.
@@ -729,6 +769,9 @@ async function main() {
       `from ${outlines.length} outlines + ${parts.length} parts, ${buildings.houses} houses, ${buildings.storefronts} storefronts, ` +
       `${shopSigns.length} shop signs, ${skippedInPools} skipped inside inland water`,
   );
+  // Houseboats and marina pontoons float at the lake surface; the building pass never saw them.
+  const houseboats = buildHouseboats(floating, marks);
+  if (floating.length) console.log(`floating homes: ${houseboats} structures at the lake surface (${floating.filter((f) => !!f.tags.building).length} houseboats)`);
 
   const pike = pikeCorner(roads, osm.nodes);
   const monorailLines = osm.ways
@@ -758,7 +801,7 @@ async function main() {
   for (const [name, ring] of Object.entries(park)) {
     if (!ring) console.log(`landmarks: no OSM outline for ${name}, the hand-built version is skipped`);
   }
-  const landmarks = buildLandmarks(terrain, piers, pike, monorailLines, canStand, pioneer, poolRings, park);
+  const landmarks = buildLandmarks(terrain, piers, pike, monorailLines, canStand, pioneer, poolRings, park, northSites(osm, roads));
   console.log(`landmarks: ${landmarks.names.join(', ')}`);
 
   const ground = classifyGround(parks, terrain, lids.mask, land, streetField.field);

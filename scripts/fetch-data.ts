@@ -29,13 +29,22 @@ import { AREA, CACHE_DIR, REGION } from './area.ts';
 import { FAR_AREA, FAR_BUILDING_REACH, FAR_DEM_RES, HORIZON_AREA, HORIZON_DEM_RES } from './lib/farfield.ts';
 import { M_PER_DEG_LAT, M_PER_DEG_LON } from './lib/mapdata.ts';
 
-const TILES = 2;
+/**
+ * The core DEM tile grid. The 3DEP export endpoint clamps oversized requests, and its
+ * adjustAspectRatio expands a lat/lon box to square degrees (×1.48 at Seattle's latitude), so
+ * ~1.9 km tall tiles keep the stitched grid at the ~1.5 m the city has been built at. Eight
+ * tiles also mean an interrupted fetch resumes tile by tile.
+ */
+const DEM_TILES_X = 2;
+const DEM_TILES_Y = 4;
+/** Core OSM tiles per side: the grown city's buildings and node skeleton are too big for one request. */
+const CORE_OSM_TILES = 2;
 const widthM = (AREA.east - AREA.west) * M_PER_DEG_LON;
 const heightM = (AREA.north - AREA.south) * M_PER_DEG_LAT;
 
-async function fetchOsm(): Promise<void> {
-  const bbox = `${AREA.south},${AREA.west},${AREA.north},${AREA.east}`;
-  const query = `[out:json][timeout:300];
+/** The core OSM download: streets, buildings, parks, water, trees, signals, railway and POIs. */
+function osmQuery(bbox: string): string {
+  return `[out:json][timeout:300];
 (
   way["highway"](${bbox});
   way["railway"~"monorail|light_rail|rail|subway"](${bbox});
@@ -67,33 +76,89 @@ async function fetchOsm(): Promise<void> {
 out body;
 >;
 out skel qt;`;
-  const text = await overpass(query);
-  await writeFile(new URL('osm.json', CACHE_DIR), text);
-  console.log(`osm.json: ${(text.length / 1e6).toFixed(1)} MB, ${JSON.parse(text).elements.length} elements`);
+}
+
+/**
+ * The core OSM download, tiled like the far field's: after the city grew north the whole-area
+ * query was carrying two cities' worth of buildings and nodes in one Overpass request, and one
+ * network hiccup threw all of it away. Tiles are fetched serially and cached (`osm-<j>-<i>.json`),
+ * so a failed run resumes, and merged into osm.json. Ways and relations straddling a tile edge
+ * arrive whole (the recursion returns every member node) and are deduplicated by type and id.
+ */
+async function fetchOsm(): Promise<void> {
+  const elements = await fetchTiles('osm', AREA, CORE_OSM_TILES, osmQuery);
+  if (!elements) {
+    console.log('osm.json: cached');
+    return;
+  }
+  const buildingWays = elements.filter((el) => el.type === 'way' && !!el.tags?.building).length;
+  const waterRelations = elements.filter((el) => el.type === 'relation' && el.tags?.natural === 'water').length;
+  console.log(
+    `osm.json: ${(statSync(new URL('osm.json', CACHE_DIR)).size / 1e6).toFixed(1)} MB, ${elements.length} elements ` +
+    `(${buildingWays} building ways, ${waterRelations} water relations)`,
+  );
+}
+
+/**
+ * Whether a cached core DEM file is the tile we are about to ask for. The 3DEP box is grown in
+ * latitude by adjustAspectRatio, so a tile only has to cover its box; the pixel count must match
+ * exactly, or loadDem's fixed resolution would stitch it in at the wrong place.
+ */
+async function demTileMatches(file: string, bbox: [number, number, number, number], w: number, h: number): Promise<boolean> {
+  if (!existsSync(new URL(file, CACHE_DIR))) return false;
+  try {
+    const buf = await readFile(new URL(file, CACHE_DIR));
+    const img = await (await fromArrayBuffer(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer)).getImage();
+    const [gw, gs, ge, gn] = img.getBoundingBox();
+    const [west, south, east, north] = bbox;
+    return img.getWidth() === w && img.getHeight() === h
+      && Math.abs(gw - west) < 1e-9 && Math.abs(ge - east) < 1e-9 && gs <= south + 1e-9 && gn >= north - 1e-9;
+  } catch {
+    return false;
+  }
 }
 
 async function fetchDem(): Promise<void> {
   const tiles: { file: string; bbox: [number, number, number, number] }[] = [];
-  const jobs: Promise<void>[] = [];
-  for (let j = 0; j < TILES; j++) {
-    for (let i = 0; i < TILES; i++) {
-      const west = AREA.west + ((AREA.east - AREA.west) * i) / TILES;
-      const east = AREA.west + ((AREA.east - AREA.west) * (i + 1)) / TILES;
-      const north = AREA.north - ((AREA.north - AREA.south) * j) / TILES;
-      const south = AREA.north - ((AREA.north - AREA.south) * (j + 1)) / TILES;
-      const file = `dem-${j}${i}.tif`;
-      tiles.push({ file, bbox: [west, south, east, north] });
-      jobs.push(
-        withRetry(file, async () => {
-          const buf = await export3dep([west, south, east, north], Math.round(widthM / TILES), Math.round(heightM / TILES));
-          await writeFile(new URL(file, CACHE_DIR), buf);
-          console.log(`${file}: ${(buf.length / 1e6).toFixed(1)} MB`);
-        }),
-      );
+  const w = Math.round(widthM / DEM_TILES_X);
+  const h = Math.round(heightM / DEM_TILES_Y);
+  for (let j = 0; j < DEM_TILES_Y; j++) {
+    for (let i = 0; i < DEM_TILES_X; i++) {
+      const west = AREA.west + ((AREA.east - AREA.west) * i) / DEM_TILES_X;
+      const east = AREA.west + ((AREA.east - AREA.west) * (i + 1)) / DEM_TILES_X;
+      const north = AREA.north - ((AREA.north - AREA.south) * j) / DEM_TILES_Y;
+      const south = AREA.north - ((AREA.north - AREA.south) * (j + 1)) / DEM_TILES_Y;
+      tiles.push({ file: `dem-${j}${i}.tif`, bbox: [west, south, east, north] });
     }
   }
-  await Promise.all(jobs);
-  await writeFile(new URL('dem.json', CACHE_DIR), JSON.stringify({ tiles }));
+  // Serial, tile by tile: the export endpoint starts answering 504 when several large rasters are
+  // in flight at once, and a serial run that fails halfway leaves every finished tile on disk for
+  // the next run instead of throwing all of them away. One stubborn tile must not stop the rest.
+  let fetched = 0;
+  const missing: string[] = [];
+  for (const tile of tiles) {
+    if (await demTileMatches(tile.file, tile.bbox, w, h)) continue;
+    const [west, south, east, north] = tile.bbox;
+    try {
+      await withRetry(tile.file, async () => {
+        const buf = await export3dep([west, south, east, north], w, h);
+        const img = await (await fromArrayBuffer(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer)).getImage();
+        const [gw, gs, ge, gn] = img.getBoundingBox();
+        if (img.getWidth() !== w || img.getHeight() !== h || gw > west + 1e-9 || ge < east - 1e-9 || gs > south + 1e-9 || gn < north - 1e-9) {
+          throw new Error(`${tile.file}: got ${img.getWidth()}x${img.getHeight()} over ${[gw, gs, ge, gn].map((v) => v.toFixed(6))}, wanted ${w}x${h}`);
+        }
+        await writeFile(new URL(tile.file, CACHE_DIR), buf);
+        console.log(`${tile.file}: ${(buf.length / 1e6).toFixed(1)} MB`);
+      });
+      fetched++;
+    } catch (err) {
+      console.log(`${tile.file}: still missing, ${(err as Error).message.slice(0, 80)}`);
+      missing.push(tile.file);
+    }
+  }
+  if (!missing.length) await writeFile(new URL('dem.json', CACHE_DIR), JSON.stringify({ tiles }));
+  console.log(`dem.json: ${tiles.length} tiles at ${w}x${h} px (${fetched} fetched)${missing.length ? `; ${missing.length} missing, run MAP_FETCH=dem again` : ''}`);
+  if (missing.length) throw new Error(`DEM incomplete: ${missing.join(', ')}`);
 }
 
 /**
@@ -500,7 +565,7 @@ const overpassJobs = async () => {
   if (!which || which === 'region') await fetchRegionOsm();
 };
 const demJobs = async () => {
-  if (!which || which === 'dem') await withRetry('3dep', fetchDem);
+  if (!which || which === 'dem') await withRetry('3dep', fetchDem, 2);
   if (!which || which === 'region') await withRetry('3dep', fetchRegionDem);
 };
-await Promise.all([overpassJobs(), demJobs]);
+await Promise.all([overpassJobs(), demJobs()]);
