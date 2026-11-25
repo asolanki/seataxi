@@ -213,6 +213,12 @@ async function readBody(res: Response, report?: LoadReport, label = '', decodedT
 }
 
 /**
+ * Map files keep their names across rebuilds, so the HTTP cache must revalidate them: unchanged
+ * files cost a 304, a rebuilt map is never served stale (a normal reload used to show the old map).
+ */
+const MAP_CACHE: RequestCache = 'no-cache';
+
+/**
  * Fetch a gzip file and inflate it in the page, so the wire size does not depend on whether the
  * host compresses `.bin` files. If the host already applied Content-Encoding the browser has
  * decoded the body and the bytes are returned as they are; browsers without DecompressionStream
@@ -221,7 +227,7 @@ async function readBody(res: Response, report?: LoadReport, label = '', decodedT
 async function fetchPacked(gzPath: string, plainPath: string, report?: LoadReport, label = '', decodedTotal?: () => number): Promise<ArrayBuffer> {
   if (typeof DecompressionStream !== 'undefined') {
     try {
-      const res = await fetch(gzPath);
+      const res = await fetch(gzPath, { cache: MAP_CACHE });
       if (res.ok) {
         const raw = await readBody(res, report, label, decodedTotal);
         if (res.headers.get('content-encoding')) return raw;
@@ -231,7 +237,7 @@ async function fetchPacked(gzPath: string, plainPath: string, report?: LoadRepor
       // Fall through to the plain file: an older browser or a deploy that skipped the .gz.
     }
   }
-  const res = await fetch(plainPath);
+  const res = await fetch(plainPath, { cache: MAP_CACHE });
   if (!res.ok) throw new Error(`SeaTaxi: ${plainPath} returned ${res.status}`);
   return readBody(res, report, label);
 }

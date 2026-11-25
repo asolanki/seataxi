@@ -24,7 +24,7 @@ import * as THREE from 'three';
 import { existsSync } from 'node:fs';
 import { CACHE_DIR, OUT_DIR } from './area.ts';
 import {
-  buildTerrain, CELL, COLS, DEPTH, LAKE_LEVEL, lakeLevelRings, MeshData, pointInRing, ringMask, ROWS, sampleGrid, SEABED, WIDTH, wayRing, X0, Z0, loadOsm,
+  buildTerrain, CELL, COLS, DEPTH, LAKE_LEVEL, lakeLevelRings, MeshData, pointInRing, rawDem, ringMask, ROWS, sampleGrid, SEABED, WIDTH, wayRing, X0, Z0, loadOsm,
   type Ring,
 } from './lib/mapdata.ts';
 import { buildCoreFreewayBarriers, buildRoads, buildStreetMesh, carveRoads, exportStreets, freewayRoads, groundBridges, parkRings, placeFurniture, roadRoughness, SegmentIndex, type Road } from './lib/streets.ts';
@@ -35,6 +35,7 @@ import { buildRoutes, poiSigns } from './lib/routes.ts';
 import { buildSeawall, PROMENADE } from './lib/waterfront.ts';
 import { buildFarField, FAR_CACHE_FILES, type FarBlock } from './lib/farfield.ts';
 import { buildRegion, type RegionBuild } from './lib/highways.ts';
+import { auditGrades } from './lib/grades.ts';
 import type { StreetNetwork } from './lib/streets.ts';
 
 const enum Ground { Urban = 0, Park = 1, Water = 2 }
@@ -686,6 +687,10 @@ async function main() {
     );
   }
   console.log(`trees: ${trees.length}, signals: ${signals.length}, lamps: ${lamps.length}, signs: ${signs.length}, hydrants: ${hydrants.length}, bins: ${bins.length}`);
+  // Every terrain edit is done: compare the street grades the car drives against the raw lidar.
+  const grades = auditGrades(roads, terrain, await rawDem());
+  console.log(grades.summary);
+  if (process.env.GRADE_DETAIL) console.log(grades.lines.join('\n'));
 
   // ---------- output: pack core geometry, defer the far field, write gzip siblings ----------
   const core = new BinWriter();

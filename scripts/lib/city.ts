@@ -1350,7 +1350,8 @@ function amazonSpheres(mesh: MeshData, parts: Footprint[], terrain: Float32Array
   SPHERES.domes.forEach((d, i) => {
     const [cx, cz] = centroid(feet[i].outer);
     const cy = ref + d.height - d.radius;
-    const phiMax = Math.acos(THREE.MathUtils.clamp((cy - bottom) / d.radius, -1, 1));
+    // The ground cut sits below the centre: phi runs from the top (y = cy + r) down to y = bottom.
+    const phiMax = Math.acos(THREE.MathUtils.clamp((bottom - cy) / d.radius, -1, 1));
     const around = DIAGRID_CELL * Math.max(1, Math.round((2 * Math.PI * d.radius) / DIAGRID_CELL));
     const arc = d.radius * phiMax;
     const w = facadeW(Facade.Diagrid, arc);

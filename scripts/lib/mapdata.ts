@@ -104,6 +104,12 @@ async function loadDem() {
   };
 }
 
+/** The unblurred 3DEP surface in game metres (+x east, +z south): ground truth for audits. */
+export async function rawDem(): Promise<(x: number, z: number) => number> {
+  const dem = await loadDem();
+  return (x, z) => dem(LON0 + x / M_PER_DEG_LON, LAT0 - z / M_PER_DEG_LAT);
+}
+
 export async function buildTerrain(): Promise<Float32Array> {
   const dem = await loadDem();
   const raw = new Float32Array(ROWS * COLS);
