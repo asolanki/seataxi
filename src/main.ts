@@ -116,7 +116,7 @@ const input = new Input(window);
 const post = new PostFX(renderer);
 const speedEl = document.getElementById('speed')!.firstChild as Text;
 const streets = new StreetLookup(map.meta.streets, map.meta.neighborhoods);
-const minimap = new Minimap(document.getElementById('minimap') as HTMLCanvasElement, map.meta, world.heights, world.ground, world.footprints, scene);
+const minimap = new Minimap(document.getElementById('minimap') as HTMLCanvasElement, map.meta, world.shore, world.ground, world.footprints, scene);
 const streetName = document.getElementById('street-name')!;
 const streetSub = document.getElementById('street-sub')!;
 const streetNext = document.getElementById('street-next')!;
@@ -127,13 +127,13 @@ const game = new FareGame(router, map.meta.places);
 const navigation = new Navigation(scene);
 const monorailTrains = new MonorailTrains(scene, map.meta.monorail ?? [], gradient);
 const ferries = new Ferries(scene, gradient);
-const streetLife = new StreetLife(scene, map.meta.streets, world.heights, map.meta.terrain, gradient);
+const streetLife = new StreetLife(scene, map.meta.streets, world.terrain, gradient);
 /** Free drive (no shift): an ordinary weekday afternoon. */
 streetLife.setMix({ pedestrians: 130, scooters: 14, cyclists: 12, robots: 6, night: 0 });
-const traffic = new Traffic(scene, physics, map.meta.streets, world.heights, map.meta.terrain, map.meta.signals, gradient);
+const traffic = new Traffic(scene, physics, map.meta.streets, world.terrain, map.meta.signals, gradient);
 /** Traffic near misses pay like prop near misses; offset ids so they never share a prop's cooldown. */
 const TRAFFIC_ID_OFFSET = 1e7;
-const encampments = new Encampments(scene, physics, map.meta.streets, world.heights, world.footprints, map.meta.terrain, gradient);
+const encampments = new Encampments(scene, physics, map.meta.streets, world.terrain, world.footprints, gradient);
 /** The feed notes a camp the taxi passes at most this often (s), per camp. */
 const OOD_REPEAT = 30;
 const oodShownAt = new Map<number, number>();

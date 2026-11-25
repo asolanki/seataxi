@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { HeightSampler } from './streamtiles';
 import type { StreetNetwork } from './streets';
 
 export interface StreetLifeMix {
@@ -9,14 +10,6 @@ export interface StreetLifeMix {
   robots: number;
   /** 0..1: share of pedestrians drawn as the night crowd (Capitol Hill bar scene) vs daytime (lanyards, tourists). */
   night: number;
-}
-
-interface TerrainGrid {
-  cols: number;
-  rows: number;
-  cell: number;
-  x0: number;
-  z0: number;
 }
 
 interface CarState {
@@ -520,8 +513,7 @@ export class StreetLife {
   constructor(
     scene: THREE.Scene,
     streets: StreetNetwork,
-    private readonly heights: Float32Array,
-    private readonly grid: TerrainGrid,
+    private readonly terrain: HeightSampler,
     gradient: THREE.Texture,
   ) {
     this.roads = streets.roads;
@@ -529,7 +521,7 @@ export class StreetLife {
     this.mask = new Uint8Array(n);
     this.sidewalk = new Float32Array(n);
     this.endNode = new Int32Array(n * 2).fill(-1);
-    const { cols, rows, cell, x0, z0 } = this.grid;
+    const { cols, rows, cell, x0, z0 } = this.terrain.grid;
     const gx0 = x0 + CORE_MARGIN;
     const gx1 = x0 + (cols - 1) * cell - CORE_MARGIN;
     const gz0 = z0 + CORE_MARGIN;
@@ -711,19 +703,6 @@ export class StreetLife {
 
   private cellKey(x: number, z: number) {
     return (Math.floor(x / GRID_CELL) + 4096) * 8192 + Math.floor(z / GRID_CELL) + 4096;
-  }
-
-  private groundY(x: number, z: number) {
-    const { cols, rows, cell, x0, z0 } = this.grid;
-    const fx = (x - x0) / cell;
-    const fz = (z - z0) / cell;
-    const c = Math.min(Math.max(Math.floor(fx), 0), cols - 2);
-    const r = Math.min(Math.max(Math.floor(fz), 0), rows - 2);
-    const tx = Math.min(Math.max(fx - c, 0), 1);
-    const tz = Math.min(Math.max(fz - r, 0), 1);
-    const k = r * cols + c;
-    const hs = this.heights;
-    return (hs[k] * (1 - tx) + hs[k + 1] * tx) * (1 - tz) + (hs[k + cols] * (1 - tx) + hs[k + cols + 1] * tx) * tz;
   }
 
   // ---------------------------------------------------------------- pool
@@ -1186,7 +1165,7 @@ export class StreetLife {
 
     a.px = a.x + a.offX;
     a.pz = a.z + a.offZ;
-    a.py = this.groundY(a.px, a.pz);
+    a.py = this.terrain.heightAt(a.px, a.pz);
     if (!near) return;
 
     // Never inside the taxi: push out along the shallower axis, and keep the offset.
@@ -1217,7 +1196,7 @@ export class StreetLife {
       a.hold = Math.max(a.hold, 0.6);
       a.px += sx;
       a.pz += sz;
-      a.py = this.groundY(a.px, a.pz);
+      a.py = this.terrain.heightAt(a.px, a.pz);
     }
 
     // Near miss: measured against where the agent was walking, so the leap is the reward.

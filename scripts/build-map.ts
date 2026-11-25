@@ -8,12 +8,15 @@
  * buildings (styled by district, window grids in the shader) → parks → landmarks
  * → trees and props.
  *
- * The heightfield, ground class and minimap footprints stay in map.bin; everything the eye
- * sees of the core city is split into 500 m stream tiles, each its own packed binary with a
- * small JSON header. Buildings, decks and landmarks carry their colliders (the same triangles);
- * each tile also carries the street-field and surface-kind raster crops for its terrain chunk.
- * The runtime fetches the spawn ring before the first frame, then streams by distance and
- * releases tiles behind the taxi, so the first drive stays small as the city grows.
+ * map.bin keeps only whole-map rasters: 8 m terrain (global consumers and unloaded tiles), 4 m
+ * ground class, 2 m shoreline heights for the water and minimap, and minimap footprints.
+ * Everything the eye sees of the core city is split into 500 m stream tiles, each its own packed
+ * binary with a small JSON header. Buildings, decks and landmarks carry their colliders (the same
+ * triangles); each tile also carries its own 2 m heights (with a one-cell halo), ground class,
+ * and the street-field and surface-kind raster crops for its terrain chunk. The runtime builds a
+ * heightfield collider per resident tile, fetches the spawn ring before the first frame, then
+ * streams by distance and releases tiles behind the taxi, so the first drive stays small as the
+ * city grows.
  *
  * Coordinates: meters, origin pinned at the original city centre, +x east, +z south, +y up (NAVD88).
  * Run: pnpm map:build (after pnpm map:fetch)
@@ -233,6 +236,23 @@ interface PackedLayer {
 const TILE = 500;
 const RESIDENT_RADIUS = 800;
 /**
+ * Whole-map coarse terrain in map.bin: every DETAIL_PER_COARSE-th node of the 2 m grid. Exact
+ * samples, never averaged, so a detailed tile's crop and its unloaded neighbours' coarse chunk
+ * share every boundary vertex height.
+ */
+const COARSE_CELL = 8;
+const DETAIL_PER_COARSE = COARSE_CELL / CELL;
+/** Whole-map ground class: 4 m keeps the minimap's park edges within a pixel at its 1.5 m/px. */
+const GROUND_CELL = 4;
+const GROUND_STEP = GROUND_CELL / CELL;
+/**
+ * Whole-map shoreline heights: the water shader's foam and depth tint and the minimap's coast.
+ * One byte per 2 m cell, SHORE_STEP metres from SHORE_BASE, clamped above 27.9 m (everything
+ * higher is land and gzips away). Mirrored by src/map.ts.
+ */
+const SHORE_BASE = -4;
+const SHORE_STEP = 0.125;
+/**
  * Collider triangles per trimesh. Rapier builds a BVH when a trimesh collider is created; a
  * 35k-triangle tile took tens of milliseconds and hitched the stream, while a 2.5k group takes
  * ~3 ms. Groups are connected components (one building each where possible), so no seam ever
@@ -247,6 +267,30 @@ interface TileHeader {
   layers: Record<string, { pos: Section; col: Section; attr?: Section; idx: Section; min: number[]; scale: number[]; groups?: { i: number; c: number }[] }>;
   field?: Section & { cols: number; rows: number };
   kind?: Section & { cols: number; rows: number };
+  /** The tile's own 2 m heights, row-major with a one-cell halo (see tileCrop). */
+  heights?: Section & { cols: number; rows: number; x0: number; z0: number };
+  /** The tile's own ground class, one byte per 2 m cell over the crop. */
+  ground?: Section & { cols: number; rows: number; x0: number; z0: number };
+}
+
+/** One tile's 2 m terrain crop, in detail-grid cells plus its world origin. */
+interface TileCrop { c0: number; r0: number; c1: number; r1: number; cols: number; rows: number; x: number; z: number }
+
+/**
+ * The 2 m crop of one 500 m tile, edges snapped to the coarse 8 m lattice so a detailed tile and
+ * its unloaded neighbours' 8 m chunks meet at exactly the same boundary vertices. That lets the
+ * crop stick up to half a coarse cell past the tile rect; consecutive tiles share the edge row.
+ * The heights carry one extra halo cell for the chunk's edge normals (see packTile).
+ */
+function tileCrop(i: number, j: number): TileCrop | null {
+  const clampC = (v: number) => Math.max(0, Math.min(COLS - 1, v));
+  const clampR = (v: number) => Math.max(0, Math.min(ROWS - 1, v));
+  const c0 = clampC(Math.round((i * TILE - X0) / COARSE_CELL) * DETAIL_PER_COARSE);
+  const c1 = clampC(Math.round(((i + 1) * TILE - X0) / COARSE_CELL) * DETAIL_PER_COARSE);
+  const r0 = clampR(Math.round((j * TILE - Z0) / COARSE_CELL) * DETAIL_PER_COARSE);
+  const r1 = clampR(Math.round(((j + 1) * TILE - Z0) / COARSE_CELL) * DETAIL_PER_COARSE);
+  if (c1 <= c0 || r1 <= r0) return null;
+  return { c0, r0, c1, r1, cols: c1 - c0 + 1, rows: r1 - r0 + 1, x: X0 + c0 * CELL, z: Z0 + r0 * CELL };
 }
 const tileKey = (x: number, z: number) => `${Math.floor(x / TILE)},${Math.floor(z / TILE)}`;
 const clampI16 = (v: number) => Math.max(-32768, Math.min(32767, v));
@@ -509,6 +553,8 @@ function packTile(
   j: number,
   packs: Partial<Record<CoreLayer, PackedLayer>>,
   streetField: { field: Uint8Array; kind: Uint8Array },
+  heights: Uint16Array,
+  ground: Uint8Array,
 ): Buffer {
   const writer = new BinWriter();
   const header: TileHeader = { id, x: i * TILE, z: j * TILE, layers: {} };
@@ -537,15 +583,36 @@ function packTile(
       scale: rec.scale,
     };
   }
-  // The terrain shader's street surface, as the interleaved RGBA sampler input. The crop runs to
-  // the far cell boundary (+1) so the chunk's edge vertices sample the shared cell exactly.
-  const c0 = Math.max(0, Math.min(COLS - 1, Math.round((i * TILE - X0) / CELL)));
-  const r0 = Math.max(0, Math.min(ROWS - 1, Math.round((j * TILE - Z0) / CELL)));
-  const c1 = Math.max(0, Math.min(COLS - 1, Math.round(((i + 1) * TILE - X0) / CELL)));
-  const r1 = Math.max(0, Math.min(ROWS - 1, Math.round(((j + 1) * TILE - Z0) / CELL)));
-  if (c1 > c0 && r1 > r0) {
-    const cols = c1 - c0 + 1;
-    const rows = r1 - r0 + 1;
+  // The tile's own ground: the 2 m detail chunk's heights (with a one-cell halo so edge normals
+  // are the same central differences the whole-grid mesh computed) and ground class. Bounds snap
+  // to the coarse lattice (tileCrop); the street rasters below use the same rect so the shader's
+  // street surface lines up with the chunk's vertices.
+  const crop = tileCrop(i, j);
+  if (crop) {
+    const { c0, r0, cols, rows } = crop;
+    const hc = cols + 2;
+    const hr = rows + 2;
+    const hq = new Uint16Array(hc * hr);
+    for (let r = 0; r < hr; r++) {
+      const sr = Math.max(0, Math.min(ROWS - 1, r0 + r - 1)) * COLS;
+      const dr = r * hc;
+      for (let c = 0; c < hc; c++) hq[dr + c] = heights[sr + Math.max(0, Math.min(COLS - 1, c0 + c - 1))];
+    }
+    const heightsPacked = packDeltas(hq);
+    header.heights = {
+      ...writer.add('heights', heightsPacked.data, heightsPacked.packed),
+      cols: hc, rows: hr, x0: X0 + (c0 - 1) * CELL, z0: Z0 + (r0 - 1) * CELL,
+    };
+    const classes = new Uint8Array(cols * rows);
+    for (let r = 0; r < rows; r++) {
+      classes.set(ground.subarray((r0 + r) * COLS + c0, (r0 + r) * COLS + c0 + cols), r * cols);
+    }
+    header.ground = { ...writer.add('ground', classes), cols, rows, x0: crop.x, z0: crop.z };
+  }
+  // The terrain shader's street surface, as the interleaved RGBA sampler input, cut to the same
+  // rect as the detail crop (the chunk's edge vertices sample the shared cell exactly).
+  if (crop) {
+    const { c0, r0, cols, rows } = crop;
     const field = new Uint8Array(cols * rows * 4);
     const kind = new Uint8Array(cols * rows * 4);
     for (let r = 0; r < rows; r++) {
@@ -744,16 +811,35 @@ async function main() {
   const yScale = y1 > y0 ? (y1 - y0) / 65535 : 1;
   const heights = new Uint16Array(terrain.length);
   for (let i = 0; i < terrain.length; i++) heights[i] = Math.round((terrain[i] - y0) / yScale);
-  const terrainDeltas = new Uint16Array(terrain.length);
-  let previous = 0;
-  for (let i = 0; i < heights.length; i++) {
-    const height = heights[i];
-    terrainDeltas[i] = (height - previous) & 0xffff;
-    previous = height;
+  // Whole-map coarse terrain: exact 8 m samples of the detail grid (a detailed tile's crop edges
+  // sit on this lattice, so coarse and detail chunks share their boundary vertex heights), and
+  // 4 m ground class for the minimap. Both are all the unloaded city needs to draw.
+  const CCOLS = Math.floor((COLS - 1) / DETAIL_PER_COARSE) + 2;
+  const CROWS = Math.floor((ROWS - 1) / DETAIL_PER_COARSE) + 2;
+  const coarse = new Uint16Array(CCOLS * CROWS);
+  for (let r = 0; r < CROWS; r++) {
+    const sr = Math.min(r * DETAIL_PER_COARSE, ROWS - 1) * COLS;
+    for (let c = 0; c < CCOLS; c++) coarse[r * CCOLS + c] = heights[sr + Math.min(c * DETAIL_PER_COARSE, COLS - 1)];
   }
-  const terrainPacked = packDeltas(terrainDeltas);
-  core.add('terrain', terrainPacked.data, terrainPacked.packed);
-  core.add('ground', packBits(ground, 2));
+  const coarsePacked = packDeltas(coarse);
+  core.add('heights', coarsePacked.data, coarsePacked.packed);
+  const GCOLS = Math.floor(((COLS - 1) * CELL) / GROUND_CELL) + 1;
+  const GROWS = Math.floor(((ROWS - 1) * CELL) / GROUND_CELL) + 1;
+  const coarseGround = new Uint8Array(GCOLS * GROWS);
+  for (let r = 0; r < GROWS; r++) {
+    const sr = Math.min(r * GROUND_STEP, ROWS - 1) * COLS;
+    for (let c = 0; c < GCOLS; c++) coarseGround[r * GCOLS + c] = ground[sr + Math.min(c * GROUND_STEP, COLS - 1)];
+  }
+  core.add('ground', packBits(coarseGround, 2));
+  // Shoreline heights at the full 2 m resolution: the water shader's depth tint and foam follow
+  // the real seawall, and the minimap draws its coast from the same cells. Everything above the
+  // highest water surface clamps to one value, so most of the map gzips to a constant.
+  const shore = new Uint8Array(terrain.length);
+  for (let i = 0; i < terrain.length; i++) {
+    const v = Math.round((terrain[i] - SHORE_BASE) / SHORE_STEP);
+    shore[i] = v < 0 ? 0 : v > 255 ? 255 : v;
+  }
+  core.add('shore', shore);
   // Undilated building footprints, for the minimap: one bit per cell.
   core.add('footprints', packBits(footprintRaster(outlines, false), 1));
   // ---------- deferred far field: own file, fetched after the first frame ----------
@@ -836,15 +922,21 @@ async function main() {
     if (packed) for (const rec of packed.tiles) cells.add(rec.key);
   }
   const cellsSorted = [...cells].map((key) => key.split(',').map(Number)).sort((a, b) => a[1] - b[1] || a[0] - b[0]);
-  const tileList: { id: string; x: number; z: number; bytes: number }[] = [];
+  const tileList: { id: string; x: number; z: number; bytes: number; terrain?: { x: number; z: number; cols: number; rows: number } }[] = [];
   let tileGzTotal = 0;
+  let tileTerrainRaw = 0;
   for (const [i, j] of cellsSorted) {
     const id = `x${i}z${j}`;
-    const payload = packTile(id, i, j, layerPacks, streetField);
+    const payload = packTile(id, i, j, layerPacks, streetField, heights, ground);
     const gz = gzipSync(payload, { level: 9 });
     await writeFile(new URL(`${id}.bin`, tileDir), payload);
     await writeFile(new URL(`${id}.bin.gz`, tileDir), gz);
-    tileList.push({ id, x: i * TILE, z: j * TILE, bytes: gz.length });
+    // The runtime builds this tile's chunk and collider from the crop's rect; the coarse chunks
+    // it starts with derive their edges from the same rect.
+    const crop = tileCrop(i, j);
+    const terrain = crop ? { x: crop.x, z: crop.z, cols: crop.cols, rows: crop.rows } : undefined;
+    if (crop) tileTerrainRaw += (crop.cols + 2) * (crop.rows + 2) * 2 + crop.cols * crop.rows;
+    tileList.push({ id, x: i * TILE, z: j * TILE, bytes: gz.length, ...(terrain ? { terrain } : {}) });
     tileGzTotal += gz.length;
   }
 
@@ -855,6 +947,11 @@ async function main() {
   const allLakes = [...lakes, ...(region?.lakes ?? [])];
   const meta = {
     terrain: { cols: COLS, rows: ROWS, cell: CELL, x0: X0, z0: Z0, y0, yScale },
+    // The whole-map grids shipped in map.bin: coarse heights for unloaded tiles and the global
+    // height sampler, ground class and shore heights for the minimap and water, all on world axes.
+    coarse: { cols: CCOLS, rows: CROWS, cell: COARSE_CELL, x0: X0, z0: Z0 },
+    ground: { cols: GCOLS, rows: GROWS, cell: GROUND_CELL, x0: X0, z0: Z0 },
+    shore: { base: SHORE_BASE, step: SHORE_STEP },
     bytes: coreBytes.length,
     // Centimetre rounding keeps the polygons small; every lake plane is flat, so it cannot show.
     lakes: allLakes.map((ring) => ring.map(([x, z]) => [Math.round(x * 10) / 10, Math.round(z * 10) / 10])),
@@ -919,17 +1016,21 @@ async function main() {
   const resident = tileList.filter((tile) => tileDistance(tile, spawn.x, spawn.z) <= RESIDENT_RADIUS);
   const residentBytes = resident.reduce((sum, tile) => sum + tile.bytes, 0);
   const firstDrive = coreGz.length + jsonGz.length + residentBytes;
-  const terrainGz = gzipSync(terrainPacked.data, { level: 9 }).length;
+  const coarseGz = gzipSync(coarsePacked.data, { level: 9 }).length;
   console.log(`sizes core ${Object.entries(core.sections).map(([name, section]) => `${name}:${sectionMb(section).toFixed(2)}`).join(' ')}`);
-  console.log(`terrain: ${mb(terrainPacked.data.length)} MB raw / ${mb(terrainGz)} MB gzip (whole ${COLS}x${ROWS} heightfield)`);
   console.log(
-    `tiles: ${tileList.length} at ${TILE} m, ${mb(tileGzTotal)} MB gzip total; ` +
+    `terrain: ${mb(coarsePacked.data.length)} MB raw / ${mb(coarseGz)} MB gzip (whole ${CCOLS}x${CROWS} ${COARSE_CELL} m grid; ` +
+      `the ${COLS}x${ROWS} 2 m detail rides in the tiles, ${mb(tileTerrainRaw)} MB raw)`,
+  );
+  console.log(
+    `tiles: ${tileList.length} at ${TILE} m, ${mb(tileGzTotal)} MB gzip total (mean ${(tileGzTotal / 1024 / tileList.length).toFixed(0)} KB, ` +
+      `max ${(Math.max(...tileList.map((t) => t.bytes)) / 1024).toFixed(0)} KB); ` +
       `resident ring ${resident.length} tiles ${mb(residentBytes)} MB gzip; deferred core ${mb(tileGzTotal - residentBytes)} MB gzip`,
   );
   console.log(`deferred: far.bin ${mb(farGz.length)} MB gzip, region.bin ${mb(regionGz.length)} MB gzip (fetched after the near ring)`);
   console.log(
     `wrote map.bin ${mb(coreBytes.length)} MB raw / ${mb(coreGz.length)} MB gzip; map.json ${mb(json.length)} / ${mb(jsonGz.length)} gzip; ` +
-      `first drive ${mb(firstDrive)} MB gzip (was 12.58: map.bin ${mb(coreGz.length)} + map.json ${mb(jsonGz.length)} + ${resident.length} resident tiles ${mb(residentBytes)}) ` +
+      `first drive ${mb(firstDrive)} MB gzip (map.bin ${mb(coreGz.length)} + map.json ${mb(jsonGz.length)} + ${resident.length} resident tiles ${mb(residentBytes)}) ` +
       `in ${((performance.now() - t0) / 1000).toFixed(1)}s`,
   );
 }

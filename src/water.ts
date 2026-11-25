@@ -26,23 +26,23 @@ export interface Water {
 export type LakeRing = readonly (readonly [number, number])[];
 
 export function createWater(
-  heights: Float32Array,
+  shore: Uint8Array,
   terrain: { cols: number; rows: number; cell: number; x0: number; z0: number },
+  shoreSpec: { base: number; step: number },
   sunDir: THREE.Vector3,
   horizon: THREE.Color,
   lakes: readonly LakeRing[] = [],
   lakeLevel = 6.1,
 ): Water {
   const { cols, rows, cell, x0, z0 } = terrain;
-  // Half-float so the heightmap is linearly filterable on every WebGL2 device.
-  const half = new Uint16Array(heights.length);
-  for (let i = 0; i < heights.length; i++) half[i] = THREE.DataUtils.toHalfFloat(heights[i]);
-  const tex = new THREE.DataTexture(half, cols, rows, THREE.RedFormat, THREE.HalfFloatType);
+  // One byte per 2 m cell of shoreline height, `base + q * step` metres (see scripts/build-map.ts).
+  // 8-bit is enough for depth tint and foam: 0.125 m steps against a 0.55 m foam band.
+  const tex = new THREE.DataTexture(shore, cols, rows, THREE.RedFormat, THREE.UnsignedByteType);
   tex.magFilter = tex.minFilter = THREE.LinearFilter;
   tex.needsUpdate = true;
 
   const bounds = new THREE.Vector4(x0, z0, (cols - 1) * cell, (rows - 1) * cell);
-  const material = waterMaterial(tex, bounds, WATER_LEVEL, 1, sunDir, horizon);
+  const material = waterMaterial(tex, bounds, shoreSpec, WATER_LEVEL, 1, sunDir, horizon);
   const mesh = new THREE.Mesh(new THREE.PlaneGeometry(24000, 24000).rotateX(-Math.PI / 2), material);
   mesh.position.y = WATER_LEVEL;
 
@@ -52,7 +52,7 @@ export function createWater(
   let lake: THREE.Mesh | null = null;
   let lakeMaterial: THREE.ShaderMaterial | null = null;
   if (lakes.length) {
-    lakeMaterial = waterMaterial(tex, bounds, lakeLevel, 0, sunDir, horizon);
+    lakeMaterial = waterMaterial(tex, bounds, shoreSpec, lakeLevel, 0, sunDir, horizon);
     lake = new THREE.Mesh(lakeGeometry(lakes, lakeLevel), lakeMaterial);
   }
 
@@ -92,6 +92,7 @@ function lakeGeometry(rings: readonly LakeRing[], level: number): THREE.BufferGe
 function waterMaterial(
   heightTex: THREE.DataTexture,
   bounds: THREE.Vector4,
+  shoreSpec: { base: number; step: number },
   level: number,
   ocean: number,
   sunDir: THREE.Vector3,
@@ -106,6 +107,7 @@ function waterMaterial(
       {
         tHeight: { value: null },
         bounds: { value: new THREE.Vector4() },
+        shore: { value: new THREE.Vector2(shoreSpec.base, shoreSpec.step) },
         level: { value: level },
         ocean: { value: ocean },
         time: { value: 0 },
@@ -127,6 +129,7 @@ function waterMaterial(
     fragmentShader: /* glsl */ `
       uniform sampler2D tHeight;
       uniform vec4 bounds;
+      uniform vec2 shore;
       uniform float level, ocean, time;
       uniform vec3 sunDir, horizon;
       uniform float night, wet, upgrade;
@@ -151,7 +154,7 @@ function waterMaterial(
       void main() {
         vec2 uv = (vWorld.xz - bounds.xy) / bounds.zw;
         float inside = step(0.0, uv.x) * step(uv.x, 1.0) * step(0.0, uv.y) * step(uv.y, 1.0);
-        float ground = texture2D(tHeight, clamp(uv, 0.0, 1.0)).r;
+        float ground = texture2D(tHeight, clamp(uv, 0.0, 1.0)).r * 255.0 * shore.y + shore.x;
         // The map's bay floor is a flat stand-in (the DEM has no bathymetry): wherever the ground
         // sits on it, the water is open Elliott Bay and reads deep, exactly like beyond the grid,
         // so the grid edge leaves no seam. Only real shore slopes get the shallow tint.

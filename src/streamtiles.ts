@@ -5,9 +5,13 @@ import { buildingMaterial, flatMaterial, GROUND_COLORS, terrainMaterial } from '
 /**
  * The core city streams in 500 m square tiles. Each tile is one small packed binary (see
  * scripts/build-map.ts) carrying its buildings, street markings, decks and landmarks, the
- * building/deck/landmark trimeshes that collide, and the street-surface rasters the terrain
- * shader samples. The terrain heightfield itself is small enough to stay whole: it is what the
- * minimap, traffic and water all read, and the car always has ground under it.
+ * building/deck/landmark trimeshes that collide, the street-surface rasters the terrain shader
+ * samples, and its own 2 m heights and ground class.
+ *
+ * map.bin keeps only whole-map rasters: an 8 m coarse terrain (drawn wherever a tile is not
+ * resident, and the fallback for the game's height lookups), a 4 m ground class and 2 m shore
+ * heights for the minimap and water, and footprints. Each resident tile builds its own Rapier
+ * heightfield collider and swaps its render chunk to 2 m; both go away when it unloads.
  *
  * Tiles arrive before the taxi can reach them and are released behind it, so the resident set
  * stays bounded while the city can keep growing.
@@ -22,12 +26,32 @@ export interface BufferView {
   packed?: { width: 2 | 4; count: number; signed: boolean };
 }
 
+/** The pieces of a terrain grid (map.bin's coarse grid or one tile's detail crop). */
+export interface TerrainGrid {
+  cols: number;
+  rows: number;
+  cell: number;
+  x0: number;
+  z0: number;
+}
+
+/** One stream tile's 2 m terrain rectangle in the detail grid, as map.json writes it. */
+export interface TileTerrainMeta {
+  /** World origin of the crop; it may sit up to 4 m outside the tile rect (coarse-lattice snap). */
+  x: number;
+  z: number;
+  cols: number;
+  rows: number;
+}
+
 /** One stream tile: 500 m square, min corner in game metres, and its compressed wire size. */
 export interface StreamTileMeta {
   id: string;
   x: number;
   z: number;
   bytes: number;
+  /** Absent on tiles that carry only geometry (outside the core heightfield). */
+  terrain?: TileTerrainMeta;
 }
 
 export type CoreLayerName = 'buildings' | 'marks' | 'decks' | 'landmarks';
@@ -49,6 +73,12 @@ interface RasterView extends BufferView {
   rows: number;
 }
 
+/** A raster section with its world origin, for crops that are not anchored to the tile rect. */
+interface CropView extends RasterView {
+  x0: number;
+  z0: number;
+}
+
 /** The JSON header at the front of every stream tile binary. */
 interface TileHeader {
   id: string;
@@ -57,6 +87,10 @@ interface TileHeader {
   layers: Partial<Record<CoreLayerName, TileLayerView>>;
   field?: RasterView;
   kind?: RasterView;
+  /** The tile's own 2 m heights, row-major with a one-cell halo for the chunk's edge normals. */
+  heights?: CropView;
+  /** The tile's own ground class, one byte per 2 m cell over the crop. */
+  ground?: CropView;
 }
 
 /** Decoded geometry for one layer of one tile, ready for three.js and Rapier. */
@@ -83,6 +117,25 @@ export interface RasterData {
   rows: number;
 }
 
+/** A tile's own 2 m heights, row-major and quantized like map.bin (y0 + q * yScale). */
+export interface HeightCrop {
+  q: Uint16Array;
+  cols: number;
+  rows: number;
+  /** World position of q[0], one cell outside the chunk's geometry rect. */
+  x0: number;
+  z0: number;
+}
+
+/** A tile's own ground class raster over its geometry rect. */
+export interface GroundCrop {
+  data: Uint8Array;
+  cols: number;
+  rows: number;
+  x0: number;
+  z0: number;
+}
+
 /** One decoded stream tile. Field/kind arrive with the tile and dress its terrain chunk. */
 export interface StreamTileData {
   id: string;
@@ -91,19 +144,29 @@ export interface StreamTileData {
   layers: Partial<Record<CoreLayerName, MeshTileData>>;
   field?: RasterData;
   kind?: RasterData;
+  heights?: HeightCrop;
+  ground?: GroundCrop;
 }
 
-/** The pieces of the terrain grid a tile needs, matching MapMeta.terrain. */
-export interface TerrainGrid {
-  cols: number;
-  rows: number;
-  cell: number;
-  x0: number;
-  z0: number;
+/** Read-only terrain heights for the game's non-rendering consumers. */
+export interface HeightSampler {
+  /** The full-resolution grid: bounds for "inside the core city" checks. */
+  readonly grid: TerrainGrid;
+  /**
+   * Ground height at (x, z): the 2 m detail where that tile is resident, else the 8 m coarse
+   * grid bilinearly. Identical at a tile boundary whichever side is asked, because both crops
+   * start from the same heightfield.
+   */
+  heightAt(x: number, z: number): number;
 }
 
 export interface StreamMapMeta {
-  terrain: TerrainGrid;
+  /** The full 2 m grid the core was built on (bounds plus height quantisation). */
+  terrain: TerrainGrid & { y0: number; yScale: number };
+  /** The whole-map 8 m grid in map.bin: unloaded terrain chunks and the sampler's fallback. */
+  coarse: TerrainGrid;
+  /** The whole-map 4 m ground class, for the coarse chunks' vertex colours. */
+  ground: TerrainGrid;
   tiles: { size: number; list: StreamTileMeta[] };
 }
 
@@ -220,6 +283,29 @@ export function decodeTileRaster(opened: OpenedTile, name: 'field' | 'kind'): Ra
   return view ? { data: viewOf<Uint8Array>(opened.buffer, opened.base, view), cols: view.cols, rows: view.rows } : undefined;
 }
 
+/** One tile's 2 m heights (still quantized) and its ground class. */
+export function decodeTileHeights(opened: OpenedTile): HeightCrop | undefined {
+  const view = opened.header.heights;
+  if (!view) return undefined;
+  const q = view.packed
+    ? (decodeDeltas(opened.buffer, opened.base, view) as Uint16Array)
+    : viewOf<Uint16Array>(opened.buffer, opened.base, view);
+  if (q.length !== view.cols * view.rows) return undefined;
+  return { q, cols: view.cols, rows: view.rows, x0: view.x0, z0: view.z0 };
+}
+
+export function decodeTileGround(opened: OpenedTile): GroundCrop | undefined {
+  const view = opened.header.ground;
+  if (!view) return undefined;
+  return {
+    data: viewOf<Uint8Array>(opened.buffer, opened.base, view),
+    cols: view.cols,
+    rows: view.rows,
+    x0: view.x0,
+    z0: view.z0,
+  };
+}
+
 /** Convenience for the spawn ring: decode every layer of a tile in one call. */
 export function decodeStreamTile(buffer: ArrayBuffer, meta: StreamTileMeta): StreamTileData {
   const opened = openStreamTile(buffer, meta);
@@ -235,6 +321,8 @@ export function decodeStreamTile(buffer: ArrayBuffer, meta: StreamTileMeta): Str
     layers,
     field: decodeTileRaster(opened, 'field'),
     kind: decodeTileRaster(opened, 'kind'),
+    heights: decodeTileHeights(opened),
+    ground: decodeTileGround(opened),
   };
 }
 
@@ -291,89 +379,184 @@ interface SolidBuild {
  * resolution; past 1.1 km the 16 m grid is still finer than a pixel of hill silhouette.
  */
 const TERRAIN_LODS: [stride: number, distance: number][] = [[1, 0], [2, 260], [4, 600], [8, 1150]];
+/** Coarse chunks already start on 8 m cells; past ~1.4 km their 32 m level is a pixel of hill. */
+const COARSE_LODS: [stride: number, distance: number][] = [[1, 0], [2, 600], [4, 1400]];
 const SKIRT_DEPTH = 4;
+/** Vertices filled per loader step; a detail chunk (64k vertices) takes eight steps. */
+const TERRAIN_VERT_SLICE = 8192;
+
+/** A ground-class raster with its grid, for the terrain chunks' vertex colours. */
+interface GroundGrid extends TerrainGrid {
+  data: Uint8Array;
+}
 
 /**
- * One terrain chunk as a LOD, covering a whole stream tile. All levels share the vertex buffers
- * and only differ in index stride; a skirt hanging below the chunk edge hides cracks where
- * neighbours use another level.
+ * Builds one terrain chunk (a whole stream tile) a slice at a time: each step fills a band of
+ * positions, colours and normals or one LOD level's indices, and `lod()` hands the finished
+ * chunk to the scene. Detail and coarse chunks share it; only their grids, levels and skirt
+ * policy differ. Normals are central differences over the parent grid, so a detail crop's halo
+ * gives the chunk edge exactly the normal the old whole-grid mesh had there.
  */
-function terrainChunk(
-  grid: TerrainGrid,
-  heights: Float32Array,
-  ground: Uint8Array,
-  material: THREE.Material,
-  c0: number,
-  c1: number,
-  r0: number,
-  r1: number,
-): THREE.LOD {
-  const { cols, cell, x0, z0 } = grid;
-  const nr = r1 - r0 + 1;
-  const nc = c1 - c0 + 1;
-  const ring: number[] = [];
-  for (let c = 0; c < nc; c++) ring.push(c);
-  for (let r = 1; r < nr; r++) ring.push(r * nc + nc - 1);
-  for (let c = nc - 2; c >= 0; c--) ring.push((nr - 1) * nc + c);
-  for (let r = nr - 2; r > 0; r--) ring.push(r * nc);
-  const gridVerts = nr * nc;
-  const pos = new Float32Array((gridVerts + ring.length) * 3);
-  const col = new Float32Array((gridVerts + ring.length) * 3);
-  let yMin = Infinity;
-  let yMax = -Infinity;
-  for (let r = 0; r < nr; r++) {
+class TerrainBuild {
+  private readonly nc: number;
+  private readonly nr: number;
+  private readonly ring: number[];
+  private readonly gridVerts: number;
+  private readonly pos: Float32Array;
+  private readonly col: Float32Array;
+  private readonly normal: Float32Array;
+  private readonly indexType: Uint16ArrayConstructor | Uint32ArrayConstructor;
+  /** Ground grid column/row per vertex; the ground grid is 4 m while coarse heights are 8 m. */
+  private readonly groundCol: Int32Array;
+  private readonly groundRow: Int32Array;
+  private readonly rowStep: number;
+  private readonly levels: (Uint16Array | Uint32Array)[] = [];
+  private filled = 0;
+  private level = 0;
+  /** The LOD level's index buffer being filled, with its band cursor. */
+  private index: Uint16Array | Uint32Array | null = null;
+  private indexAt = 0;
+  private indexRow = 0;
+  private indexStride = 1;
+  private indexSkirt = false;
+  private bandRows = 1;
+  private yMin = Infinity;
+  private yMax = -Infinity;
+
+  constructor(
+    private readonly grid: TerrainGrid,
+    private readonly c0: number,
+    private readonly r0: number,
+    nc: number,
+    nr: number,
+    private readonly heights: Float32Array | Uint16Array,
+    private readonly base: number,
+    private readonly scale: number,
+    private readonly ground: GroundGrid,
+    private readonly lods: [stride: number, distance: number][],
+    /** Skirt every level: a chunk whose neighbours may use another grid must seal its edge. */
+    private readonly skirtAll: boolean,
+  ) {
+    this.nc = nc;
+    this.nr = nr;
+    const ring: number[] = [];
+    for (let c = 0; c < nc; c++) ring.push(c);
+    for (let r = 1; r < nr; r++) ring.push(r * nc + nc - 1);
+    for (let c = nc - 2; c >= 0; c--) ring.push((nr - 1) * nc + c);
+    for (let r = nr - 2; r > 0; r--) ring.push(r * nc);
+    this.ring = ring;
+    this.gridVerts = nc * nr;
+    const total = this.gridVerts + ring.length;
+    this.pos = new Float32Array(total * 3);
+    this.col = new Float32Array(total * 3);
+    this.normal = new Float32Array(total * 3);
+    this.indexType = total <= 65535 ? Uint16Array : Uint32Array;
+    this.rowStep = Math.max(1, Math.floor(TERRAIN_VERT_SLICE / nc));
+    this.groundCol = new Int32Array(nc);
+    this.groundRow = new Int32Array(nr);
     for (let c = 0; c < nc; c++) {
-      const k = (r0 + r) * cols + (c0 + c);
-      const v = (r * nc + c) * 3;
-      const y = heights[k];
-      pos[v] = x0 + (c0 + c) * cell;
-      pos[v + 1] = y;
-      pos[v + 2] = z0 + (r0 + r) * cell;
-      if (y < yMin) yMin = y;
-      if (y > yMax) yMax = y;
-      GROUND_COLORS[ground[k]].toArray(col, v);
+      const gc = Math.round((grid.x0 + (c0 + c) * grid.cell - ground.x0) / ground.cell);
+      this.groundCol[c] = Math.min(ground.cols - 1, Math.max(0, gc));
+    }
+    for (let r = 0; r < nr; r++) {
+      const gr = Math.round((grid.z0 + (r0 + r) * grid.cell - ground.z0) / ground.cell);
+      this.groundRow[r] = Math.min(ground.rows - 1, Math.max(0, gr));
     }
   }
-  ring.forEach((g, i) => {
-    const v = (gridVerts + i) * 3;
-    pos.set(pos.subarray(g * 3, g * 3 + 3), v);
-    pos[v + 1] -= SKIRT_DEPTH;
-    col.set(col.subarray(g * 3, g * 3 + 3), v);
-  });
 
-  // Normals straight from the heightfield (central differences), so they are identical on both
-  // sides of a chunk seam and cost a pass instead of a full triangle-normal accumulation.
-  const normal = new Float32Array((gridVerts + ring.length) * 3);
-  for (let r = 0; r < nr; r++) {
-    const r0g = Math.max(r0 + r - 1, 0);
-    const r1g = Math.min(r0 + r + 1, grid.rows - 1);
-    const dz = (r1g - r0g) * cell;
-    for (let c = 0; c < nc; c++) {
-      const c0g = Math.max(c0 + c - 1, 0);
-      const c1g = Math.min(c0 + c + 1, grid.cols - 1);
-      const row = (r0 + r) * cols;
-      const nx = -(heights[row + c1g] - heights[row + c0g]) / ((c1g - c0g) * cell);
-      const nz = -(heights[r1g * cols + c0 + c] - heights[r0g * cols + c0 + c]) / dz;
-      const inv = 1 / Math.hypot(nx, 1, nz);
-      const v = (r * nc + c) * 3;
-      normal[v] = nx * inv;
-      normal[v + 1] = inv;
-      normal[v + 2] = nz * inv;
+  /** One frame-sized slice; false when every buffer is ready for `lod()`. */
+  step(): boolean {
+    if (this.filled < this.nr) {
+      this.fillRows(Math.min(this.filled + this.rowStep, this.nr));
+      return true;
+    }
+    if (this.level >= this.lods.length) return false;
+    if (!this.index) {
+      // Start this level: one buffer, then a row band per step so a 125k-triangle level never
+      // lands in a single loader job.
+      const stride = this.lods[this.level][0];
+      const rows = Math.ceil((this.nr - 1) / stride);
+      const cols = Math.ceil((this.nc - 1) / stride);
+      this.indexSkirt = this.skirtAll || stride > 1;
+      this.index = new this.indexType(rows * cols * 6 + (this.indexSkirt ? this.ring.length * 12 : 0));
+      this.indexStride = stride;
+      this.indexRow = 0;
+      this.indexAt = 0;
+      this.bandRows = Math.max(1, Math.floor(TERRAIN_VERT_SLICE / Math.max(1, cols)));
+      return true;
+    }
+    this.writeIndexBand();
+    return true;
+  }
+
+  /** Positions, colours and normals for rows [filled, end), then the skirt ring on the last. */
+  private fillRows(end: number) {
+    const { nc, grid, c0, r0, heights, scale, base, ground, pos, col, normal } = this;
+    const { cols, rows, cell, x0, z0 } = grid;
+    for (let r = this.filled; r < end; r++) {
+      const rc = r0 + r;
+      const z = z0 + rc * cell;
+      const groundRow = this.groundRow[r] * ground.cols;
+      const rUp = rc > 0 ? rc - 1 : 0;
+      const rDown = rc < rows - 1 ? rc + 1 : rows - 1;
+      const dz = (rDown - rUp) * cell;
+      for (let c = 0; c < nc; c++) {
+        const cc = c0 + c;
+        const k = rc * cols + cc;
+        const v = (r * nc + c) * 3;
+        const y = heights[k] * scale + base;
+        pos[v] = x0 + cc * cell;
+        pos[v + 1] = y;
+        pos[v + 2] = z;
+        if (y < this.yMin) this.yMin = y;
+        if (y > this.yMax) this.yMax = y;
+        GROUND_COLORS[ground.data[groundRow + this.groundCol[c]]].toArray(col, v);
+        // Central differences in the parent grid: a detail crop's halo makes the value the same
+        // on both sides of a tile boundary, and a coarse chunk clamps at its own edge.
+        const left = cc > 0 ? cc - 1 : 0;
+        const right = cc < cols - 1 ? cc + 1 : cols - 1;
+        const nx = -((heights[rc * cols + right] - heights[rc * cols + left]) * scale) / ((right - left) * cell);
+        const nz = -((heights[rDown * cols + cc] - heights[rUp * cols + cc]) * scale) / dz;
+        const inv = 1 / Math.hypot(nx, 1, nz);
+        normal[v] = nx * inv;
+        normal[v + 1] = inv;
+        normal[v + 2] = nz * inv;
+      }
+    }
+    this.filled = end;
+    if (end === this.nr) this.copyRing();
+  }
+
+  /** The skirt hangs SKIRT_DEPTH below the perimeter, sealing cracks against other levels. */
+  private copyRing() {
+    const { ring, gridVerts, pos, col, normal } = this;
+    for (let i = 0; i < ring.length; i++) {
+      const from = ring[i] * 3;
+      const v = (gridVerts + i) * 3;
+      pos[v] = pos[from];
+      pos[v + 1] = pos[from + 1] - SKIRT_DEPTH;
+      pos[v + 2] = pos[from + 2];
+      col[v] = col[from];
+      col[v + 1] = col[from + 1];
+      col[v + 2] = col[from + 2];
+      normal[v] = normal[from];
+      normal[v + 1] = normal[from + 1];
+      normal[v + 2] = normal[from + 2];
     }
   }
-  ring.forEach((g, i) => {
-    normal.copyWithin((gridVerts + i) * 3, g * 3, g * 3 + 3);
-  });
 
-  // Typed index buffers: a 500 m chunk is 125k triangles, and staging them through a number[]
-  // costs more than the whole node/edge pass. A chunk is under 65k vertices, so Uint16 fits.
-  const IndexArray = gridVerts + ring.length <= 65535 ? Uint16Array : Uint32Array;
-  const indices = (stride: number, skirt: boolean) => {
-    const rr = Math.ceil((nr - 1) / stride);
-    const rc = Math.ceil((nc - 1) / stride);
-    const out = new IndexArray(rr * rc * 6 + (skirt ? ring.length * 12 : 0));
-    let o = 0;
-    for (let r = 0; r < nr - 1; r += stride) {
+  /**
+   * One band of rows of the current LOD level's triangles, then its skirt and the level's
+   * completion. Typed indices, not a number[]: a detail level is 125k triangles at stride 1.
+   */
+  private writeIndexBand() {
+    const { nc, nr, ring, gridVerts, index: out } = this;
+    const stride = this.indexStride;
+    let o = this.indexAt;
+    const rows = Math.ceil((nr - 1) / stride);
+    const end = Math.min(this.indexRow + this.bandRows, rows);
+    for (let row = this.indexRow; row < end; row++) {
+      const r = row * stride;
       const r2 = Math.min(r + stride, nr - 1);
       for (let c = 0; c < nc - 1; c += stride) {
         const c2 = Math.min(c + stride, nc - 1);
@@ -381,64 +564,75 @@ function terrainChunk(
         const b = r * nc + c2;
         const d = r2 * nc + c;
         const e = r2 * nc + c2;
-        out[o++] = a; out[o++] = d; out[o++] = b;
-        out[o++] = b; out[o++] = d; out[o++] = e;
+        out![o++] = a; out![o++] = d; out![o++] = b;
+        out![o++] = b; out![o++] = d; out![o++] = e;
       }
     }
-    if (skirt) {
-      // The skirt is a hidden crack filler, so it follows the LOD's own step: a coarse chunk
-      // hanging a low wall under each 8 m edge vertex closes the seam against a finer neighbour
-      // (which has its own finer skirt) at a quarter of the full-resolution triangle cost.
-      const step = Math.max(1, stride >> 1);
-      for (let i = 0; i < ring.length; i += step) {
-        const j = (i + step) % ring.length;
-        // Both windings: the skirt must show from whichever side the gap is seen.
-        out[o++] = ring[i]; out[o++] = gridVerts + i; out[o++] = ring[j];
-        out[o++] = ring[j]; out[o++] = gridVerts + i; out[o++] = gridVerts + j;
-        out[o++] = ring[i]; out[o++] = ring[j]; out[o++] = gridVerts + i;
-        out[o++] = ring[j]; out[o++] = gridVerts + j; out[o++] = gridVerts + i;
+    this.indexRow = end;
+    if (end >= rows) {
+      if (this.indexSkirt) {
+        // The skirt follows the LOD's own step: a coarse chunk hanging a low wall under each edge
+        // vertex closes the seam against a finer neighbour at a quarter of the full triangle cost.
+        const step = Math.max(1, stride >> 1);
+        for (let i = 0; i < ring.length; i += step) {
+          const j = (i + step) % ring.length;
+          // Both windings: the skirt must show from whichever side the gap is seen.
+          out![o++] = ring[i]; out![o++] = gridVerts + i; out![o++] = ring[j];
+          out![o++] = ring[j]; out![o++] = gridVerts + i; out![o++] = gridVerts + j;
+          out![o++] = ring[i]; out![o++] = ring[j]; out![o++] = gridVerts + i;
+          out![o++] = ring[j]; out![o++] = gridVerts + j; out![o++] = gridVerts + i;
+        }
       }
+      this.levels.push(out!.subarray(0, o) as Uint16Array | Uint32Array);
+      this.index = null;
+      this.level++;
     }
-    return out.subarray(0, o);
-  };
-
-  const position = new THREE.BufferAttribute(pos, 3);
-  const color = new THREE.BufferAttribute(col, 3);
-  const normalAttr = new THREE.BufferAttribute(normal, 3);
-  // All three levels cover the same vertices: one box and one sphere serve them all.
-  const box = new THREE.Box3(
-    new THREE.Vector3(x0 + c0 * cell, yMin - SKIRT_DEPTH, z0 + r0 * cell),
-    new THREE.Vector3(x0 + c1 * cell, yMax, z0 + r1 * cell),
-  );
-  const sphere = box.getBoundingSphere(new THREE.Sphere());
-
-  const lod = new THREE.LOD();
-  for (const [stride, distance] of TERRAIN_LODS) {
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', position);
-    geo.setAttribute('normal', normalAttr);
-    geo.setAttribute('color', color);
-    geo.setIndex(new THREE.BufferAttribute(indices(stride, stride > 1), 1));
-    geo.boundingBox = box;
-    geo.boundingSphere = sphere;
-    const m = new THREE.Mesh(geo, material);
-    m.receiveShadow = true;
-    lod.addLevel(m, distance);
+    this.indexAt = o;
   }
-  // LOD distances are measured from the chunk's center.
-  const center = box.getCenter(new THREE.Vector3());
-  lod.position.copy(center);
-  for (const level of lod.levels) level.object.position.copy(center).negate();
-  return lod;
+
+  /** Hand the finished buffers to the scene as one LOD; all levels share the vertex buffers. */
+  lod(material: THREE.Material): THREE.LOD {
+    const { nc, nr, grid, c0, r0, pos, col, normal } = this;
+    const position = new THREE.BufferAttribute(pos, 3);
+    const color = new THREE.BufferAttribute(col, 3);
+    const normalAttr = new THREE.BufferAttribute(normal, 3);
+    // All levels cover the same vertices: one box and one sphere serve them all.
+    const box = new THREE.Box3(
+      new THREE.Vector3(grid.x0 + c0 * grid.cell, this.yMin - SKIRT_DEPTH, grid.z0 + r0 * grid.cell),
+      new THREE.Vector3(grid.x0 + (c0 + nc - 1) * grid.cell, this.yMax, grid.z0 + (r0 + nr - 1) * grid.cell),
+    );
+    const sphere = box.getBoundingSphere(new THREE.Sphere());
+    const lod = new THREE.LOD();
+    for (let i = 0; i < this.lods.length; i++) {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', position);
+      geo.setAttribute('normal', normalAttr);
+      geo.setAttribute('color', color);
+      geo.setIndex(new THREE.BufferAttribute(this.levels[i], 1));
+      geo.boundingBox = box;
+      geo.boundingSphere = sphere;
+      const m = new THREE.Mesh(geo, material);
+      m.receiveShadow = true;
+      lod.addLevel(m, this.lods[i][1]);
+    }
+    // LOD distances are measured from the chunk's center.
+    const center = box.getCenter(new THREE.Vector3());
+    lod.position.copy(center);
+    for (const level of lod.levels) level.object.position.copy(center).negate();
+    return lod;
+  }
 }
 
-/** One terrain chunk and the raster grid it covers, for swapping in a streamed street surface. */
+/** One terrain chunk and the detail crop it covers, for swapping in a streamed street surface. */
 interface TerrainPart {
   lod: THREE.LOD;
+  /** The detail crop's rect (world origin and vertex counts); the street raster matches it. */
   x0: number;
   z0: number;
   cols: number;
   rows: number;
+  /** True while the chunk is built from the tile's 2 m crop rather than the coarse grid. */
+  detail: boolean;
 }
 
 /** A stream tile that is in the world: its meshes (if any) and their colliders. */
@@ -478,6 +672,10 @@ export interface StreamStats {
   loaded: number;
   /** Tiles whose street surface is dressed on the terrain. */
   fields: number;
+  /** Tiles showing their own 2 m terrain chunk (the rest draw the coarse grid). */
+  detail: number;
+  /** Resident per-tile heightfield colliders: the ground the car can stand on. */
+  grounds: number;
   pending: number;
   inflight: number;
   colliders: number;
@@ -505,17 +703,64 @@ export function tileDistance(meta: StreamTileMeta, size: number, x: number, z: n
   return Math.hypot(dx, dz);
 }
 
+/** Integer key for a tile's crop and collider maps (tile indices stay within a few hundred). */
+const tileTerrainKey = (i: number, j: number) => (i + 128) * 256 + (j + 128);
+/** "No tile at this column/row" marker; tile indices are negative west and north of the origin. */
+const NO_TILE = 32767;
+
+/** Bilinear height from a resident tile's 2 m crop, clamped at the crop edge. */
+function sampleCrop(crop: HeightCrop, cell: number, y0: number, yScale: number, x: number, z: number): number {
+  const fx = Math.min(Math.max((x - crop.x0) / cell, 0), crop.cols - 1);
+  const fz = Math.min(Math.max((z - crop.z0) / cell, 0), crop.rows - 1);
+  const c = Math.min(Math.floor(fx), crop.cols - 2);
+  const r = Math.min(Math.floor(fz), crop.rows - 2);
+  const tx = fx - c;
+  const tz = fz - r;
+  const k = r * crop.cols + c;
+  const q = crop.q;
+  const a = y0 + q[k] * yScale;
+  const b = y0 + q[k + 1] * yScale;
+  const d = y0 + q[k + crop.cols] * yScale;
+  const e = y0 + q[k + crop.cols + 1] * yScale;
+  return (a * (1 - tx) + b * tx) * (1 - tz) + (d * (1 - tx) + e * tx) * tz;
+}
+
+/** Bilinear height from the whole-map coarse grid (already in metres), edge-clamped. */
+function sampleCoarse(grid: TerrainGrid, heights: Float32Array, x: number, z: number): number {
+  const fx = Math.min(Math.max((x - grid.x0) / grid.cell, 0), grid.cols - 1);
+  const fz = Math.min(Math.max((z - grid.z0) / grid.cell, 0), grid.rows - 1);
+  const c = Math.min(Math.floor(fx), grid.cols - 2);
+  const r = Math.min(Math.floor(fz), grid.rows - 2);
+  const tx = fx - c;
+  const tz = fz - r;
+  const k = r * grid.cols + c;
+  return (heights[k] * (1 - tx) + heights[k + 1] * tx) * (1 - tz) +
+    (heights[k + grid.cols] * (1 - tx) + heights[k + grid.cols + 1] * tx) * tz;
+}
+
 /**
- * Owns the streamed core: terrain chunks (built whole from the heightfield), the resident
- * building/deck/landmark tiles and their colliders, and the street-surface rasters. `update`
- * runs once per frame; it never does more than a few milliseconds of work, so the download,
- * decode and GPU upload of a growing city never hitch a frame.
+ * Owns the streamed core: one terrain chunk per tile (coarse until the tile arrives, then its
+ * own 2 m crop), the per-tile heightfield colliders, the resident building/deck/landmark tiles
+ * and their colliders, and the street-surface rasters. `update` runs once per frame; it never
+ * does more than a few milliseconds of work, so the download, decode and GPU upload of a growing
+ * city never hitch a frame.
  */
-export class StreamWorld {
+export class StreamWorld implements HeightSampler {
+  /** The full-resolution grid, for consumers' "inside the core city" checks. */
+  readonly grid: TerrainGrid;
   private readonly parts = new Map<string, TerrainPart>();
   private readonly loaded = new Map<string, LoadedTile>();
   private readonly fields = new Set<string>();
   private readonly textures: THREE.Texture[] = [];
+  /** Resident 2 m crops by tile key, and the colliders built from them. */
+  private readonly crops = new Map<number, HeightCrop>();
+  private readonly groundColliders = new Map<number, RAPIER.Collider>();
+  /** Street-raster material per tile, kept when a chunk swaps between detail and coarse. */
+  private readonly fieldMaterials = new Map<string, THREE.Material>();
+  /** Detail column/row -> tile index, so heightAt finds the resident crop without string keys. */
+  private readonly colTile: Int16Array;
+  private readonly rowTile: Int16Array;
+  private readonly groundGrid: GroundGrid;
   private readonly pending = new Map<string, number>();
   private readonly inflight = new Set<string>();
   private readonly ready: FetchedTile[] = [];
@@ -545,11 +790,13 @@ export class StreamWorld {
     private readonly physics: RAPIER.World,
     private readonly gradient: THREE.Texture,
     private readonly map: StreamMapMeta,
-    private readonly heights: Float32Array,
-    private readonly ground: Uint8Array,
+    private readonly coarseHeights: Float32Array,
+    coarseGround: Uint8Array,
     private readonly fetchTile: (meta: StreamTileMeta) => Promise<ArrayBuffer>,
     spawn: { x: number; z: number },
   ) {
+    this.grid = map.terrain;
+    this.groundGrid = { ...map.ground, data: coarseGround };
     this.materials = {
       buildings: buildingMaterial(gradient),
       marks: flatMaterial(gradient, { side: THREE.DoubleSide }),
@@ -558,6 +805,21 @@ export class StreamWorld {
     };
     this.fallback = new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: gradient });
     this.staticBody = physics.createRigidBody(RAPIER.RigidBodyDesc.fixed());
+    // Where each tile's crop lives, per detail column/row: the last column of a crop is shared
+    // with the next tile and left to it (both carry the same heights there).
+    this.colTile = new Int16Array(map.terrain.cols).fill(NO_TILE);
+    this.rowTile = new Int16Array(map.terrain.rows).fill(NO_TILE);
+    const { cell, x0, z0 } = map.terrain;
+    const size = map.tiles.size;
+    for (const tile of map.tiles.list) {
+      if (!tile.terrain) continue;
+      const i = Math.round(tile.x / size);
+      const j = Math.round(tile.z / size);
+      const c0 = Math.round((tile.terrain.x - x0) / cell);
+      const r0 = Math.round((tile.terrain.z - z0) / cell);
+      for (let c = c0; c < c0 + tile.terrain.cols - 1; c++) this.colTile[c] = i;
+      for (let r = r0; r < r0 + tile.terrain.rows - 1; r++) this.rowTile[r] = j;
+    }
     this.focus.set(spawn.x, spawn.z);
     this.lastCamera.set(spawn.x, spawn.z);
     this.lastUpdate = performance.now();
@@ -565,36 +827,172 @@ export class StreamWorld {
     performance.mark('seataxi-terrain-built');
   }
 
-  /** One terrain chunk per stream tile, all resident: the ground is read by half the game. */
+  /**
+   * One coarse 8 m chunk per stream tile at boot. It stands in for every tile until that tile's
+   * detail arrives, so the whole city keeps its silhouette at any distance and no holes open.
+   */
   private buildTerrain() {
-    const { cols, rows, cell, x0, z0 } = this.map.terrain;
-    const size = this.map.tiles.size;
-    const clampCol = (v: number) => Math.max(0, Math.min(cols - 1, v));
-    const clampRow = (v: number) => Math.max(0, Math.min(rows - 1, v));
     for (const tile of this.map.tiles.list) {
-      const c0 = clampCol(Math.round((tile.x - x0) / cell));
-      const c1 = clampCol(Math.round((tile.x + size - x0) / cell));
-      const r0 = clampRow(Math.round((tile.z - z0) / cell));
-      const r1 = clampRow(Math.round((tile.z + size - z0) / cell));
-      if (c1 <= c0 || r1 <= r0) continue;
-      const lod = terrainChunk(this.map.terrain, this.heights, this.ground, this.fallback, c0, c1, r0, r1);
+      const t = tile.terrain;
+      if (!t) continue;
+      const lod = this.coarseChunk(t, this.fallback);
+      if (!lod) continue;
       this.scene.add(lod);
-      this.parts.set(tile.id, { lod, x0: x0 + c0 * cell, z0: z0 + r0 * cell, cols: c1 - c0 + 1, rows: r1 - r0 + 1 });
+      this.parts.set(tile.id, {
+        lod,
+        x0: t.x,
+        z0: t.z,
+        cols: t.cols,
+        rows: t.rows,
+        detail: false,
+      });
     }
     performance.mark('seataxi-terrain-mesh');
+  }
 
-    // Rapier heightfields are column-major with rows along z and columns along x, centered on the body.
-    const hf = new Float32Array(rows * cols);
-    for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) hf[c * rows + r] = this.heights[r * cols + c];
-    const body = this.physics.createRigidBody(
-      RAPIER.RigidBodyDesc.fixed().setTranslation(x0 + ((cols - 1) * cell) / 2, 0, z0 + ((rows - 1) * cell) / 2),
+  /** Integer key of a tile's crop/collider, shared by every map keyed on it. */
+  private keyOf(meta: StreamTileMeta): number {
+    const size = this.map.tiles.size;
+    return tileTerrainKey(Math.round(meta.x / size), Math.round(meta.z / size));
+  }
+
+  /** The coarse-grid cell range matching a tile's detail crop (both edges sit on the 8 m lattice). */
+  private coarseRange(t: TileTerrainMeta): [cc0: number, cr0: number, nc: number, nr: number] {
+    const coarse = this.map.coarse;
+    const cc0 = Math.round((t.x - coarse.x0) / coarse.cell);
+    const cr0 = Math.round((t.z - coarse.z0) / coarse.cell);
+    const cc1 = Math.round((t.x + (t.cols - 1) * this.map.terrain.cell - coarse.x0) / coarse.cell);
+    const cr1 = Math.round((t.z + (t.rows - 1) * this.map.terrain.cell - coarse.z0) / coarse.cell);
+    return [cc0, cr0, cc1 - cc0 + 1, cr1 - cr0 + 1];
+  }
+
+  /** One coarse 8 m chunk for a tile: small enough to build in a single frame-sized step. */
+  private coarseChunk(t: TileTerrainMeta, material: THREE.Material): THREE.LOD | null {
+    const [cc0, cr0, nc, nr] = this.coarseRange(t);
+    if (nc < 2 || nr < 2) return null;
+    const build = new TerrainBuild(this.map.coarse, cc0, cr0, nc, nr, this.coarseHeights, 0, 1, this.groundGrid, COARSE_LODS, true);
+    while (build.step());
+    return build.lod(material);
+  }
+
+  /**
+   * The tile's Rapier heightfield, over its crop's geometry rect. Neighbours share their edge
+   * row exactly (both crops sample the same heightfield), so a car crossing a border meets a
+   * continuous surface; FIX_INTERNAL_EDGES keeps the seam itself from producing ghost contacts.
+   */
+  private addGroundCollider(meta: StreamTileMeta, crop: HeightCrop) {
+    const { cell, y0, yScale } = this.map.terrain;
+    const nc = crop.cols - 2;
+    const nr = crop.rows - 2;
+    // Rapier heightfields are column-major with rows along z and columns along x, centred on
+    // their position; the inner cells are the geometry rect (crop index 1 is its first vertex).
+    const hf = new Float32Array(nc * nr);
+    for (let r = 0; r < nr; r++) {
+      const row = (r + 1) * crop.cols + 1;
+      for (let c = 0; c < nc; c++) hf[c * nr + r] = y0 + crop.q[row + c] * yScale;
+    }
+    const collider = this.physics.createCollider(
+      RAPIER.ColliderDesc.heightfield(nr - 1, nc - 1, hf, { x: (nc - 1) * cell, y: 1, z: (nr - 1) * cell }, RAPIER.HeightFieldFlags.FIX_INTERNAL_EDGES)
+        .setFriction(0.85)
+        .setTranslation(crop.x0 + cell + ((nc - 1) * cell) / 2, 0, crop.z0 + cell + ((nr - 1) * cell) / 2),
+      this.staticBody,
     );
-    this.physics.createCollider(
-      // FIX_INTERNAL_EDGES: no ghost contacts on triangle seams when the chassis scrapes the road.
-      RAPIER.ColliderDesc.heightfield(rows - 1, cols - 1, hf, { x: (cols - 1) * cell, y: 1, z: (rows - 1) * cell }, RAPIER.HeightFieldFlags.FIX_INTERNAL_EDGES).setFriction(0.85),
-      body,
-    );
-    performance.mark('seataxi-heightfield');
+    const key = this.keyOf(meta);
+    const old = this.groundColliders.get(key);
+    if (old) this.physics.removeCollider(old, false);
+    this.groundColliders.set(key, collider);
+  }
+
+  /** Start a tile's detail chunk: its crop's inner cells, the halo for normals, its ground class. */
+  private startDetail(crop: HeightCrop, ground: GroundCrop | undefined): TerrainBuild {
+    const { cell, y0, yScale } = this.map.terrain;
+    const grid = { cols: crop.cols, rows: crop.rows, cell, x0: crop.x0, z0: crop.z0 };
+    return new TerrainBuild(grid, 1, 1, crop.cols - 2, crop.rows - 2, crop.q, y0, yScale, ground ? { ...ground, cell } : this.groundGrid, TERRAIN_LODS, false);
+  }
+
+  /** Hand a finished detail chunk to the scene in place of the coarse one. */
+  private swapDetail(meta: StreamTileMeta, build: TerrainBuild) {
+    const part = this.parts.get(meta.id);
+    if (!part) return;
+    const lod = build.lod(this.fieldMaterials.get(meta.id) ?? this.fallback);
+    this.scene.remove(part.lod);
+    this.disposeLod(part.lod);
+    this.scene.add(lod);
+    part.lod = lod;
+    part.detail = true;
+  }
+
+  /** One loader slice of a detail chunk; swaps it in when the buffers are complete. */
+  private stepTerrain(meta: StreamTileMeta, build: TerrainBuild): boolean {
+    if (build.step()) return true;
+    this.swapDetail(meta, build);
+    return false;
+  }
+
+  /** Free a chunk's GPU buffers; its LOD levels share the same attribute arrays. */
+  private disposeLod(lod: THREE.LOD) {
+    for (const level of lod.levels) (level.object as THREE.Mesh).geometry.dispose();
+  }
+
+  /** Swap a tile back to its coarse chunk and drop its crop and heightfield collider. */
+  private releaseTerrain(meta: StreamTileMeta) {
+    const part = this.parts.get(meta.id);
+    if (part && part.detail) {
+      const lod = this.coarseChunk(meta.terrain!, this.fieldMaterials.get(meta.id) ?? this.fallback);
+      if (lod) {
+        this.scene.remove(part.lod);
+        this.disposeLod(part.lod);
+        this.scene.add(lod);
+        part.lod = lod;
+        part.detail = false;
+      }
+    }
+    const key = this.keyOf(meta);
+    const collider = this.groundColliders.get(key);
+    if (collider) {
+      this.physics.removeCollider(collider, false);
+      this.groundColliders.delete(key);
+    }
+    this.crops.delete(key);
+  }
+
+  /**
+   * Terrain height at (x, z): the resident tile's 2 m detail, else the coarse 8 m grid. Traffic
+   * and pedestrians call this every frame, so the tile lookup is two integer arrays, and both
+   * crops agree along every shared edge.
+   */
+  heightAt(x: number, z: number): number {
+    const { cols, rows, cell, x0, z0, y0, yScale } = this.map.terrain;
+    const fc = Math.floor((x - x0) / cell);
+    const fr = Math.floor((z - z0) / cell);
+    if (fc >= 0 && fc < cols && fr >= 0 && fr < rows) {
+      const ti = this.colTile[fc];
+      const tj = this.rowTile[fr];
+      if (ti !== NO_TILE && tj !== NO_TILE) {
+        const crop = this.crops.get(tileTerrainKey(ti, tj));
+        if (crop) return sampleCrop(crop, cell, y0, yScale, x, z);
+      }
+    }
+    return sampleCoarse(this.map.coarse, this.coarseHeights, x, z);
+  }
+
+  /**
+   * True when a terrain collider covers this point. Outside the core grid the highway region's
+   * own colliders own the ground, so there is nothing to wait for there.
+   */
+  private hasGround(x: number, z: number): boolean {
+    const { cols, rows, cell, x0, z0 } = this.map.terrain;
+    const margin = 8;
+    const x1 = x0 + (cols - 1) * cell;
+    const z1 = z0 + (rows - 1) * cell;
+    if (x < x0 - margin || x > x1 + margin || z < z0 - margin || z > z1 + margin) return true;
+    const size = this.map.tiles.size;
+    // A crop can sit up to half a coarse cell inside its tile, so ask the neighbours too.
+    for (const meta of this.map.tiles.list) {
+      if (!meta.terrain || tileDistance(meta, size, x, z) > 8) continue;
+      if (!this.groundColliders.has(this.keyOf(meta))) return false;
+    }
+    return true;
   }
 
   /** Add a tile that was fetched before the first frame (the spawn ring). */
@@ -664,7 +1062,9 @@ export class StreamWorld {
       }
       this.lastHold = { x, z };
     }
-    return this.gate !== null && !this.gateCovered();
+    // A teleport waits for its destination tiles (colliders included); the taxi also never drives
+    // off the built ground: if its tile's heightfield is not in yet, hold it until it is.
+    return (this.gate !== null && !this.gateCovered()) || !this.hasGround(x, z);
   }
 
   /** Shortest time it takes the destination ring to come in; used by the hold above. */
@@ -676,13 +1076,15 @@ export class StreamWorld {
     this.ensureDesired();
   }
 
-  /** True when every tile overlapping the teleport destination is in the world. */
+  /** True when every tile overlapping the teleport destination is in the world, ground included. */
   private gateCovered(): boolean {
     const gate = this.gate;
     if (!gate) return true;
     const size = this.map.tiles.size;
     for (const meta of this.map.tiles.list) {
-      if (tileDistance(meta, size, gate.x, gate.z) <= GATE_RADIUS && !this.loaded.has(meta.id)) return false;
+      if (tileDistance(meta, size, gate.x, gate.z) > GATE_RADIUS) continue;
+      if (!this.loaded.has(meta.id)) return false;
+      if (meta.terrain && !this.groundColliders.has(this.keyOf(meta))) return false;
     }
     return true;
   }
@@ -783,6 +1185,22 @@ export class StreamWorld {
         },
       });
     };
+    // The ground under the taxi comes first: the tile's heightfield collider (so a teleport gate
+    // can release) and its 2 m chunk, built a slice per job so no loader step exceeds the budget.
+    let terrain: TerrainBuild | null = null;
+    const advanceTerrain = () => {
+      push('terrain build', () => {
+        if (terrain && this.stepTerrain(meta, terrain)) advanceTerrain();
+      });
+    };
+    push('terrain', () => {
+      const crop = decodeTileHeights(opened);
+      if (!crop) return;
+      this.crops.set(this.keyOf(meta), crop);
+      this.addGroundCollider(meta, crop);
+      terrain = this.startDetail(crop, decodeTileGround(opened));
+    });
+    advanceTerrain();
     if (opened.header.field && opened.header.kind) {
       push('field', () => {
         const field = decodeTileRaster(opened, 'field');
@@ -858,6 +1276,7 @@ export class StreamWorld {
         mesh.geometry.dispose();
       }
       for (const collider of tile.colliders) this.physics.removeCollider(collider, false);
+      this.releaseTerrain(tile.meta);
       this.bytes -= tile.bytes;
       this.loaded.delete(id);
     }
@@ -885,6 +1304,14 @@ export class StreamWorld {
 
   /** Attach a fully decoded spawn-ring tile in one go (runs before the first frame). */
   private attachNow(tile: StreamTileData, meta: StreamTileMeta) {
+    if (tile.heights) {
+      this.crops.set(this.keyOf(meta), tile.heights);
+      this.addGroundCollider(meta, tile.heights);
+      // Behind the loading screen a whole chunk can be built back to back.
+      const build = this.startDetail(tile.heights, tile.ground);
+      while (build.step()) { /* keep slicing */ }
+      this.swapDetail(meta, build);
+    }
     if (tile.field && tile.kind) this.dressTerrain(tile.id, tile.field, tile.kind);
     const stage: StagedTile = { meta, data: tile.layers, meshes: [], colliders: [], remaining: 0 };
     for (const name of LAYER_ORDER) {
@@ -1140,6 +1567,7 @@ export class StreamWorld {
       grid: new THREE.Vector4(part.x0, part.z0, this.map.terrain.cell, 0),
       size: new THREE.Vector2(part.cols, part.rows),
     });
+    this.fieldMaterials.set(id, material);
     for (const level of part.lod.levels) (level.object as THREE.Mesh).material = material;
     this.fields.add(id);
   }
@@ -1185,10 +1613,14 @@ export class StreamWorld {
   stats(): StreamStats {
     let colliders = 0;
     for (const tile of this.loaded.values()) colliders += tile.colliders.length;
+    let detail = 0;
+    for (const part of this.parts.values()) if (part.detail) detail++;
     return {
       total: this.map.tiles.list.length,
       loaded: this.loaded.size,
       fields: this.fields.size,
+      detail,
+      grounds: this.groundColliders.size,
       pending: this.pending.size,
       inflight: this.inflight.size,
       colliders,

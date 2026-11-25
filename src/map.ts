@@ -9,18 +9,24 @@ import { createFarField, type FarLayer } from './farfield';
 import { createRegion, type RegionMeta } from './highways';
 import {
   decodeStreamTile, LOAD_RADIUS, RESIDENT_RADIUS, StreamWorld, tileDistance,
-  type BufferView, type StreamStats, type StreamTileData, type StreamTileMeta,
+  type BufferView, type HeightSampler, type StreamStats, type StreamTileData, type StreamTileMeta,
 } from './streamtiles';
 import type { Place, RouteGraph } from './routing';
 
 /**
- * The packed map index. The core city's geometry and street rasters are streamed as 500 m
- * tiles (see streamtiles.ts); only the heightfield, ground class and minimap footprints ride
- * in map.bin with the first drive.
+ * The packed map index. The core city's geometry, its 2 m terrain and the street rasters are
+ * streamed as 500 m tiles (see streamtiles.ts); only whole-map rasters ride in map.bin with the
+ * first drive: the coarse terrain, ground class, shoreline heights and minimap footprints.
  */
 export interface MapMeta {
-  /** Heights are `y0 + u16 * yScale` on a cols x rows grid at `cell` m. */
+  /** The full 2 m grid the core was built on; heights are `y0 + u16 * yScale`. */
   terrain: { cols: number; rows: number; cell: number; x0: number; z0: number; y0: number; yScale: number };
+  /** The whole-map 8 m terrain shipped in map.bin (unloaded chunks and the height fallback). */
+  coarse: { cols: number; rows: number; cell: number; x0: number; z0: number };
+  /** The whole-map 4 m ground class, for the minimap and unloaded chunks' vertex colours. */
+  ground: { cols: number; rows: number; cell: number; x0: number; z0: number };
+  /** Shore heights are one byte per 2 m cell: `base + q * step` metres, clamped at the top. */
+  shore: { base: number; step: number };
   /** Lake-level water polygons (Lake Union, Portage Bay), projected meters, [x, z] pairs. */
   lakes: [number, number][][];
   /** Their surface height, meters above NAVD88. */
@@ -66,8 +72,12 @@ export interface FarLayerMeta {
 
 /** The decoded core map rasters. Geometry and street surfaces arrive with the stream tiles. */
 export interface MapData {
+  /** Coarse 8 m heights in metres, row-major on meta.coarse. */
   heights: Float32Array;
+  /** 4 m ground class, one byte per cell on meta.ground. */
   ground: Uint8Array;
+  /** 2 m shoreline heights, one byte per cell on meta.terrain (see meta.shore). */
+  shore: Uint8Array;
   footprints: Uint8Array;
 }
 
@@ -90,10 +100,16 @@ export interface MapRuntime {
   updateProps(camera: THREE.Vector3): void;
   /** 0 = day, 1 = night: lit windows and street lamps. */
   setNight(n: number): void;
-  /** Terrain-grid rasters, shared with the minimap. */
+  /** Whole-map rasters, shared with the minimap and water (see MapData). */
   heights: Float32Array;
   ground: Uint8Array;
+  shore: Uint8Array;
   footprints: Uint8Array;
+  /**
+   * Terrain heights for traffic, people and camps: 2 m detail where a tile is resident, else the
+   * 8 m coarse grid. `grid` carries the full-resolution bounds.
+   */
+  terrain: HeightSampler;
   /**
    * Fetch and add the far-field land and building masses. Call once, after the first frame:
    * the download and the per-layer normal passes are spread over frames so driving is not stalled.
@@ -294,17 +310,13 @@ function unpack1(packed: Uint8Array, n: number): Uint8Array {
   return out;
 }
 
-/** Undo the row-major Uint16 delta encoding and scale the heights in one pass. */
+/** Undo the row-major Uint16 delta encoding and scale the coarse heights in one pass. */
 function decodeHeights(meta: MapMeta, bin: ArrayBuffer): Float32Array {
-  const source = meta.buffers.terrain;
+  const source = meta.buffers.heights;
   const q = source.packed ? decodeDeltas(bin, source) as Uint16Array : viewOf<Uint16Array>(bin, source);
   const { y0, yScale } = meta.terrain;
   const heights = new Float32Array(q.length);
-  let prev = 0;
-  for (let i = 0; i < q.length; i++) {
-    prev = (prev + q[i]) & 0xffff;
-    heights[i] = y0 + prev * yScale;
-  }
+  for (let i = 0; i < q.length; i++) heights[i] = y0 + q[i] * yScale;
   return heights;
 }
 
@@ -329,10 +341,11 @@ function decodeFarLayer(bin: ArrayBuffer, layer: FarLayerMeta): FarLayer {
 
 /** Expand the packed rasters into the shapes the game code uses. */
 function decodeMap(meta: MapMeta, bin: ArrayBuffer): MapData {
-  const n = meta.terrain.cols * meta.terrain.rows;
-  const ground = unpack2(viewOf<Uint8Array>(bin, meta.buffers.ground), n);
-  const footprints = unpack1(viewOf<Uint8Array>(bin, meta.buffers.footprints), n);
-  return { heights: decodeHeights(meta, bin), ground, footprints };
+  const ground = unpack2(viewOf<Uint8Array>(bin, meta.buffers.ground), meta.ground.cols * meta.ground.rows);
+  const footprints = unpack1(viewOf<Uint8Array>(bin, meta.buffers.footprints), meta.terrain.cols * meta.terrain.rows);
+  // A copy, so the 6 MB map.bin buffer is not kept alive by a view into it.
+  const shore = new Uint8Array(viewOf<Uint8Array>(bin, meta.buffers.shore));
+  return { heights: decodeHeights(meta, bin), ground, shore, footprints };
 }
 
 export function buildMap(
@@ -344,14 +357,17 @@ export function buildMap(
   sunDir: THREE.Vector3,
   horizon: THREE.Color,
 ): MapRuntime {
-  // The streamed city owns the terrain chunks, the resident building/deck/landmark tiles and
-  // their colliders, and the street-surface rasters. The spawn ring is already decoded, so the
-  // taxi lands on a finished street before the first frame is drawn.
+  // The streamed city owns the terrain chunks (coarse until each tile arrives), the per-tile
+  // heightfield colliders, the resident building/deck/landmark tiles and their colliders, and the
+  // street-surface rasters. The spawn ring is already decoded, so the taxi lands on a finished
+  // street before the first frame is drawn.
   const stream = new StreamWorld(scene, physics, gradient, meta, data.heights, data.ground, fetchStreamTile, meta.spawn);
   stream.addInitial(tiles);
   performance.mark('seataxi-stream-ready');
 
-  const water = createWater(data.heights, meta.terrain, sunDir, horizon, meta.lakes, meta.lakeLevel);
+  // The water reads the 2 m shoreline raster: foam and depth follow the real seawall rather than
+  // an 8 m average of it.
+  const water = createWater(data.shore, meta.terrain, meta.shore, sunDir, horizon, meta.lakes, meta.lakeLevel);
   scene.add(water.mesh);
   if (water.lake) scene.add(water.lake);
   const props = scenery(meta, gradient);
@@ -421,7 +437,9 @@ export function buildMap(
     setNight,
     heights: data.heights,
     ground: data.ground,
+    shore: data.shore,
     footprints: data.footprints,
+    terrain: stream,
     loadFarField,
     streamHold: (x, z) => stream.streamHold(x, z),
     streamStats: () => stream.stats(),

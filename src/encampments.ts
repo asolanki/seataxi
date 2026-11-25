@@ -1,5 +1,6 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
+import type { HeightSampler } from './streamtiles';
 import type { StreetNetwork } from './streets';
 
 /**
@@ -14,8 +15,6 @@ import type { StreetNetwork } from './streets';
  * Sites are real places where encampments have stood (game meters, projected from lon/lat);
  * each one lays its tents along the sidewalk of the nearest city street.
  */
-
-interface TerrainGrid { cols: number; rows: number; cell: number; x0: number; z0: number }
 
 interface Site {
   name: string;
@@ -111,9 +110,8 @@ export class Encampments {
     scene: THREE.Scene,
     private readonly physics: RAPIER.World,
     private readonly streets: StreetNetwork,
-    private readonly heights: Float32Array,
+    private readonly terrain: HeightSampler,
     private readonly footprints: Uint8Array,
-    private readonly grid: TerrainGrid,
     gradient: THREE.Texture,
   ) {
     streets.roads.forEach((road, r) => {
@@ -247,7 +245,7 @@ export class Encampments {
       const px = cx + ux * along + -uz * off * side;
       const pz = cz + uz * along + ux * off * side;
       if (this.isBuilding(px, pz) || this.inRoadway(px, pz, seg.road)) continue;
-      out.push({ x: px, y: this.groundAt(px, pz), z: pz, yaw: Math.atan2(ux, uz) + (rnd() - 0.5) * 0.4 });
+      out.push({ x: px, y: this.terrain.heightAt(px, pz), z: pz, yaw: Math.atan2(ux, uz) + (rnd() - 0.5) * 0.4 });
     }
     return out;
   }
@@ -268,7 +266,7 @@ export class Encampments {
       const px = seg.x1 + ux * along + -uz * off;
       const pz = seg.z1 + uz * along + ux * off;
       if (this.inRoadway(px, pz, seg.road)) continue; // never parked across a junction
-      out.push({ kind, x: px, y: this.groundAt(px, pz), z: pz, yaw: Math.atan2(ux, uz), color: color(), scale: 1 });
+      out.push({ kind, x: px, y: this.terrain.heightAt(px, pz), z: pz, yaw: Math.atan2(ux, uz), color: color(), scale: 1 });
     }
     return out;
   }
@@ -304,7 +302,7 @@ export class Encampments {
   }
 
   private cellOf(x: number, z: number) {
-    const { cols, rows, cell, x0, z0 } = this.grid;
+    const { cols, rows, cell, x0, z0 } = this.terrain.grid;
     const c = THREE.MathUtils.clamp(Math.round((x - x0) / cell), 0, cols - 1);
     const r = THREE.MathUtils.clamp(Math.round((z - z0) / cell), 0, rows - 1);
     return r * cols + c;
@@ -312,9 +310,5 @@ export class Encampments {
 
   private isBuilding(x: number, z: number) {
     return this.footprints[this.cellOf(x, z)] > 0;
-  }
-
-  private groundAt(x: number, z: number) {
-    return this.heights[this.cellOf(x, z)];
   }
 }

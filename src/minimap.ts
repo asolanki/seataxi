@@ -107,7 +107,7 @@ export class Minimap {
   constructor(
     private readonly view: HTMLCanvasElement,
     meta: MapMeta,
-    heights: Float32Array,
+    shore: Uint8Array,
     ground: Uint8Array,
     footprints: Uint8Array,
     private readonly scene: Scene,
@@ -126,7 +126,7 @@ export class Minimap {
     this.base = document.createElement('canvas');
     this.base.width = Math.ceil((core.x1 - core.x0) / MPP);
     this.base.height = Math.ceil((core.z1 - core.z0) / MPP);
-    paintGround(this.base, grid, heights, ground, footprints);
+    paintGround(this.base, grid, meta.ground, meta.shore, shore, ground, footprints);
     paintStreets(this.base, core, meta.streets.roads);
 
     // Region roads are merged into the city's list, so a road crossing the seam is painted on
@@ -713,21 +713,39 @@ function regionBounds(roads: StreetNetwork['roads'], core: Rect, pad: number): R
   return { x0: x0 - pad, z0: z0 - pad, x1: x1 + pad, z1: z1 + pad };
 }
 
-/** Land, water, parks and building footprints, sampled from the core's terrain grids. */
-function paintGround(canvas: HTMLCanvasElement, grid: Grid, heights: Float32Array, ground: Uint8Array, footprints: Uint8Array) {
-  const { cols, cell } = grid;
+/**
+ * Land, water, parks and building footprints, from the whole-map rasters in map.bin: 2 m shore
+ * heights for the coast, 4 m ground class for parks, 2 m footprints for the buildings. The base
+ * canvas starts at the detail grid's origin and every raster shares it, so each sample is just
+ * the pixel's offset divided by that raster's own cell size.
+ */
+function paintGround(
+  canvas: HTMLCanvasElement,
+  terrain: Grid,
+  groundGrid: Grid,
+  shoreSpec: { base: number; step: number },
+  shore: Uint8Array,
+  ground: Uint8Array,
+  footprints: Uint8Array,
+) {
   const ctx = canvas.getContext('2d')!;
   const img = ctx.createImageData(canvas.width, canvas.height);
-  const heightAt = sampler(grid, heights);
-  const footprintAt = sampler(grid, footprints);
+  const shoreAt = sampler(terrain, shore);
+  const footprintAt = sampler(terrain, footprints);
+  const { cols: gcols, rows: grows, cell: gcell } = groundGrid;
   for (let j = 0; j < canvas.height; j++) {
-    const fz = ((j + 0.5) * MPP) / cell;
+    // Rows/columns in the detail grid: the canvas covers exactly that grid's rectangle.
+    const fz = ((j + 0.5) * MPP) / terrain.cell;
     for (let i = 0; i < canvas.width; i++) {
-      const fx = ((i + 0.5) * MPP) / cell;
+      const fx = ((i + 0.5) * MPP) / terrain.cell;
       let color = COLORS.land;
-      if (heightAt(fx, fz) < WATER_LEVEL) color = COLORS.water;
+      if (shoreAt(fx, fz) * shoreSpec.step + shoreSpec.base < WATER_LEVEL) color = COLORS.water;
       else if (footprintAt(fx, fz) > 0.5) color = COLORS.building;
-      else if (ground[Math.round(fz) * cols + Math.round(fx)] === 1) color = COLORS.park;
+      else {
+        const gc = Math.min(Math.max(Math.round((fx * terrain.cell) / gcell), 0), gcols - 1);
+        const gr = Math.min(Math.max(Math.round((fz * terrain.cell) / gcell), 0), grows - 1);
+        if (ground[gr * gcols + gc] === 1) color = COLORS.park;
+      }
       const o = (j * canvas.width + i) * 4;
       img.data[o] = color[0];
       img.data[o + 1] = color[1];

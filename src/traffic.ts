@@ -1,6 +1,7 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import type { HeightSampler } from './streamtiles';
 import type { StreetNetwork } from './streets';
 
 /**
@@ -23,14 +24,6 @@ export interface TrafficCarState {
   position: THREE.Vector3;
   velocity: THREE.Vector3;
   heading: THREE.Vector3;
-}
-
-interface TerrainGrid {
-  cols: number;
-  rows: number;
-  cell: number;
-  x0: number;
-  z0: number;
 }
 
 const enum Arch {
@@ -695,8 +688,7 @@ export class Traffic {
     scene: THREE.Scene,
     private readonly physics: RAPIER.World,
     streets: StreetNetwork,
-    private readonly heights: Float32Array,
-    private readonly grid: TerrainGrid,
+    private readonly terrain: HeightSampler,
     signals: { x: number; y: number; z: number; r: number }[],
     gradient: THREE.Texture,
   ) {
@@ -715,13 +707,14 @@ export class Traffic {
     this.nodePhase = new Float32Array(0);
     // The region starts where the core terrain grid stops; any motorway point outside it marks
     // the region's motorways (the city's I-5 stays a city road with its city traffic).
-    const x1 = grid.x0 + grid.cols * grid.cell;
-    const z1 = grid.z0 + grid.rows * grid.cell;
+    const { x0, z0, cols, rows, cell } = terrain.grid;
+    const x1 = x0 + cols * cell;
+    const z1 = z0 + rows * cell;
     const outside = (road: StreetNetwork['roads'][number]) => {
       for (let i = 0; i < road.p.length; i += 2) {
         const x = road.p[i];
         const z = road.p[i + 1];
-        if (x < grid.x0 + 4 || x > x1 - 4 || z < grid.z0 + 4 || z > z1 - 4) return true;
+        if (x < x0 + 4 || x > x1 - 4 || z < z0 + 4 || z > z1 - 4) return true;
       }
       return false;
     };
@@ -1087,20 +1080,6 @@ export class Traffic {
     });
   }
 
-  private groundY(x: number, z: number) {
-    const { cols, rows, cell, x0, z0 } = this.grid;
-    const fx = (x - x0) / cell;
-    const fz = (z - z0) / cell;
-    const c = Math.min(Math.max(Math.floor(fx), 0), cols - 2);
-    const r = Math.min(Math.max(Math.floor(fz), 0), rows - 2);
-    const tx = Math.min(Math.max(fx - c, 0), 1);
-    const tz = Math.min(Math.max(fz - r, 0), 1);
-    const k = r * cols + c;
-    const hs = this.heights;
-    return (hs[k] * (1 - tx) + hs[k + 1] * tx) * (1 - tz) +
-      (hs[k + cols] * (1 - tx) + hs[k + cols + 1] * tx) * tz;
-  }
-
   /** Lane centre, right of travel for a two-way road; one-way roads pick either lane. */
   private laneOf(a: Vehicle) {
     if (a.free) return this.freewayLat(a.road, a.laneIdx);
@@ -1247,7 +1226,7 @@ export class Traffic {
     for (let i = 0; i + 1 < ys.length; i++) {
       const mx = (p[i * 2] + p[i * 2 + 2]) * 0.5;
       const mz = (p[i * 2 + 1] + p[i * 2 + 3]) * 0.5;
-      lift = Math.max(lift, (ys[i] + ys[i + 1]) * 0.5 - this.groundY(mx, mz));
+      lift = Math.max(lift, (ys[i] + ys[i + 1]) * 0.5 - this.terrain.heightAt(mx, mz));
     }
     if (lift < DECK_LIFT) {
       this.deckY[road] = null;
@@ -1926,11 +1905,11 @@ export class Traffic {
     const rz = fx;
     const hw = spec.halfW;
     const hl = spec.halfL;
-    const yF = this.groundY(v.px + fx * hl, v.pz + fz * hl);
-    const yB = this.groundY(v.px - fx * hl, v.pz - fz * hl);
-    const yR = this.groundY(v.px + rx * hw, v.pz + rz * hw);
-    const yL = this.groundY(v.px - rx * hw, v.pz - rz * hw);
-    v.py = this.groundY(v.px, v.pz);
+    const yF = this.terrain.heightAt(v.px + fx * hl, v.pz + fz * hl);
+    const yB = this.terrain.heightAt(v.px - fx * hl, v.pz - fz * hl);
+    const yR = this.terrain.heightAt(v.px + rx * hw, v.pz + rz * hw);
+    const yL = this.terrain.heightAt(v.px - rx * hw, v.pz - rz * hw);
+    v.py = this.terrain.heightAt(v.px, v.pz);
     v.pitch = THREE.MathUtils.clamp(-Math.atan2(yF - yB, 2 * hl), -0.28, 0.28);
     v.roll = THREE.MathUtils.clamp(Math.atan2(yL - yR, 2 * hw), -0.24, 0.24);
   }
