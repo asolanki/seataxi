@@ -206,6 +206,200 @@ export function collectFootprints(
   return { outlines, parts };
 }
 
+// ---------- residential land ----------
+/**
+ * Seattle's house blocks carry almost no OSM landuse=residential (the playable core has two
+ * polygons), so the residential ground has to be read off what is built there. A block of
+ * small house footprints away from shops is a house block; a cluster of shop nodes makes a
+ * storefront strip; a campus or downtown fills its blocks with big non-house footprints and
+ * reads not residential. The mix is accumulated on a 24 m grid over the whole map, box-blurred,
+ * and sampled by the ground classifier (for yard lawns) and the building styler (for siding).
+ *
+ * The blur is what makes it a *block* rule: one corner store does not turn its street's houses
+ * into shops, and one large apartment block does not erase the lawns of the houses around it.
+ */
+const LAND_CELL = 24;
+/** House-mix blur radius (coarse cells): ~48 m, the block around the point; a 90 m radius let
+ * First Hill and Pike/Pine borrow the houses behind them and grow lawns in the shopfronts. */
+const LAND_BLUR = 2;
+/** Shop blur radius: ~24 m, the frontage either side of a shop node. */
+const SHOP_BLUR = 1;
+/** A block needs this many house-like footprints before it reads residential. */
+const LAND_MIN_HOUSES = 2;
+/** House share of the block's footprint area; civic and commercial stock counts against it. */
+const LAND_HOUSE_SHARE = 0.5;
+/** Footprint ceiling (m²) for an untagged building on a house block to be a house. Queen Anne's
+ * big old homes on Highland Drive run 400–500 m² and are mapped `building=yes`. */
+const HOUSE_FOOTPRINT = 450;
+/** Shop credit (m²) for one mapped shop node. 34th Ave's converted-house shops are nodes only,
+ * so a handful in a 24 m window have to clear the threshold; a lone corner café must not. */
+const SHOP_NODE_CREDIT = 300;
+/** Shop intensity (m²-equivalent within 24 m) above which a frontage is commercial. Five shop
+ * nodes in a window clear it; one corner café (300–600) does not turn its block into retail. */
+export const SHOPFRONT_AREA = 1500;
+
+const HOUSE_STYLE_TYPES = /^(house|detached|semidetached_house|terrace|bungalow|cabin|farmhouse|houseboat|static_caravan)$/;
+const RESIDENTIAL_TYPES = /^(apartments|residential|dormitory)$/;
+/** Garages and sheds in back yards count as residential land, but they are not houses. */
+const YARD_TYPES = /^(garage|garages|shed|carport|hut|greenhouse)$/;
+const COMMERCIAL_TYPES = /^(retail|commercial|office|hotel|supermarket|kiosk|mall)$/;
+/** Building types that are a shop by themselves, even before any shop node is mapped. */
+const SHOP_TYPES = /^(retail|commercial|supermarket|kiosk|mall)$/;
+/** Amenities that draw a shopfront: a café or a bank, not a school or a church. */
+const SHOP_AMENITY = /^(restaurant|cafe|bar|pub|fast_food|food_court|ice_cream|bank|atm|pharmacy|marketplace|fuel|bakery|butcher|deli|greengrocer|convenience|department_store|clothes|shoes|books|gift|florist|hardware|electronics|mobile_phone|furniture|jewelry|sports|toys|music|art|antiques|pet|beauty|hairdresser|laundry|dry_cleaning|travel_agency|post_office|bureau_de_change|money_transfer|car_rental|bicycle_rental|internet_cafe|nightclub|theatre|cinema|vending_machine)$/;
+const shopUse = (t: Tags) => !!(t.shop || t.office || t.tourism || t.craft || SHOP_AMENITY.test(t.amenity ?? ''));
+
+/** What the block around a point is built of, sampled by the ground and building passes. */
+export interface ResidentialLand {
+  /** 0..1 house dominance within ~48 m: 1 is a block of houses, 0 is downtown or a campus. */
+  score(x: number, z: number): number;
+  /** Shop intensity (m²-equivalent) within ~24 m; above SHOPFRONT_AREA the frontage is retail. */
+  shops(x: number, z: number): number;
+  /** OSM landuse=residential polygon. */
+  zoned(x: number, z: number): boolean;
+  /** A mapped driveway or parking aisle is paved through here (2 m terrain cells). */
+  paved(x: number, z: number): boolean;
+}
+
+export function residentialLand(osm: OsmData, outlines: Footprint[]): ResidentialLand {
+  const cols = Math.ceil((COLS * CELL) / LAND_CELL);
+  const rows = Math.ceil((ROWS * CELL) / LAND_CELL);
+  const n = cols * rows;
+  const index = (x: number, z: number) => {
+    const c = Math.floor((x - X0) / LAND_CELL);
+    const r = Math.floor((z - Z0) / LAND_CELL);
+    return c >= 0 && r >= 0 && c < cols && r < rows ? r * cols + c : -1;
+  };
+
+  // Each footprint's area goes to the coarse cell holding its centre. A block-scale rule needs
+  // no better than that; parts are skipped so a skyscraper is not counted four times.
+  const houseArea = new Float32Array(n);
+  const otherArea = new Float32Array(n);
+  const houseCount = new Float32Array(n);
+  const shopArea = new Float32Array(n);
+  for (const f of outlines) {
+    const area = Math.abs(signedArea(f.outer));
+    if (area < 6) continue;
+    const type = (f.tags.building ?? '').toLowerCase();
+    if (type === 'roof' || type === 'carport') continue;
+    const [x, z] = centroid(f.outer);
+    const k = index(x, z);
+    if (k < 0) continue;
+    const commercial = commercialUse(f.tags) || COMMERCIAL_TYPES.test(type);
+    const house = !commercial && (HOUSE_STYLE_TYPES.test(type) || (type === '' || type === 'yes') && area <= HOUSE_FOOTPRINT);
+    const residential = house || (!commercial && RESIDENTIAL_TYPES.test(type)) || YARD_TYPES.test(type);
+    if (commercial) shopArea[k] += area;
+    else if (residential) { houseArea[k] += area; houseCount[k] += 1; }
+    else otherArea[k] += area;
+  }
+  for (const [id, tags] of osm.nodeTags) {
+    if (!shopUse(tags)) continue;
+    const p = osm.nodes.get(id);
+    if (!p) continue;
+    const k = index(p[0], p[1]);
+    if (k >= 0) shopArea[k] += SHOP_NODE_CREDIT;
+  }
+  const blur = (src: Float32Array, radius: number): Float32Array => {
+    const out = new Float32Array(n);
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        let sum = 0;
+        for (let dr = -radius; dr <= radius; dr++) {
+          const r2 = r + dr;
+          if (r2 < 0 || r2 >= rows) continue;
+          for (let dc = -radius; dc <= radius; dc++) {
+            const c2 = c + dc;
+            if (c2 >= 0 && c2 < cols) sum += src[r2 * cols + c2];
+          }
+        }
+        out[r * cols + c] = sum;
+      }
+    }
+    return out;
+  };
+  const house = blur(houseArea, LAND_BLUR);
+  const other = blur(otherArea, LAND_BLUR);
+  const count = blur(houseCount, LAND_BLUR);
+  const shops = blur(shopArea, SHOP_BLUR);
+
+  // OSM's rare residential zoning polygons veto nothing and are trusted as residential ground.
+  const zonedMask = new Uint8Array(n);
+  const fillZoned = (ring: Ring) => {
+    const b = ringBounds(ring);
+    for (let r = Math.max(0, Math.floor((b.minZ - Z0) / LAND_CELL)); r <= Math.min(rows - 1, Math.ceil((b.maxZ - Z0) / LAND_CELL)); r++) {
+      for (let c = Math.max(0, Math.floor((b.minX - X0) / LAND_CELL)); c <= Math.min(cols - 1, Math.ceil((b.maxX - X0) / LAND_CELL)); c++) {
+        const k = r * cols + c;
+        if (!zonedMask[k] && pointInRing(X0 + (c + 0.5) * LAND_CELL, Z0 + (r + 0.5) * LAND_CELL, ring)) zonedMask[k] = 1;
+      }
+    }
+  };
+  const byId = new Map(osm.ways.map((w) => [w.id, w]));
+  for (const w of osm.ways) {
+    if (w.tags.landuse !== 'residential') continue;
+    const ring = wayRing(w, osm.nodes);
+    if (ring) fillZoned(ring);
+  }
+  for (const rel of osm.relations) {
+    if (rel.tags.landuse !== 'residential') continue;
+    for (const ring of relationRings(rel, byId, osm.nodes, 'outer')) fillZoned(ring);
+  }
+
+  // Driveways and parking aisles from OSM: the yards' paved cuts. They are not roads (the
+  // street builder skips them), so the lawn pass would otherwise grow grass over every driveway.
+  const pavedMask = new Uint8Array(COLS * ROWS);
+  const markPaved = (pts: [number, number][]) => {
+    for (let i = 1; i < pts.length; i++) {
+      const [ax, az] = pts[i - 1];
+      const [bx, bz] = pts[i];
+      const steps = Math.max(1, Math.ceil(Math.hypot(bx - ax, bz - az) / 1.2));
+      for (let k = 0; k <= steps; k++) {
+        const c = Math.round((ax + ((bx - ax) * k) / steps - X0) / CELL);
+        const r = Math.round((az + ((bz - az) * k) / steps - Z0) / CELL);
+        if (c >= 0 && r >= 0 && c < COLS && r < ROWS) pavedMask[r * COLS + c] = 1;
+      }
+    }
+  };
+  for (const w of osm.ways) {
+    if (w.tags.highway !== 'service' || !/^(driveway|parking_aisle|drive-through)$/.test(w.tags.service ?? '')) continue;
+    markPaved(w.nodes.map((id) => osm.nodes.get(id)).filter((p): p is [number, number] => !!p));
+  }
+
+  return {
+    score(x, z) {
+      const k = index(x, z);
+      if (k < 0 || count[k] < LAND_MIN_HOUSES) return 0;
+      const h = house[k];
+      return Math.min(1, h / (h + other[k] * 1.6 + 1));
+    },
+    shops(x, z) {
+      const k = index(x, z);
+      return k < 0 ? 0 : shops[k];
+    },
+    zoned(x, z) {
+      const k = index(x, z);
+      return k >= 0 && zonedMask[k] === 1;
+    },
+    paved(x, z) {
+      const c = Math.round((x - X0) / CELL);
+      const r = Math.round((z - Z0) / CELL);
+      return c >= 0 && r >= 0 && c < COLS && r < ROWS && pavedMask[r * COLS + c] === 1;
+    },
+  };
+}
+
+/** True for the house stock: tagged houses and untagged small footprints on a house block. */
+function houseAt(f: Footprint, area: number, land: ResidentialLand): boolean {
+  const type = (f.tags.building ?? '').toLowerCase();
+  if (commercialUse(f.tags) || COMMERCIAL_TYPES.test(type)) return false;
+  const [x, z] = centroid(f.outer);
+  // A shop strip is still a shop strip: its old houses keep a storefront, not siding.
+  if (land.shops(x, z) > SHOPFRONT_AREA) return false;
+  if (HOUSE_STYLE_TYPES.test(type)) return true;
+  // building=residential is mostly small apartment houses here; the big ones are apartments.
+  if (type === 'residential') return area <= 400;
+  return (type === '' || type === 'yes') && area <= HOUSE_FOOTPRINT && land.score(x, z) >= LAND_HOUSE_SHARE;
+}
+
 // ---------- heights & style ----------
 /**
  * Storey height for heights derived from building:levels. Tagged heights over tagged levels in the
@@ -327,7 +521,7 @@ interface Heights { top: number; base: number; estimated: boolean; roof: Roof }
  * Heights per Simple 3D Buildings: `height` includes the roof, `building:levels` doesn't (the roof sits
  * on top of them). The roof is `roof:height`, else `roof:levels` storeys, else a pitch for its shape.
  */
-function buildingHeight(f: Footprint, area: number, district: District, frame: RoofFrame): Heights {
+function buildingHeight(f: Footprint, area: number, district: District, frame: RoofFrame, house: boolean): Heights {
   const t = f.tags;
   // A hand-checked look stands in for the tags OSM leaves out (Sutton Place has no height at all).
   const look = BUILDING_LOOKS[f.id];
@@ -347,7 +541,7 @@ function buildingHeight(f: Footprint, area: number, district: District, frame: R
   const canopy = type === 'roof' || type === 'carport';
   // A `building=yes` with a shop or amenity is a storefront or a hall, not a house: the house
   // massing and pitched-roof guesses below would turn Madrona's 34th Ave block into cottages.
-  const commercial = !!(t.shop || t.office || t.tourism || (t.amenity && t.amenity !== 'place_of_worship'));
+  const commercial = commercialUse(t);
 
   let walls: number;
   let estimated = false;
@@ -356,7 +550,10 @@ function buildingHeight(f: Footprint, area: number, district: District, frame: R
   else {
     estimated = true;
     const guess =
-      type === 'house' || type === 'detached' || type === 'shed' || type === 'garage' || type === 'hut' ? 2
+      // Houses: 1-storey bungalows to 2.5-storey foursquares, the stock of Queen Anne, Madrona
+      // and the Central District. The old flat two storeys made a whole block read as one.
+      house ? (hash01(f.id + 43) < 0.18 ? 1 : hash01(f.id + 43) < 0.8 ? 2 : 2.5)
+      : type === 'house' || type === 'detached' || type === 'shed' || type === 'garage' || type === 'hut' ? 2
       : type === 'apartments' || type === 'residential' || type === 'dormitory' ? 5
       : type === 'office' ? (district === 'downtown' || district === 'slu' ? 12 : 5)
       : type === 'commercial' || type === 'retail' ? (area > 2500 ? 6 : 3)
@@ -385,7 +582,9 @@ function buildingHeight(f: Footprint, area: number, district: District, frame: R
     // hipped roof; a small chapel keeps the steep gable.
     shape = area > 700 || f.outer.length > 9 ? 'hipped' : 'gabled';
     roofHeight = Math.min(frame.B * (shape === 'hipped' ? 0.55 : 0.7), 9);
-  } else if (!shapeTag && HOUSE.test(type) && walls - minHeight < 12 && f.holes.length === 0 && hash01(f.id) > 0.35) {
+  } else if (!shapeTag && (HOUSE.test(type) || house) && walls - minHeight < 12 && f.holes.length === 0 && hash01(f.id) > 0.12) {
+    // Most of Seattle's house stock is a gable over a ridge with a hipped share; a fifth of the
+    // new infill is flat-roofed, so the block is not a row of identical cottages.
     shape = hash01(f.id + 17) < 0.3 ? 'hipped' : 'gabled';
     roofHeight = Math.min(frame.B * 0.6, HOUSE_ROOF_MAX);
   } else if (!shapeTag && (type === 'yes' || type === '') && !commercial && HOUSE_DISTRICTS.includes(district) && area < 240
@@ -432,6 +631,7 @@ export const enum Facade {
   Garage = 6, // open parking decks
   Diagrid = 7, // glass skin behind a diamond steel net (Central Library)
   Tiled = 8, // fine mosaic cladding (Sutton Place's lavender tile) under a ribbon window grid
+  House = 9, // painted lap siding, punched sash windows and a door (Seattle's house blocks)
 }
 
 /**
@@ -499,9 +699,28 @@ const MATERIAL_WALL: Record<string, string> = {
 const GLASS_WALLS = ['#5f7686', '#6d8797', '#4f6676', '#7f949e', '#56707e'];
 /** Hospital walls are pale concrete and precast panel, not the district's painted stock. */
 const HOSPITAL_WALLS = ['#cfc9bb', '#c2c4bd', '#b6b9b1', '#d7d0c2', '#b9b4a8'];
+/** Queen Anne's south-slope apartment blocks are 1920s brick and stucco, not Seattle Center grey. */
+const APARTMENT_WALLS = ['#b8ae9c', '#c9bda9', '#a98a70', '#9c6f58', '#d6cbb6', '#b3a68f', '#c4b39c'];
 const ROOF_MATERIAL: Record<string, string> = { glass: '#7f949e', grass: '#5d7a45', copper: '#5f8f7a', asphalt_shingle: '#4a4744' };
+/**
+ * Painted house stock: Seattle's clapboard and shingle houses are grey, sage, navy, cream and
+ * rust, not the district palettes' shop colours. The west sides (Queen Anne, Madrona, the CD)
+ * keep their paint in the same few families; the palette mixes them deterministically by way id.
+ */
+const HOUSE_WALLS = [
+  '#b9bcb2', '#a8ada4', '#8f9a91', '#6f8078', '#7f8f7a', '#5f6f62', // greys and sage
+  '#3f5566', '#4a5f70', '#5b6d7a', '#2f4657', // navy and slate blue
+  '#e8e2d2', '#dcd5c2', '#cfc3ab', '#e2dccb', // cream and buff
+  '#a86f52', '#8a4a3a', '#9c5a44', '#b5825f', // rust and brick red
+  '#d8cfb8', '#c4c8b6', '#adbaa8', // straw green
+];
+/** House roofs are asphalt shingle, tar and moss: much darker than the walls they sit on. */
+const HOUSE_ROOF = new THREE.Color('#3f3c38');
 
-function styleFor(f: Footprint, height: number, district: District, signed: boolean): Style {
+/** A shop, office or public amenity: a storefront, not a house. Churches are halls, not shops. */
+const commercialUse = (t: Tags) => !!(t.shop || t.office || t.tourism || t.craft || (t.amenity && t.amenity !== 'place_of_worship'));
+
+function styleFor(f: Footprint, height: number, district: District, signed: boolean, house: boolean, storefront: boolean): Style {
   const palette = DISTRICT_STYLE[district];
   const t = f.tags;
   const seed = hash01(f.id);
@@ -513,8 +732,9 @@ function styleFor(f: Footprint, height: number, district: District, signed: bool
   // Only untagged buildings draw their material from the district's odds.
   const tower = height > 45;
   const hospital = type === 'hospital' || t.amenity === 'hospital' || t.healthcare === 'hospital';
-  const glassy = material === 'glass' || material === 'mirror' || (!material && !hospital && tower && seed < palette.glass + (height > 90 ? 0.25 : 0));
-  const brick = material === 'brick' || (!material && !glassy && !tower && !hospital && seed > 1 - (palette.brickShare ?? palette.brick.length * 0.12));
+  const apartment = RESIDENTIAL_TYPES.test(type) || type === 'dormitory';
+  const glassy = material === 'glass' || material === 'mirror' || (!material && !hospital && !house && tower && seed < palette.glass + (height > 90 ? 0.25 : 0));
+  const brick = material === 'brick' || (!material && !glassy && !tower && !hospital && !house && seed > 1 - (palette.brickShare ?? palette.brick.length * 0.12));
   // Clad low-rises (MoPOP's steel skin, sheds) and anything tagged windowless show no window grid.
   const windowless = (!tower && (material === 'metal' || material === 'steel' || material === 'aluminium'))
     || t.windows === 'no' || t.window === 'no' || t['building:windows'] === 'no';
@@ -522,32 +742,40 @@ function styleFor(f: Footprint, height: number, district: District, signed: bool
   let wall: THREE.Color;
   if (tagged) wall = tagged;
   else if (hospital) wall = new THREE.Color(pick(HOSPITAL_WALLS, seed));
+  else if (apartment && !house && district === 'center' && height < 30) wall = new THREE.Color(pick(APARTMENT_WALLS, hash01(f.id + 7)));
   else if (glassy) wall = new THREE.Color(pick(GLASS_WALLS, seed));
   else if (brick) wall = new THREE.Color(pick(palette.brick, hash01(f.id + 3)));
   else if (material in MATERIAL_WALL) wall = new THREE.Color(MATERIAL_WALL[material]);
+  else if (house) wall = new THREE.Color(pick(HOUSE_WALLS, hash01(f.id + 5)));
   else {
     wall = new THREE.Color(pick(palette.walls, seed));
     // Tall towers in a low-rise palette still read as towers: cool them toward stone.
     if (tower) wall.lerp(new THREE.Color('#8f9aa2'), 0.45);
   }
-  wall.offsetHSL((seed - 0.5) * 0.02, 0, (seed - 0.5) * 0.05);
+  // Painted stock fades in the rain: a touch of value and hue jitter per house.
+  wall.offsetHSL((seed - 0.5) * (house ? 0.03 : 0.02), 0, (seed - 0.5) * (house ? 0.09 : 0.05));
   // A hand-checked look (BUILDING_LOOKS) sets the wall outright, after the district jitter.
   const look = BUILDING_LOOKS[f.id];
   if (look?.wall) wall = new THREE.Color(look.wall);
 
   const roofMaterial = ROOF_MATERIAL[(t['roof:material'] ?? '').toLowerCase()];
-  const roof = parseColour(t['roof:colour']) ?? (roofMaterial ? new THREE.Color(roofMaterial) : wall.clone().lerp(ROOF_DARK, 0.6));
+  const roof = parseColour(t['roof:colour'])
+    ?? (roofMaterial ? new THREE.Color(roofMaterial) : wall.clone().lerp(house ? HOUSE_ROOF : ROOF_DARK, house ? 0.85 : 0.6));
 
+  // Storefronts only where OSM says people shop: a mapped shop/amenity in the building, a
+  // shop POI at its door, or the shop strip the block context found. Everything else is a
+  // house (siding, punched sashes) or an apartment/institution (plain punched windows);
+  // the old rule gave every low-rise in an awning district a shopfront band.
   const facade = look?.facade ?? (
     type === 'parking' || type === 'garage' || t.amenity === 'parking' ? Facade.Garage
     : windowless ? Facade.Plain
     : hospital ? Facade.Punched
     : glassy ? Facade.Curtain
-    // A named shop is a shopfront whatever the height dice say: its sign hangs over a storefront.
-    : (signed || height < 16) && palette.awnings ? Facade.Storefront
+    : signed || commercialUse(t) || storefront || SHOP_TYPES.test(type) ? Facade.Storefront
+    : house ? Facade.House
     : Facade.Punched);
 
-  const awning = palette.awnings && facade !== Facade.Garage && facade !== Facade.Tiled && height < 40
+  const awning = facade === Facade.Storefront && palette.awnings && height < 40
     && (signed || hash01(f.id + 11) < 0.7) ? new THREE.Color(pick(palette.awnings, hash01(f.id + 5))) : null;
   return { wall, roof, seed, facade, awning };
 }
@@ -663,6 +891,10 @@ export interface Solid {
   roof: Roof;
   /** The building's tallest solid: the only one that gets a rooftop penthouse. */
   summit: boolean;
+  /** House-like: painted siding, punched sashes, a stoop; never a storefront band. */
+  house: boolean;
+  /** Shop frontage: OSM has a shop here, or the block is a shop strip. */
+  storefront: boolean;
 }
 
 const segmentDistance = (x: number, z: number, [ax, az]: [number, number], [bx, bz]: [number, number]) => {
@@ -726,6 +958,7 @@ export function planSolids(
   terrain: Float32Array,
   streetPoints: StreetPoints,
   excluded: (f: Footprint) => boolean,
+  land: ResidentialLand,
 ): Solid[] {
   const meanGround = (ring: Ring) => ring.reduce((s, [x, z]) => s + sampleGrid(terrain, x, z), 0) / ring.length;
   const parentOf = new Map<Footprint, Footprint>();
@@ -760,7 +993,13 @@ export function planSolids(
     // Reaching out over the bay (the seabed is under part of it), or a named pier shed: a pier building.
     const pier = lowestGround(f, terrain) <= SEABED + 0.5 || /^pier \d+\b/i.test(f.tags.name ?? '');
     const district = pier ? 'pier' : districtAt(...centroid(f.outer));
-    const h = buildingHeight(f, area, district, roofFrame(f.outer, f.tags));
+    // Parts take the house/storefront context of the outline they stand in, so an apartment or a
+    // shop does not grow a siding-clad wing just because its roof part is small.
+    const owner = parentOf.get(f) ?? f;
+    const house = !pier && houseAt(owner, Math.abs(signedArea(owner.outer)), land);
+    const [ox, oz] = centroid(owner.outer);
+    const storefront = !pier && land.shops(ox, oz) > SHOPFRONT_AREA;
+    const h = buildingHeight(f, area, district, roofFrame(f.outer, f.tags), house);
     const massing = MASSING.get(f.id);
     if (massing) h.top = massing.sections[massing.sections.length - 1].y;
     if (h.top < 2.2) return null;
@@ -777,6 +1016,7 @@ export function planSolids(
       canopy: type === 'roof' || type === 'carport',
       spans: type === 'bridge' || f.tags['building:part'] === 'bridge' || parseInt(f.tags.layer ?? '0', 10) >= 1,
       roof: underParts ? { ...h.roof, shape: 'flat', height: 0 } : h.roof,
+      house, storefront,
     };
     drafts.push(d);
     return d;
@@ -855,6 +1095,7 @@ export function planSolids(
     solids.push({
       f: d.f, district: d.district, area: d.area, ref: d.ref, height: d.height, bottom, top, estimated: d.estimated,
       overhead, passage: overhead ? null : streets, ceiling, underParts: d.underParts, roof: d.roof, summit: true,
+      house: d.house, storefront: d.storefront,
     });
   }
   // Only a building's tallest solid is its summit: setbacks and podiums carry no penthouse.
@@ -874,12 +1115,13 @@ export function buildBuildings(
   terrain: Float32Array,
   streets: StreetProbe,
   streetPoints: StreetPoints,
+  land: ResidentialLand,
   excluded: (f: Footprint) => boolean,
   signs: StorefrontSign[] = [],
-): { mesh: MeshData; total: number; estimated: number; lifted: number } {
+): { mesh: MeshData; total: number; estimated: number; lifted: number; houses: number; storefronts: number } {
   const mesh = new MeshData('building');
   // Hand-built landmarks stand in for their OSM outlines (and so all their parts).
-  const solids = planSolids(outlines, parts, terrain, streetPoints, (f) => excluded(f) || LANDMARK_WAYS.has(f.id));
+  const solids = planSolids(outlines, parts, terrain, streetPoints, (f) => excluded(f) || LANDMARK_WAYS.has(f.id), land);
   // Attach each sign to the smallest footprint that contains its door, preferring the outline
   // over a building:part (a part may cover only the ground floor the shop sits in). A big host
   // (the Market arcade, a Broadway block) may carry two boards, never more: the second sign
@@ -908,7 +1150,13 @@ export function buildBuildings(
     if (list.length < 2) list.push(sign);
     signed.set(host.id, list);
   }
-  for (const s of solids) extrude(mesh, s, terrain, streets, signed.get(s.f.id));
+  let houses = 0;
+  let storefronts = 0;
+  for (const s of solids) {
+    const facade = extrude(mesh, s, terrain, streets, signed.get(s.f.id));
+    if (facade === Facade.House) houses++;
+    else if (facade === Facade.Storefront) storefronts++;
+  }
   amazonSpheres(mesh, parts, terrain);
   climatePledgeArena(mesh, parts, terrain);
   return {
@@ -916,6 +1164,8 @@ export function buildBuildings(
     total: solids.length,
     estimated: solids.filter((s) => s.estimated).length,
     lifted: solids.filter((s) => s.ceiling > -Infinity).length,
+    houses,
+    storefronts,
   };
 }
 
@@ -990,13 +1240,13 @@ function passageLintel(x: number, z: number, runs: StreetRun[]): number | null {
   return lintel;
 }
 
-function extrude(mesh: MeshData, s: Solid, terrain: Float32Array, streets: StreetProbe, signs?: StorefrontSign[]) {
+function extrude(mesh: MeshData, s: Solid, terrain: Float32Array, streets: StreetProbe, signs?: StorefrontSign[]): Facade {
   const { f, area, height, bottom, district, roof } = s;
-  const style = styleFor(f, height, district, !!signs?.length);
+  const style = styleFor(f, height, district, !!signs?.length, s.house, s.storefront);
   const massing = MASSING.get(f.id);
   if (massing) {
     extrudeMassing(mesh, s, massing, style, terrain);
-    return;
+    return style.facade;
   }
   // Overlapping parts often share walls and roof heights: each part steps in and up by its own few
   // centimeters so coincident faces of differently coloured parts never fight (MoPOP's skins).
@@ -1047,16 +1297,19 @@ function extrude(mesh: MeshData, s: Solid, terrain: Float32Array, streets: Stree
 
   // Awnings over street-facing ground floors.
   if (style.awning && !s.overhead && !s.passage && height > 4.5) addAwnings(mesh, outer, f.id, style.awning, terrain, streets);
+  // A house's front stoop: one shallow concrete step where the house faces the street. Real
+  // Seattle houses all have one, and it is the only geometry that reads "house" from the kerb.
+  if (s.house && !s.overhead && !s.passage && !f.tags['building:part'] && height > 4) addStoop(mesh, outer, f.id, terrain, streets);
   if (signs?.length && !s.passage && height > 5) for (const sign of signs) storefrontSign(mesh, outer, sign, terrain, streets);
 
   if (roof.shape !== 'flat') {
     pitchedRoof(mesh, outer, eaves, roof, style);
-    return;
+    return style.facade;
   }
   // Flat roof with a parapet and rooftop kit. An outline drawn under its parts stays a plain slab:
   // anything on it would poke through the parts.
   cap(mesh, outer, holes, top, style.roof, style.seed, Facade.Roof);
-  if (s.underParts) return;
+  if (s.underParts) return style.facade;
 
   // Parapet: the outer wall carried past the roof line (the material is double-sided).
   const parapet = height > 45 ? 1.6 : 0.9;
@@ -1073,7 +1326,7 @@ function extrude(mesh: MeshData, s: Solid, terrain: Float32Array, streets: Stree
 
   // Rooftop kit: a mechanical penthouse on a tower whose height is a guess (a tagged height is
   // already the real roofline), HVAC units on mid-size roofs. Setbacks below the summit stay bare.
-  if (!s.summit) return;
+  if (!s.summit) return style.facade;
   const b = ringBounds(outer);
   const bw = b.maxX - b.minX;
   const bd = b.maxZ - b.minZ;
@@ -1099,6 +1352,7 @@ function extrude(mesh: MeshData, s: Solid, terrain: Float32Array, streets: Stree
       }
     }
   }
+  return style.facade;
 }
 
 // ---------- pitched roofs ----------
@@ -1505,6 +1759,52 @@ function addAwnings(mesh: MeshData, outer: Ring, id: number, color: THREE.Color,
   }
 }
 
+const STOOP_COLOUR = new THREE.Color('#b9b3a7');
+/** Stoop depth (m) from the wall, and its rise above the yard. */
+const STOOP_DEPTH = 1.1;
+const STOOP_RISE = 0.34;
+
+/**
+ * A house's front stoop: one shallow concrete slab on the street-facing wall. It is cheap (five
+ * quads), collidable like the house, and it is what makes a painted box read as a front door
+ * rather than a storefront from the kerb. Corner houses take the wall closest to the street.
+ */
+function addStoop(mesh: MeshData, outer: Ring, id: number, terrain: Float32Array, streets: StreetProbe) {
+  let best: { x: number; z: number; dx: number; dz: number; nx: number; nz: number; len: number; d: number } | null = null;
+  for (let i = 0; i < outer.length; i++) {
+    const [ax, az] = outer[i];
+    const [bx, bz] = outer[(i + 1) % outer.length];
+    const len = Math.hypot(bx - ax, bz - az);
+    if (len < 1.6) continue;
+    const dx = (bx - ax) / len;
+    const dz = (bz - az) / len;
+    // Outward normal for a negative-area ring (see orient()).
+    const nx = -dz;
+    const nz = dx;
+    const d = streets.clearance((ax + bx) / 2 + nx * 1.4, (az + bz) / 2 + nz * 1.4, -1);
+    if (!best || d < best.d) best = { x: (ax + bx) / 2, z: (az + bz) / 2, dx, dz, nx, nz, len, d };
+  }
+  // Only a wall on the street gets a stoop; a rear garden wall would just be a step to grass.
+  if (!best || best.d > 3.2) return;
+  const width = Math.min(2.0, best.len - 1.0);
+  if (width < 0.8) return;
+  const shift = (hash01(id + 61) - 0.5) * (best.len - width) * 0.6;
+  const cx = best.x + best.dx * shift;
+  const cz = best.z + best.dz * shift;
+  const g = sampleGrid(terrain, cx + best.nx * STOOP_DEPTH * 0.5, cz + best.nz * STOOP_DEPTH * 0.5);
+  const w = facadeW(Facade.Plain, 0);
+  const corner = (along: number, out: number, y: number) =>
+    mesh.vert(cx + best!.dx * along + best!.nx * out, y, cz + best!.dz * along + best!.nz * out, STOOP_COLOUR, 0, 0, 0, w);
+  const a = width / 2;
+  const top = g + STOOP_RISE;
+  const face = STOOP_DEPTH;
+  // Top, street face and both ends; the building wall closes the back.
+  mesh.quad(corner(-a, 0.02, top), corner(a, 0.02, top), corner(a, face, top), corner(-a, face, top));
+  mesh.quad(corner(-a, face, g - 0.25), corner(a, face, g - 0.25), corner(a, face, top), corner(-a, face, top));
+  mesh.quad(corner(-a, 0.02, g - 0.25), corner(-a, face, g - 0.25), corner(-a, face, top), corner(-a, 0.02, top));
+  mesh.quad(corner(a, 0.02, g - 0.25), corner(a, face, g - 0.25), corner(a, face, top), corner(a, 0.02, top));
+}
+
 const SIGN_BOARD = new THREE.Color('#1e2427');
 const SIGN_TEXT = new THREE.Color('#f2eee2');
 const SIGN_BASE = 3.75;
@@ -1594,6 +1894,10 @@ export function footprintRaster(footprints: Footprint[], dilate: boolean): Uint8
 /** t: 1 = conifer. g: street trees stand in a sidewalk grate, aligned to this heading. */
 export interface Tree { x: number; y: number; z: number; s: number; t: number; r: number; g?: number }
 
+/** Ground classes in map.bin, 2 bits per cell. Keep in sync with `Ground` in build-map.ts. */
+const GROUND_PARK = 1;
+const GROUND_LAWN = 3;
+
 const CONIFER = /pinus|picea|abies|pseudotsuga|thuja|tsuga|sequoia|cupressus|chamaecyparis/i;
 
 const enum Cover { None = 0, Lawn = 1, Wooded = 2, Paved = 3 }
@@ -1640,16 +1944,19 @@ function coverRaster(osm: OsmData, byId: Map<number, OsmWay>): Uint8Array {
 const MAPPED_TREE_CLEARANCE = 14;
 /**
  * Whole-city tree budget. Instanced trees cost no extra draw call per tree (one mesh per 300 m
- * tile per silhouette), so this is a triangle/instance budget; the dense park and greenbelt
- * passes spend it where a local sees canopy, and the generic lawn scatter takes what is left.
+ * tile per silhouette), so this is a triangle/instance budget; the mapped/street trees and the
+ * house-block yards spend it where a local sees canopy, and the parks and generic lawn scatter
+ * take what is left.
  */
-const MAX_TREES = 16000;
+const MAX_TREES = 30000;
 /**
- * Mapped and street trees get this much of the budget; the rest belongs to the named parks.
- * The east strip added ~2k street trees, which under the old single cap crowded the Arboretum
- * and Volunteer Park canopies down to a scatter. Street trees lose at most a few percent.
+ * Mapped, street and yard trees get this much of the budget; the rest belongs to the named
+ * parks. Street trees in the house blocks are denser than on the arterials, and the yards pass
+ * is new: Seattle's leafiest blocks (Madrona, Queen Anne, the CD) read by their canopy.
  */
-const FIXED_TREE_CAP = 12500;
+const FIXED_TREE_CAP = 14500;
+/** Inferred yard trees in house blocks: one canopy candidate per 8 m, capped and thinned by hash. */
+const YARD_TREE_CAP = 12000;
 /**
  * Named parks whose OSM outline gets a dense canopy pass rather than the generic lawn dice.
  * The east slope's parks join for the same reason as Volunteer Park: a Seattleite judges the
@@ -1682,6 +1989,7 @@ export function placeTrees(
   occupied: Uint8Array,
   streets: StreetProbe,
   terrain: Float32Array,
+  land: ResidentialLand,
 ): Tree[] {
   const { nodes, nodeTags } = osm;
   const trees: Tree[] = [];
@@ -1766,12 +2074,16 @@ export function placeTrees(
       if (road.sidewalk === 0) continue;
       const off = road.width / 2 + Math.min(1.3, road.sidewalk * 0.4);
       for (const side of [1, -1]) {
-        // ~1 street tree per 60 m per side: OSM splits a street into many short ways and each
-        // run used to restart the metre count, so the old 1-in-3 dice planted a tree at almost
-        // every way joint and spent the whole city canopy budget on curbs.
-        if (rnd() < 0.78) continue;
+        // ~1 street tree per 60 m per side on the arterials: OSM splits a street into many short
+        // ways and each run used to restart the metre count, so the old 1-in-3 dice planted a
+        // tree at almost every way joint and spent the whole city canopy budget on curbs. House
+        // blocks get roughly twice that: Seattle's residential streets are lined with maples.
         const along = (rnd() - 0.5) * 3;
-        push(bx - dz * off * side + dx * along, bz + dx * off * side + dz * along, road.way.id * 31 + i * 2 + side, 0.08, Math.atan2(dx, dz));
+        const x = bx - dz * off * side + dx * along;
+        const z = bz + dx * off * side + dz * along;
+        const yard = land.score(x, z) >= LAND_HOUSE_SHARE;
+        if (rnd() > (yard ? 0.5 : 0.22)) continue;
+        push(x, z, road.way.id * 31 + i * 2 + side, 0.06, Math.atan2(dx, dz), yard ? 1.1 : 1);
       }
     }
   }
@@ -1818,11 +2130,31 @@ export function placeTrees(
   for (let r = 0; r < ROWS; r += 3) {
     for (let c = 0; c < COLS; c += 3) {
       const k = r * COLS + c;
-      if (ground[k] !== 1 || cover[k] !== Cover.None || rnd() > 0.3) continue;
+      if (ground[k] !== GROUND_PARK || cover[k] !== Cover.None || rnd() > 0.3) continue;
       const x = X0 + (c + (rnd() - 0.5) * 3) * CELL;
       const z = Z0 + (r + (rnd() - 0.5) * 3) * CELL;
       if (nearMapped(x, z)) continue;
       push(x, z, Math.round(x * 13 + z * 5 + 11), 0.72, undefined, 1.12, canopy);
+    }
+  }
+
+  // House-block yards: the leafy half of the city. OSM maps almost no trees there (Madrona and
+  // the Central District have 0–11 nodes per 600 m against 399 on Pike/Pine), so the canopy has
+  // to be inferred from the lawn ground itself: one candidate per 8 m over the yards, big
+  // deciduous street trees on the curb and conifers in the garden. Buildings, driveways and the
+  // parking strip are already out of the lawn class, and the dilated footprint raster catches
+  // walls; the cap below thins the rest evenly across the city.
+  const yards: Tree[] = [];
+  const YARD_STEP = 4; // cells: one candidate per 8 m
+  for (let r = 0; r < ROWS; r += YARD_STEP) {
+    for (let c = 0; c < COLS; c += YARD_STEP) {
+      const k = r * COLS + c;
+      if (ground[k] !== GROUND_LAWN || rnd() > 0.3) continue;
+      const x = X0 + (c + (rnd() - 0.5) * YARD_STEP) * CELL;
+      const z = Z0 + (r + (rnd() - 0.5) * YARD_STEP) * CELL;
+      const at = Math.round((z - Z0) / CELL) * COLS + Math.round((x - X0) / CELL);
+      if (ground[at] !== GROUND_LAWN || land.paved(x, z)) continue;
+      push(x, z, Math.round(x * 19 + z * 23 + 7), 0.6, undefined, 0.9 + hash01(Math.round(x + z)) * 0.35, yards);
     }
   }
 
@@ -1833,7 +2165,7 @@ export function placeTrees(
     for (let c = 0; c < COLS; c += step) {
       const k = r * COLS + c;
       const keep = cover[k] === Cover.Paved ? 0 : cover[k] === Cover.Lawn ? 0.1 : 0.62;
-      if (ground[k] !== 1 || rnd() > keep) continue;
+      if (ground[k] !== GROUND_PARK || rnd() > keep) continue;
       const x = X0 + (c + (rnd() - 0.5) * step) * CELL;
       const z = Z0 + (r + (rnd() - 0.5) * step) * CELL;
       const at = Math.round((z - Z0) / CELL) * COLS + Math.round((x - X0) / CELL);
@@ -1843,15 +2175,17 @@ export function placeTrees(
     }
   }
 
-  // Spend the budget in priority order: mapped/street trees, then the targeted canopy, then
-  // the generic scatter. A random thinning keeps the geographic spread when a bucket overflows.
+  // Spend the budget in priority order: mapped/street trees, the house-block yards, then the
+  // targeted park canopy, then the generic scatter. A random thinning keeps the geographic
+  // spread when a bucket overflows.
   const capList = (list: Tree[], room: number): Tree[] => {
     if (list.length <= room) return list;
     const keep = room / list.length;
     return list.filter((t) => hash01(Math.round(t.x * 31 + t.z * 17)) < keep);
   };
   const keptFixed = capList(trees, FIXED_TREE_CAP);
-  const keptCanopy = capList(canopy, MAX_TREES - keptFixed.length);
-  const keptGeneral = capList(general, Math.max(0, MAX_TREES - keptFixed.length - keptCanopy.length));
-  return [...keptFixed, ...keptCanopy, ...keptGeneral];
+  const keptYard = capList(yards, YARD_TREE_CAP);
+  const keptCanopy = capList(canopy, Math.max(0, MAX_TREES - keptFixed.length - keptYard.length));
+  const keptGeneral = capList(general, Math.max(0, MAX_TREES - keptFixed.length - keptYard.length - keptCanopy.length));
+  return [...keptFixed, ...keptYard, ...keptCanopy, ...keptGeneral];
 }

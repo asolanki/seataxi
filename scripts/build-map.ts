@@ -29,7 +29,7 @@ import {
 } from './lib/mapdata.ts';
 import { buildCoreFreewayBarriers, buildRoads, buildStreetMesh, carveRoads, exportStreets, freewayRoads, groundBridges, parkRings, placeFurniture, roadRoughness, SegmentIndex, type Road } from './lib/streets.ts';
 import { buildPassages, buildPiers, buildPortals, buildTubes, raiseLids } from './lib/structures.ts';
-import { buildBuildings, collectFootprints, footprintRaster, NEIGHBORHOODS, placeTrees, StreetPoints } from './lib/city.ts';
+import { buildBuildings, collectFootprints, footprintRaster, NEIGHBORHOODS, placeTrees, residentialLand, SHOPFRONT_AREA, StreetPoints, type ResidentialLand } from './lib/city.ts';
 import { buildLandmarks, LANDMARK_BUILDING_NAMES, PARK_LANDMARK_WAYS, RESERVOIR_WAY, type ParkLandmarks, type PikeCorner, type PoolRing } from './lib/landmarks.ts';
 import { buildRoutes, poiSigns } from './lib/routes.ts';
 import { buildSeawall, PROMENADE } from './lib/waterfront.ts';
@@ -38,13 +38,27 @@ import { buildRegion, type RegionBuild } from './lib/highways.ts';
 import { auditGrades } from './lib/grades.ts';
 import type { StreetNetwork } from './lib/streets.ts';
 
-const enum Ground { Urban = 0, Park = 1, Water = 2 }
+/**
+ * Terrain ground classes, 2 bits per cell in map.bin (src/materials.ts GROUND_COLORS paints them).
+ * Lawn is the residential yard/front-garden class: Seattle's house blocks are lawns and hedges,
+ * not the downtown pavement slab the old three-class map painted them.
+ */
+const enum Ground { Urban = 0, Park = 1, Water = 2, Lawn = 3 }
 
 /** Slopes steeper than this (rise/run) are greenbelt: Seattle's bluffs are ivy and trees, not dirt. */
 const GREENBELT_SLOPE = 0.42;
 
-/** `lid`: rebuilt freeway lids (structures.ts). Their edges are retaining walls, not greenbelt. */
-function classifyGround(parks: Ring[], terrain: Float32Array, lid: Uint8Array): Uint8Array {
+/** A block this house-dominated is residential ground (see residentialLand in city.ts). */
+const LAWN_SCORE = 0.5;
+/** Lawns start this far (m) outside the walk edge; the walk mesh covers the boundary cells. */
+const LAWN_SETBACK = 0.3;
+
+/**
+ * Land, water, greenbelt and the house-block yards. `lid`: rebuilt freeway lids (structures.ts),
+ * whose edges are retaining walls, not greenbelt. `walk`: the street field's RGBA8 sidewalk SDF
+ * channel, in the same 128 + m/0.05 encoding the terrain shader samples.
+ */
+function classifyGround(parks: Ring[], terrain: Float32Array, lid: Uint8Array, land: ResidentialLand, walk: Uint8Array): Uint8Array {
   const cls = new Uint8Array(ROWS * COLS);
   for (let k = 0; k < cls.length; k++) if (terrain[k] <= SEABED) cls[k] = Ground.Water;
   for (let r = 1; r < ROWS - 1; r++) {
@@ -82,6 +96,22 @@ function classifyGround(parks: Ring[], terrain: Float32Array, lid: Uint8Array): 
         }
         if (inside) cls[k] = Ground.Park;
       }
+    }
+  }
+  // House-block yards and front gardens. The residential context (city.ts) reads the block's
+  // building mix; the sidewalk SDF keeps the parking strip, curb cuts and driveway aprons paved,
+  // and mapped driveways and parking aisles cut the lawn where they run between houses.
+  for (let r = 1; r < ROWS - 1; r++) {
+    for (let c = 1; c < COLS - 1; c++) {
+      const k = r * COLS + c;
+      if (cls[k] !== Ground.Urban || lid[k]) continue;
+      if ((walk[k * 4 + 1] - 128) * 0.05 < LAWN_SETBACK) continue;
+      const x = X0 + c * CELL;
+      const z = Z0 + r * CELL;
+      if (land.paved(x, z)) continue;
+      // Commercial frontages stay paved: 34th Ave's two blocks of shops are not front gardens.
+      if (land.shops(x, z) > SHOPFRONT_AREA) continue;
+      if (land.zoned(x, z) || land.score(x, z) >= LAWN_SCORE) cls[k] = Ground.Lawn;
     }
   }
   return cls;
@@ -621,12 +651,16 @@ async function main() {
   const parts = collected.parts.filter(outsidePools);
   const skippedInPools = collected.outlines.length + collected.parts.length - outlines.length - parts.length;
   const skip = new Set(LANDMARK_BUILDING_NAMES);
+  // The house-block context: the block footprint mix and the shop clusters, read once and shared
+  // by the building styler, the ground class and the tree pass.
+  const land = residentialLand(osm, outlines);
   // Named shops from the POI passes: their buildings get shopfronts and painted signs.
   const shopSigns = poiSigns(osm);
-  const buildings = buildBuildings(outlines, parts, terrain, streetIndex, new StreetPoints(roads), (f) => skip.has(f.tags.name ?? ''), shopSigns);
+  const buildings = buildBuildings(outlines, parts, terrain, streetIndex, new StreetPoints(roads), land, (f) => skip.has(f.tags.name ?? ''), shopSigns);
   console.log(
     `buildings: ${buildings.total} solids (${buildings.estimated} heights estimated, ${buildings.lifted} lifted over streets) ` +
-      `from ${outlines.length} outlines + ${parts.length} parts, ${shopSigns.length} shop signs, ${skippedInPools} skipped inside inland water`,
+      `from ${outlines.length} outlines + ${parts.length} parts, ${buildings.houses} houses, ${buildings.storefronts} storefronts, ` +
+      `${shopSigns.length} shop signs, ${skippedInPools} skipped inside inland water`,
   );
 
   const pike = pikeCorner(roads, osm.nodes);
@@ -660,7 +694,13 @@ async function main() {
   const landmarks = buildLandmarks(terrain, piers, pike, monorailLines, canStand, pioneer, poolRings, park);
   console.log(`landmarks: ${landmarks.names.join(', ')}`);
 
-  const ground = classifyGround(parks, terrain, lids.mask);
+  const ground = classifyGround(parks, terrain, lids.mask, land, streetField.field);
+  {
+    const counts = [0, 0, 0, 0];
+    for (let k = 0; k < ground.length; k++) counts[ground[k]]++;
+    const pct = (n: number) => ((n / ground.length) * 100).toFixed(1);
+    console.log(`ground: urban ${pct(counts[0])}%, park ${pct(counts[1])}%, water ${pct(counts[2])}%, lawn ${pct(counts[3])}% (${counts[3]} cells)`);
+  }
   // The highway region outside AREA: roads, bridges, the tunnel, the lakes and their ground.
   // Built before the far field so far buildings inside REGION can stand on the region ground.
   const regionReady = existsSync(new URL('region-osm.json', CACHE_DIR)) && existsSync(new URL('region-dem.json', CACHE_DIR));
@@ -672,7 +712,7 @@ async function main() {
   console.log(far ? far.summary : 'far field: SKIPPED, its data is not fetched (MAP_FETCH=far pnpm map:fetch)');
   const occupied = footprintRaster([...outlines, ...parts], true);
   for (const { ring } of poolRings) blockRing(occupied, ring);
-  const trees = placeTrees(osm, byId, roads, ground, occupied, streetIndex, terrain);
+  const trees = placeTrees(osm, byId, roads, ground, occupied, streetIndex, terrain, land);
   const { signs, signals, lamps, hydrants, bins } = placeFurniture(roads, osm.nodes, osm.nodeTags, terrain, streetIndex, freeways);
   // Tree grates: a dark square of soil and iron under each street tree, aligned to the street.
   const GRATE = new THREE.Color('#3f3a33');

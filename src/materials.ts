@@ -13,6 +13,19 @@ export function flatMaterial(gradient: THREE.Texture, opts: THREE.MeshToonMateri
   return new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: gradient, ...opts });
 }
 
+/**
+ * Terrain ground-class colours, indexed by the class packed in map.bin: urban pavement, park
+ * green, seabed, residential yard (lawn). The terrain shader classifies the ground from the
+ * green cast of these colours, so the classic three keep their bytes; `Ground.Lawn` in
+ * scripts/build-map.ts must add the fourth (2 bits per cell still hold all four).
+ */
+export const GROUND_COLORS = [
+  new THREE.Color('#8f8b82'), // urban
+  new THREE.Color('#6a9a58'), // park
+  new THREE.Color('#5f6f62'), // seabed
+  new THREE.Color('#7f9d56'), // residential yard
+];
+
 /** 0 = day, 1 = night: lights windows (building shader) and street lamps. Shared by reference. */
 export const NIGHT = { value: 0 };
 
@@ -110,6 +123,48 @@ const FACADE_GLSL = /* glsl */ `
   } else if (kind > 3.5 && kind < 4.5) {
     // ---- parapet: plain, with a light coping on top ----
     diffuseColor.rgb = mix(base, base * 1.25, smoothstep(wallH - 0.2, wallH - 0.15, v));
+  } else if (kind > 8.5 && kind < 9.5) {
+    // ---- house: painted lap siding, punched sash windows and a front door ----
+    // 21 cm boards with a lit lower edge; below a pixel the laps average into the paint.
+    float board = 0.21;
+    float lapFade = 1.0 - smoothstep(0.05, 0.22, fwidth(v));
+    float lap = fract(v / board);
+    vec3 siding = mix(base * 1.04, base * 0.9, lap);
+    siding = mix(base, siding, lapFade);
+    // Bays: two sash windows per floor with pale casings, a mullion and a mid rail.
+    float bay = mix(2.1, 2.9, fract(seed * 8.7));
+    float floorH = mix(3.0, 3.3, fract(seed * 3.9));
+    vec2 wg = vec2(u / bay, v / floorH);
+    vec2 wf = fract(wg);
+    vec2 wid = floor(wg);
+    vec2 wa = fwidth(wg) * 1.4 + 0.004;
+    float wdetail = 1.0 - smoothstep(0.18, 0.6, max(wa.x, wa.y));
+    vec3 glass = mix(darkGlass, skyGlass, clamp(wf.y * 0.7 + 0.2, 0.0, 1.0)) * mix(0.82, 1.08, h21(wid + seed * 11.0));
+    float sash = box1(wf.x, 0.24, 0.76, wa.x) * box1(wf.y, 0.30, 0.86, wa.y);
+    float casing = box1(wf.x, 0.19, 0.81, wa.x) * box1(wf.y, 0.25, 0.91, wa.y);
+    float sill = box1(wf.x, 0.17, 0.83, wa.x) * box1(wf.y, 0.22, 0.26, wa.y);
+    float mull = box1(wf.x, 0.485, 0.515, wa.x) * box1(wf.y, 0.30, 0.86, wa.y);
+    float midrail = box1(wf.y, 0.565, 0.595, wa.y) * box1(wf.x, 0.24, 0.76, wa.x);
+    // Windows on the upper floors only; the ground floor is siding, a door and a porch step.
+    float upper = step(floorH * 0.9, v) * step(v, wallH - 0.55);
+    vec3 trim = vec3(0.90, 0.89, 0.84);
+    vec3 col = siding;
+    col = mix(col, trim, casing * upper);
+    col = mix(col, glass, sash * upper);
+    col = mix(col, trim, (mull + midrail) * sash * upper);
+    col = mix(col, trim * 0.94, sill * upper);
+    // A door in one bay in three, with a dark pane and a painted panel.
+    float doorBay = bay * 3.0;
+    float dx = fract(u / doorBay);
+    float dxa = fwidth(u / doorBay) * 1.4 + 0.004;
+    float doorOn = step(0.5, h21(vec2(floor(u / doorBay), seed * 5.7)));
+    float door = box1(dx, 0.34, 0.66, dxa) * (1.0 - step(2.05, v)) * step(0.02, v);
+    vec3 doorPaint = mix(vec3(0.17, 0.16, 0.15), base * 0.5, 0.35);
+    col = mix(col, doorPaint, door * doorOn);
+    col = mix(col, trim * 0.9, box1(dx, 0.30, 0.70, dxa) * box1(v, 2.0, 2.12, fwidth(v) * 1.4 + 0.004) * doorOn);
+    col = mix(siding, col, wdetail);
+    glow = mix(0.1, sash * step(0.6, h21(wid * 1.3 + seed * 9.0)) * upper, wdetail);
+    diffuseColor.rgb = col;
   } else if (kind > 7.5) {
     // ---- tiled: fine mosaic cladding under a ribbon-window grid (Sutton Place's lavender tile) ----
     float bay = mix(2.9, 3.2, fract(seed * 7.31));
@@ -304,19 +359,31 @@ const STREET_GLSL = /* glsl */ `
     road = mix(road, mix(road * 0.6, road * 0.85, smoothstep(0.3, 0.36, md)), lid * detail);
     float inRoad = 1.0 - smoothstep(-wR, wR, dRoad);
 
-    // Frontage: downtown sidewalks run to the building line, so pave the strip behind the walk too
-    // (but leave park and greenbelt ground green).
+    // Ground: downtown sidewalks run to the building line, so pave the strip behind the walk too.
+    // The terrain shader reads the 2 m vertex class, whose colour stair-steps along the triangle
+    // grid, so it re-derives the class from the green cast and re-thresholds it with low-frequency
+    // noise: organic park and lawn edges instead of a 2 m staircase.
     vec3 g = diffuseColor.rgb;
-    // Park edges: the ground class is per 2 m vertex, so its interpolated colour stair-steps along
-    // the triangle grid. Re-threshold it with low-frequency noise for an organic lawn edge.
     vec3 urbanC = lin(vec3(0.561, 0.545, 0.510));
-    vec3 greenC = lin(vec3(0.416, 0.604, 0.345));
-    float u0 = urbanC.g - urbanC.r * 1.15, u1 = greenC.g - greenC.r * 1.15;
-    float gt = clamp((g.g - g.r * 1.15 - u0) / (u1 - u0), 0.0, 1.0);
-    float ge = gt + (sn(vWorld.xz * 0.45) - 0.5) * 0.4;
-    float gw = fwidth(ge) + 0.01;
-    if (vWorld.y > 1.2) g = mix(urbanC, greenC, smoothstep(0.5 - gw, 0.5 + gw, ge));
-    float urban = 1.0 - step(g.r * 1.15, g.g);
+    vec3 lawnC = lin(vec3(0.500, 0.620, 0.335));
+    vec3 parkC = lin(vec3(0.416, 0.604, 0.345));
+    // Greenness of the vertex colour (linear working space, as three uploads vertex colours):
+    // urban pavement ≈ -0.06, a residential lawn ≈ 0.09 and a park ≈ 0.16 with GROUND_COLORS.
+    float greenness = g.g - g.r * 1.15;
+    float edgeNoise = sn(vWorld.xz * 0.42) - 0.5;
+    float greenW = smoothstep(0.005, 0.035, greenness + edgeNoise * 0.06);
+    float parkW = smoothstep(0.114, 0.142, greenness + edgeNoise * 0.04);
+    // Yards: mown lawn with darker garden beds and hedges where the low-frequency noise peaks.
+    float mow = sn(vWorld.xz * 0.9) * 0.55 + sn(vWorld.xz * 2.8 + 3.7) * 0.45;
+    vec3 lawn = lawnC * (0.93 + 0.14 * mow);
+    float bed = smoothstep(0.62, 0.8, sn(vWorld.xz * 0.34 + 9.1));
+    lawn = mix(lawn, lawn * vec3(0.66, 0.72, 0.56), bed);
+    // Distant grass averages to one tone; the mottle and beds only exist up close.
+    lawn = mix(lawnC, lawn, 1.0 - smoothstep(0.06, 0.3, fwidth(vWorld.x)));
+    vec3 grass = mix(lawn, parkC * (0.96 + 0.08 * mow), parkW);
+    if (vWorld.y > 1.2) g = mix(urbanC, grass, greenW);
+    // The pavement band behind the walk only exists on true urban ground: a lawn keeps its edge.
+    float urban = 1.0 - smoothstep(0.12, 0.45, greenW);
     vec3 plaza = lin(vec3(0.72, 0.705, 0.67)) * (0.95 + 0.06 * sn(vWorld.xz * 0.9));
     plaza = mix(plaza, plaza * 0.85, max(gridLine(a, 3.0, 0.03), gridLine(dWalk, 3.0, 0.03)) * detail);
     float frontage = urban * (1.0 - smoothstep(6.0, 7.5, dWalk));

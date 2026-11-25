@@ -1,6 +1,6 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
-import { buildingMaterial, flatMaterial, terrainMaterial } from './materials';
+import { buildingMaterial, flatMaterial, GROUND_COLORS, terrainMaterial } from './materials';
 
 /**
  * The core city streams in 500 m square tiles. Each tile is one small packed binary (see
@@ -431,8 +431,6 @@ function terrainChunk(
   for (const level of lod.levels) level.object.position.copy(center).negate();
   return lod;
 }
-
-const GROUND_COLORS = [new THREE.Color('#8f8b82'), new THREE.Color('#6a9a58'), new THREE.Color('#5f6f62')]; // urban, green, seabed
 
 /** One terrain chunk and the raster grid it covers, for swapping in a streamed street surface. */
 interface TerrainPart {
