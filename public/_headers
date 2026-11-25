@@ -1,0 +1,8 @@
+# Cloudflare Pages response headers (https://developers.cloudflare.com/pages/configuration/headers/).
+# Vite's hashed bundles never change under a name: cache them for a year.
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+
+# Map files keep their names across rebuilds: always revalidate (unchanged costs a 304).
+/map/*
+  Cache-Control: public, max-age=0, must-revalidate
