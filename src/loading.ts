@@ -151,6 +151,8 @@ const STYLE = `
   }
   #st-loading .st-detail { font-variant-numeric: tabular-nums; white-space: nowrap; }
   #st-loading .st-credit { text-align: right; }
+  #st-loading .st-credit a { color: inherit; text-decoration: none; }
+  #st-loading .st-credit a:hover { text-decoration: underline; }
 
   @keyframes st-scroll { from { transform: translateX(0); } to { transform: translateX(-50%); } }
   @keyframes st-glow {
@@ -224,7 +226,7 @@ export function showLoading(): LoadingScreen {
       </div>
       <div class="st-foot">
         <span class="st-detail"></span>
-        <span class="st-credit">© OpenStreetMap contributors (ODbL) · Elevation: USGS 3DEP</span>
+        <span class="st-credit"><a href="https://adarshsolanki.com" target="_blank" rel="noopener">built by adarsh solanki</a> · © OpenStreetMap contributors (ODbL) · Elevation: USGS 3DEP</span>
       </div>
     </div>`;
   document.head.append(style);

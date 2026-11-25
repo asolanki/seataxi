@@ -4,6 +4,29 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>SeaTaxi</title>
+    <meta name="description" content="A driving game across a faithful, toon-shaded Seattle. SeaTaxi says the taxi drives itself. It doesn't: you do, and every risky move gets sold as training data." />
+    <meta name="author" content="adarsh solanki" />
+    <meta name="theme-color" content="#0b0b0d" />
+    <link rel="canonical" href="https://seataxi.adarshsolanki.com/" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <!-- Link previews (iMessage, Slack, Discord, LinkedIn read Open Graph; X reads the twitter: tags). -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="SeaTaxi" />
+    <meta property="og:title" content="SeaTaxi" />
+    <meta property="og:description" content="A driving game across a faithful, toon-shaded Seattle. The taxi is sold as self-driving. It isn't: you drive, and every risky move becomes training data." />
+    <meta property="og:url" content="https://seataxi.adarshsolanki.com/" />
+    <meta property="og:image" content="https://seataxi.adarshsolanki.com/og.jpg" />
+    <meta property="og:image:type" content="image/jpeg" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="SeaTaxi: a white robotaxi in a toon-shaded Seattle" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:creator" content="@adarshsolanki" />
+    <meta name="twitter:title" content="SeaTaxi" />
+    <meta name="twitter:description" content="A driving game across a faithful, toon-shaded Seattle. The taxi is sold as self-driving. It isn't: you drive." />
+    <meta name="twitter:image" content="https://seataxi.adarshsolanki.com/og.jpg" />
+    <meta name="twitter:image:alt" content="SeaTaxi: a white robotaxi in a toon-shaded Seattle" />
     <style>
       /*
        * Design language: every stream is a real object in or around a Seattle taxi (street blades,
@@ -192,6 +215,8 @@
       #help { position: absolute; left: 16px; bottom: 16px; max-width: 250px; padding: 7px 10px 5px; border-radius: 8px; background: #0b0b0dcc; font: 700 12px/1.9 var(--sign-font); }
       @media (max-width: 1120px) { #help { bottom: 64px; } }
       #attribution { position: absolute; left: 50%; bottom: 2px; transform: translateX(-50%); font: 600 10px/1 var(--sign-font); opacity: 0.8; white-space: nowrap; text-shadow: 0 1px 0 #000a; }
+      #attribution a { color: inherit; text-decoration: none; pointer-events: auto; }
+      #attribution a:hover { text-decoration: underline; }
       /* Frame profiler (backquote). */
       #perf { position: fixed; left: 50%; top: 60px; transform: translateX(-50%); margin: 0; padding: 8px 12px; z-index: 10; pointer-events: none; font: 12px/1.35 var(--mono-font); color: #eaf3f3; background: rgba(16, 22, 28, 0.85); border-radius: 8px; }
 
@@ -395,7 +420,7 @@
       </div>
       <div id="help"><kbd>W</kbd><kbd>S</kbd> drive · <kbd>A</kbd><kbd>D</kbd> steer · <kbd>Space</kbd> drift · <kbd>E</kbd> boost · <kbd>Tab</kbd> rider · <kbd>R</kbd> reset</div>
       <div id="ticker" aria-live="polite"><span class="route">SEA</span><div class="scroll"><span id="ticker-text"></span></div></div>
-      <div id="attribution"></div>
+      <div id="attribution"><a href="https://adarshsolanki.com" target="_blank" rel="noopener">built by adarsh solanki</a> · <span id="attribution-data"></span></div>
     </div>
     <div id="touch" hidden>
       <div id="touch-steer" aria-label="Steer: drag left or right"><i></i></div>
@@ -461,6 +486,7 @@
         </table>
       </section>
       <section class="menu-panel" data-panel="credits" data-title="Credits" hidden>
+        <p><a href="https://adarshsolanki.com" target="_blank" rel="noopener">built by adarsh solanki</a></p>
         <p>Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a> (ODbL). Elevation: USGS 3D Elevation Program (public domain).</p>
         <p>SeaTaxi is a parody. Companies mentioned are not involved, and would not approve. No pedestrians were harmed; several were inconvenienced.</p>
       </section>

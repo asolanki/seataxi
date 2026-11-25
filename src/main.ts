@@ -98,7 +98,7 @@ const car = new Car(physics, scene, gradient, { position: new THREE.Vector3(spaw
 /** Boost ignition shockwave, light trails, screen-edge heat. */
 const boostFX = new BoostFX(scene, car);
 let wasBoosting = false;
-document.getElementById('attribution')!.textContent = map.meta.attribution;
+document.getElementById('attribution-data')!.textContent = map.meta.attribution;
 // Headlights: one spot ahead of the bumper, off by day (see setTimeOfDay).
 const HEADLIGHT_INTENSITY = 260;
 const headlights = new THREE.SpotLight('#fff1d8', 0, 70, 0.55, 0.6, 1.3);
