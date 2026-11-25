@@ -50,6 +50,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
       - name: Build the map
         if: steps.map.outputs.cache-hit != 'true'
+        # Peak 2.4 GB locally; Node sizes its default heap from the runner's 7 GB, so set it explicitly.
+        env:
+          NODE_OPTIONS: --max-old-space-size=5120
         run: |
           pnpm map:build
           # The site ships only the .gz map files (scripts/release.ts); keep the cache small.
