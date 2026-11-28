@@ -5,7 +5,8 @@
  *
  *   pnpm map:build             # public/map from data/cache (when the map changed)
  *   pnpm release               # vite build, then deploy to production
- *                              #   https://seataxi.adarshsolanki.com (and seataxi.<account>.workers.dev)
+ *                              #   https://seataxi.adarshsolanki.com, its alias https://seataxi.advrsh.com
+ *                              #   (and seataxi.<account>.workers.dev)
  *   pnpm release --preview     # upload a version without deploying it, at the `preview` alias URL
  *   pnpm release --preview=pr-12   # same, at its own alias (CI uses one per pull request)
  *   pnpm release --dry-run     # prune and check only
