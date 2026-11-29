@@ -23,7 +23,7 @@ import {
   CELL, COLS, LAKE_LEVEL, project, ringBounds, ROWS, SEABED, smoothstep, unproject,
   WATER_DEM, X0, X1, Z0, Z1, type Ring, type Tags,
 } from './mapdata.ts';
-import { endKey, isRoadway, isTunnel, roadWidth, solveEnds, type Road } from './streets.ts';
+import { endKey, isRoadway, isTunnel, roadWidth, roundCorners, solveEnds, type Road } from './streets.ts';
 import { joinLines } from './rings.ts';
 import type { StreetNetwork } from './streets.ts';
 import {
@@ -760,7 +760,9 @@ function selectRoads(osm: RegOsm, core: Road[]): RegRoad[] {
     const kind: RoadKind = isLink(way.tags) ? 'ramp' : HW.test(way.tags.highway ?? '') ? 'freeway' : 'street';
     const mainline = sr520Mainline.has(way);
     const splits = mainline && !!way.tags.bridge && way.tags.bridge !== 'no';
-    for (const run of clipRuns(resample(way.pts, 3))) {
+    // Ramps get the core's corner rounding, pinned at the same shared nodes, so a ramp built by both lines up.
+    const line = kind === 'ramp' ? roundCorners(way.pts, (i) => (byNode.get(way.nodes[i]) ?? []).some((w) => w !== way)) : way.pts;
+    for (const run of clipRuns(resample(line, 3))) {
       for (const part of splits ? splitAtX(run, SR520_EAST_X) : [run]) {
         const road = makeRoad(way, part, kind);
         if (isSr520Bridge(road)) road.width = SR520_ROAD_WIDTH;

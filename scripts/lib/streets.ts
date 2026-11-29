@@ -107,6 +107,8 @@ export interface Road {
   trim?: [number[], number[]];
   /** A street's span over a covered freeway (spanCovers): a deck even when it barely clears the trench. */
   overCover?: boolean;
+  /** A deck end (start, end) that cannot land where OSM ends it and is closed by a barricade (layDecks). */
+  closed?: [boolean, boolean];
 }
 
 /** A road's width from its tags; `shoulders: false` leaves out a ramp's shoulders (its carriageway). */
@@ -154,6 +156,60 @@ function resample(pts: [number, number][]): [number, number][] {
   return out;
 }
 
+/** How far (m) rounding a ramp's corner may move its centreline off the OSM vertex. */
+const ROUND_MAX_SHIFT = 1.5;
+/** Ramps get their OSM corners rounded (roundCorners); mainlines and streets keep theirs. */
+const ROUNDED = /^(motorway_link|trunk_link)$/;
+
+/**
+ * OSM draws a curved ramp as a polyline with 10–20° kinks every 10–20 m (the I-405 ramps at
+ * SR 520 turn 15° at two nodes 20 m apart). Every wall and lane follows those chords, so a car on
+ * the curve's real line meets the inside wall's corners. Each free interior vertex becomes a
+ * circular arc tangent to both of its segments, using at most half of each, and moving the line
+ * no more than ROUND_MAX_SHIFT off the vertex. The ends and every `pinned` vertex (a node another
+ * road shares) stay where they are, so junctions and joins are untouched.
+ */
+export function roundCorners(pts: [number, number][], pinned: (i: number) => boolean): [number, number][] {
+  const out: [number, number][] = [pts[0]];
+  for (let i = 1; i < pts.length - 1; i++) {
+    const [vx, vz] = pts[i];
+    const a = Math.hypot(vx - pts[i - 1][0], vz - pts[i - 1][1]);
+    const b = Math.hypot(pts[i + 1][0] - vx, pts[i + 1][1] - vz);
+    if (pinned(i) || a < 1e-6 || b < 1e-6) {
+      out.push(pts[i]);
+      continue;
+    }
+    const ux = (vx - pts[i - 1][0]) / a;
+    const uz = (vz - pts[i - 1][1]) / a;
+    const wx = (pts[i + 1][0] - vx) / b;
+    const wz = (pts[i + 1][1] - vz) / b;
+    const cross = ux * wz - uz * wx;
+    const turn = Math.atan2(Math.abs(cross), ux * wx + uz * wz);
+    if (turn < 0.01 || turn > Math.PI * 0.9) {
+      out.push(pts[i]);
+      continue;
+    }
+    // The arc's middle sits t·tan(turn/4) inside the vertex.
+    const t = Math.min(a / 2, b / 2, ROUND_MAX_SHIFT / Math.tan(turn / 4));
+    const r = t / Math.tan(turn / 2);
+    const [nx, nz] = cross > 0 ? [-uz, ux] : [uz, -ux];
+    const qx = vx - ux * t;
+    const qz = vz - uz * t;
+    const steps = Math.max(1, Math.ceil((r * turn) / PROFILE_STEP));
+    for (let k = 0; k <= steps; k++) {
+      const phi = (turn * k) / steps;
+      const along = r * Math.sin(phi);
+      const side = r * (1 - Math.cos(phi));
+      const p: [number, number] = [qx + ux * along + nx * side, qz + uz * along + nz * side];
+      // Arcs that use half of a segment each meet at its midpoint: one point, not two.
+      const prev = out[out.length - 1];
+      if (Math.hypot(p[0] - prev[0], p[1] - prev[1]) > 0.01) out.push(p);
+    }
+  }
+  out.push(pts[pts.length - 1]);
+  return out;
+}
+
 const BIKE_LANE = /^(lane|track|shared_lane_no)$/;
 
 function bikeSides(t: Tags): { right: boolean; left: boolean } {
@@ -184,21 +240,33 @@ function clipRuns(pts: [number, number][]): [number, number][][] {
   return runs.filter((r) => r.length >= 2);
 }
 
-/** A way's resampled centerline, cut into the runs that lie inside the map. */
-export function centerlineRuns(way: OsmWay, nodes: Map<number, [number, number]>): [number, number][][] {
-  const raw = way.nodes.map((id) => nodes.get(id)).filter((p): p is [number, number] => !!p);
-  return raw.length < 2 ? [] : clipRuns(resample(raw));
+/**
+ * A way's resampled centerline, cut into the runs that lie inside the map. Given `shared` (the
+ * nodes more than one roadway uses), a ramp's corners are rounded around them (roundCorners).
+ */
+export function centerlineRuns(way: OsmWay, nodes: Map<number, [number, number]>, shared?: ReadonlySet<number>): [number, number][][] {
+  const ids = way.nodes.filter((id) => nodes.has(id));
+  const raw = ids.map((id) => nodes.get(id)!);
+  if (raw.length < 2) return [];
+  const line = shared && ROUNDED.test(way.tags.highway ?? '') ? roundCorners(raw, (i) => shared.has(ids[i])) : raw;
+  return clipRuns(resample(line));
 }
 
 export const endKey = (x: number, z: number) => `${Math.round(x)},${Math.round(z)}`;
 
 /** Drivable OSM ways as resampled, map-clipped centerlines. Heights come later, from carveRoads. */
 export function buildRoads(ways: OsmWay[], nodes: Map<number, [number, number]>): Road[] {
+  const users = new Map<number, number>();
+  for (const way of ways) {
+    if (!isRoadway(way.tags)) continue;
+    for (const id of new Set(way.nodes)) users.set(id, (users.get(id) ?? 0) + 1);
+  }
+  const shared = new Set([...users].filter(([, n]) => n > 1).map(([id]) => id));
   const roads: Road[] = [];
   for (const way of ways) {
     if (!isDrivable(way.tags)) continue;
     const layer = Number.parseInt(way.tags.layer ?? '0', 10);
-    for (const run of centerlineRuns(way, nodes)) {
+    for (const run of centerlineRuns(way, nodes, shared)) {
       roads.push({
         way,
         name: way.tags.name ?? '',
@@ -514,6 +582,17 @@ export function spanCovers(roads: Road[], cut: Float32Array): number {
 }
 
 const SHOULDER = 5;
+/**
+ * The car drives on the 2 m terrain grid, which is flat only between cells that are both street:
+ * a road's last metre slopes up the cell beyond its edge. Freeways and ramps have their barriers
+ * at the roadway edge and no sidewalk to absorb that, so a 6.3 m ramp cut into a hillside was
+ * flat for ~4.5 m and climbed 0.2–0.8 m to its walls (SR 520 to I-5 at Roanoke). Their flat
+ * street surface runs this much past the roadway, out under the barriers (carveRoads, and the
+ * underpass cuts and lifts that reshape it).
+ */
+const WALLED_PAD = CELL;
+const WALLED = /^(motorway|trunk)(_link)?$/;
+const flatPad = (road: Road) => (road.sidewalk === 0 && WALLED.test(road.way.tags.highway ?? '') ? WALLED_PAD : 0);
 /** No street is below the tide line: the bare-earth DEM calls the seawall and piers water. */
 const QUAY_LEVEL = 2.6;
 /** Masked 3x3 box-blur passes over street cells: σ ≈ CELL·√(2n/3) ≈ 11 m. */
@@ -541,6 +620,7 @@ const sdfByte = (d: number) => 128 + THREE.MathUtils.clamp(Math.round(d / SDF_ST
 export function carveRoads(terrain: Float32Array, roads: Road[], locked?: Uint8Array, tunnels?: TunnelLine[]): StreetField {
   const N = terrain.length;
   const edge = new Float32Array(N).fill(Infinity); // meters beyond the nearest street's outer (sidewalk) edge
+  const flat = new Float32Array(N).fill(Infinity); // meters beyond the flattened surface: `edge`, less a walled road's pad
   const roadD = new Float32Array(N).fill(Infinity); // meters beyond the nearest roadway edge (<0: on the road)
   const dirX = new Float32Array(N);
   const dirZ = new Float32Array(N);
@@ -549,7 +629,8 @@ export function carveRoads(terrain: Float32Array, roads: Road[], locked?: Uint8A
     if (road.bridge) continue;
     const half = road.width / 2;
     const outer = half + road.sidewalk;
-    const reach = outer + SHOULDER;
+    const pad = flatPad(road);
+    const reach = outer + pad + SHOULDER;
     const surface = surfaceOf(road.way.tags);
     for (let i = 1; i < road.pts.length; i++) {
       const [ax, az] = road.pts[i - 1];
@@ -569,6 +650,7 @@ export function carveRoads(terrain: Float32Array, roads: Road[], locked?: Uint8A
           const dist = Math.hypot(x - (ax + dx * t), z - (az + dz * t));
           const k = r * COLS + c;
           if (dist - outer < edge[k]) edge[k] = dist - outer;
+          if (dist - outer - pad < flat[k]) flat[k] = dist - outer - pad;
           if (dist - half < roadD[k]) {
             roadD[k] = dist - half;
             dirX[k] = dx;
@@ -587,7 +669,7 @@ export function carveRoads(terrain: Float32Array, roads: Road[], locked?: Uint8A
     if (edge[k] <= 0) {
       street[k] = 1;
       cells.push(k);
-    } else if (edge[k] <= SHOULDER) shoulder.push(k);
+    } else if (flat[k] <= SHOULDER) shoulder.push(k);
   }
 
   // Masked blur of the street surface.
@@ -613,11 +695,16 @@ export function carveRoads(terrain: Float32Array, roads: Road[], locked?: Uint8A
     [a, b] = [b, a];
   }
 
-  // Carry the street height outward into the shoulder, then blend back to natural ground.
+  // Carry the street height outward into the shoulder, then blend back to natural ground. A
+  // walled road's pad (flat <= 0) keeps the carried height whole: the street surface runs on
+  // under its barriers without joining the blur, which would pull its own grade. The pad is
+  // carried first, ring by ring from the street cells only, so a higher road's shoulder beside
+  // it cannot lift it.
   const ext = new Float32Array(N).fill(NaN);
   for (const k of cells) ext[k] = a[k];
-  for (let pass = 0; pass < Math.ceil(SHOULDER / CELL) + 1; pass++) {
-    for (const k of shoulder) {
+  const carry = (from: number[], jacobi: boolean) => {
+    const next: [number, number][] = [];
+    for (const k of from) {
       if (!Number.isNaN(ext[k])) continue;
       let sum = 0;
       let n = 0;
@@ -626,17 +713,25 @@ export function carveRoads(terrain: Float32Array, roads: Road[], locked?: Uint8A
         sum += ext[nk];
         n++;
       }
-      if (n) ext[k] = sum / n;
+      if (!n) continue;
+      if (jacobi) next.push([k, sum / n]);
+      else ext[k] = sum / n;
     }
-  }
+    for (const [k, v] of next) ext[k] = v;
+  };
+  const pad = shoulder.filter((k) => flat[k] <= 0);
+  for (let pass = 0; pass < Math.ceil(WALLED_PAD / CELL) + 1; pass++) carry(pad, true);
+  for (let pass = 0; pass < Math.ceil(SHOULDER / CELL) + 1; pass++) carry(shoulder, false);
   for (const k of cells) terrain[k] = a[k];
   for (const k of shoulder) {
     if (locked?.[k]) continue;
-    if (!Number.isNaN(ext[k])) terrain[k] = THREE.MathUtils.lerp(ext[k], terrain[k], smoothstep(0, SHOULDER, edge[k]));
+    if (!Number.isNaN(ext[k])) terrain[k] = THREE.MathUtils.lerp(ext[k], terrain[k], smoothstep(0, SHOULDER, flat[k]));
   }
 
   for (const road of roads) if (!road.bridge) road.heights = road.pts.map(([x, z]) => sampleGrid(terrain, x, z));
-  solveBridges(roads, terrain, street);
+  // The mouths blendTunnelMouths eases a landing deck into (the same open, non-lid tubes).
+  const mouths = new Set((tunnels ?? []).filter((t) => !t.lid && t.pts.length >= 3).flatMap((t) => [t.pts[0], t.pts[t.pts.length - 1]].map(([x, z]) => endKey(x, z))));
+  solveBridges(roads, terrain, street, mouths);
   if (tunnels?.length) blendTunnelMouths(terrain, roads, street, tunnels);
   openUnderpasses(roads, terrain, locked);
   landOnStreets(roads, terrain, street);
@@ -742,6 +837,10 @@ const DECK_SMOOTH_PASSES = 6000;
 const MOUTH_BLEND = 30;
 const MOUTH_SIDE = 4;
 const MOUTH_MARGIN = 0.6;
+/** A deck ending at a mouth clears the lower roads it crosses this close (m) to that end. */
+const MOUTH_CLEAR_REACH = 40;
+/** …when the ground there leaves it this much (m) short of the clearance; less is tolerated. */
+const MOUTH_CLEAR_SLACK = 0.5;
 /** A "bridge" whose straight deck never stands this far above the ground is really a street (OSM layer=1 on a lid). */
 const GROUNDED_BRIDGE = 2.5;
 
@@ -1055,7 +1154,8 @@ function deckBounds(index: SegmentIndex, terrain: Float32Array, pts: [number, nu
  * the passage. The lid beside a portal is often a couple of metres above the tunnel floor;
  * stepping off the deck onto it drops the car through the air. Ease the deck's end slope into
  * the natural passage floor over MOUTH_BLEND metres inside the tube's width, with a short bank
- * at the sides. Only mouths a bridge actually lands on are touched.
+ * at the sides. Only mouths a bridge actually lands on are touched: not one closed off above a
+ * lower road there (Road.closed).
  */
 function blendTunnelMouths(terrain: Float32Array, roads: Road[], street: Uint8Array, tunnels: TunnelLine[]) {
   const mouths = new Map<string, { tube: TunnelLine; fromStart: boolean }>();
@@ -1072,6 +1172,7 @@ function blendTunnelMouths(terrain: Float32Array, roads: Road[], street: Uint8Ar
     if (!br.bridge) continue;
     for (const end of [0, br.pts.length - 1] as const) {
       if (end === 0 && br.pts.length < 2) continue;
+      if (br.closed?.[end === 0 ? 0 : 1]) continue;
       const key = endKey(br.pts[end][0], br.pts[end][1]);
       const mouth = mouths.get(key);
       if (!mouth || done.has(key)) continue;
@@ -1148,6 +1249,10 @@ const UNDERPASS_END = 8;
 const UNDERPASS_LANDING = 4;
 /** Only freeways and their ramps are cut: a city street under a low bridge stays as the DEM has it. */
 const UNDERPASS_CLASS = /^(motorway|trunk)(_link)?$/;
+/** A freeway under a deck's landing rides up onto the deck over this much road (m) each side. */
+const RIDE_BLEND = 40;
+/** …and stops this far under the deck's top, so the two surfaces do not fight. */
+const RIDE_SINK = 0.02;
 
 /** One deck segment, enough to ask what stands over a point of roadway. */
 interface DeckRibbon {
@@ -1158,6 +1263,8 @@ interface DeckRibbon {
   h1: number;
   h2: number;
   half: number;
+  /** Within UNDERPASS_END of its deck's end: a landing, too low to cut a freeway under. */
+  landing: boolean;
 }
 
 /**
@@ -1166,6 +1273,12 @@ interface DeckRibbon {
  * bridge, the freeway is cut down under it, as a freeway in a trench. The cut eases back to the
  * road's own grade over UNDERPASS_BLEND each way, and the ground is lowered with it, so the
  * surface the car drives on is the one its markings are drawn from.
+ *
+ * A deck's landing cannot be cleared that way: Denny Way lands on Capitol Hill 4 m past the
+ * I-5 on-ramp it crosses, and stood 0.6–1.2 m over the ramp's lanes, a kerb up onto the deck
+ * and a drop off it. Where a landing covers a freeway's carriageway that little above it, the
+ * freeway rides up onto the deck instead: its ground is lifted to the deck's top, easing back
+ * to its own grade over RIDE_BLEND each way.
  */
 function openUnderpasses(roads: Road[], terrain: Float32Array, locked?: Uint8Array) {
   const decks: DeckRibbon[] = [];
@@ -1178,7 +1291,7 @@ function openUnderpasses(roads: Road[], terrain: Float32Array, locked?: Uint8Arr
       lengths.push(along);
     }
     for (let i = 1; i < r.pts.length; i++) {
-      if (lengths[i - 1] < UNDERPASS_END || along - lengths[i] < UNDERPASS_END) continue;
+      const landing = lengths[i - 1] < UNDERPASS_END || along - lengths[i] < UNDERPASS_END;
       decks.push({
         x1: r.pts[i - 1][0],
         z1: r.pts[i - 1][1],
@@ -1187,6 +1300,7 @@ function openUnderpasses(roads: Road[], terrain: Float32Array, locked?: Uint8Arr
         h1: r.heights[i - 1],
         h2: r.heights[i],
         half: r.width / 2,
+        landing,
       });
     }
   }
@@ -1240,15 +1354,17 @@ function openUnderpasses(roads: Road[], terrain: Float32Array, locked?: Uint8Arr
       }
     }
   });
-  /** Lowest deck top over the point (Infinity when no deck covers it). */
-  const lowest = (x: number, z: number, margin: number) => {
+  /** Lowest deck top over the point and its ribbon (id -1: no deck covers it); landings only when asked. */
+  const lowest = (x: number, z: number, margin: number, landings = false) => {
     let low = Infinity;
+    let at = -1;
     const c = Math.floor(x / DECK_CELL);
     const r = Math.floor(z / DECK_CELL);
     for (let dz = -1; dz <= 1; dz++) {
       for (let dx = -1; dx <= 1; dx++) {
         for (const id of hash.get(`${c + dx},${r + dz}`) ?? []) {
           const d = decks[id];
+          if (d.landing && !landings) continue;
           const vx = d.x2 - d.x1;
           const vz = d.z2 - d.z1;
           const len2 = vx * vx + vz * vz || 1;
@@ -1257,67 +1373,25 @@ function openUnderpasses(roads: Road[], terrain: Float32Array, locked?: Uint8Arr
           if (t < 0 || t > 1) continue;
           if (Math.hypot(x - (d.x1 + vx * t), z - (d.z1 + vz * t)) - d.half > margin) continue;
           const h = d.h1 + (d.h2 - d.h1) * t;
-          if (h < low) low = h;
+          if (h < low) {
+            low = h;
+            at = id;
+          }
         }
       }
     }
-    return low;
+    return { h: low, id: at };
   };
 
-  // Every required cut becomes a smooth depth field in world space, so a run boundary in the
-  // middle of an underpass cannot leave a step: both sides of the split are cut alike, and the
-  // depth eases to zero over UNDERPASS_BLEND.
-  const cuts = new Float32Array(terrain.length);
-  let changed = false;
-  for (const road of roads) {
-    if (road.bridge || !UNDERPASS_CLASS.test(road.way.tags.highway) || road.pts.length < 3) continue;
+  /**
+   * Every unlocked terrain cell near a ground road's ribbon, carried `carry` m past each run end
+   * along its tangent (the next OSM run of the same freeway is a separate road here, and a dip
+   * must not stop at the split): `visit` gets the distance along the road and a weight that is
+   * 1 across the flat surface and eases to 0 over the shoulder.
+   */
+  const sweep = (road: Road, s: Float64Array, carry: number, visit: (k: number, x: number, z: number, along: number, side: number) => void) => {
     const n = road.pts.length;
-    const half = road.width / 2;
-    // Coverage is sampled across the carriageway: a ramp's shoulders running out from under a
-    // deck that spans its lanes (SR 520 westbound under Delmar Dr E) must not make it a junction.
-    const carriage = roadWidth(road.way.tags, false);
-    const s = cumulativeLengths(road.pts);
-    const need = new Float64Array(n);
-    let any = false;
-    for (let i = 1; i < n - 1; i++) {
-      const [x, z] = road.pts[i];
-      const under = lowest(x, z, 0.5);
-      // Only a deck really over the roadway, and meaningfully above it, is an underpass.
-      if (!Number.isFinite(under) || under - road.heights[i] < 0.5) continue;
-      const [ax, az] = road.pts[i - 1];
-      const [bx, bz] = road.pts[i + 1];
-      const len = Math.hypot(bx - ax, bz - az) || 1;
-      const nx = -(bz - az) / len;
-      const nz = (bx - ax) / len;
-      // The binding point is the deck's lowest corner over the carriageway, not its centre line.
-      let low = Infinity;
-      let covered = 0;
-      for (let k = 0; k <= 4; k++) {
-        const o = -carriage / 2 + (k * carriage) / 4;
-        const h = lowest(x + nx * o, z + nz * o, 0.8);
-        if (!Number.isFinite(h)) continue;
-        covered++;
-        if (h < low) low = h;
-      }
-      // A deck covering only part of the carriageway is a junction, not an underpass.
-      if (covered < 5) continue;
-      const depth = road.heights[i] + UNDERPASS_HEADROOM - low;
-      if (depth > 0.05) {
-        need[i] = depth;
-        any = true;
-      }
-    }
-    if (!any) continue;
-    const depthAt = (d: number) => {
-      let m = 0;
-      for (let i = 0; i < n; i++) {
-        if (need[i] === 0) continue;
-        const v = need[i] * (1 - smoothstep(0, UNDERPASS_BLEND, Math.abs(d - s[i])));
-        if (v > m) m = v;
-      }
-      return m;
-    };
-    const outer = half + road.sidewalk;
+    const outer = road.width / 2 + road.sidewalk + flatPad(road);
     const reach = outer + SHOULDER;
     const lay = (ax: number, az: number, bx: number, bz: number, s0: number, s1: number) => {
       const dx = bx - ax;
@@ -1336,16 +1410,11 @@ function openUnderpasses(roads: Road[], terrain: Float32Array, locked?: Uint8Arr
           const t = THREE.MathUtils.clamp(((x - ax) * dx + (z - az) * dz) / len2, 0, 1);
           const d = Math.hypot(x - (ax + dx * t), z - (az + dz * t));
           if (d > reach) continue;
-          const depth = depthAt(s0 + (s1 - s0) * t);
-          if (depth <= 0) continue;
-          const v = (d <= outer ? depth : depth * (1 - smoothstep(0, SHOULDER, d - outer))) * landingFade(x, z);
-          if (v > cuts[k]) cuts[k] = v;
+          visit(k, x, z, s0 + (s1 - s0) * t, d <= outer ? 1 : 1 - smoothstep(0, SHOULDER, d - outer));
         }
       }
     };
     for (let i = 1; i < n; i++) lay(road.pts[i - 1][0], road.pts[i - 1][1], road.pts[i][0], road.pts[i][1], s[i - 1], s[i]);
-    // Carry the cut past each run end along its tangent: the next OSM run of the same freeway is
-    // a separate road here, and the dip must not stop at the split.
     for (const end of [0, n - 1] as const) {
       const [ex, ez] = road.pts[end];
       const [ix, iz] = road.pts[end === 0 ? 1 : n - 2];
@@ -1353,12 +1422,117 @@ function openUnderpasses(roads: Road[], terrain: Float32Array, locked?: Uint8Arr
       const ux = (ex - ix) / len;
       const uz = (ez - iz) / len;
       const outward = end === 0 ? -1 : 1;
-      lay(ex, ez, ex + ux * UNDERPASS_BLEND, ez + uz * UNDERPASS_BLEND, s[end], s[end] + outward * UNDERPASS_BLEND);
+      lay(ex, ez, ex + ux * carry, ez + uz * carry, s[end], s[end] + outward * carry);
     }
-    changed = true;
+  };
+
+  // Every required cut (and lift) becomes a smooth field in world space, so a run boundary in
+  // the middle of an underpass cannot leave a step: both sides of the split are cut alike, and
+  // the depth eases to zero over UNDERPASS_BLEND.
+  const cuts = new Float32Array(terrain.length);
+  /** Stations of each freeway whose carriageway a deck's landing covers, with that deck's top at five points across. */
+  const landed: { road: Road; s: Float64Array; stations: { i: number; tops: { id: number; h: number }[] }[] }[] = [];
+  for (const road of roads) {
+    if (road.bridge || !UNDERPASS_CLASS.test(road.way.tags.highway) || road.pts.length < 3) continue;
+    const n = road.pts.length;
+    // Coverage is sampled across the carriageway: a ramp's shoulders running out from under a
+    // deck that spans its lanes (SR 520 westbound under Delmar Dr E) must not make it a junction.
+    const carriage = roadWidth(road.way.tags, false);
+    const s = cumulativeLengths(road.pts);
+    const need = new Float64Array(n);
+    let any = false;
+    const stations: { i: number; tops: { id: number; h: number }[] }[] = [];
+    for (let i = 1; i < n - 1; i++) {
+      const [x, z] = road.pts[i];
+      const [ax, az] = road.pts[i - 1];
+      const [bx, bz] = road.pts[i + 1];
+      const len = Math.hypot(bx - ax, bz - az) || 1;
+      const nx = -(bz - az) / len;
+      const nz = (bx - ax) / len;
+      const under = lowest(x, z, 0.5).h;
+      if (Number.isFinite(under)) {
+        // Only a deck really over the roadway, and meaningfully above it, is an underpass.
+        if (under - road.heights[i] < 0.5) continue;
+        // The binding point is the deck's lowest corner over the carriageway, not its centre line.
+        let low = Infinity;
+        let covered = 0;
+        for (let k = 0; k <= 4; k++) {
+          const o = -carriage / 2 + (k * carriage) / 4;
+          const h = lowest(x + nx * o, z + nz * o, 0.8).h;
+          if (!Number.isFinite(h)) continue;
+          covered++;
+          if (h < low) low = h;
+        }
+        // A deck covering only part of the carriageway is a junction, not an underpass.
+        if (covered < 5) continue;
+        const depth = road.heights[i] + UNDERPASS_HEADROOM - low;
+        if (depth > 0.05) {
+          need[i] = depth;
+          any = true;
+        }
+        continue;
+      }
+      const tops: { id: number; h: number }[] = [];
+      for (let k = 0; k <= 4; k++) {
+        const o = -carriage / 2 + (k * carriage) / 4;
+        const hit = lowest(x + nx * o, z + nz * o, 0.8, true);
+        if (hit.id < 0) break;
+        tops.push(hit);
+      }
+      if (tops.length === 5) stations.push({ i, tops });
+    }
+    if (any) {
+      const depthAt = (d: number) => {
+        let m = 0;
+        for (let i = 0; i < n; i++) {
+          if (need[i] === 0) continue;
+          const v = need[i] * (1 - smoothstep(0, UNDERPASS_BLEND, Math.abs(d - s[i])));
+          if (v > m) m = v;
+        }
+        return m;
+      };
+      sweep(road, s, UNDERPASS_BLEND, (k, x, z, along, side) => {
+        const v = depthAt(along) * side * landingFade(x, z);
+        if (v > cuts[k]) cuts[k] = v;
+      });
+    }
+    if (stations.length) landed.push({ road, s, stations });
   }
-  if (!changed) return;
-  for (let k = 0; k < terrain.length; k++) if (cuts[k] > 0) terrain[k] -= cuts[k];
+  if (!cuts.some((v) => v > 0) && !landed.length) return;
+  for (let k = 0; k < terrain.length; k++) terrain[k] -= cuts[k];
+  // A landing a kerb's height over the carriageway is ridden. The test and the lift read the
+  // ground as cut: a freeway dug under a deck nearby is no longer at the landing's level, and
+  // I-5's trench under Denny Way reaches the ramp beside it, which a lift laid on the uncut
+  // ground came out that much short of the deck.
+  const lifts = new Float32Array(terrain.length);
+  for (const { road, s, stations } of landed) {
+    const ridden = new Set<number>();
+    for (const { i, tops } of stations) {
+      const h = sampleGrid(terrain, road.pts[i][0], road.pts[i][1]);
+      if (tops.every((top) => top.h - h > 0.05 && top.h - h <= OVERLAP_OPEN_LEVEL)) for (const top of tops) ridden.add(top.id);
+    }
+    if (!ridden.size) continue;
+    sweep(road, s, RIDE_BLEND, (k, x, z, _along, side) => {
+      // The ridden deck nearest the cell: its top there, and how far the cell is off its edge.
+      let off = Infinity;
+      let top = 0;
+      for (const id of ridden) {
+        const d = decks[id];
+        const vx = d.x2 - d.x1;
+        const vz = d.z2 - d.z1;
+        const t = THREE.MathUtils.clamp(((x - d.x1) * vx + (z - d.z1) * vz) / (vx * vx + vz * vz || 1), 0, 1);
+        const edge = Math.max(0, Math.hypot(x - (d.x1 + vx * t), z - (d.z1 + vz * t)) - d.half);
+        if (edge < off) {
+          off = edge;
+          top = d.h1 + (d.h2 - d.h1) * t;
+        }
+      }
+      if (off >= RIDE_BLEND) return;
+      const v = (top - RIDE_SINK - terrain[k]) * (1 - smoothstep(0, RIDE_BLEND, off)) * side;
+      if (v > lifts[k]) lifts[k] = v;
+    });
+  }
+  for (let k = 0; k < terrain.length; k++) terrain[k] += lifts[k];
   // The cut moved the ground the ground roads are sampled from: re-read every one of them, so
   // the paint and the collider agree with the surface the car drives on.
   for (const r of roads) if (!r.bridge) r.heights = r.pts.map(([x, z]) => sampleGrid(terrain, x, z));
@@ -1681,9 +1855,9 @@ function syncJoints(decks: Road[], pinned: Map<Road, Set<number>>) {
   }
 }
 
-function solveBridges(roads: Road[], terrain: Float32Array, street: Uint8Array) {
-  const landed = layDecks(roads, terrain, null);
-  if (landed.size) layDecks(roads, terrain, landed);
+function solveBridges(roads: Road[], terrain: Float32Array, street: Uint8Array, mouths: ReadonlySet<string>) {
+  const landed = layDecks(roads, terrain, null, mouths);
+  if (landed.size) layDecks(roads, terrain, landed, mouths);
   cutUnderDecks(roads.filter((r) => r.bridge), terrain, street);
 }
 
@@ -2053,7 +2227,7 @@ export function fitDeckJunctions(roads: Road[]): { junctions: DeckJunction[]; to
   return { junctions, touched: [...touched], summary };
 }
 
-function layDecks(roads: Road[], terrain: Float32Array, landed: Map<string, number> | null): Map<string, number> {
+function layDecks(roads: Road[], terrain: Float32Array, landed: Map<string, number> | null, mouths: ReadonlySet<string>): Map<string, number> {
   const ground = groundEnds(roads, terrain);
   const index = new SegmentIndex();
   for (const r of roads) index.add(r);
@@ -2112,6 +2286,32 @@ function layDecks(roads: Road[], terrain: Float32Array, landed: Map<string, numb
     // the landing, not water. Published high decks (floor far above the shore) still pin.
     if (here >= LAKE_LEVEL + 0.5 && floor - here <= SHORE_LEDGE) continue;
     ground.set(k, floor);
+  }
+  // A deck that ends at a tunnel mouth with no street there took the ground's height. 8th Avenue
+  // crosses I-5 SB and enters its Convention Center passage right at the freeway's edge, where
+  // the ground is the freeway trench: the deck dove across the lanes with 1–1.6 m of headroom.
+  // Such an end stands high enough to clear every lower-layer road the deck crosses near it, at
+  // the steepest overpass grade. The passage floor beyond is those roads' own surface, so the
+  // deck cannot land there: the end is closed (a barricade, buildEdgeBarricades), not a drop.
+  for (const [k, list] of at) {
+    if (ground.has(k) || list.length !== 1 || !mouths.has(k)) continue;
+    const { road, atStart } = list[0];
+    const last = road.pts.length - 1;
+    const s = cumulativeLengths(road.pts);
+    const dirs = directions(road.pts);
+    let need = -Infinity;
+    for (let i = 0; i <= last; i++) {
+      const d = atStart ? s[i] : s[last] - s[i];
+      if (d > MOUTH_CLEAR_REACH) continue;
+      for (const c of index.underpasses(road.pts[i][0], road.pts[i][1], road.way.id, dirs[i], 0.5)) {
+        if (Number.isFinite(c.h) && c.layer < road.layer) need = Math.max(need, c.h + OVERPASS_CLEARANCE - OVERPASS_GRADE * d);
+      }
+    }
+    const [x, z] = road.pts[atStart ? 0 : last];
+    if (need < sampleGrid(terrain, x, z) + MOUTH_CLEAR_SLACK) continue;
+    ground.set(k, need);
+    road.closed ??= [false, false];
+    road.closed[atStart ? 0 : 1] = true;
   }
   // Where the first pass found a deck landing on another deck's side (or a street ending beside
   // a deck), hold to those heights.
@@ -3596,8 +3796,9 @@ function openSides() {
 }
 
 /**
- * A striped ROAD CLOSED barricade across every road run the map edge cuts on an open side, in
- * the collidable deck layer: the city ends at a closed road, not a drop. Returns how many.
+ * A striped ROAD CLOSED barricade across every road run the map edge cuts on an open side, and
+ * across every deck end that cannot land (Road.closed), in the collidable deck layer: the city
+ * ends at a closed road, not a drop. Returns how many.
  */
 export function buildEdgeBarricades(roads: Road[], decks: MeshData): number {
   const open = openSides();
@@ -3612,7 +3813,7 @@ export function buildEdgeBarricades(roads: Road[], decks: MeshData): number {
     for (const e of [0, 1] as const) {
       const i = e === 0 ? 0 : road.pts.length - 1;
       const [x, z] = road.pts[i];
-      if (!atOpenEdge(x, z)) continue;
+      if (!atOpenEdge(x, z) && !road.closed?.[e]) continue;
       const [ox, oz] = road.pts[e === 0 ? 1 : road.pts.length - 2];
       const len = Math.hypot(x - ox, z - oz) || 1;
       const dx = (x - ox) / len; // along the road, outward
