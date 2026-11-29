@@ -1,0 +1,154 @@
+// Headless checks for the daily shift: variety across days, determinism of a replayed shift,
+// every start place dealing riders, the leaderboard handle rules and the API client's failure
+// modes. Needs the built map (public/map/map.json or map.json.gz). Run: pnpm check:daily
+import { existsSync, readFileSync } from 'node:fs';
+import { gunzipSync } from 'node:zlib';
+import type { CarTelemetry } from '../src/car.ts';
+import { addDays, BoardError, checkHandle, dailyShift, fetchBoard, postScore, seattleDate, type DailyShift } from '../src/daily.ts';
+import { FareGame } from '../src/fares.ts';
+import { DAILY_STARTS, DAILY_THEMES, SCENARIOS } from '../src/lore.ts';
+import { Router, type Place, type RouteGraph } from '../src/routing.ts';
+
+// fares.ts reads SeaTaxi's autonomy level from localStorage.
+const store = new Map<string, string>();
+Object.assign(globalThis, {
+  localStorage: { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k) },
+});
+
+const path = 'public/map/map.json';
+const raw = existsSync(path) ? readFileSync(path) : gunzipSync(readFileSync(`${path}.gz`));
+const meta = JSON.parse(raw.toString('utf8')) as { graph: RouteGraph; places: Place[] };
+const router = new Router(meta.graph);
+const places = meta.places;
+const node = (n: number) => meta.graph.nodes[n];
+
+let failures = 0;
+function check(ok: boolean, what: string) {
+  if (!ok) failures++;
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`);
+}
+
+const idle: CarTelemetry = { speed: 0, forwardSpeed: 0, throttle: 0, braking: false, boosting: false, drifting: false, slipSpeed: 0, slipAngle: 0, grounded: 4, rear: [], torque: 0 };
+const airborne: CarTelemetry = { ...idle, grounded: 0 };
+const still = { impact: 0, landing: 0 };
+
+function dailyGame(day: DailyShift, x: number, z: number) {
+  const game = new FareGame(router, places);
+  game.start(x, z, { slot: day.slot, dispatch: day.dispatch(), chatter: day.chatter(), boost: day.boost, bountyRate: 1 });
+  return game;
+}
+
+const offerLine = (o: FareGame['offers'][number]) =>
+  `${o.rider} (${o.scenario.label}) ${o.place.name} -> ${o.dest.name} ${o.tier} $${o.fare.toFixed(2)}`;
+
+/** The first `n` riders dispatch offers from a fixed spot when nobody gets picked up (they give up and are replaced). */
+function firstOffers(day: DailyShift, at: Place, n: number): string[] {
+  const [x, y, z] = node(at.node);
+  const game = dailyGame(day, x, z);
+  const seen = new Map<number, string>();
+  for (let t = 0; seen.size < n && t < 400; t++) {
+    for (const o of game.offers) if (!seen.has(o.id)) seen.set(o.id, offerLine(o));
+    // Airborne: never stops in a ring, so the riders wait out their patience.
+    game.update(1, x, y, z, airborne, still, false);
+  }
+  return [...seen.values()].slice(0, n);
+}
+
+/** A scripted shift: always take the focused rider, drive straight to them and on to their stop. */
+function scriptedShift(day: DailyShift, rides: number) {
+  const { x, z } = day.start;
+  const game = dailyGame(day, x, z);
+  const log: string[] = [];
+  const at = (p: Place, seconds: number) => {
+    const [px, py, pz] = node(p.node);
+    for (let t = 0; t < seconds; t += 0.25) game.update(0.25, px, py, pz, idle, still, false);
+  };
+  for (let i = 0; i < rides && game.phase === 'pickup'; i++) {
+    log.push(`offers: ${game.offers.map(offerLine).join(' | ')}`);
+    const offer = game.focused ?? game.offers[0];
+    if (!offer) break;
+    at(offer.place, 6 + i);
+    log.push(`picked up ${game.rider}, heading to ${game.target?.name}`);
+    at(game.target!, 20 + 3 * i);
+    if (game.lastRide) log.push(`dropped: $${game.lastRide.yours.toFixed(2)} ${game.lastRide.stars}* · said "${game.speech.text}"`);
+  }
+  log.push(`earnings $${game.earnings.toFixed(2)} after ${game.completed} rides`);
+  return log;
+}
+
+// 1. Variety: two weeks around today.
+const today = seattleDate();
+console.log(`\nSeattle today: ${today}\n`);
+const fixed = places.find((p) => p.name === 'Westlake Center')!;
+const days = Array.from({ length: 14 }, (_, i) => dailyShift(addDays(today, i - 1), places, meta.graph));
+for (const day of days) {
+  console.log(`${day.date}${day.date === today ? ' (today)' : ''} · start ${day.start.label} · slot ${day.slot.id} · ${day.weather.label}`);
+  console.log(`  theme: ${day.theme.line}`);
+  for (const line of firstOffers(day, fixed, 5)) console.log(`    ${line}`);
+}
+const distinct = (f: (d: DailyShift) => string) => new Set(days.map(f)).size;
+console.log();
+// Any 14 days cover two halves of the start rota at worst, so at least 7 different starts.
+check(distinct((d) => d.start.label) >= 7, `start places vary: ${distinct((d) => d.start.label)} different over 14 days`);
+check(days.every((d, i) => !i || d.start.label !== days[i - 1].start.label), 'no two days in a row start in the same place');
+check(distinct((d) => d.slot.id) === 4, `slots vary: ${distinct((d) => d.slot.id)}`);
+check(days.every((d, i) => !i || d.slot.id !== days[i - 1].slot.id), 'no two days in a row in the same slot');
+check(distinct((d) => d.weather.label) >= 3, `weather varies: ${distinct((d) => d.weather.label)}`);
+check(distinct((d) => d.theme.line) >= 5, `themes vary: ${distinct((d) => d.theme.line)}`);
+check(distinct((d) => firstOffers(d, fixed, 3).join()) === 14, 'every day deals different riders at the same spot');
+
+// 2. Determinism: same day, same driving, same shift; a different day differs.
+const day = days[1];
+const a = scriptedShift(day, 6), b = scriptedShift(dailyShift(day.date, places, meta.graph), 6);
+console.log(`\nScripted replay of ${day.date} (${day.start.label}):`);
+for (const line of a) console.log(`  ${line}`);
+check(JSON.stringify(a) === JSON.stringify(b), 'replaying the same day with the same inputs gives an identical offer and ride sequence');
+check(a.filter((l) => l.startsWith('dropped')).length >= 3, 'the scripted replay completes rides');
+check(JSON.stringify(scriptedShift(days[2], 6)) !== JSON.stringify(a), 'the next day plays differently');
+check(stringifyFirst(day) === stringifyFirst(day), 'offers from a fixed spot are stable across calls');
+function stringifyFirst(d: DailyShift) { return firstOffers(d, fixed, 5).join('\n'); }
+
+// 3. Every start place on the map deals riders, and every theme names real riders.
+for (const s of DAILY_STARTS) {
+  const place = places.find((p) => p.name === s.place);
+  if (!place) { console.log(`skip start ${s.place}: not on this map`); continue; }
+  const [x, , z] = node(place.node);
+  const game = new FareGame(router, places);
+  game.start(x, z);
+  check(game.offers.length === 3, `start ${s.label} (${s.place}) deals ${game.offers.length} riders`);
+}
+const labels = new Set(SCENARIOS.map((s) => s.label));
+const unknown = DAILY_THEMES.flatMap((t) => Object.keys(t.boost)).filter((label) => !labels.has(label));
+check(!unknown.length, `every theme tilts riders that exist${unknown.length ? `; unknown: ${unknown.join(', ')}` : ''}`);
+
+// 4. Handles.
+const handles: [string, string | null][] = [
+  ['  Ada  ', 'Ada'], ['night_owl-99', 'night_owl-99'], ['J. Doe', 'J. Doe'], ['a    b', 'a b'], ['x', null], ['', null],
+  ['seventeen_chars__', null], ['emoji🚕', null], ['<script>', null], ['sh1t driver', null], ['ExactlySixteen16', 'ExactlySixteen16'],
+];
+for (const [input, want] of handles) {
+  const got = checkHandle(input);
+  const value = 'handle' in got ? got.handle : null;
+  check(value === want, `handle ${JSON.stringify(input)} -> ${value === null ? `rejected (${'error' in got ? got.error : ''})` : JSON.stringify(value)}`);
+}
+
+// 5. The leaderboard client degrades to a message, never a throw the UI can't word.
+const answer = (status: number, body: string) => async () => new Response(body, { status, headers: { 'content-type': 'application/json' } });
+const cases: [string, () => Promise<Response>, string][] = [
+  ['network down', async () => { throw new TypeError('fetch failed'); }, 'Leaderboard offline.'],
+  ['no API (the SPA answers HTML)', async () => new Response('<!doctype html>', { status: 200 }), 'Leaderboard offline.'],
+  ['rate limited', answer(429, '{"error":"slow down"}'), 'Too many submissions. Dispatch says breathe.'],
+  ['handle rejected', answer(400, '{"error":"handle not allowed"}'), 'Rejected: handle not allowed'],
+  ['filed', answer(200, '{"rank":3,"best":true}'), 'rank 3'],
+];
+const submission = { board: 'daily-2026-11-29', handle: 'Ada', score: 4210, seed: 'x', v: 'dev', session: 's', stats: { rides: 3, earnings: 70, clips: 9, crashes: 1, seconds: 260 } };
+for (const [what, fetchStub, want] of cases) {
+  globalThis.fetch = fetchStub;
+  const got = await postScore(submission).then((r) => `rank ${r.rank}`, (e: unknown) => (e instanceof BoardError ? e.message : `unexpected ${String(e)}`));
+  check(got === want, `score POST, ${what}: ${got}`);
+}
+globalThis.fetch = answer(200, '{"board":"daily-2026-11-29","entries":[{"rank":1,"handle":"Ada","score":4210,"at":0,"stats":{}}]}');
+check((await fetchBoard('daily-2026-11-29', 10))[0]?.handle === 'Ada', 'leaderboard GET parses entries');
+
+console.log(failures ? `\n${failures} failed` : '\nall passed');
+process.exit(failures ? 1 : 0);
