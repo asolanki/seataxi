@@ -19,7 +19,7 @@ import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { fromArrayBuffer } from 'geotiff';
 import * as THREE from 'three';
-import { CACHE_DIR, REGION } from '../area.ts';
+import { CACHE_DIR, REGION, REGION_RECTS } from '../area.ts';
 import { CELL, COLS, hash01, M_PER_DEG_LAT, M_PER_DEG_LON, project, ROWS, SEABED, smoothstep, unproject, WATER_DEM, X0, Z0 } from './mapdata.ts';
 import { joinLines } from './rings.ts';
 
@@ -310,10 +310,12 @@ function axis(r0: number, r1: number, f0: number, f1: number): { v: number[]; i0
 
 
 /**
- * The far field's ground around the highway region: a ring from REGION's outer rectangle to
- * FAR_AREA. Its inner edge underlaps the region's own ground by a few meters and takes the
- * region's height (and tint where available), so the two surfaces share one continuous edge
- * instead of the far field running underneath the whole region.
+ * The far field's ground around the highway region: a ring from the outside of the region's
+ * rectangles (REGION_RECTS) to FAR_AREA. Its inner edge underlaps the region's own ground by a
+ * few meters and takes the region's height (and tint where available), so the two surfaces
+ * share one continuous edge instead of the far field running underneath the whole region. The
+ * ring's grid spans the rectangles' bounding box; cells in a notch between them (outside the
+ * union) are far ground like any other.
  */
 function buildRegionOuterGround(
   region: FarRegion,
@@ -322,10 +324,17 @@ function buildRegionOuterGround(
   water: (x: number, z: number) => boolean,
   bounds: { x0: number; z0: number; x1: number; z1: number },
 ): { soup: Soup; bounds: { x0: number; z0: number; x1: number; z1: number } } {
-  const [rx0, rz0] = project(REGION.west, REGION.north);
-  const [rx1, rz1] = project(REGION.east, REGION.south);
+  const rects = REGION_RECTS.map((r) => {
+    const [x0, z0] = project(r.west, r.north);
+    const [x1, z1] = project(r.east, r.south);
+    return { x0, z0, x1, z1 };
+  });
+  const rx0 = Math.min(...rects.map((r) => r.x0));
+  const rz0 = Math.min(...rects.map((r) => r.z0));
+  const rx1 = Math.max(...rects.map((r) => r.x1));
+  const rz1 = Math.max(...rects.map((r) => r.z1));
   const pad = 6;
-  const inRegionPad = (x: number, z: number) => x >= rx0 - pad && x <= rx1 + pad && z >= rz0 - pad && z <= rz1 + pad;
+  const inRegionPad = (x: number, z: number) => rects.some((r) => x >= r.x0 - pad && x <= r.x1 + pad && z >= r.z0 - pad && z <= r.z1 + pad);
   const ax = axis(rx0 - pad, rx1 + pad, bounds.x0, bounds.x1);
   const az = axis(rz0 - pad, rz1 + pad, bounds.z0, bounds.z1);
   const nx = ax.v.length;
@@ -336,7 +345,7 @@ function buildRegionOuterGround(
     if (grid[g] >= 0) return grid[g];
     const x = ax.v[i];
     const z = az.v[j];
-    const inside = x >= rx0 - pad && x <= rx1 + pad && z >= rz0 - pad && z <= rz1 + pad;
+    const inside = inRegionPad(x, z);
     const h = inside ? region.groundAt(x, z) : height(x, z);
     const tint = inside && region.colorAt ? region.colorAt(x, z, h) : color(x, z, h);
     grid[g] = soup.vert(x, h, z, tint);
@@ -348,7 +357,7 @@ function buildRegionOuterGround(
       // beside the boundary is kept so the two meshes share one edge.
       const cx = (ax.v[i] + ax.v[i + 1]) / 2;
       const cz = (az.v[j] + az.v[j + 1]) / 2;
-      if (cx > rx0 && cx < rx1 && cz > rz0 && cz < rz1) continue;
+      if (rects.some((r) => cx > r.x0 && cx < r.x1 && cz > r.z0 && cz < r.z1)) continue;
       // Water cells sit on the seabed and the sea plane hides them; skip them rather than draw
       // geometry no pixel ever reaches. Cells touching the region keep their underlap band.
       const [x0, x1, z0, z1] = [ax.v[i], ax.v[i + 1], az.v[j], az.v[j + 1]];
