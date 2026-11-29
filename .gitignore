@@ -4,3 +4,6 @@ dist
 data/cache
 public/map
 scratch
+.wrangler
+.dev.vars
+.env

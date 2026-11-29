@@ -1,6 +1,9 @@
-# Pull requests: typecheck, build the map and the site, upload a preview, and link it on the PR.
-# main: the same build, deployed to production (https://seataxi.adarshsolanki.com).
-# Needs the CLOUDFLARE_API_TOKEN secret and CLOUDFLARE_ACCOUNT_ID variable (scripts/setup-ci.sh sets both).
+# Pull requests: typecheck, build the map and the site, migrate the preview D1 database, upload a preview,
+# and link it on the PR. main: the same build, production's D1 migrated, deployed to production
+# (https://seataxi.adarshsolanki.com). scripts/release.ts runs the migrations and the upload.
+# Needs the CLOUDFLARE_API_TOKEN secret (Workers edit + D1 edit) and CLOUDFLARE_ACCOUNT_ID variable
+# (scripts/setup-ci.sh creates both; scripts/setup-analytics.sh adds D1 to an existing token), and the
+# optional CF_BEACON_TOKEN variable (Cloudflare Web Analytics, from scripts/setup-analytics.sh).
 name: CI
 
 on:
@@ -58,7 +61,12 @@ jobs:
           # The site ships only the .gz map files (scripts/release.ts); keep the cache small.
           find public/map -type f ! -name '*.gz' -delete
 
-      - run: pnpm exec vite build
+      - name: Build the site
+        run: pnpm exec vite build
+        env:
+          # src/telemetry.ts: the build sent with every event, and the Cloudflare Web Analytics token.
+          VITE_BUILD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          VITE_CF_BEACON_TOKEN: ${{ vars.CF_BEACON_TOKEN }}
       - name: Check the site against Cloudflare's limits
         run: pnpm exec tsx scripts/release.ts --dry-run
 

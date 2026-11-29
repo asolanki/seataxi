@@ -1,7 +1,8 @@
 /**
- * Release to Cloudflare (Workers static assets, configured in wrangler.jsonc). The map is built
- * locally from data/cache (not in git), so Cloudflare can't build it from the repo: build here,
- * prune, check, upload.
+ * Release to Cloudflare (Workers static assets plus the worker/ script, configured in wrangler.jsonc).
+ * The map is built locally from data/cache (not in git), so Cloudflare can't build it from the repo:
+ * build here, prune, check, apply the D1 migrations (worker/migrations: the preview database for a
+ * preview, production's for a deploy), upload.
  *
  *   pnpm map:build             # public/map from data/cache (when the map changed)
  *   pnpm release               # vite build, then deploy to production
@@ -68,5 +69,7 @@ const message = `${sha}${dirty ? '+dirty' : ''} ${git('log', '-1', '--format=%s'
 const command = previewAlias !== null
   ? ['versions', 'upload', '--preview-alias', previewAlias, '--tag', sha, '--message', message]
   : ['deploy', '--tag', sha, '--message', message];
-const run = spawnSync('pnpm', ['dlx', WRANGLER, ...command], { cwd: ROOT, stdio: 'inherit' });
-process.exit(run.status ?? 1);
+const wrangler = (...a: string[]) => spawnSync('pnpm', ['dlx', WRANGLER, ...a], { cwd: ROOT, stdio: 'inherit' }).status ?? 1;
+const migrated = wrangler('d1', 'migrations', 'apply', previewAlias !== null ? 'seataxi-preview' : 'seataxi', '--remote');
+if (migrated !== 0) process.exit(migrated);
+process.exit(wrangler(...command));

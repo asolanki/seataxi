@@ -2,6 +2,7 @@ import type { CarTelemetry, Jolts } from './car';
 import { bountyRate, COMFORT_ROUTING_FEE, DRIVER_COSTS, DRIVER_CUT, HOME, HOME_SHARE, isHome, loadAutonomy, saveAutonomy, SCENARIOS, SLOTS, type Scenario, type Slot } from './lore';
 import { Router, type Place } from './routing';
 import type { Stunt } from './stunts';
+import { track } from './telemetry';
 
 const SHIFT_SECONDS = 180;
 export const STOP_RADIUS = 10;
@@ -108,6 +109,11 @@ export interface Speech { who: string; text: string; seq: number }
 export interface RideReceipt {
   /** Ride number this shift. */
   n: number;
+  /** Where the rider was picked up. */
+  from: string;
+  /** Quoted route length (km) and seconds from pickup to drop-off. */
+  km: number;
+  seconds: number;
   rider: string;
   place: string;
   fare: number;
@@ -182,6 +188,7 @@ export class FareGame {
   private from = -1;
   private rideTime = 0;
   private rideDistance = 0;
+  private ridePickup = '';
   private rideBase = 0;
   private rideTips = 0;
   private rideStunts = 0;
@@ -570,7 +577,7 @@ export class FareGame {
     this.scenario = offer.scenario;
     this.rider = offer.rider; this.riderAge = offer.age; this.riderBio = offer.bio; this.riderSeed = offer.seed;
     this.phase = 'dropoff'; this.target = offer.dest; this.route = this.router.route(offer.place.node, offer.dest.node);
-    this.from = offer.place.node; this.routeTimer = this.dwell = this.rideTime = this.rideStunts = this.rideIncidents = 0;
+    this.from = offer.place.node; this.ridePickup = offer.place.name; this.routeTimer = this.dwell = this.rideTime = this.rideStunts = this.rideIncidents = 0;
     this.rideDistance = offer.rideDistance; this.comfort = 100;
     this.recent = [...this.recent, offer.place.name, offer.dest.name].slice(-RECENT_PLACES);
     this.rideBase = FLAG_DROP + offer.rideDistance * PER_METER; this.rideTips = 0;
@@ -622,6 +629,7 @@ export class FareGame {
       const o = this.offers[i];
       if ((o.patience -= dt) > 0) continue;
       this.offers.splice(i, 1);
+      track('fare_skip', { place: o.place.name, waited: o.maxPatience });
       if (o === this.focused) { this.focused = null; this.manualFocus = false; this.routeTimer = 0; }
       if (!this.chatCooldown) this.notify(`${o.rider} cancelled: ${this.pick(CANCEL_LINES)}`);
       this.fillOffers(this.from >= 0 ? this.from : this.router.nearest(x, z));
@@ -684,7 +692,8 @@ export class FareGame {
     this.completed++;
     this.timeLeft += timeBonus;
     this.lastRide = {
-      n: this.completed, rider: this.rider, place: this.target?.name ?? '', fare, tips, comfortFee, paid,
+      n: this.completed, rider: this.rider, place: this.target?.name ?? '', from: this.ridePickup, km: this.rideDistance / 1000, seconds: this.rideTime,
+      fare, tips, comfortFee, paid,
       kept: fare - fare * DRIVER_CUT + comfortFee, yours, stars, timeBonus, cleaning,
     };
     this.rideSeq++;
