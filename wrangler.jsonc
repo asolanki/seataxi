@@ -1,18 +1,48 @@
-// Cloudflare Workers static assets (the successor to Pages): dist/ is the whole site, no Worker code.
-// `pnpm release` builds and uploads it; each custom domain's DNS record and certificate are managed by
+// Cloudflare Workers: static assets (dist/) plus a small Worker (worker/) for /api/* and /dash*.
+// `pnpm release` builds and uploads both; each custom domain's DNS record and certificate are managed by
 // Cloudflare from the routes below (both zones are on this account). advrsh.com is an alias of
 // adarshsolanki.com: the page's canonical and share URLs stay on adarshsolanki.com.
 {
   "name": "seataxi",
+  "main": "worker/index.ts",
   "compatibility_date": "2026-11-23",
   "assets": {
     "directory": "./dist",
-    "not_found_handling": "none"
+    "not_found_handling": "none",
+    // Everything else is served straight from the assets without running the Worker.
+    "run_worker_first": ["/api/*", "/dash", "/dash/*"]
   },
   "routes": [
     { "pattern": "seataxi.adarshsolanki.com", "custom_domain": true },
     { "pattern": "seataxi.advrsh.com", "custom_domain": true }
   ],
   "workers_dev": true,
-  "preview_urls": true
+  "preview_urls": true,
+  // `wrangler dev` would otherwise hand the Worker the first route's hostname, i.e. production's.
+  "dev": { "host": "localhost" },
+  "vars": {
+    // Only these hostnames write and read production data; PR previews, version URLs and
+    // `wrangler dev` use DB_PREVIEW and EVENTS_PREVIEW. The first is where /dash lives (behind Access).
+    "PROD_HOSTS": "seataxi.adarshsolanki.com,seataxi.advrsh.com,seataxi.adarsh-solanki.workers.dev",
+    "ACCOUNT_ID": "6c00dffc360efc4b0bfd48224a6ecbb3",
+    "OWNER_EMAIL": "adarsh.solanki@gmail.com"
+    // Secrets (scripts/setup-analytics.sh): ACCESS_TEAM_DOMAIN, ACCESS_AUD, ANALYTICS_TOKEN.
+  },
+  // Leaderboards. CI applies worker/migrations to both before uploading (`d1 migrations apply`).
+  "d1_databases": [
+    { "binding": "DB", "database_name": "seataxi", "database_id": "c621ba46-8f5c-47d8-904e-df8374c76915", "migrations_dir": "worker/migrations" },
+    { "binding": "DB_PREVIEW", "database_name": "seataxi-preview", "database_id": "0f20e8c1-6157-4f61-bd90-58d130962de0", "migrations_dir": "worker/migrations" }
+  ],
+  // Client telemetry (worker/schema.ts); the dashboard reads it back through the SQL API.
+  "analytics_engine_datasets": [
+    { "binding": "EVENTS", "dataset": "seataxi_events" },
+    { "binding": "EVENTS_PREVIEW", "dataset": "seataxi_events_preview" }
+  ],
+  // Per-IP limits, per Cloudflare location. A client flushes telemetry every 15 s.
+  "ratelimits": [
+    { "name": "EVENT_LIMITER", "namespace_id": "1001", "simple": { "limit": 30, "period": 60 } },
+    { "name": "SCORE_LIMITER", "namespace_id": "1002", "simple": { "limit": 6, "period": 60 } },
+    { "name": "READ_LIMITER", "namespace_id": "1003", "simple": { "limit": 120, "period": 60 } }
+  ],
+  "observability": { "enabled": true }
 }

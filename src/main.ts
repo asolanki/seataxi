@@ -1,4 +1,5 @@
 import './fonts';
+import { track } from './telemetry';
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { ChaseCamera } from './camera';
@@ -181,9 +182,14 @@ game.onEvent = (kind) => {
     delivering = true;
     stunts.finishRide();
     delivering = false;
-    if (game.lastRide) logRide(game.lastRide);
+    if (game.lastRide) {
+      logRide(game.lastRide);
+      const r = game.lastRide;
+      track('ride', { from: r.from, to: r.place, km: r.km, seconds: r.seconds, fare: r.fare, tip: r.tips, stars: r.stars });
+    }
   }
   if (kind !== 'gameover') return;
+  track('shift_end', { slot: game.slot.id, earnings: game.earnings, rides: game.completed, clips: game.clips, crashes: game.crashes, seconds: game.elapsed });
   results.show({
     slotId: game.slot.id, slotLabel: SLOT_LABELS[game.slot.id], rides: game.completed,
     fares: game.fares, tips: game.tips, trainingData: game.trainingData, clips: game.clips, shortcuts, bestStreak: game.bestStreak,
@@ -232,6 +238,7 @@ stunts.onBank = (s) => {
 const streakLost = (lostStreak: number) => (lostStreak > 1 ? `×${lostStreak} streak lost` : '');
 // Crashes: SeaTaxi's autopilot "disengaged" just before impact, so they're always the driver's.
 stunts.onCrash = (impact, lostStreak, voided) => {
+  track('crash', { ...whereTaxi(), impact });
   challenges.noteCrash();
   const damage = game.crash(impact, lostStreak);
   const lost = [streakLost(lostStreak), voided ? `${BOUNTIES[voided].label.toLowerCase()} lost` : ''].filter(Boolean);
@@ -242,6 +249,7 @@ stunts.onCrash = (impact, lostStreak, voided) => {
 };
 // A near miss with a person: training data for SeaTaxi, a fine for you.
 stunts.onIncident = (label, dataValue, lostStreak) => {
+  track('incident', { ...whereTaxi(), label });
   challenges.noteIncident();
   const fine = game.incident(label, dataValue);
   const notes = [streakLost(lostStreak)].filter(Boolean);
@@ -284,6 +292,7 @@ const startShift = () => {
   stunts.reset();
   override.reset();
   game.start(car.mesh.position.x, car.mesh.position.z);
+  track('shift_start', { slot: game.slot.id, place: streets.neighborhood(car.mesh.position.x, car.mesh.position.z) });
   moneyFeed.ledger.clear();
   shortcuts = 0;
   if (game.bountyRate < 1) {
@@ -731,6 +740,20 @@ function setFreeCam(pos: [number, number, number] | null, target: [number, numbe
 
 const profiler = new Profiler(renderer);
 const resolution = new AdaptiveResolution(profiler, resize);
+// Telemetry: a perf sample every 10 s while the game is on screen (src/telemetry.ts).
+const gl = renderer.getContext();
+const rendererInfo = gl.getExtension('WEBGL_debug_renderer_info');
+const gpuName = String(gl.getParameter(rendererInfo ? rendererInfo.UNMASKED_RENDERER_WEBGL : gl.RENDERER)).slice(0, 80);
+setInterval(() => {
+  if (!started || document.hidden) return;
+  const s = profiler.stats;
+  track('perf', { fps: s.fps, cpu: s.cpu, gpu: s.gpu ?? -1, calls: s.calls, scale: resolution.scale, quality: menu.settings.quality, renderer: gpuName });
+}, 10_000);
+/** Where the taxi is, for the dashboard's hotspot table. */
+const whereTaxi = () => {
+  const p = car.mesh.position;
+  return { x: p.x, z: p.z, mph: car.speed * MS_TO_MPH, hood: streets.neighborhood(p.x, p.z) };
+};
 let last = performance.now();
 let accumulator = 0;
 /** The first frame has been drawn: the loading screen is gone and the far field streams in. */
@@ -859,6 +882,8 @@ renderer.setAnimationLoop((now) => {
     drive.boost = override.gate(drive.boost && game.phase !== 'ended', STEP);
     if (drive.reset) {
       // Reset costs shift time (and, aboard, rider comfort) and voids any shortcut under way.
+      // At a standstill a reset means the taxi was stuck; at speed it's a bail-out.
+      track(car.speed * MS_TO_MPH < 2 ? 'stuck' : 'reset', whereTaxi());
       const time = game.timeLeft, comfort = game.comfort;
       game.resetPenalty();
       const lost = time - game.timeLeft;
@@ -984,6 +1009,8 @@ renderer.setAnimationLoop((now) => {
   if (!started) {
     started = true;
     loading.done();
+    const mb = performance.getEntriesByType('resource').reduce((sum, e) => sum + ((e as PerformanceResourceTiming).transferSize || 0), 0) / 1e6;
+    track('load', { ms: performance.now(), mb });
     void world.loadFarField();
   }
 });

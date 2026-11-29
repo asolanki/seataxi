@@ -3,6 +3,7 @@ import type { Car } from './car';
 import type { FareGame } from './fares';
 import type { MapPlace } from './minimap';
 import type { Place, Router } from './routing';
+import { track } from './telemetry';
 
 /**
  * Seattle challenges: five short timed runs over the city's real streets, in the same taxi.
@@ -810,6 +811,7 @@ export class Challenges {
     const seconds = Math.round(this.elapsed * 10) / 10;
     const valid = !(def.clean && this.incidents > 0);
     const medal = valid ? medalFor(seconds, def) : null;
+    track('challenge', { id: def.id, seconds, medal: valid ? medal ?? 'none' : 'void' });
     const old = this.bests[def.id];
     const pb = valid && (old === undefined || seconds < old - 0.05);
     if (pb) {

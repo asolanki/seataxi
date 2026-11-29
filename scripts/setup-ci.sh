@@ -201,6 +201,7 @@ open_url "https://dash.cloudflare.com/profile/api-tokens"
 step "Click 'Create Token', then 'Use template' next to 'Edit Cloudflare Workers'."
 step "Account Resources: Include -> Adarsh.solanki@gmail.com's Account."
 step "Zone Resources: Include -> Specific zone -> adarshsolanki.com."
+step "Permissions: '+ Add more' -> Account | D1 | Edit (CI applies the leaderboard migrations)."
 step "Continue to summary -> Create Token, then copy the token (it is shown once)."
 while :; do
   ask_secret CLOUDFLARE_API_TOKEN "Paste the API token:"
