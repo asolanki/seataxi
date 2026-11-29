@@ -138,9 +138,13 @@ const FACADE_GLSL = /* glsl */ `
     float lap = fract(v / board);
     vec3 siding = mix(base * 1.04, base * 0.9, lap);
     siding = mix(base, siding, lapFade);
-    // Bays: two sash windows per floor with pale casings, a mullion and a mid rail.
+    // Bays: two sash windows per floor with pale casings, a mullion and a mid rail. The floors
+    // divide the wall up to its eaves (wallH is rounded, so up to half a meter above them): a
+    // bungalow's 2.7 m wall is one window-high floor, a foursquare's 6 m two.
     float bay = mix(2.1, 2.9, fract(seed * 8.7));
-    float floorH = mix(3.0, 3.3, fract(seed * 3.9));
+    float eavesH = wallH - 0.5;
+    float floors = max(1.0, floor(eavesH / 2.6));
+    float floorH = clamp(eavesH / floors, 2.3, mix(3.0, 3.3, fract(seed * 3.9)));
     vec2 wg = vec2(u / bay, v / floorH);
     vec2 wf = fract(wg);
     vec2 wid = floor(wg);
@@ -152,19 +156,22 @@ const FACADE_GLSL = /* glsl */ `
     float sill = box1(wf.x, 0.17, 0.83, wa.x) * box1(wf.y, 0.22, 0.26, wa.y);
     float mull = box1(wf.x, 0.485, 0.515, wa.x) * box1(wf.y, 0.30, 0.86, wa.y);
     float midrail = box1(wf.y, 0.565, 0.595, wa.y) * box1(wf.x, 0.24, 0.76, wa.x);
-    // Windows on the upper floors only; the ground floor is siding, a door and a porch step.
-    float upper = step(floorH * 0.9, v) * step(v, wallH - 0.55);
+    // A door in one three-bay span in two, in its middle bay, with a dark pane and a painted
+    // panel; that bay's ground-floor window gives way to it.
+    float doorBay = bay * 3.0;
+    float dx = fract(u / doorBay);
+    float dxa = fwidth(u / doorBay) * 1.4 + 0.004;
+    float doorOn = step(0.5, h21(vec2(floor(u / doorBay), seed * 5.7)));
+    float middle = step(0.5, mod(wid.x, 3.0)) * step(mod(wid.x, 3.0), 1.5);
+    // Windows on every floor whose casing fits under the eaves, the ground floor's included
+    // (one-storey bungalows were blank walls when only upper floors had them).
+    float upper = step((wid.y + 0.91) * floorH, eavesH + 0.01) * step(0.0, wid.y) * (1.0 - doorOn * middle * step(wid.y, 0.5));
     vec3 trim = vec3(0.90, 0.89, 0.84);
     vec3 col = siding;
     col = mix(col, trim, casing * upper);
     col = mix(col, glass, sash * upper);
     col = mix(col, trim, (mull + midrail) * sash * upper);
     col = mix(col, trim * 0.94, sill * upper);
-    // A door in one bay in three, with a dark pane and a painted panel.
-    float doorBay = bay * 3.0;
-    float dx = fract(u / doorBay);
-    float dxa = fwidth(u / doorBay) * 1.4 + 0.004;
-    float doorOn = step(0.5, h21(vec2(floor(u / doorBay), seed * 5.7)));
     float door = box1(dx, 0.34, 0.66, dxa) * (1.0 - step(2.05, v)) * step(0.02, v);
     vec3 doorPaint = mix(vec3(0.17, 0.16, 0.15), base * 0.5, 0.35);
     col = mix(col, doorPaint, door * doorOn);
