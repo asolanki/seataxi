@@ -201,6 +201,7 @@ export const isHome = (name: string) => /^\d+[A-Z]? /.test(name);
 const HOODS = [
   HOME, 'Capitol Hill Station', 'Cal Anderson Park', 'Elliott Bay Book Company', 'Westlake Center', 'Occidental Square', 'Seattle Central College',
   'Fremont', 'Wallingford', 'U District', 'Eastlake', 'Montlake', 'Madrona Park', 'Denny Park', 'Victrola Coffee (15th Ave E)',
+  'Hing Hay Park', 'Little Saigon', 'Beacon Hill', 'SoDo',
 ];
 const DOWNTOWN = ['Westlake Center', 'Pacific Place', 'Westlake Park', 'Seattle Art Museum', 'Benaroya Hall', 'City Hall', 'Smith Tower'];
 /** What a visitor came to see: downtown's classics and the ones a local would send them to. */
@@ -208,31 +209,36 @@ const SIGHTS = [
   'Pike Place Market', 'Space Needle', 'Gum Wall', 'Starbucks Reserve Roastery', 'Seattle Aquarium', 'Seattle Great Wheel', 'MoPOP',
   'Chihuly Garden and Glass', 'Olympic Sculpture Park', 'Ye Olde Curiosity Shop', 'MOHAI', 'Smith Tower', 'Fremont Troll',
   'Gas Works Park', 'Volunteer Park Conservatory', 'Kobe Terrace', 'Washington Park Arboretum', 'Waiting for the Interurban',
+  'Uwajimaya', 'Wing Luke Museum', 'Klondike Gold Rush Museum', 'King Street Station', 'Seattle Pinball Museum',
 ];
 /** Link light rail stations on the map. */
-const STATIONS = ['Westlake Station', 'Symphony Station', 'Pioneer Square Station', 'Chinatown-ID Station', 'Capitol Hill Station', 'U District Station', 'UW Station'];
+const STATIONS = [
+  'Westlake Station', 'Symphony Station', 'Pioneer Square Station', 'Chinatown-ID Station', 'Capitol Hill Station', 'U District Station', 'UW Station',
+  'Beacon Hill Station',
+];
 /** Bars, a few per neighbourhood. */
 const BARS = [
   "Linda's Tavern", 'Comet Tavern', 'Wildrose', 'Unicorn', 'Pony', 'Canon', 'Six Arms', 'Elysian Brewing', // Capitol Hill
   "Shorty's", 'Rob Roy', 'Bathtub Gin & Co.', // Belltown
-  "Merchant's Cafe", "Doc Maynard's", // Pioneer Square
+  "Merchant's Cafe", "Doc Maynard's", 'The Central Saloon', 'Lowrider Brewing', // Pioneer Square
+  'Elysian Fields', 'Sluggers', 'Hooverville', 'Fast Fashion Brewing', // the stadiums, SoDo
   'Flatstick Pub', 'McMenamins Queen Anne', // South Lake Union, Uptown
   'Eastlake Zoo Tavern', 'The Roanoke', // Eastlake
   'Fremont Brewing', 'George & Dragon Pub', 'Schilling Cider House', // Fremont
   "Murphy's Pub", "Al's Tavern", 'Blue Moon Tavern', // Wallingford
   'College Inn Pub', 'Big Time Brewery', 'The Mountaineering Club', // U District
-  'Twilight Exit', "Chuck's Hop Shop", 'The Neighbor Lady', 'Madrona Arms', 'Bottlehouse', // Central District, Madrona
+  'Twilight Exit', "Chuck's Hop Shop", 'The Neighbor Lady', 'Madrona Arms', 'Bottlehouse', 'Standard Brewing', // Central District, Madrona
 ];
 /** Concert halls, rock rooms and clubs. */
 const SHOWS = [
   'Neumos', 'The Showbox', 'The Crocodile', 'Moore Theatre', 'Paramount Theatre', 'Neptune Theatre', 'Chop Suey', 'El Corazón',
-  'Jazz Alley', 'The Triple Door', '5th Avenue Theatre', 'Q Nightclub', 'Kremwerk', 'The Vera Project',
+  'Jazz Alley', 'The Triple Door', '5th Avenue Theatre', 'Q Nightclub', 'Kremwerk', 'The Vera Project', 'Showbox SoDo', 'WaMu Theater',
 ];
 const STAGES = ['Benaroya Hall', 'McCaw Hall', 'Paramount Theatre', 'Moore Theatre', '5th Avenue Theatre', 'Neptune Theatre', 'Jazz Alley', 'The Triple Door'];
 const META = ['Meta Dexter Station', 'Meta Westlake'];
 const GOOGLE = ['Google South Lake Union', 'Google Fremont'];
 /** Every other campus a lanyard goes to. */
-const TECH = ['Amazon Day 1', 'Amazon Spheres', ...META, ...GOOGLE, 'Tableau Software', 'Adobe Fremont', 'Zillow HQ', 'Ai2', 'Allen Institute'];
+const TECH = ['Amazon Day 1', 'Amazon Spheres', ...META, ...GOOGLE, 'Tableau Software', 'Adobe Fremont', 'Zillow HQ', 'Ai2', 'Allen Institute', 'Starbucks Center', 'Avalara'];
 const HOSPITALS = ['Harborview', 'Swedish First Hill', 'Swedish Cherry Hill', 'Virginia Mason', 'Kaiser Capitol Hill', 'UW Medical Center'];
 const SCHOOLS = [
   'Lincoln High School', 'Hamilton Middle School', 'The Northwest School', 'Seattle Academy', 'The Bush School', 'Garfield High School',
@@ -240,6 +246,7 @@ const SCHOOLS = [
 const PARKS = [
   'Cal Anderson Park', 'Volunteer Park', 'Gas Works Park', 'Denny Park', 'Olympic Sculpture Park', 'Waterfront Park', 'Freeway Park',
   'Louisa Boren Park', 'Interlaken Park', 'Montlake Playfield', 'Madrona Park', 'Leschi Park', 'Victor Steinbrueck Park', 'Pier 62',
+  'Hing Hay Park', 'Jose Rizal Park', 'Jimi Hendrix Park',
 ];
 const LATE_FOOD = ["Dick's Drive-In", "Dick's Drive-In Wallingford", "Dick's Drive-In Queen Anne", "Ezell's Famous Chicken"];
 
@@ -1015,6 +1022,53 @@ export const SCENARIOS: Scenario[] = [
     cheer: ['BEAST MODE!', 'That\'s a first down, robot!', 'LOUDER!'],
     crash: ['Flag on the play!'],
     thanks: ['GO HAWKS! Your rating is 12 out of 5.'],
+  },
+  {
+    label: 'Starbucks HQ partner, back in SoDo', slots: ['mon'], weight: 1.6, comfortRouting: true,
+    profile: {
+      look: { outfit: '#00704a', accessory: 'lanyard', bg: '#d4e9e2' }, age: [26, 52],
+      bios: [
+        'Works on the app that tells baristas how long a drink should take, in a 1912 Sears warehouse with a siren on the clock tower.',
+        'Was called back to the Starbucks Center four days a week. Drinks the free coffee to make the commute pay for itself.',
+      ],
+    },
+    from: HOODS, to: ['Starbucks Center'], temperament: COMMUTER,
+    hello: ['{place}. The building with the mermaid on the tower. You can\'t miss it; I keep trying.', '{place}, please. My badge only works before 9.'],
+    cheer: ['That\'s going in my Q3 "moments of connection."', 'Venti. That was a venti move.'],
+    crash: ['Spilled. On the "customer obsessed" lanyard.'],
+    thanks: ['Thanks. Name\'s on the cup, if you want to spell it wrong.'],
+  },
+  {
+    label: 'Sounder commuter off the Tacoma train', slots: ['mon'], weight: 1.4,
+    profile: {
+      look: { outfit: '#4b5a3c', accessory: 'raincoat', bg: '#c9b48a' }, age: [30, 64],
+      bios: [
+        'Takes the 6:15 Sounder from Tacoma Dome because a two-bedroom up here is $3,400. Spends the 61 minutes answering email for free.',
+        'Moved to Puyallup for a yard. Now knows King Street Station\'s clock tower better than the yard.',
+      ],
+    },
+    from: ['King Street Station', 'Union Station'], to: [...DOWNTOWN, ...TECH], temperament: { ...COMMUTER, urgency: 1.3 },
+    hello: ['{place}. Train was nine minutes late; I need those nine minutes back.', '{place}. Quickly. The meeting is about punctuality.'],
+    cheer: ['Faster than the train, I\'ll give you that.', 'Honestly? Smoother than the BNSF switches.'],
+    crash: ['Even the freight trains don\'t do that.'],
+    thanks: ['Same time tomorrow. Same delay, probably.'],
+  },
+  {
+    label: 'Dim sum regular, Sunday table for ten', slots: ['sun', 'sat'], weight: 1.8,
+    profile: {
+      look: { outfit: '#8c2f39', accessory: 'scarf', bg: '#f0d9a8' }, age: [34, 84],
+      bios: [
+        'Has gone to dim sum in the International District every Sunday since 1983. The carts are gone; the argument over the check is not.',
+        'Buys the week\'s groceries at Uwajimaya after brunch. Parks once, walks everywhere, takes a cab home with the rice.',
+      ],
+    },
+    from: [HOME, ...STATIONS, 'Beacon Hill', 'Little Saigon'],
+    to: ['Dim Sum King', 'Maneki', 'Tamarind Tree', 'Uwajimaya', 'Hing Hay Park', 'Fuji Bakery', 'Panama Hotel Tea & Coffee', 'Kinokuniya'],
+    temperament: NERVOUS,
+    hello: ['{place}. My cousins are already holding the table. They will tell everyone I was late.', '{place}, please. Before the egg tarts run out.'],
+    cheer: ['Aiya!', 'My grandson drives like that. He is not allowed to drive.'],
+    crash: ['The rice is fine. I am not.'],
+    thanks: ['Here. Take a bun for later. You look hungry.'],
   },
   {
     label: 'Concertgoer, dressed up for once', slots: ['sun', 'sat'], weight: 2,

@@ -29,7 +29,7 @@
 import { existsSync, statSync } from 'node:fs';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { fromArrayBuffer } from 'geotiff';
-import { AREA, CACHE_DIR, REGION, REGION_EAST, REGION_RECTS } from './area.ts';
+import { AREA, CACHE_DIR, REGION, REGION_EAST, REGION_RECTS, REGION_SOUTH } from './area.ts';
 import { FAR_AREA, FAR_BUILDING_REACH, FAR_DEM_RES, HORIZON_AREA, HORIZON_DEM_RES } from './lib/farfield.ts';
 import { fetchBuildings } from './lib/buildingfetch.ts';
 import { M_PER_DEG_LAT, M_PER_DEG_LON } from './lib/mapdata.ts';
@@ -37,13 +37,13 @@ import { M_PER_DEG_LAT, M_PER_DEG_LON } from './lib/mapdata.ts';
 /**
  * The core DEM tile grid. The 3DEP export endpoint clamps oversized requests, and its
  * adjustAspectRatio expands a lat/lon box to square degrees (×1.48 at Seattle's latitude), so
- * ~1.9 km tall tiles keep the stitched grid at the ~1.5 m the city has been built at. Eight
- * tiles also mean an interrupted fetch resumes tile by tile.
+ * ~2 km tall tiles keep the stitched grid at the ~1.5 m the city has been built at. Ten tiles
+ * also mean an interrupted fetch resumes tile by tile.
  */
 const DEM_TILES_X = 2;
-const DEM_TILES_Y = 4;
+const DEM_TILES_Y = 5;
 /** Core OSM tiles per side: the grown city's buildings and node skeleton are too big for one request. */
-const CORE_OSM_TILES = 2;
+const CORE_OSM_TILES = 3;
 const widthM = (AREA.east - AREA.west) * M_PER_DEG_LON;
 const heightM = (AREA.north - AREA.south) * M_PER_DEG_LAT;
 
@@ -542,6 +542,8 @@ out body geom qt;`;
 
 /** The Eastside leg is 3.7 km wide and 7.5 km tall: one tile column, two rows. */
 const REGION_EAST_OSM_TILES = { x: 1, y: 2 };
+/** The south leg is 5.9 km wide and under 1 km tall: two tiles side by side. */
+const REGION_SOUTH_OSM_TILES = { x: 2, y: 1 };
 
 /**
  * The highway region's OSM data. Tiled like the far field's (same resumable scheme) because a
@@ -568,6 +570,7 @@ async function fetchRegionOsm(): Promise<void> {
   const grids = [
     { name: 'region-osm', rect: REGION, tiles: { x: REGION_OSM_TILES, y: REGION_OSM_TILES } },
     { name: 'region-east-osm', rect: REGION_EAST, tiles: REGION_EAST_OSM_TILES },
+    { name: 'region-south-osm', rect: REGION_SOUTH, tiles: REGION_SOUTH_OSM_TILES },
   ];
   for (const { name, rect, tiles } of grids) {
     for (const el of (await fetchTiles(name, rect, tiles, regionQuery, keep, undefined, false)) ?? []) {
@@ -595,9 +598,10 @@ const REGION_EAST_DEM_TILES = 2;
 
 /**
  * Bare-earth elevation over every rectangle of the region at REGION_DEM_RES, in tiles the export
- * endpoint won't clamp: the main rectangle's 2x2 grid (`region-dem-<row><col>.tif`) and the
- * Eastside leg's column (`region-dem-e<row>.tif`). The index lists them all; the loader samples
- * each tile where it lives, so tiles need not share a pixel grid.
+ * endpoint won't clamp: the main rectangle's 2x2 grid (`region-dem-<row><col>.tif`), the
+ * Eastside leg's column (`region-dem-e<row>.tif`) and the south leg's strip (`region-dem-s0.tif`).
+ * The index lists them all; the loader samples each tile where it lives, so tiles need not
+ * share a pixel grid.
  */
 async function fetchRegionDem(): Promise<void> {
   const index = new URL('region-dem.json', CACHE_DIR);
@@ -620,6 +624,13 @@ async function fetchRegionDem(): Promise<void> {
     const south = REGION_EAST.north - ((REGION_EAST.north - REGION_EAST.south) * (j + 1)) / REGION_EAST_DEM_TILES;
     tiles.push({ file: `region-dem-e${j}.tif`, bbox: [REGION_EAST.west, south, REGION_EAST.east, north], w: eastW, h: eastH });
   }
+  // The south leg is 5.9 x 1 km: one tile, well under the endpoint's clamp.
+  tiles.push({
+    file: 'region-dem-s0.tif',
+    bbox: [REGION_SOUTH.west, REGION_SOUTH.south, REGION_SOUTH.east, REGION_SOUTH.north],
+    w: Math.round(((REGION_SOUTH.east - REGION_SOUTH.west) * M_PER_DEG_LON) / REGION_DEM_RES),
+    h: Math.round(((REGION_SOUTH.north - REGION_SOUTH.south) * M_PER_DEG_LAT) / REGION_DEM_RES),
+  });
   const jobs: Promise<void>[] = [];
   for (const { file, bbox, w, h } of tiles) {
     if (existsSync(new URL(file, CACHE_DIR))) continue;

@@ -6,7 +6,7 @@ import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { fromArrayBuffer } from 'geotiff';
 import * as THREE from 'three';
-import { AREA, CACHE_DIR } from '../area.ts';
+import { AREA, CACHE_DIR, REGION_I90 } from '../area.ts';
 
 export const CELL = 2;
 export const WATER_DEM = 0.2; // DEM at or below this is Elliott Bay
@@ -43,6 +43,14 @@ export const Z0 = Math.floor(northZ / CELL) * CELL;
 export const Z1 = Math.ceil(southZ / CELL) * CELL;
 export const COLS = Math.round((X1 - X0) / CELL) + 1;
 export const ROWS = Math.round((Z1 - Z0) / CELL) + 1;
+/** REGION_I90 in game metres: the region's freeway box inside AREA (area.ts). */
+const [i90West, i90North] = project(REGION_I90.west, REGION_I90.north);
+const [i90East, i90South] = project(REGION_I90.east, REGION_I90.south);
+export const I90_BOX = { x0: i90West, z0: i90North, x1: i90East, z1: i90South };
+const MOTORWAY = /^(motorway|motorway_link)$/;
+/** Is this way, at this point, the region's I-90 rather than the core's? */
+export const regionOwnsI90 = (tags: Tags, x: number, z: number) =>
+  MOTORWAY.test(tags.highway ?? '') && x > I90_BOX.x0 && x < I90_BOX.x1 && z > I90_BOX.z0 && z < I90_BOX.z1;
 
 export const smoothstep = (a: number, b: number, x: number) => THREE.MathUtils.smoothstep(x, a, b);
 

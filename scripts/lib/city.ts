@@ -138,7 +138,14 @@ export const NEIGHBORHOODS = [
   { name: 'Mount Baker', x: 2700, z: 2500, maxR: 1300 },
   { name: 'Lake Washington', x: 5200, z: 2600, maxR: 2300 },
   { name: 'Mercer Island', x: 7300, z: 2900, maxR: 3000 },
-  { name: 'Beacon Hill', x: 2200, z: 2900, maxR: 1800 },
+  // South of Pioneer Square, inside AREA since it reached S Lander St: the International District
+  // round Hing Hay Park, Little Saigon at 12th and Jackson, the stadiums, SoDo's warehouse grid,
+  // and North Beacon Hill along Beacon Ave S (its seed moved up the hill from Rainier Ave S).
+  { name: 'Chinatown-International District', x: 650, z: 1590, maxR: 550 },
+  { name: 'Little Saigon', x: 1260, z: 1530, maxR: 380 },
+  { name: 'Stadium District', x: 130, z: 2150, maxR: 450 },
+  { name: 'SoDo', x: -60, z: 3100, maxR: 1100 },
+  { name: 'Beacon Hill', x: 1500, z: 2800, maxR: 1300 },
   { name: 'Seattle', x: 500, z: 200, maxR: 20000 },
 ];
 
