@@ -22,6 +22,7 @@ import * as THREE from 'three';
 import { CACHE_DIR, REGION, REGION_RECTS } from '../area.ts';
 import { CELL, COLS, hash01, M_PER_DEG_LAT, M_PER_DEG_LON, project, ROWS, SEABED, smoothstep, unproject, WATER_DEM, X0, Z0 } from './mapdata.ts';
 import { joinLines } from './rings.ts';
+import { onStadiumSite } from './stadiums.ts';
 
 /** How far the low-detail ring reaches past the highway region on every side. */
 const FAR_MARGIN = 7000;
@@ -705,13 +706,14 @@ export interface FarBlock {
   yaw: number;
 }
 
-function buildBuildings(elements: OverpassElement[], groundAt: (x: number, z: number) => number, region?: FarRegion): { big: Soup; tall: Soup; small: Soup; count: number; blocks: FarBlock[] } {
+function buildBuildings(elements: OverpassElement[], groundAt: (x: number, z: number) => number, region?: FarRegion): { big: Soup; tall: Soup; small: Soup; count: number; blocks: FarBlock[]; stadiumParts: number } {
   const big = new Soup();
   const tall = new Soup();
   const small = new Soup();
   const blocks: FarBlock[] = [];
   const seen = new Set<string>();
   let count = 0;
+  let stadiumParts = 0;
   for (const e of elements) {
     const key = `${e.type}${e.id}`;
     if (seen.has(key) || !e.tags?.building || e.tags.building === 'no' || e.tags.building === 'roof') continue;
@@ -723,6 +725,13 @@ function buildBuildings(elements: OverpassElement[], groundAt: (x: number, z: nu
     if (ring.length < 3 || ring.some(([x, z]) => inPlayable(x, z))) continue;
     const area = Math.abs(ringArea(ring));
     if (area < MIN_FOOTPRINT) continue;
+    // Lumen Field and T-Mobile Park are built whole in the region (stadiums.ts): their stands,
+    // roof parts and annexes in OSM would stand inside them as plain blocks.
+    const [mx, mz] = ring.reduce((s, [x, z]) => [s[0] + x / ring.length, s[1] + z / ring.length], [0, 0]);
+    if (onStadiumSite(mx, mz)) {
+      stadiumParts++;
+      continue;
+    }
     const seed = hash01(e.id);
     const { h, tagged } = buildingHeight(e.tags, area, seed);
     const box = orientedBox(ring);
@@ -758,7 +767,7 @@ function buildBuildings(elements: OverpassElement[], groundAt: (x: number, z: nu
     }
     count++;
   }
-  return { big, tall, small, count, blocks };
+  return { big, tall, small, count, blocks, stadiumParts };
 }
 
 // ---------- packing ----------
@@ -920,7 +929,7 @@ export async function buildFarField(
     : null;
 
   const groundAt = (x: number, z: number) => (isWater(x, z) ? 0 : elev(x, z));
-  const { big, tall, small, count, blocks } = buildBuildings(elements, groundAt, region);
+  const { big, tall, small, count, blocks, stadiumParts } = buildBuildings(elements, groundAt, region);
   const groundLayer = pack([{ soup: groundBuilt.soup, range: GROUND_RANGE }]);
   const buildingLayer = pack([
     { soup: tall, range: TALL_RANGE },
@@ -928,7 +937,7 @@ export async function buildFarField(
     { soup: small, range: SMALL_RANGE },
   ]);
   const horizonLayer = horizonSoup ? pack([{ soup: horizonSoup, range: HORIZON_RANGE, tileSize: HORIZON_TILE }]) : null;
-  const summary = `far field: ground ${(groundLayer.idx.length / 3 / 1000).toFixed(0)}k tris, ${count} buildings `
+  const summary = `far field: ground ${(groundLayer.idx.length / 3 / 1000).toFixed(0)}k tris, ${count} buildings (${stadiumParts} on the stadium sites left to stadiums.ts) `
     + `${(buildingLayer.idx.length / 3 / 1000).toFixed(0)}k tris (${(small.idx.length / 3 / 1000).toFixed(0)}k house-tier with gables, `
     + `${(tall.idx.length / 3 / 1000).toFixed(1)}k skyline), `
     + `${groundLayer.tiles.length / 9 + buildingLayer.tiles.length / 9} tiles`

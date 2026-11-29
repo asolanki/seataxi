@@ -40,6 +40,7 @@ import { Prop } from './lib/parktypes.ts';
 import { buildHouseboats, buildSeawall, isFloatingStructure, PROMENADE } from './lib/waterfront.ts';
 import { buildFarField, FAR_CACHE_FILES, type FarBlock, type FarLayer } from './lib/farfield.ts';
 import { buildRegion, type RegionBuild } from './lib/highways.ts';
+import { buildStadiums, type StadiumBuild } from './lib/stadiums.ts';
 import { auditGrades } from './lib/grades.ts';
 import type { StreetNetwork } from './lib/streets.ts';
 
@@ -827,6 +828,9 @@ async function main() {
   const regionReady = existsSync(new URL('region-osm.json', CACHE_DIR)) && existsSync(new URL('region-dem.json', CACHE_DIR));
   const region: RegionBuild | null = regionReady ? await buildRegion(terrain, roads, lakes, ground) : null;
   console.log(region ? region.summary : 'region: SKIPPED, its data is not fetched (MAP_FETCH=region pnpm map:fetch)');
+  // Lumen Field and T-Mobile Park stand in the region; the far field skips the OSM blocks on their sites.
+  const stadiums = region ? buildStadiums(region.groundAt, region.roads) : null;
+  if (stadiums) console.log(stadiums.summary);
   // Low-detail land and building masses around the playable map, so no direction shows open sea.
   const farReady = FAR_CACHE_FILES.every((f) => existsSync(new URL(f, CACHE_DIR)));
   const far = farReady ? await buildFarField(terrain, ground, region ?? undefined) : null;
@@ -929,8 +933,9 @@ async function main() {
   // ---------- deferred highway region: own file, fetched with the far field ----------
   const regionBin = new BinWriter();
   const regionLayers: Record<string, unknown>[] = [];
-  for (let i = 0; i < (region?.layers.length ?? 0); i++) {
-    const layer = region!.layers[i];
+  const packedRegion: Pick<StadiumBuild, 'layer' | 'collideTiles'>[] = region ? region.layers.map((layer, i) => ({ layer, collideTiles: region.collideTiles[i] })) : [];
+  if (stadiums) packedRegion.push(stadiums);
+  for (const { layer, collideTiles } of packedRegion) {
     const quantized = quantizeGlobal(layer.pos);
     regionLayers.push({
       name: layer.name,
@@ -942,7 +947,7 @@ async function main() {
       scale: quantized.scale,
       range: layer.range,
       receiveShadow: layer.receiveShadow,
-      collideTiles: region!.collideTiles[i],
+      collideTiles,
     });
   }
   const layerPacks: Partial<Record<CoreLayer, PackedLayer>> = {};

@@ -32,7 +32,7 @@ const FONT: Record<string, string[]> = {
   '9': ['111', '101', '111', '001', '110'], '&': ['010', '101', '010', '101', '011'],
 };
 
-function box(mesh: MeshData, center: THREE.Vector3, size: THREE.Vector3, yaw: number, color: THREE.Color) {
+export function box(mesh: MeshData, center: THREE.Vector3, size: THREE.Vector3, yaw: number, color: THREE.Color) {
   mesh.append(
     new THREE.BoxGeometry(size.x, size.y, size.z),
     new THREE.Matrix4().compose(center, new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw), new THREE.Vector3(1, 1, 1)),
@@ -47,7 +47,7 @@ function frustum(mesh: MeshData, x: number, z: number, yBottom: number, yTop: nu
 }
 
 /** Rod between two points. */
-function rod(mesh: MeshData, a: THREE.Vector3, b: THREE.Vector3, radius: number, color: THREE.Color, segments = 6) {
+export function rod(mesh: MeshData, a: THREE.Vector3, b: THREE.Vector3, radius: number, color: THREE.Color, segments = 6) {
   const dir = b.clone().sub(a);
   const len = dir.length();
   const geo = new THREE.CylinderGeometry(radius, radius, len, segments, 1, false);
