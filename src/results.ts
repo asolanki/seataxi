@@ -19,6 +19,8 @@ export interface ShiftStats {
   trainingData: number;
   /** Clips sold as training data. */
   clips: number;
+  /** Of those, route optimizations (creative shortcuts). */
+  shortcuts: number;
   bestStreak: number;
   /** SeaTaxi's share of fares plus its fees. */
   kept: number;
@@ -988,6 +990,7 @@ export class ResultsScreen {
     const clips = Math.round(positive(stats.clips));
     const rides = Math.round(positive(stats.rides));
     const bestStreak = Math.round(positive(stats.bestStreak));
+    const shortcuts = Math.round(positive(stats.shortcuts));
     const kept = positive(stats.kept);
     const incidents = Math.round(positive(stats.incidents));
     const incidentData = positive(stats.incidentData);
@@ -1066,7 +1069,7 @@ export class ResultsScreen {
     };
     const notes: Record<string, string> = {
       training: clips > 0
-        ? `${plural(clips, 'clip', 'clips')}${bestStreak > 1 ? ` · best streak ×${bestStreak}` : ''}`
+        ? `${plural(clips, 'clip', 'clips')}${shortcuts > 0 ? ` incl. ${plural(shortcuts, 'route optimization', 'route optimizations')}` : ''}${bestStreak > 1 ? ` · best streak ×${bestStreak}` : ''}`
         : 'no clips sold',
       deductibles: incidents > 0 ? plural(incidents, 'near miss with a person', 'near misses with people') : '',
       damage: crashes > 0 ? plural(crashes, 'crash', 'crashes') : '',

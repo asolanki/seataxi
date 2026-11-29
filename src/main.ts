@@ -16,8 +16,10 @@ import { CarAudio, type DriveSound } from './audio';
 import { FareGame, type RideReceipt } from './fares';
 import { Navigation, TIER_COLORS } from './navigation';
 import { Router } from './routing';
-import { CAMP_PASSED, DISPATCH, loadAutonomy, RETRAIN_RATING, SEATTLE_MINIMUM_WAGE, SWEEP_NOTICES, type SlotId } from './lore';
-import { StuntTracker, STREAK_WINDOW } from './stunts';
+import { CAMP_PASSED, DISPATCH, DRIVER_CUT, loadAutonomy, RETRAIN_RATING, SEATTLE_MINIMUM_WAGE, SWEEP_NOTICES, type SlotId } from './lore';
+import { BOUNTIES, StuntTracker, STREAK_WINDOW } from './stunts';
+import { LedgerFeed } from './ledger';
+import type { VoidCause } from './shortcut';
 import { Juice } from './juice';
 import { ResultsScreen } from './results';
 import { FlyCam } from './flycam';
@@ -174,10 +176,17 @@ const SLOT_LABELS: Record<SlotId, string> = {
 const results = new ResultsScreen();
 game.onEvent = (kind) => {
   audio.chime(kind);
+  if (kind === 'dropoff') {
+    // A shortcut still under way ends at the door, before the receipt lines.
+    delivering = true;
+    stunts.finishRide();
+    delivering = false;
+    if (game.lastRide) logRide(game.lastRide);
+  }
   if (kind !== 'gameover') return;
   results.show({
     slotId: game.slot.id, slotLabel: SLOT_LABELS[game.slot.id], rides: game.completed,
-    fares: game.fares, tips: game.tips, trainingData: game.trainingData, clips: game.clips, bestStreak: game.bestStreak,
+    fares: game.fares, tips: game.tips, trainingData: game.trainingData, clips: game.clips, shortcuts, bestStreak: game.bestStreak,
     kept: game.kept, incidents: game.incidents, incidentData: game.incidentData, crashes: game.crashes,
     costs: game.costs, hours: game.hours, minimumWage: SEATTLE_MINIMUM_WAGE,
     rating: game.rating, autonomy: game.autonomy,
@@ -186,45 +195,87 @@ game.onEvent = (kind) => {
 const stunts = new StuntTracker();
 const override = new Override();
 const surroundings = new Surroundings(map.meta, physics, streets);
-const feed = document.getElementById('bounty-feed')!;
-const FEED_MAX = 4;
-function feedLine(html: string, kind: '' | 'lost' | 'crash' = '') {
-  const li = document.createElement('li');
-  li.innerHTML = html;
-  if (kind) li.classList.add(kind);
-  li.addEventListener('animationend', () => li.remove());
-  feed.prepend(li);
-  while (feed.children.length > FEED_MAX) feed.lastElementChild!.remove();
-}
+/** Every dollar (and second) in or out, one line each: see ledger.ts. */
+const moneyFeed = new LedgerFeed(document.getElementById('ledger')!);
+/** Route optimizations sold this shift, for the statement. */
+let shortcuts = 0;
+/** The drop-off is settling a shortcut: its rider tip would land after the meter closed. */
+let delivering = false;
 let slowMoStreak = 1;
 stunts.onBank = (s) => {
   const paid = game.logStunt(s);
-  const streak = s.multiplier > 1 ? ` ×${s.multiplier}` : '';
-  feedLine(paid ? `<b>+$${paid.toFixed(2)}</b> Training data · ${s.label}${streak}` : `${s.label}${streak}`);
+  const aboard = game.phase === 'dropoff';
+  if (!paid) {
+    moneyFeed.ledger.add({ key: s.kind, amount: 0, tone: 'note', reason: `${s.label} · unpaid`, detail: 'off shift: SeaTaxi watches for free', streak: s.multiplier });
+  } else {
+    // Why the amount isn't just rate × streak: the insider boost and SeaTaxi's autonomy memos.
+    const boost = aboard ? game.scenario.temperament.bountyBoost : 1;
+    const notes = [
+      boost > 1 ? `insider ×${boost}` : '',
+      game.bountyRate < 1 ? `autonomy rate −${Math.round((1 - game.bountyRate) * 100)}%` : '',
+    ].filter(Boolean);
+    const tip = aboard && !delivering ? paid * game.scenario.temperament.tipShare : 0;
+    moneyFeed.ledger.add({ key: s.kind, amount: paid, reason: s.label, detail: s.detail, notes, streak: s.multiplier, tip });
+  }
   audio.bounty(s.multiplier);
-  override.feed();
-  if (s.multiplier >= 3) juice.pop(`×${s.multiplier}!`, car.mesh.position, '#6dff4a');
+  override.feed(s.kind === 'shortcut' ? 2 : 1);
+  if (s.kind === 'shortcut') {
+    if (paid) shortcuts++;
+    juice.pop(paid ? `SHORTCUT +$${paid.toFixed(2)}` : 'SHORTCUT!', car.mesh.position, '#43ff7a');
+    juice.slowMo(0.3);
+  } else if (s.multiplier >= 3) juice.pop(`×${s.multiplier}!`, car.mesh.position, '#6dff4a');
   if (s.kind === 'air' && s.base > 1.2) juice.slowMo(0.35);
   // Bullet time when a streak reaches ×4 and ×5, not on every clip after (back to back it read as lag).
-  else if (s.multiplier >= 4 && s.multiplier > slowMoStreak) juice.slowMo(0.3, 0.45);
+  else if (s.kind !== 'shortcut' && s.multiplier >= 4 && s.multiplier > slowMoStreak) juice.slowMo(0.3, 0.45);
   slowMoStreak = s.multiplier;
 };
+const streakLost = (lostStreak: number) => (lostStreak > 1 ? `×${lostStreak} streak lost` : '');
 // Crashes: SeaTaxi's autopilot "disengaged" just before impact, so they're always the driver's.
 stunts.onCrash = (impact, lostStreak, voided) => {
   challenges.noteCrash();
   const damage = game.crash(impact, lostStreak);
-  const lost = [lostStreak > 1 ? `×${lostStreak} streak lost` : '', voided ? `${stunts.label(voided).toLowerCase()} lost` : ''].filter(Boolean).join(' · ');
-  feedLine(`Crash!${damage ? ` <b>−$${damage}</b> damage` : ''}${lost ? `<small>${lost}</small>` : ''}`, 'crash');
+  const lost = [streakLost(lostStreak), voided ? `${BOUNTIES[voided].label.toLowerCase()} lost` : ''].filter(Boolean);
+  if (damage) moneyFeed.ledger.add({ key: 'crash', amount: -damage, reason: 'Crash damage', detail: 'billed at shift end', notes: lost });
+  else moneyFeed.ledger.add({ key: 'crash', amount: 0, tone: 'note', reason: 'Crash', notes: lost });
+  juice.pop('CRASH!', car.mesh.position, '#ff3b3b');
   audio.chime('disengage');
 };
 // A near miss with a person: training data for SeaTaxi, a fine for you.
 stunts.onIncident = (label, dataValue, lostStreak) => {
   challenges.noteIncident();
   const fine = game.incident(label, dataValue);
-  const note = [fine ? `+$${dataValue.toFixed(2)} training data for SeaTaxi` : '', lostStreak > 1 ? `×${lostStreak} streak lost` : ''].filter(Boolean).join(' · ');
-  feedLine(`Near miss · ${label}${fine ? ` <b>−$${fine}</b> fine` : ''}${note ? `<small>${note}</small>` : ''}`, 'lost');
+  const notes = [streakLost(lostStreak)].filter(Boolean);
+  if (fine) {
+    moneyFeed.ledger.add({
+      key: 'person', amount: -fine, reason: 'Fine · person jumped clear', detail: label,
+      notes: [...notes, `SeaTaxi sold the clip for $${dataValue.toFixed(2)}`],
+    });
+  } else moneyFeed.ledger.add({ key: 'person', amount: 0, tone: 'note', reason: `Near miss · ${label}`, notes });
   audio.chime('disengage');
 };
+const VOID_REASONS: Record<VoidCause, string> = { crash: 'you crashed', person: 'a person had to jump clear', reset: 'you hit reset' };
+// A shortcut cut short: what it would have paid, struck through, and why.
+stunts.onShortcutVoid = (cause, value, run) => {
+  moneyFeed.ledger.add({
+    key: 'shortcut-void', amount: value * game.bountyRate, tone: 'void',
+    reason: 'Shortcut void', detail: `${VOID_REASONS[cause]} · ${Math.round(run.driven)} m in`,
+  });
+  if (cause === 'reset') audio.chime('disengage');
+};
+/** A drop-off, line by line: your cut of the fare plus tips, what SeaTaxi kept, the time bonus, any cleaning fee. */
+function logRide(r: RideReceipt) {
+  const fareCut = r.fare * DRIVER_CUT;
+  moneyFeed.ledger.add({
+    key: 'ride', amount: r.yours, reason: `Ride ${r.n} paid`,
+    detail: `fare $${fareCut.toFixed(2)} (your ${Math.round(DRIVER_CUT * 100)}%) + tips $${r.tips.toFixed(2)}`,
+  });
+  moneyFeed.ledger.add({
+    key: 'kept', amount: -r.kept, tone: 'kept', reason: "SeaTaxi's cut",
+    detail: `${Math.round((1 - DRIVER_CUT) * 100)}% of the $${r.fare.toFixed(2)} fare${r.comfortFee ? ` + Comfort Routing™ $${r.comfortFee.toFixed(2)}` : ''} · never reached you`,
+  });
+  moneyFeed.ledger.add({ key: 'time', amount: r.timeBonus, unit: 's', reason: 'Time bonus', detail: `${'★'.repeat(r.stars)} drop-off` });
+  if (r.cleaning) moneyFeed.ledger.add({ key: 'cleaning', amount: -r.cleaning, reason: 'Cleaning fee', detail: 'rider left rattled · billed at shift end' });
+}
 const startButton = document.getElementById('start-shift') as HTMLButtonElement;
 const muteButton = document.getElementById('mute') as HTMLButtonElement;
 const startShift = () => {
@@ -233,6 +284,11 @@ const startShift = () => {
   stunts.reset();
   override.reset();
   game.start(car.mesh.position.x, car.mesh.position.z);
+  moneyFeed.ledger.clear();
+  shortcuts = 0;
+  if (game.bountyRate < 1) {
+    moneyFeed.ledger.add({ key: 'rate', amount: 0, tone: 'note', reason: `Bounty rate ${Math.round(game.bountyRate * 100)}%`, detail: "SeaTaxi's autonomy memos trimmed it" });
+  }
   setTimeOfDay(game.slot.night);
   ticker.restart(game.slot.headline);
   const swept = encampments.sweep(SWEEPS_PER_SHIFT);
@@ -270,6 +326,8 @@ const placePins = map.meta.places.map((p) => {
   return { name: p.name, x, z };
 });
 let mapRoute: typeof game.route | null = null;
+/** The route that route optimization is watching (the ride's, by identity), or null with nobody aboard. */
+let shortcutRoute: typeof game.route | null = null;
 const routePoints: number[] = [];
 let hudTimer = 0;
 /** Seconds between HUD text refreshes. */
@@ -587,7 +645,7 @@ function applyLight() {
   fog.far = THREE.MathUtils.lerp(FOG.far, FOG.overcastFar, o);
 }
 
-/** The meter rolls every frame; gains fly in from the bounty feed, or from the receipt for fares. */
+/** The meter rolls every frame; gains fly in from their line in the money feed, or from the receipt for fares. */
 let seenRide = 0;
 function updateWallet(dt: number) {
   const fromReceipt = game.rideSeq !== seenRide;
@@ -600,7 +658,7 @@ function updateWallet(dt: number) {
     kept: game.kept,
     fare: occupied ? game.meter : null,
     progress: occupied && game.rideLength > 0 ? 1 - rideRemaining / game.rideLength : 0,
-  }, fromReceipt ? receiptEl : null);
+  }, fromReceipt ? receiptEl : moneyFeed.latestGain);
 }
 
 /** Streak chip: the clip building now (bounty so far × the streak it would log at) and the streak. */
@@ -799,7 +857,17 @@ renderer.setAnimationLoop((now) => {
       car.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
     }
     drive.boost = override.gate(drive.boost && game.phase !== 'ended', STEP);
-    if (drive.reset) game.resetPenalty();
+    if (drive.reset) {
+      // Reset costs shift time (and, aboard, rider comfort) and voids any shortcut under way.
+      const time = game.timeLeft, comfort = game.comfort;
+      game.resetPenalty();
+      const lost = time - game.timeLeft;
+      if (lost > 0) {
+        const shaken = comfort - game.comfort;
+        moneyFeed.ledger.add({ key: 'reset', amount: -lost, unit: 's', reason: 'Reset', detail: shaken > 0 ? `rider comfort −${Math.round(shaken)}` : undefined });
+      }
+      stunts.noteReset();
+    }
     car.step(STEP, drive);
     physics.step();
     accumulator -= STEP;
@@ -873,6 +941,12 @@ renderer.setAnimationLoop((now) => {
   weather.update(dt, camera, carVelocity);
   applyLight();
   profiler.section('stunts');
+  // Route optimization watches the route only with a rider aboard.
+  const rideRoute = game.phase === 'dropoff' ? game.route : null;
+  if (rideRoute !== shortcutRoute) {
+    shortcutRoute = rideRoute;
+    stunts.setRoute(rideRoute && rideRoute.flatMap((id) => map.meta.graph.nodes[id]));
+  }
   if (dt > 0 && !freeCam && !flying) {
     const around = surroundings.sense(car);
     around.people = streetLife.nearMisses;
@@ -884,11 +958,13 @@ renderer.setAnimationLoop((now) => {
     const camp = encampments.near(car.mesh.position.x, car.mesh.position.z);
     if (camp >= 0 && effectTime - (oodShownAt.get(camp) ?? -Infinity) > OOD_REPEAT) {
       oodShownAt.set(camp, effectTime);
-      feedLine(CAMP_PASSED, 'lost');
+      const [what, why] = CAMP_PASSED.split(' · ');
+      moneyFeed.ledger.add({ key: 'camp', amount: 0, tone: 'note', reason: what, detail: why });
     }
   }
   profiler.section('hud');
   updateStuntHud();
+  moneyFeed.update(dt);
   updateWallet(frameDt);
   override.updateHud();
   profiler.section('effects');

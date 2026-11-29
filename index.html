@@ -88,7 +88,7 @@
       #toplight.off #status-text { color: #8a2b20; text-shadow: none; }
       #toplight.fresh #status-text { animation: flicker 0.35s steps(1) both; }
 
-      /* Arcade combos: the clip building now, and every one that sells. */
+      /* Arcade combos: the clip building now, its value and the streak. */
       #stunt { position: absolute; left: 50%; top: 66px; transform: translateX(-50%) scale(0.6) rotate(-3deg); opacity: 0; display: flex; flex-direction: column; align-items: center; transition: opacity 0.12s, transform 0.2s cubic-bezier(0.3, 1.7, 0.5, 1); white-space: nowrap; }
       #stunt.on { opacity: 1; transform: translateX(-50%) scale(1) rotate(-3deg); }
       #stunt-label { font: italic 900 46px/1 var(--arcade-font); color: var(--arcade); -webkit-text-stroke: 9px #d40000; paint-order: stroke fill; text-transform: uppercase; filter: drop-shadow(0 5px 0 #000); }
@@ -98,14 +98,31 @@
       #stunt-streak { font: italic 900 32px/1 var(--arcade-font); color: #6dff4a; -webkit-text-stroke: 7px #000; paint-order: stroke fill; }
       #streak-bar { width: 170px; height: 10px; margin-top: 6px; border: 3px solid #000; border-radius: 7px; background: #3a3a3a; overflow: hidden; box-shadow: 0 3px 0 #000; }
       #streak-bar > i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, #ff2200, #ffb300, #fff36b); }
-      #bounty-feed { position: absolute; left: 50%; top: 178px; transform: translateX(-50%); margin: 0; padding: 0; list-style: none; text-align: center; }
-      #bounty-feed li { font: italic 900 24px/1.25 var(--arcade-font); color: #fff; -webkit-text-stroke: 6px #000; paint-order: stroke fill; text-transform: uppercase; white-space: nowrap; animation: bounty 2.2s ease-out forwards; }
-      #bounty-feed li b { color: var(--arcade); }
-      #bounty-feed li.lost { color: #ff5a4a; font-size: 20px; }
-      #bounty-feed li.crash { color: #ff3b3b; font-size: 44px; line-height: 1.05; margin-bottom: 4px; -webkit-text-stroke: 9px #000; animation-duration: 2.6s; }
-      #bounty-feed li.crash b { color: #fff; font-size: 26px; }
-      #bounty-feed li small { display: block; margin: 2px 0 2px; font-size: 15px; line-height: 1.2; color: #fff; -webkit-text-stroke-width: 4px; }
-      @keyframes bounty { 0% { opacity: 0; transform: scale(1.7) rotate(-4deg); } 9% { opacity: 1; transform: scale(0.95) rotate(-2deg); } 14% { transform: none; } 75% { opacity: 1; } 100% { opacity: 0; transform: translateY(-22px); } }
+      /*
+       * Money feed: every dollar (and second) in or out, one line each, in the left column under the
+       * street sign, clear of the road ahead. Signed amount, plain reason, streak pill, detail line;
+       * green in, red out, amber is SeaTaxi's cut, grey a note, struck-through red a voided bounty.
+       */
+      #ledger { position: absolute; left: 16px; top: 120px; width: 300px; margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 5px; }
+      #challenge-hud:not([hidden]) ~ #ledger { top: 212px; }
+      #ledger li { --tone: var(--led-green); display: grid; grid-template-columns: auto 1fr auto; align-items: center; column-gap: 9px; padding: 5px 9px 4px 8px; border-radius: 6px; background: #0b0b0de6; border-left: 5px solid var(--tone); box-shadow: 0 3px 0 #0008, inset 0 0 0 1.5px #2c2c30; }
+      #ledger li[data-tone=out], #ledger li[data-tone=void] { --tone: #ff3b3b; }
+      #ledger li[data-tone=kept] { --tone: var(--amber); }
+      #ledger li[data-tone=note] { --tone: #6b6b72; }
+      #ledger b { font: italic 900 21px/1 var(--arcade-font); color: var(--tone); -webkit-text-stroke: 4px #000; paint-order: stroke fill; white-space: nowrap; }
+      #ledger li[data-tone=void] b { color: #ff8a80; text-decoration: line-through 3px #ff3b3b; }
+      #ledger span { min-width: 0; font: 800 15px/1.1 var(--sign-font); color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      #ledger li[data-tone=note] b { display: none; }
+      #ledger li[data-tone=note] span { grid-column: 1 / 3; color: #c9c5ba; font-weight: 700; font-style: italic; }
+      #ledger em { margin-left: 6px; font: italic 900 15px/1 var(--arcade-font); color: var(--arcade); }
+      #ledger mark { padding: 3px 5px 2px; border-radius: 4px; background: #6dff4a; color: #000; font: 900 10px/1 var(--led-font); letter-spacing: 0.06em; transform: rotate(-3deg); white-space: nowrap; }
+      #ledger mark:empty, #ledger small:empty { display: none; }
+      #ledger small { grid-column: 1 / -1; margin-top: 2px; font: 700 11px/1.2 var(--sign-font); color: #9aa5a5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      #ledger li.fresh { animation: ledger-in 0.28s cubic-bezier(0.3, 1.5, 0.5, 1); }
+      #ledger li.bump b { animation: punch 0.22s ease-out; }
+      #ledger li.leaving { animation: ledger-out 0.35s ease-in forwards; }
+      @keyframes ledger-in { 0% { opacity: 0; transform: translateX(-40px) scale(1.06); } 100% { opacity: 1; transform: none; } }
+      @keyframes ledger-out { to { opacity: 0; transform: translateX(-24px); } }
       .wallet-chip { position: fixed; z-index: 4; pointer-events: none; font: italic 900 calc(26px * var(--ui)) var(--arcade-font); color: var(--arcade); -webkit-text-stroke: calc(6px * var(--ui)) #000; paint-order: stroke fill; white-space: nowrap; }
 
       /* Minimap, with Map and Menu keycaps beside it. */
@@ -185,6 +202,8 @@
       #wallet-cut-value { font-size: 42px; line-height: 1; color: var(--led-red); text-shadow: 0 0 12px #ff000080; }
       #wallet.gain #wallet-cut-value { animation: led-gain 0.5s ease-out; }
       @keyframes led-gain { 0% { color: #fff; text-shadow: 0 0 22px #ff3b3b; } 100% { color: var(--led-red); } }
+      #wallet.loss #wallet-cut-value { animation: led-loss 0.7s steps(1); }
+      @keyframes led-loss { 0%, 40% { color: #fff; text-shadow: 0 0 22px #ff0000; } 20%, 60% { opacity: 0.25; } 100% { color: var(--led-red); } }
       #speed { font-size: 22px; color: #d8f2ff; text-shadow: 0 0 8px #8fd8ff80; text-align: right; }
       #data { margin-top: 9px; padding-top: 8px; border-top: 1px solid #2c2c31; display: flex; align-items: baseline; gap: 7px; }
       #data .seg { font-size: 16px; color: var(--led-green); text-shadow: 0 0 6px #00ff5070; }
@@ -393,7 +412,13 @@
         #wallet-time-value { font-size: 20px; }
         #stunt { top: 52px; transform: translateX(-50%) scale(0.45); }
         #stunt.on { transform: translateX(-50%) scale(0.7) rotate(-3deg); }
-        #bounty-feed { top: 130px; }
+        /* The left column belongs to the dash phone here: three money lines drop in under the combo chip. */
+        #ledger, #challenge-hud:not([hidden]) ~ #ledger { left: 50%; top: 130px; width: 272px; transform: translateX(-50%); gap: 3px; }
+        #ledger li:nth-child(n+4) { display: none; }
+        #ledger li { padding: 3px 7px 3px 6px; }
+        #ledger b { font-size: 17px; }
+        #ledger span { font-size: 13px; }
+        #ledger small { font-size: 10px; }
         /* The dash phone moves left in landscape; the challenge plate takes the space beside it. */
         #challenge-hud { left: 244px; top: 62px; min-width: 0; padding: 5px 9px 6px 11px; }
         #challenge-clock { font-size: 22px; }
@@ -449,7 +474,7 @@
         body.touch #challenge-hud { left: 228px; }
         body.touch #toast { top: 54px; bottom: auto; }
         body.touch #stunt { top: 104px; }
-        body.touch #bounty-feed { top: 172px; }
+        body.touch #ledger, body.touch #challenge-hud:not([hidden]) ~ #ledger { top: 172px; }
       }
       /* Portrait phone: sign and status up top, the meter a strip under them, the dash phone below that. */
       @media (orientation: portrait) and (max-width: 700px) {
@@ -465,9 +490,11 @@
         body.touch #wallet { justify-content: space-between; }
         body.touch #phone { top: 224px; max-height: 190px; }
         body.touch #challenge-hud { left: 12px; top: 224px; }
-        body.touch #toast { top: 430px; bottom: auto; max-width: calc(100vw - 24px); font-size: 14px; }
+        body.touch #toast { top: 536px; bottom: auto; max-width: calc(100vw - 24px); font-size: 14px; }
         body.touch #stunt { top: 300px; }
-        body.touch #bounty-feed { top: 400px; }
+        /* Portrait: three money lines across the screen under the dash phone, the notice below them. */
+        body.touch #ledger, body.touch #challenge-hud:not([hidden]) ~ #ledger { left: 12px; right: 12px; top: 420px; width: auto; transform: none; gap: 3px; }
+        body.touch #ledger li:nth-child(n+4) { display: none; }
       }
     </style>
   </head>
@@ -481,12 +508,12 @@
       </div>
       <div id="toplight"><span id="status-text">AVAILABLE</span></div>
       <div id="stunt"><b id="stunt-label">Drift</b><div id="stunt-row"><span id="stunt-value">$0.00</span><span id="stunt-streak">×1</span></div><div id="streak-bar"><i></i></div></div>
-      <ol id="bounty-feed" aria-live="polite"></ol>
       <div id="challenge-hud" hidden>
         <div class="ch-head"><span id="challenge-name"></span><span id="challenge-goal"></span></div>
         <div id="challenge-clock" class="seg">0:00.0</div>
         <div class="ch-foot"><span id="challenge-gate"></span><span id="challenge-note"></span></div>
       </div>
+      <ol id="ledger" aria-live="polite" aria-label="Money in and out"></ol>
       <div id="challenge-count" hidden><span id="challenge-count-text">3</span></div>
       <canvas id="minimap"></canvas>
       <div id="corner">

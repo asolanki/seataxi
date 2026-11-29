@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { CarTelemetry, Jolts } from './car';
+import { MIN_SAVED, ShortcutDetector, type ShortcutEvent, type ShortcutRun, type VoidCause } from './shortcut';
 
 /**
  * Training data. SeaTaxi tells riders the car drives itself; really its autopilot watches the
@@ -13,14 +14,15 @@ import type { CarTelemetry, Jolts } from './car';
  * pace is worth nothing, and the same lane at 70 mph is worth more than twice the 45 mph rate.
  *
  * Continuous ones (drift, air, shave, oncoming, wrong way, sidewalk) build while they last and
- * pay when they end; near misses pay on the spot; triple digits is a flat bonus.
+ * pay when they end; near misses pay on the spot; triple digits is a flat bonus; a route
+ * optimization (a creative shortcut, see shortcut.ts) pays when the taxi rejoins the route.
  *
  * Streak: each clip raises the multiplier (×1 … ×5). The 3.5 s window to log the next one only
  * counts down while nothing is building, so a long run (drift into the oncoming lane, past a
  * lamp post, back out) chains instead of timing out mid-move. A crash or a pedestrian having to
- * jump clear (an incident report) ends the streak.
+ * jump clear (an incident report) ends the streak, and voids any shortcut under way.
  */
-export type StuntKind = 'drift' | 'air' | 'shave' | 'graze' | 'oncoming' | 'wrongWay' | 'sidewalk' | 'ton';
+export type StuntKind = 'drift' | 'air' | 'shave' | 'graze' | 'oncoming' | 'wrongWay' | 'sidewalk' | 'ton' | 'shortcut';
 
 export interface Stunt {
   kind: StuntKind;
@@ -30,6 +32,8 @@ export interface Stunt {
   /** Streak multiplier applied to this log. */
   multiplier: number;
   amount: number;
+  /** What earned it, in a few words ("142 m saved · 0.9 s air"), if more than the label. */
+  detail?: string;
 }
 
 /** Where the car is relative to traffic, from StreetLookup.laneAt. */
@@ -43,6 +47,11 @@ export interface StuntContext {
   grazes: { id: number; label: string }[];
   /** People (and their scooters, bikes, delivery robots) who just leapt out of the taxi's way. */
   people: { id: number; label: string }[];
+  /** The taxi's position, and whether it's on a service road (alley) right now. */
+  x: number;
+  y: number;
+  z: number;
+  alley: boolean;
 }
 
 /** Every rate below is quoted at this speed (45 mph). */
@@ -59,13 +68,17 @@ export function risk(speed: number): number {
 
 export interface BountyRule {
   label: string;
+  /** Short form for the live chip, if the label is long. */
+  short?: string;
   /** Plain-language rule, shown in the pause menu. */
   what: string;
-  /** Continuous: $ per second at 45 mph. Instant: $ per event at 45 mph (ton: flat). */
+  /** Continuous: $ per second at 45 mph. Instant: $ per event at 45 mph (ton: flat). Shortcut: $ per meter saved. */
   rate: number;
   continuous: boolean;
   /** Continuous ones must last this long (s) to pay. */
   minTime: number;
+  /** The rate's unit in the price list, if not per second or per event. */
+  unit?: string;
 }
 
 /** The whole price list, in one place: the tracker and the pause menu both read it. */
@@ -78,7 +91,37 @@ export const BOUNTIES: Record<StuntKind, BountyRule> = {
   sidewalk: { label: 'Sidewalk', what: 'Wheels on the sidewalk.', rate: 0.5, continuous: true, minTime: 0.8 },
   graze: { label: 'Near miss', what: 'Within a meter of a lamp post, signal, hydrant, bin, tree or another car.', rate: 1.2, continuous: false, minTime: 0 },
   ton: { label: 'Triple digits', what: 'Over 100 mph (flat, once per run over 90).', rate: 3, continuous: false, minTime: 0 },
+  shortcut: {
+    label: 'Route optimization', short: 'Shortcut', unit: '/m saved', rate: 0.035, continuous: false, minTime: 0,
+    what: 'Rider aboard: leave the planned route by a jump, the sidewalk, a plaza or park, an alley or the wrong side, ' +
+      `and rejoin it further along having driven at least ${MIN_SAVED} m less. Style (air, sidewalk, alley, wrong side) pays up to 2×. ` +
+      'A crash, a person or a reset on the way voids it. SeaTaxi files it as a map update.',
+  },
 };
+
+/** Meters saved that stop adding to a shortcut's price. */
+const SHORTCUT_MAX_SAVED = 300;
+
+/** Style multiplier for a shortcut: 1 for any creative cut, up to 2 for air, sidewalk, alley and wrong side. */
+export function shortcutStyle(run: ShortcutRun): number {
+  const part = (seconds: number, full: number, weight: number) => weight * Math.min(1, seconds / full);
+  return 1 + part(run.air, 1.2, 0.4) + part(run.offRoad, 2.5, 0.25) + part(run.alley, 3, 0.15) + part(run.wrongSide, 2.5, 0.2);
+}
+
+/** A shortcut's bounty before the streak: rate × meters saved × risk(mean speed) × style. */
+export function shortcutValue(run: ShortcutRun): number {
+  return BOUNTIES.shortcut.rate * Math.min(SHORTCUT_MAX_SAVED, Math.max(0, run.saved)) * risk(run.speed) * shortcutStyle(run);
+}
+
+/** "142 m saved · 0.9 s air · sidewalk 2.1 s": what a shortcut did, for the feed. */
+export function shortcutDetail(run: ShortcutRun): string {
+  const parts = [`${Math.round(Math.max(0, run.saved))} m saved`];
+  if (run.air >= 0.35) parts.push(`${run.air.toFixed(1)} s air`);
+  if (run.offRoad >= 0.8) parts.push(`sidewalk ${run.offRoad.toFixed(1)} s`);
+  if (run.alley >= 1) parts.push('alley');
+  if (run.wrongSide >= 1) parts.push('wrong side');
+  return parts.join(' · ');
+}
 
 /** A new log within this many seconds of the last one keeps the streak going. */
 export const STREAK_WINDOW = 3.5;
@@ -119,16 +162,33 @@ export class StuntTracker {
    * data for SeaTaxi, the driver is fined and loses any streak (`lostStreak` > 1).
    */
   onIncident?: (label: string, dataValue: number, lostStreak: number) => void;
+  /**
+   * A shortcut under way was voided by a crash, a person or a reset: `value` is the bounty it
+   * would have paid so far (before the streak), `run` what it had done.
+   */
+  onShortcutVoid?: (cause: VoidCause, value: number, run: ShortcutRun) => void;
+  /** Route optimization: watches the ride's route for creative shortcuts. */
+  readonly shortcut = new ShortcutDetector();
 
   private readonly running = new Map<StuntKind, Running>();
   private readonly grazed = new Map<number, number>();
   private tonArmed = true;
   private clock = 0;
   private crashCooldown = 0;
+  private readonly sample = { x: 0, y: 0, z: 0, speed: 0, grounded: 0, lane: 'ok' as Lane, alley: false };
+  /** A voided shortcut waiting for its cause (crash, incident) to be reported first. */
+  private voided: Extract<ShortcutEvent, { type: 'void' }> | null = null;
 
   update(dt: number, t: CarTelemetry, jolts: Jolts, ctx: StuntContext) {
     if (dt <= 0) return;
     this.clock += dt;
+    const crashed = this.crashCooldown <= 0 && jolts.impact > CRASH_IMPACT;
+    if (crashed) this.settle(this.shortcut.void('crash'));
+    else {
+      Object.assign(this.sample, { x: ctx.x, y: ctx.y, z: ctx.z, speed: t.speed, grounded: t.grounded, lane: ctx.lane, alley: ctx.alley });
+      this.settle(this.shortcut.update(dt, this.sample));
+      this.reportVoid(); // a teleport (respawn) mid-shortcut
+    }
 
     if (this.crashCooldown > 0) {
       // Still grinding along whatever we hit: nothing accrues, nothing more is reported.
@@ -139,9 +199,9 @@ export class StuntTracker {
       this.tickStreak(dt);
       return;
     }
-    if (jolts.impact > CRASH_IMPACT) {
+    if (crashed) {
       // A crash voids whatever was accruing and ends the streak.
-      const voided = this.active && this.active.value >= VOID_REPORT_MIN ? this.active.kind : null;
+      const voided = this.active && this.active.value >= VOID_REPORT_MIN && this.active.kind !== 'shortcut' ? this.active.kind : null;
       const streak = this.streakAlive ? this.multiplier : 1;
       this.running.clear();
       this.active = null;
@@ -149,6 +209,7 @@ export class StuntTracker {
       this.endStreak();
       this.crashCooldown = CRASH_COOLDOWN;
       this.onCrash?.(jolts.impact, streak, voided);
+      this.reportVoid();
       return;
     }
 
@@ -167,7 +228,7 @@ export class StuntTracker {
       for (const { id, label } of ctx.grazes) {
         if ((this.grazed.get(id) ?? -Infinity) > this.clock - GRAZE_COOLDOWN) continue;
         this.grazed.set(id, this.clock);
-        this.bank('graze', `${BOUNTIES.graze.label} · ${label}`, BOUNTIES.graze.rate * r);
+        this.bank('graze', BOUNTIES.graze.label, BOUNTIES.graze.rate * r, label);
       }
       // People are the long tail the model most needs, so SeaTaxi bills for them: the data
       // value goes to the company and the driver gets an incident report. Nobody is hit.
@@ -175,22 +236,60 @@ export class StuntTracker {
         const lostStreak = this.streakAlive ? this.multiplier : 1;
         this.endStreak();
         this.onIncident?.(person.label, Math.round(INCIDENT_DATA_VALUE * r * 100) / 100, lostStreak);
+        this.settle(this.shortcut.void('person'));
+        this.reportVoid();
       }
     }
     if (this.tonArmed && t.speed > TON_SPEED) { this.tonArmed = false; this.bank('ton', BOUNTIES.ton.label, BOUNTIES.ton.rate); }
     if (t.speed < TON_RESET) this.tonArmed = true;
 
-    // The HUD shows the most valuable clip building; the streak clock holds while any clip that
-    // will pay is building.
+    // The HUD shows the most valuable clip building (a shortcut under way counts once it's armed);
+    // the streak clock holds while any clip that will pay is building.
     let best: Running | null = null;
     let building = false;
     for (const run of this.running.values()) {
       if (!best || run.value > best.value) best = run;
       if (run.time >= BOUNTIES[run.kind].minTime) building = true;
     }
+    const cut = this.shortcut.armed ? this.shortcut.run : null;
+    if (cut) {
+      const value = shortcutValue(cut);
+      if (!best || value > best.value) best = { kind: 'shortcut', time: cut.time, value };
+      building = true;
+    }
     this.active = best;
     this.building = building;
     if (!building) this.tickStreak(dt);
+  }
+
+  /** The ride's route as x, y, z points (null: nobody aboard, no shortcuts). */
+  setRoute(points: ArrayLike<number> | null) {
+    this.shortcut.setRoute(points);
+  }
+
+  /** The rider was delivered: a shortcut still under way ends at the door. */
+  finishRide() {
+    this.settle(this.shortcut.finish());
+  }
+
+  /** The driver hit reset: any shortcut under way is void. */
+  noteReset() {
+    this.settle(this.shortcut.void('reset'));
+    this.reportVoid();
+  }
+
+  /** Bank a finished shortcut now; hold a voided one until its cause has been reported. */
+  private settle(ev: ShortcutEvent | null) {
+    if (!ev) return;
+    if (ev.type === 'void') { this.voided = ev; return; }
+    const value = shortcutValue(ev.run);
+    if (value >= BANK_MIN) this.bank('shortcut', BOUNTIES.shortcut.label, value, shortcutDetail(ev.run));
+  }
+
+  private reportVoid() {
+    const ev = this.voided;
+    this.voided = null;
+    if (ev) this.onShortcutVoid?.(ev.cause, shortcutValue(ev.run), ev.run);
   }
 
   /** The streak multiplier still applies to the next log. */
@@ -198,8 +297,9 @@ export class StuntTracker {
     return this.sinceLast <= STREAK_WINDOW;
   }
 
+  /** The clip's name on the live chip. */
   label(kind: StuntKind) {
-    return BOUNTIES[kind].label;
+    return BOUNTIES[kind].short ?? BOUNTIES[kind].label;
   }
 
   reset() {
@@ -209,6 +309,8 @@ export class StuntTracker {
     this.building = false;
     this.endStreak();
     this.crashCooldown = 0;
+    this.shortcut.setRoute(null);
+    this.voided = null;
   }
 
   private tickStreak(dt: number) {
@@ -233,17 +335,16 @@ export class StuntTracker {
     if (!run) return;
     this.running.delete(kind);
     if (run.time >= rule.minTime && run.value >= BANK_MIN) {
-      const detail = kind === 'drift' || kind === 'sidewalk' ? '' : ` ${run.time.toFixed(1)}s`;
-      this.bank(kind, `${rule.label}${detail}`, run.value);
+      this.bank(kind, rule.label, run.value, kind === 'drift' || kind === 'sidewalk' ? undefined : `${run.time.toFixed(1)} s`);
     }
   }
 
-  private bank(kind: StuntKind, label: string, base: number) {
+  private bank(kind: StuntKind, label: string, base: number, detail?: string) {
     if (!this.streakAlive) this.multiplier = 1;
     const multiplier = this.multiplier;
     const amount = Math.round(base * multiplier * 100) / 100;
     this.multiplier = Math.min(MAX_MULTIPLIER, multiplier + 1);
     this.sinceLast = 0;
-    this.onBank?.({ kind, label, base, multiplier, amount });
+    this.onBank?.({ kind, label, base, multiplier, amount, detail });
   }
 }
