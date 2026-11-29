@@ -139,7 +139,7 @@ export const NEIGHBORHOODS = [
   { name: 'Seattle', x: 500, z: 200, maxR: 20000 },
 ];
 
-const districtAt = (x: number, z: number): District => {
+export const districtAt = (x: number, z: number): District => {
   let best = DISTRICT_CENTERS[0];
   let bestD = Infinity;
   for (const c of DISTRICT_CENTERS) {
@@ -401,7 +401,7 @@ export function residentialLand(osm: OsmData, outlines: Footprint[]): Residentia
 }
 
 /** True for the house stock: tagged houses and untagged small footprints on a house block. */
-function houseAt(f: Footprint, area: number, land: ResidentialLand): boolean {
+export function houseAt(f: Footprint, area: number, land: ResidentialLand): boolean {
   const type = (f.tags.building ?? '').toLowerCase();
   if (commercialUse(f.tags) || COMMERCIAL_TYPES.test(type)) return false;
   const [x, z] = centroid(f.outer);
@@ -491,7 +491,7 @@ function boxFrame(ring: Ring): RoofFrame {
 }
 
 /** Simple 3D Buildings: the ridge runs along the long side unless roof:orientation=across; roof:direction is the way the slope faces. */
-function roofFrame(ring: Ring, t: Tags): RoofFrame {
+export function roofFrame(ring: Ring, t: Tags): RoofFrame {
   const bearing = parseBearing(t['roof:direction']);
   if (bearing !== null) {
     const [nx, nz] = bearingVec(bearing);
@@ -534,7 +534,7 @@ interface Heights { top: number; base: number; estimated: boolean; roof: Roof }
  * Heights per Simple 3D Buildings: `height` includes the roof, `building:levels` doesn't (the roof sits
  * on top of them). The roof is `roof:height`, else `roof:levels` storeys, else a pitch for its shape.
  */
-function buildingHeight(f: Footprint, area: number, district: District, frame: RoofFrame, house: boolean): Heights {
+export function buildingHeight(f: Footprint, area: number, district: District, frame: RoofFrame, house: boolean): Heights {
   const t = f.tags;
   // A hand-checked look stands in for the tags OSM leaves out (Sutton Place has no height at all).
   const look = BUILDING_LOOKS[f.id];
