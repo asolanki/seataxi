@@ -21,6 +21,8 @@ import { fromArrayBuffer } from 'geotiff';
 import * as THREE from 'three';
 import { CACHE_DIR, REGION, REGION_RECTS } from '../area.ts';
 import { CELL, COLS, hash01, M_PER_DEG_LAT, M_PER_DEG_LON, project, ROWS, SEABED, smoothstep, unproject, WATER_DEM, X0, Z0 } from './mapdata.ts';
+import { BuildingUse, ringCentroid, RoofKind, type BuildingIndex } from './buildingdata.ts';
+import { houseRidge, roofFromPhoto, wallFromRecord } from './buildinglook.ts';
 import { joinLines } from './rings.ts';
 import { onStadiumSite } from './stadiums.ts';
 
@@ -170,11 +172,11 @@ class Soup {
 
 // ---------- inputs ----------
 type LatLon = { lat: number; lon: number };
-type OverpassElement =
+export type OverpassElement =
   | { type: 'way'; id: number; tags?: Record<string, string>; geometry?: LatLon[] }
   | { type: 'relation'; id: number; tags?: Record<string, string>; members?: { type: string; role: string; geometry?: LatLon[] }[] };
 
-async function readOverpass(file: string): Promise<OverpassElement[]> {
+export async function readOverpass(file: string): Promise<OverpassElement[]> {
   // Our own Overpass download (fetch-data.ts); its shape is fixed by the query.
   const json = JSON.parse(await readFile(new URL(file, CACHE_DIR), 'utf8')) as { elements: OverpassElement[] };
   return json.elements;
@@ -621,21 +623,30 @@ function buildingColors(tags: Record<string, string>, h: number, house: boolean,
   return { wall, roof };
 }
 
+/** A far house's pitched roof: its kind, the measured ridge bearing (else the long walls) and rise (else GABLE_PITCH). */
+interface FarRoof { kind: 'gable' | 'hip'; bearing: number | null; rise: number | null }
+
 /**
- * A gable roof over a rectangular house: two slopes up to a ridge along the long axis and two
- * triangular gable ends. The flat roof's two triangles become six, which is what makes a far
- * house read as a house instead of a tan box, even at 3 km.
+ * A pitched roof over a rectangular house: two slopes up to a ridge and either two triangular
+ * gable ends or, for a hip, two end slopes. The flat roof's two triangles become six, which is
+ * what makes a far house read as a house instead of a tan box, even at 3 km.
  */
-function gableRoof(soup: Soup, ring: [number, number][], eave: number, wall: THREE.Color, roof: THREE.Color) {
+function pitchedRoof(soup: Soup, ring: [number, number][], eave: number, r: FarRoof, wall: THREE.Color, roof: THREE.Color) {
   let [p0, p1, p2, p3] = ring;
   const len = (a: [number, number], b: [number, number]) => Math.hypot(b[0] - a[0], b[1] - a[1]);
-  // The ridge runs along the longer walls; the slopes fall to the two long eaves.
-  if (len(p0, p1) < len(p1, p2)) [p0, p1, p2, p3] = [p1, p2, p3, p0];
-  const ridge = eave + Math.min(len(p0, p1), len(p1, p2)) * GABLE_PITCH;
+  // How well an edge runs along the ridge: the measured bearing, else simply the longer walls.
+  const [bx, bz] = r.bearing === null ? [0, 0] : [Math.sin((r.bearing * Math.PI) / 180), -Math.cos((r.bearing * Math.PI) / 180)];
+  const along = (a: [number, number], b: [number, number]) =>
+    r.bearing === null ? len(a, b) : Math.abs((b[0] - a[0]) * bx + (b[1] - a[1]) * bz) / (len(a, b) || 1);
+  if (along(p0, p1) < along(p1, p2)) [p0, p1, p2, p3] = [p1, p2, p3, p0];
+  const span = len(p1, p2);
+  const ridge = eave + (r.rise ?? span * GABLE_PITCH);
   const m0: [number, number] = [(p0[0] + p3[0]) / 2, (p0[1] + p3[1]) / 2];
   const m1: [number, number] = [(p1[0] + p2[0]) / 2, (p1[1] + p2[1]) / 2];
-  const r0 = soup.vert(m0[0], ridge, m0[1], roof);
-  const r1 = soup.vert(m1[0], ridge, m1[1], roof);
+  // A hip's ridge stops half a span short of each end (a pyramid on a square).
+  const t = r.kind === 'hip' ? Math.min(0.5, span / 2 / (len(p0, p1) || 1)) : 0;
+  const r0 = soup.vert(m0[0] + (m1[0] - m0[0]) * t, ridge, m0[1] + (m1[1] - m0[1]) * t, roof);
+  const r1 = soup.vert(m1[0] + (m0[0] - m1[0]) * t, ridge, m1[1] + (m0[1] - m1[1]) * t, roof);
   const e0 = soup.vert(p0[0], eave, p0[1], roof);
   const e1 = soup.vert(p1[0], eave, p1[1], roof);
   const e2 = soup.vert(p2[0], eave, p2[1], roof);
@@ -644,13 +655,18 @@ function gableRoof(soup: Soup, ring: [number, number][], eave: number, wall: THR
   soup.triUp(e0, r1, r0);
   soup.triUp(e3, e2, r1);
   soup.triUp(e3, r1, r0);
+  if (r.kind === 'hip') {
+    soup.triUp(e1, e2, r1);
+    soup.triUp(e3, e0, r0);
+    return;
+  }
   // Gable ends: wall-coloured triangles from the short walls up to the ridge, facing outward.
   const cx = (p0[0] + p1[0] + p2[0] + p3[0]) / 4;
   const cz = (p0[1] + p1[1] + p2[1] + p3[1]) / 4;
-  const cap = (a: [number, number], b: [number, number], r: number) => {
+  const cap = (a: [number, number], b: [number, number], top: number) => {
     const ia = soup.vert(a[0], eave, a[1], wall);
     const ib = soup.vert(b[0], eave, b[1], wall);
-    soup.triToward(ia, ib, r, (a[0] + b[0]) / 2 - cx, (a[1] + b[1]) / 2 - cz);
+    soup.triToward(ia, ib, top, (a[0] + b[0]) / 2 - cx, (a[1] + b[1]) / 2 - cz);
   };
   cap(p0, p3, r0);
   cap(p1, p2, r1);
@@ -663,7 +679,7 @@ function extrude(
   top: number,
   wall: THREE.Color,
   roof: THREE.Color,
-  gable = false,
+  pitched: FarRoof | null = null,
 ) {
   if (ringArea(ring) < 0) ring = ring.slice().reverse();
   for (let i = 0; i < ring.length; i++) {
@@ -676,8 +692,8 @@ function extrude(
     // Wound to face outward (see the ring orientation above).
     soup.idx.push(a, d, c, a, c, b);
   }
-  if (gable && ring.length === 4) {
-    gableRoof(soup, ring, top, wall, roof);
+  if (pitched && ring.length === 4) {
+    pitchedRoof(soup, ring, top, pitched, wall, roof);
     return;
   }
   const first = soup.pos.length / 3;
@@ -706,34 +722,59 @@ export interface FarBlock {
   yaw: number;
 }
 
-function buildBuildings(elements: OverpassElement[], groundAt: (x: number, z: number) => number, region?: FarRegion): { big: Soup; tall: Soup; small: Soup; count: number; blocks: FarBlock[]; stadiumParts: number } {
-  const big = new Soup();
-  const tall = new Soup();
-  const small = new Soup();
-  const blocks: FarBlock[] = [];
+/** A far-field building as buildBuildings draws it. */
+export interface FarFootprint { id: number; ring: [number, number][]; tags: Record<string, string>; area: number }
+
+/**
+ * The far field's buildings: one ring per element (a relation's largest outer ring stands in for
+ * the whole building), clear of the playable map, sheds and garages left out. The building fetch
+ * (buildingfetch.ts) measures exactly these, so it reads them through here.
+ */
+export function farFootprints(elements: OverpassElement[]): FarFootprint[] {
+  const out: FarFootprint[] = [];
   const seen = new Set<string>();
-  let count = 0;
-  let stadiumParts = 0;
   for (const e of elements) {
     const key = `${e.type}${e.id}`;
     if (seen.has(key) || !e.tags?.building || e.tags.building === 'no' || e.tags.building === 'roof') continue;
     seen.add(key);
     const lines = featureLines(e, 'outer');
     if (!lines.length) continue;
-    // Relations: the largest outer ring stands in for the whole building.
-    let ring = lines.reduce((a, b) => (Math.abs(ringArea(b)) > Math.abs(ringArea(a)) ? b : a));
+    const ring = lines.reduce((a, b) => (Math.abs(ringArea(b)) > Math.abs(ringArea(a)) ? b : a));
     if (ring.length < 3 || ring.some(([x, z]) => inPlayable(x, z))) continue;
     const area = Math.abs(ringArea(ring));
-    if (area < MIN_FOOTPRINT) continue;
+    if (area >= MIN_FOOTPRINT) out.push({ id: e.id, ring, tags: e.tags, area });
+  }
+  return out;
+}
+
+function buildBuildings(
+  elements: OverpassElement[],
+  groundAt: (x: number, z: number) => number,
+  region?: FarRegion,
+  measured?: BuildingIndex,
+): {
+  big: Soup; tall: Soup; small: Soup; count: number; blocks: FarBlock[]; stadiumParts: number;
+  sources: Record<'tagged' | 'lidar' | 'assessor' | 'estimated', number>;
+} {
+  const big = new Soup();
+  const tall = new Soup();
+  const small = new Soup();
+  const blocks: FarBlock[] = [];
+  const sources = { tagged: 0, lidar: 0, assessor: 0, estimated: 0 };
+  let count = 0;
+  let stadiumParts = 0;
+  for (const { id, tags, area, ring: outline } of farFootprints(elements)) {
     // Lumen Field and T-Mobile Park are built whole in the region (stadiums.ts): their stands,
     // roof parts and annexes in OSM would stand inside them as plain blocks.
-    const [mx, mz] = ring.reduce((s, [x, z]) => [s[0] + x / ring.length, s[1] + z / ring.length], [0, 0]);
+    const [mx, mz] = outline.reduce((s, [x, z]) => [s[0] + x / outline.length, s[1] + z / outline.length], [0, 0]);
     if (onStadiumSite(mx, mz)) {
       stadiumParts++;
       continue;
     }
-    const seed = hash01(e.id);
-    const { h, tagged } = buildingHeight(e.tags, area, seed);
+    let ring = outline;
+    const seed = hash01(id);
+    const data = measured?.find(outline) ?? null;
+    const est = buildingHeight(tags, area, seed);
     const box = orientedBox(ring);
     if (box.area / area < 1 / BOX_FILL || ring.length > 48) ring = box.corners;
     let base = Infinity;
@@ -743,31 +784,64 @@ function buildBuildings(elements: OverpassElement[], groundAt: (x: number, z: nu
       base = Math.min(base, region?.inside(x, z) ? region.groundAt(x, z) : groundAt(x, z));
     }
     base = Math.max(base, 0) - 1; // houseboats and piers stand on the water, not the seabed
-    const type = e.tags.building;
+    // Heights: an explicit OSM height, then lidar, then the assessor's storeys, then OSM levels
+    // and the estimate. Measured heights stand on the ground at the building's middle, where the
+    // lidar measured them from (the walls still reach down to the lowest corner).
+    const [cx, cz] = ringCentroid(outline);
+    const mid = Math.max(base + 1, region?.inside(cx, cz) ? region.groundAt(cx, cz) : groundAt(cx, cz));
+    const explicit = parseFloat(tags.height ?? '') > 2;
+    const lidar = !explicit && data && Number.isFinite(data.top) && Number.isFinite(data.ground) ? data : null;
+    let top = base + 1 + est.h;
+    let source: keyof typeof sources = est.tagged ? 'tagged' : 'estimated';
+    if (lidar) {
+      const flat = (lidar.roof === RoofKind.Flat || lidar.roof === RoofKind.Skillion) && area >= 150;
+      top = mid + (flat ? lidar.level : lidar.top) - lidar.ground;
+      source = 'lidar';
+    } else if (!est.tagged && data && data.storeys > 0) {
+      top = mid + (data.use === BuildingUse.Residential ? houseRidge(data.storeys) : data.storeys * LEVEL_H + 1);
+      source = 'assessor';
+    }
+    top = Math.max(top, base + 2);
+    sources[source]++;
+    const h = top - base - 1;
+    const type = tags.building;
     const residential = type === 'house' || type === 'detached' || type === 'semidetached_house' || type === 'terrace' || type === 'bungalow' || type === 'residential';
     // Tagged or not, a small low mass on a residential footprint is a house: same siding and
-    // gable roof. Untagged small blocks in the suburbs are the bulk of the far field.
-    const house = area < BIG_FOOTPRINT && h < 14 && (residential || !tagged);
-    const { wall, roof } = buildingColors(e.tags, h, house, seed);
+    // pitched roof. Untagged small blocks in the suburbs are the bulk of the far field.
+    const house = area < BIG_FOOTPRINT && h < 14 && (residential || !est.tagged);
+    const colors = buildingColors(tags, h, house, seed);
+    const wall = wallFromRecord(data, house, seed) ?? colors.wall;
+    const roof = (data?.colour ? roofFromPhoto(data.colour, house) : null) ?? colors.roof;
     const mass = house ? small : h >= TALL_BUILDING ? tall : big;
-    extrude(mass, ring, base, base + 1 + h, wall, roof, house);
+    // A house's roof: the measured gable or hip, else a gable along the long walls; flat where
+    // the lidar saw a flat roof. A measured top is the ridge, so the walls stop below it.
+    let pitched: FarRoof | null = null;
+    let eave = top;
+    if (house && ring.length === 4 && lidar?.roof !== RoofKind.Flat && lidar?.roof !== RoofKind.Skillion) {
+      const shaped = lidar && (lidar.roof === RoofKind.Gable || lidar.roof === RoofKind.Hip);
+      const span = Math.min(Math.hypot(ring[1][0] - ring[0][0], ring[1][1] - ring[0][1]), Math.hypot(ring[2][0] - ring[1][0], ring[2][1] - ring[1][1]));
+      const rise = shaped ? lidar.rise : span * GABLE_PITCH;
+      pitched = { kind: shaped && lidar.roof === RoofKind.Hip ? 'hip' : 'gable', bearing: shaped ? lidar.bearing : null, rise };
+      if (source === 'lidar' || source === 'assessor') eave = Math.max(base + 2, top - rise);
+    }
+    extrude(mass, ring, base, eave, wall, roof, pitched);
     // A building the car can reach from a highway gets a plain box collider. Far from a road it
     // is scenery only: the car cannot get there.
     if (region && inRegion && ring.some(([x, z]) => region.nearRoad(x, z, 80))) {
       const collider = orientedBox(ring).corners;
-      const cx = collider.reduce((s, p) => s + p[0], 0) / 4;
-      const cz = collider.reduce((s, p) => s + p[1], 0) / 4;
+      const ccx = collider.reduce((s, p) => s + p[0], 0) / 4;
+      const ccz = collider.reduce((s, p) => s + p[1], 0) / 4;
       const [ux, uz] = [collider[1][0] - collider[0][0], collider[1][1] - collider[0][1]];
       const [vx, vz] = [collider[3][0] - collider[0][0], collider[3][1] - collider[0][1]];
       blocks.push({
-        x: cx, z: cz, y0: base, y1: base + 1 + h,
+        x: ccx, z: ccz, y0: base, y1: eave,
         hx: Math.hypot(ux, uz) / 2, hz: Math.hypot(vx, vz) / 2,
         yaw: Math.atan2(ux, uz),
       });
     }
     count++;
   }
-  return { big, tall, small, count, blocks, stadiumParts };
+  return { big, tall, small, count, blocks, stadiumParts, sources };
 }
 
 // ---------- packing ----------
@@ -828,6 +902,7 @@ export async function buildFarField(
   terrain: Float32Array,
   ground: Uint8Array,
   region?: FarRegion,
+  measured?: BuildingIndex,
 ): Promise<{ ground: FarLayer; buildings: FarLayer; horizon: FarLayer | null; summary: string; blocks: FarBlock[] }> {
   const dem = await readDem('far-dem.json');
   const [fx0, fz0] = project(FAR_AREA.west, FAR_AREA.north);
@@ -929,7 +1004,7 @@ export async function buildFarField(
     : null;
 
   const groundAt = (x: number, z: number) => (isWater(x, z) ? 0 : elev(x, z));
-  const { big, tall, small, count, blocks, stadiumParts } = buildBuildings(elements, groundAt, region);
+  const { big, tall, small, count, blocks, stadiumParts, sources } = buildBuildings(elements, groundAt, region, measured);
   const groundLayer = pack([{ soup: groundBuilt.soup, range: GROUND_RANGE }]);
   const buildingLayer = pack([
     { soup: tall, range: TALL_RANGE },
@@ -937,8 +1012,9 @@ export async function buildFarField(
     { soup: small, range: SMALL_RANGE },
   ]);
   const horizonLayer = horizonSoup ? pack([{ soup: horizonSoup, range: HORIZON_RANGE, tileSize: HORIZON_TILE }]) : null;
-  const summary = `far field: ground ${(groundLayer.idx.length / 3 / 1000).toFixed(0)}k tris, ${count} buildings (${stadiumParts} on the stadium sites left to stadiums.ts) `
-    + `${(buildingLayer.idx.length / 3 / 1000).toFixed(0)}k tris (${(small.idx.length / 3 / 1000).toFixed(0)}k house-tier with gables, `
+  const summary = `far field: ground ${(groundLayer.idx.length / 3 / 1000).toFixed(0)}k tris, ${count} buildings (${stadiumParts} on the stadium sites left to stadiums.ts; `
+    + `heights: lidar ${sources.lidar}, assessor ${sources.assessor}, tagged ${sources.tagged}, estimated ${sources.estimated}) `
+    + `${(buildingLayer.idx.length / 3 / 1000).toFixed(0)}k tris (${(small.idx.length / 3 / 1000).toFixed(0)}k house-tier with pitched roofs, `
     + `${(tall.idx.length / 3 / 1000).toFixed(1)}k skyline), `
     + `${groundLayer.tiles.length / 9 + buildingLayer.tiles.length / 9} tiles`
     + (horizonLayer

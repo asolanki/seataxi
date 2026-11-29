@@ -28,6 +28,7 @@
     "@types/node": "^26.6.6",
     "@types/three": "^0.187.0",
     "geotiff": "^3.0.5",
+    "laz-perf": "0.0.7",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vite": "^8.3.8"

@@ -21,15 +21,16 @@
  * Coordinates: meters, origin pinned at the original city centre, +x east, +z south, +y up (NAVD88).
  * Run: pnpm map:build (after pnpm map:fetch)
  */
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { gzipSync } from 'node:zlib';
 import * as THREE from 'three';
 import { existsSync } from 'node:fs';
 import { CACHE_DIR, OUT_DIR } from './area.ts';
 import {
-  buildTerrain, CELL, COLS, DEPTH, LAKE_LEVEL, lakeLevelRings, MeshData, pointInRing, rawDem, ringMask, ROWS, sampleGrid, SEABED, waterHoles, WIDTH, wayRing, X0, Z0, loadOsm,
+  buildTerrain, CELL, COLS, DEPTH, LAKE_LEVEL, lakeLevelRings, MeshData, pointInRing, project, rawDem, ringMask, ROWS, sampleGrid, SEABED, waterHoles, WIDTH, wayRing, X0, Z0, loadOsm,
   type Ring,
 } from './lib/mapdata.ts';
+import { BUILDINGS_FILE, BuildingIndex, decodeBuildings } from './lib/buildingdata.ts';
 import { buildCoreFreewayBarriers, buildEdgeBarricades, buildRoads, buildStreetMesh, carveRoads, exportStreets, freewayRoads, groundBridges, parkRings, placeFurniture, roadRoughness, SegmentIndex, sinkCoveredFreeway, spanCovers, type Road } from './lib/streets.ts';
 import { buildPassages, buildPiers, buildPortals, buildTrusses, buildTubes, raiseLids } from './lib/structures.ts';
 import { buildBuildings, collectFootprints, footprintRaster, NEIGHBORHOODS, placeTrees, residentialLand, SHOPFRONT_AREA, StreetPoints, type ResidentialLand } from './lib/city.ts';
@@ -767,14 +768,31 @@ async function main() {
   // The house-block context: the block footprint mix and the shop clusters, read once and shared
   // by the building styler, the ground class and the tree pass.
   const land = residentialLand(osm, outlines);
+  // Measured heights, roof shapes and colours (MAP_FETCH=buildings pnpm map:fetch), keyed by the
+  // footprint's centroid; without the file every building keeps its tags and estimates.
+  const measuredFile = new URL(BUILDINGS_FILE, CACHE_DIR);
+  const measured = existsSync(measuredFile) ? new BuildingIndex(decodeBuildings(await readFile(measuredFile)).records, project) : null;
+  let matched = 0;
+  if (measured) {
+    for (const f of outlines) {
+      f.data = measured.find(f.outer) ?? undefined;
+      if (f.data) matched++;
+    }
+  }
   // Named shops from the POI passes: their buildings get shopfronts and painted signs.
   const shopSigns = poiSigns(osm);
   const buildings = buildBuildings(outlines, parts, terrain, streetIndex, new StreetPoints(roads), land, (f) => skip.has(f.tags.name ?? ''), shopSigns);
+  const s = buildings.sources;
   console.log(
-    `buildings: ${buildings.total} solids (${buildings.estimated} heights estimated, ${buildings.lifted} lifted over streets) ` +
+    `buildings: ${buildings.total} solids, ${(buildings.mesh.idx.length / 3 / 1000).toFixed(0)}k tris (${buildings.estimated} heights estimated, ${buildings.lifted} lifted over streets) ` +
       `from ${outlines.length} outlines + ${parts.length} parts, ${buildings.houses} houses, ${buildings.storefronts} storefronts, ` +
-      `${shopSigns.length} shop signs, ${skippedInPools} skipped inside inland water`,
+      `${shopSigns.length} shop signs, ${skippedInPools} skipped inside inland water; ` +
+      (measured
+        ? `${matched} outlines measured (${BUILDINGS_FILE}), heights from lidar ${s.lidar}, assessor ${s.assessor}, tags ${s.tagged}, estimated ${s.estimated}`
+        : `${BUILDINGS_FILE} not fetched (MAP_FETCH=buildings pnpm map:fetch): heights from tags and estimates`),
   );
+  // BUILDINGS_AUDIT=<file>: what was drawn for every addressed building, to check blocks against the real ones.
+  if (process.env.BUILDINGS_AUDIT) await writeFile(process.env.BUILDINGS_AUDIT, JSON.stringify(buildings.audit));
   // Houseboats and marina pontoons float at the lake surface; the building pass never saw them.
   const houseboats = buildHouseboats(floating, marks);
   if (floating.length) console.log(`floating homes: ${houseboats} structures at the lake surface (${floating.filter((f) => !!f.tags.building).length} houseboats)`);
@@ -833,7 +851,7 @@ async function main() {
   if (stadiums) console.log(stadiums.summary);
   // Low-detail land and building masses around the playable map, so no direction shows open sea.
   const farReady = FAR_CACHE_FILES.every((f) => existsSync(new URL(f, CACHE_DIR)));
-  const far = farReady ? await buildFarField(terrain, ground, region ?? undefined) : null;
+  const far = farReady ? await buildFarField(terrain, ground, region ?? undefined, measured ?? undefined) : null;
   console.log(far ? far.summary : 'far field: SKIPPED, its data is not fetched (MAP_FETCH=far pnpm map:fetch)');
   const occupied = footprintRaster([...outlines, ...parts], true);
   for (const { ring } of poolRings) blockRing(occupied, ring);
@@ -1044,7 +1062,9 @@ async function main() {
     region: region
       ? { layers: regionLayers, signs: region.signs, lamps: region.lamps, blocks: far ? farBlocksClearOfRoads(far.blocks, region.roads) : [] }
       : null,
-    attribution: '© OpenStreetMap contributors (ODbL) · Elevation: USGS 3DEP',
+    // Building heights, roofs and colours (buildings.bin): USGS 3DEP lidar and USDA NAIP are public
+    // domain; King County lets its assessor data be copied and redistributed but not sold.
+    attribution: `© OpenStreetMap contributors (ODbL) · Elevation: USGS 3DEP${measured ? ' · Buildings: USGS 3DEP lidar, USDA NAIP, King County Assessor' : ''}`,
   };
 
   const json = Buffer.from(JSON.stringify(meta));

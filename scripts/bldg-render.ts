@@ -1,0 +1,222 @@
+/**
+ * Review images of the built map, headless (analysis only): the buildings and ground of the
+ * stream tiles over a lon/lat box, software-rendered from above and obliquely from the south-west
+ * (vertex colours, one sun, z-buffer), side by side in one PNG.
+ *
+ * Run: pnpm -s exec tsx scripts/bldg-render.ts <name> <west,south,east,north> [map dir, default public/map]
+ *   → /tmp/bldg-built-<name>.png
+ */
+import { readFileSync, writeFileSync } from 'node:fs';
+import { deflateSync } from 'node:zlib';
+import { project } from './lib/mapdata.ts';
+
+const [name, boxArg, dirArg] = process.argv.slice(2);
+const [west, south, east, north] = boxArg.split(',').map(Number);
+const dir = dirArg ?? new URL('../public/map/', import.meta.url).pathname;
+const [x0, z0] = project(west, north);
+const [x1, z1] = project(east, south);
+
+// ---------- tiles (the stream tile format, as src/streamtiles.ts reads it) ----------
+interface View { offset: number; length: number; type: string; packed?: { width: 2 | 4; count: number; signed: boolean }; cols?: number; rows?: number; x0?: number; z0?: number }
+interface Layer { pos: View; col: View; idx: View; min: [number, number, number]; scale: [number, number, number] }
+const meta = JSON.parse(readFileSync(`${dir}/map.json`, 'utf8')) as {
+  terrain: { y0: number; yScale: number; cell: number };
+  tiles: { size: number; list: { id: string; x: number; z: number }[] };
+};
+
+function typed(buf: ArrayBuffer, at: number, v: View) {
+  switch (v.type) {
+    case 'Int16Array': return new Int16Array(buf, at, v.length);
+    case 'Uint16Array': return new Uint16Array(buf, at, v.length);
+    case 'Uint32Array': return new Uint32Array(buf, at, v.length);
+    case 'Float32Array': return new Float32Array(buf, at, v.length);
+    default: return new Uint8Array(buf, at, v.length);
+  }
+}
+
+function section(buf: ArrayBuffer, base: number, v: View): ArrayLike<number> {
+  if (!v.packed) return typed(buf, base + v.offset, v);
+  const { width, count, signed } = v.packed;
+  const bytes = new Uint8Array(buf, base + v.offset, v.length);
+  const out = signed ? new Int16Array(count) : width === 2 ? new Uint16Array(count) : new Uint32Array(count);
+  const mask = width === 2 ? 0xffff : 0xffffffff;
+  let prev = 0;
+  for (let i = 0; i < count; i++) {
+    let d = 0;
+    for (let k = 0; k < width; k++) d |= bytes[k * count + i] << (8 * k);
+    prev = (prev + d) & mask;
+    out[i] = prev;
+  }
+  return out;
+}
+
+/** Triangles as [x, y, z] ×3 plus a linear RGB colour (0-1). */
+const tris: { p: number[]; c: [number, number, number] }[] = [];
+const inBox = (x: number, z: number) => x > x0 - 20 && x < x1 + 20 && z > z0 - 20 && z < z1 + 20;
+for (const t of meta.tiles.list) {
+  if (t.x > x1 || t.x + meta.tiles.size < x0 || t.z > z1 || t.z + meta.tiles.size < z0) continue;
+  const file = readFileSync(`${dir}/tiles/${t.id}.bin`);
+  const buf = file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength) as ArrayBuffer;
+  const hl = new DataView(buf).getUint32(0, true);
+  const header = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 4, hl))) as { layers: Record<string, Layer>; heights?: View };
+  const base = (4 + hl + 3) & ~3;
+  const layer = header.layers.buildings;
+  if (layer) {
+    const q = section(buf, base, layer.pos);
+    const n = q.length / 3;
+    const col = section(buf, base, layer.col);
+    const idx = section(buf, base, layer.idx);
+    const P = (i: number) => [(q[i] + 32768) * layer.scale[0] + layer.min[0], (q[n + i] + 32768) * layer.scale[1] + layer.min[1], (q[2 * n + i] + 32768) * layer.scale[2] + layer.min[2]];
+    for (let k = 0; k < idx.length; k += 3) {
+      const a = P(idx[k]);
+      const b = P(idx[k + 1]);
+      const c = P(idx[k + 2]);
+      if (!inBox(a[0], a[2]) || !inBox(b[0], b[2]) || !inBox(c[0], c[2])) continue;
+      const v = idx[k];
+      tris.push({ p: [...a, ...b, ...c], c: [col[v * 3] / 255, col[v * 3 + 1] / 255, col[v * 3 + 2] / 255] });
+    }
+  }
+  // Ground from the tile's own 2 m heights, in the playable map's urban grey.
+  const hv = header.heights;
+  if (hv?.cols && hv.rows) {
+    const h = section(buf, base, hv);
+    const y = (r: number, c: number) => meta.terrain.y0 + h[r * hv.cols! + c] * meta.terrain.yScale;
+    const cell = meta.terrain.cell;
+    for (let r = 0; r < hv.rows - 1; r++) {
+      for (let c = 0; c < hv.cols - 1; c++) {
+        const gx = hv.x0! + c * cell;
+        const gz = hv.z0! + r * cell;
+        if (!inBox(gx, gz)) continue;
+        const g: [number, number, number] = [0.25, 0.27, 0.22];
+        tris.push({ p: [gx, y(r, c), gz, gx + cell, y(r, c + 1), gz, gx, y(r + 1, c), gz + cell], c: g });
+        tris.push({ p: [gx + cell, y(r, c + 1), gz, gx + cell, y(r + 1, c + 1), gz + cell, gx, y(r + 1, c), gz + cell], c: g });
+      }
+    }
+  }
+}
+
+// The highway region and far field (far.bin buildings, region.bin ground): interleaved xyz layers.
+interface Packed { pos: View; col: View; idx: View; min: [number, number, number]; scale: [number, number, number] }
+const far = (meta as unknown as { far?: Packed[]; region?: { layers: (Packed & { name: string })[] } | null });
+const addPacked = (file: string, layer: Packed) => {
+  const raw = readFileSync(`${dir}/${file}`);
+  const buf = raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength) as ArrayBuffer;
+  const q = typed(buf, layer.pos.offset, layer.pos);
+  const col = typed(buf, layer.col.offset, layer.col);
+  const idx = typed(buf, layer.idx.offset, layer.idx);
+  const P = (i: number) => [0, 1, 2].map((k) => (q[i * 3 + k] + 32768) * layer.scale[k] + layer.min[k]);
+  for (let k = 0; k < idx.length; k += 3) {
+    const [a, b, c] = [P(idx[k]), P(idx[k + 1]), P(idx[k + 2])];
+    if (!inBox(a[0], a[2]) || !inBox(b[0], b[2]) || !inBox(c[0], c[2])) continue;
+    const v = idx[k];
+    tris.push({ p: [...a, ...b, ...c], c: [col[v * 3] / 255, col[v * 3 + 1] / 255, col[v * 3 + 2] / 255] });
+  }
+};
+if (far.far?.[1]) addPacked('far.bin', far.far[1]);
+const regionGround = far.region?.layers.find((l) => l.name === 'ground');
+if (regionGround) addPacked('region.bin', regionGround);
+
+// ---------- rendering ----------
+const W = 1100;
+const H = 900;
+const sun = (() => {
+  const v = [-0.45, 0.8, -0.35];
+  const l = Math.hypot(...v);
+  return v.map((x) => x / l);
+})();
+const toSrgb = (v: number) => Math.round(255 * (v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055));
+
+/** Orthographic view: camera looks along `dir`; returns an RGB image. */
+function render(view: (x: number, y: number, z: number) => [number, number, number]): Uint8Array {
+  const img = new Uint8Array(W * H * 3).fill(235);
+  const depth = new Float32Array(W * H).fill(Infinity);
+  // Fit the box's ground corners in the frame.
+  const cy = tris.length ? tris[0].p[1] : 0;
+  const corners = [[x0, cy, z0], [x1, cy, z0], [x0, cy, z1], [x1, cy, z1]].map(([x, y, z]) => view(x, y, z));
+  const minU = Math.min(...corners.map((c) => c[0]));
+  const maxU = Math.max(...corners.map((c) => c[0]));
+  const minV = Math.min(...corners.map((c) => c[1]));
+  const maxV = Math.max(...corners.map((c) => c[1]));
+  const s = Math.min((W - 20) / (maxU - minU), (H - 20) / (maxV - minV));
+  const ou = (W - s * (maxU - minU)) / 2 - s * minU;
+  const ov = (H - s * (maxV - minV)) / 2 - s * minV;
+  for (const t of tris) {
+    const [ax, ay, az, bx, by, bz, cx, cy2, cz] = t.p;
+    const ux = bx - ax, uy = by - ay, uz = bz - az;
+    const vx = cx - ax, vy = cy2 - ay, vz = cz - az;
+    let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    const nl = Math.hypot(nx, ny, nz) || 1;
+    nx /= nl; ny /= nl; nz /= nl;
+    // Double-sided: light the face that looks at the sun.
+    const lit = 0.42 + 0.58 * Math.abs(nx * sun[0] + ny * sun[1] + nz * sun[2]);
+    const rgb = t.c.map((c) => toSrgb(Math.min(1, c * lit)));
+    const P = [view(ax, ay, az), view(bx, by, bz), view(cx, cy2, cz)].map(([u, v, d]) => [u * s + ou, v * s + ov, d]);
+    const minX = Math.max(0, Math.floor(Math.min(P[0][0], P[1][0], P[2][0])));
+    const maxX = Math.min(W - 1, Math.ceil(Math.max(P[0][0], P[1][0], P[2][0])));
+    const minY = Math.max(0, Math.floor(Math.min(P[0][1], P[1][1], P[2][1])));
+    const maxY = Math.min(H - 1, Math.ceil(Math.max(P[0][1], P[1][1], P[2][1])));
+    const area = (P[1][0] - P[0][0]) * (P[2][1] - P[0][1]) - (P[2][0] - P[0][0]) * (P[1][1] - P[0][1]);
+    if (Math.abs(area) < 1e-9) continue;
+    for (let py = minY; py <= maxY; py++) {
+      for (let px = minX; px <= maxX; px++) {
+        const w0 = ((P[1][0] - px) * (P[2][1] - py) - (P[2][0] - px) * (P[1][1] - py)) / area;
+        const w1 = ((P[2][0] - px) * (P[0][1] - py) - (P[0][0] - px) * (P[2][1] - py)) / area;
+        const w2 = 1 - w0 - w1;
+        if (w0 < 0 || w1 < 0 || w2 < 0) continue;
+        const d = w0 * P[0][2] + w1 * P[1][2] + w2 * P[2][2];
+        const k = py * W + px;
+        if (d >= depth[k]) continue;
+        depth[k] = d;
+        img.set(rgb, k * 3);
+      }
+    }
+  }
+  return img;
+}
+
+// Top-down: u east, v south, depth -y. Oblique: from the south-west, 35° down.
+const top = render((x, y, z) => [x, z, -y]);
+const az = (225 * Math.PI) / 180;
+const el = (35 * Math.PI) / 180;
+const fx = -Math.sin(az), fz = Math.cos(az); // horizontal look direction (toward north-east)
+const oblique = render((x, y, z) => {
+  const right = x * -fz + z * fx;
+  const along = x * fx + z * fz;
+  return [right, -(y * Math.cos(el) + along * Math.sin(el)), -y * Math.sin(el) + along * Math.cos(el)];
+});
+
+// ---------- PNG ----------
+const sheet = new Uint8Array(W * 2 * H * 3);
+for (let r = 0; r < H; r++) {
+  sheet.set(top.subarray(r * W * 3, (r + 1) * W * 3), r * W * 6);
+  sheet.set(oblique.subarray(r * W * 3, (r + 1) * W * 3), r * W * 6 + W * 3);
+}
+const crcTable = Array.from({ length: 256 }, (_, n) => {
+  let c = n;
+  for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  return c >>> 0;
+});
+const crc = (b: Buffer) => {
+  let c = 0xffffffff;
+  for (const x of b) c = crcTable[(c ^ x) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+};
+const chunk = (type: string, data: Buffer) => {
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length);
+  const td = Buffer.concat([Buffer.from(type), data]);
+  const c = Buffer.alloc(4);
+  c.writeUInt32BE(crc(td));
+  return Buffer.concat([len, td, c]);
+};
+const ihdr = Buffer.alloc(13);
+ihdr.writeUInt32BE(W * 2, 0);
+ihdr.writeUInt32BE(H, 4);
+ihdr[8] = 8;
+ihdr[9] = 2;
+const raw = Buffer.alloc((W * 2 * 3 + 1) * H);
+for (let r = 0; r < H; r++) Buffer.from(sheet.buffer, r * W * 6, W * 6).copy(raw, r * (W * 6 + 1) + 1);
+const png = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+const out = `/tmp/bldg-built-${name}.png`;
+writeFileSync(out, png);
+console.log(`${out}: ${tris.length} triangles`);

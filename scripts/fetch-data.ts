@@ -20,13 +20,18 @@
  *  - horizon-dem.tif + horizon-dem.json: a ~90 m DEM out to HORIZON_AREA, so the far shores
  *              (Bainbridge, Kitsap, West Seattle, the Eastside hills) are real ground behind the
  *              haze. Its lakes are masked from the DEM itself: 3DEP hydro-flattens them.
- * Run: pnpm map:fetch (MAP_FETCH=osm|dem|far|region|horizon fetches just one part)
+ *  - buildings.bin: every drawn building's lidar height and roof shape, NAIP roof colour and
+ *              King County Assessor record (scripts/lib/buildingfetch.ts). Runs last: it measures
+ *              the footprints of osm.json and far-buildings.json. BUILDINGS_ONLY=w,s,e,n limits it
+ *              to footprints centred in that lon/lat box (to check a few blocks).
+ * Run: pnpm map:fetch (MAP_FETCH=osm|dem|far|region|horizon|buildings fetches just one part)
  */
 import { existsSync, statSync } from 'node:fs';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { fromArrayBuffer } from 'geotiff';
 import { AREA, CACHE_DIR, REGION, REGION_EAST, REGION_RECTS } from './area.ts';
 import { FAR_AREA, FAR_BUILDING_REACH, FAR_DEM_RES, HORIZON_AREA, HORIZON_DEM_RES } from './lib/farfield.ts';
+import { fetchBuildings } from './lib/buildingfetch.ts';
 import { M_PER_DEG_LAT, M_PER_DEG_LON } from './lib/mapdata.ts';
 
 /**
@@ -661,3 +666,4 @@ const demJobs = async () => {
   if (!which || which === 'region') await withRetry('3dep', fetchRegionDem);
 };
 await Promise.all([overpassJobs(), demJobs()]);
+if (!which || which === 'buildings') await fetchBuildings();
