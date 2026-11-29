@@ -2,6 +2,7 @@
  * Shared data plumbing for the map pipeline: projection, terrain, OSM parsing
  * and the vertex accumulator every layer feeds.
  */
+import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { fromArrayBuffer } from 'geotiff';
 import * as THREE from 'three';
@@ -173,9 +174,18 @@ export interface OsmData {
   relations: OsmRelation[];
 }
 
+/** The park details fetch-data.ts writes to the repo (picnic tables, playground equipment, tree rows). */
+const PARK_DETAILS = new URL('../data/osm-parks.json', import.meta.url);
+
 export async function loadOsm(): Promise<OsmData> {
   // Our own Overpass download (fetch-data.ts); its shape is fixed by the query, so no runtime schema.
   const osm = JSON.parse(await readFile(new URL('osm.json', CACHE_DIR), 'utf8')) as { elements: OsmElement[] };
+  // The park details come after the core download, so a way both files carry keeps its tagged copy.
+  if (existsSync(PARK_DETAILS)) {
+    // Our own fetch (fetch-data.ts parkDetailQuery); its shape is fixed by the query.
+    const details = JSON.parse(await readFile(PARK_DETAILS, 'utf8')) as { elements: OsmElement[] };
+    osm.elements.push(...details.elements);
+  }
   const nodes = new Map<number, [number, number]>();
   const nodeTags = new Map<number, Tags>();
   const nodeLatLon = new Map<number, [number, number]>();
