@@ -32,7 +32,7 @@ import {
   buildTerrain, CELL, COLS, DEPTH, LAKE_LEVEL, lakeLevelRings, MeshData, pointInRing, project, rawDem, ringMask, ROWS, sampleGrid, SEABED, waterHoles, WIDTH, wayRing, X0, X1, Z0, Z1, loadOsm,
   type Ring,
 } from './lib/mapdata.ts';
-import { BUILDINGS_FILE, BuildingIndex, decodeBuildings } from './lib/buildingdata.ts';
+import { BUILDINGS_FILE, BuildingIndex, decodeBuildings, ringCentroid } from './lib/buildingdata.ts';
 import { buildCoreFreewayBarriers, buildEdgeBarricades, buildRoads, buildStreetMesh, carveRoads, exportStreets, freewayRoads, groundBridges, parkRings, placeFurniture, roadRoughness, SegmentIndex, sinkCoveredFreeway, spanCovers, type Road } from './lib/streets.ts';
 import { buildPassages, buildPiers, buildPortals, buildTrusses, buildTubes, raiseLids } from './lib/structures.ts';
 import { buildBuildings, collectFootprints, footprintRaster, NEIGHBORHOODS, placeTrees, residentialLand, SHOPFRONT_AREA, StreetPoints, type ResidentialLand } from './lib/city.ts';
@@ -45,9 +45,10 @@ import { buildFarField, FAR_CACHE_FILES, type FarBlock, type FarLayer } from './
 import { buildRegion, REG_X0, REG_X1, REG_Z0, REG_Z1, type RegionBuild } from './lib/highways.ts';
 import { buildVectorMap, type VectorField, type VectorMapInput } from './lib/mapvector.ts';
 import { buildSignAtlas } from './lib/signatlas.ts';
-import { buildStadiums, type StadiumBuild } from './lib/stadiums.ts';
+import { buildStadiums, onStadiumSite, type StadiumBuild } from './lib/stadiums.ts';
 import { meshEncoderReady, packMeshLayer, type SectionSink } from './lib/meshpack.ts';
 import { auditGrades } from './lib/grades.ts';
+import { seatRegionI90 } from './lib/i90cut.ts';
 import type { StreetNetwork } from './lib/streets.ts';
 
 /**
@@ -281,6 +282,8 @@ interface TileHeader {
   heights?: Section & { cols: number; rows: number; x0: number; z0: number };
   /** The tile's own ground class, one byte per 2 m cell over the crop. */
   ground?: Section & { cols: number; rows: number; x0: number; z0: number };
+  /** Crop cells cut out of the chunk and its collider (the region's I-90 tunnel mouths). */
+  holes?: number[];
 }
 
 /** One tile's 2 m terrain crop, in detail-grid cells plus its world origin. */
@@ -632,6 +635,7 @@ function packTile(
   streetField: { field: Uint8Array; kind: Uint8Array },
   heights: Uint16Array,
   ground: Uint8Array,
+  holes: Uint8Array | null,
 ): Buffer {
   const writer = new BinWriter();
   const header: TileHeader = { id, x: i * TILE, z: j * TILE, layers: {} };
@@ -685,6 +689,15 @@ function packTile(
       classes.set(ground.subarray((r0 + r) * COLS + c0, (r0 + r) * COLS + c0 + cols), r * cols);
     }
     header.ground = { ...writer.add('ground', classes), cols, rows, x0: crop.x, z0: crop.z };
+    // Cells cut out under the region's I-90 tunnel mouths (i90cut.ts), indexed over the crop's
+    // (cols - 1) x (rows - 1) cells: the runtime leaves them out of the chunk and its collider.
+    if (holes) {
+      const list: number[] = [];
+      for (let r = 0; r < rows - 1; r++) {
+        for (let c = 0; c < cols - 1; c++) if (holes[(r0 + r) * COLS + c0 + c]) list.push(r * (cols - 1) + c);
+      }
+      if (list.length) header.holes = list;
+    }
   }
   // The terrain shader's street surface, as the interleaved RGBA sampler input, cut to the same
   // rect as the detail crop (the chunk's edge vertices sample the shared cell exactly).
@@ -854,7 +867,11 @@ async function main() {
   }
   // Named shops from the POI passes: their buildings get shopfronts and painted signs.
   const shopSigns = poiSigns(osm);
-  const buildings = buildBuildings(outlines, parts, terrain, streetIndex, new StreetPoints(roads), land, (f) => skip.has(f.tags.name ?? ''), shopSigns);
+  // Lumen Field and T-Mobile Park are built whole by stadiums.ts: their OSM blocks are skipped.
+  const buildings = buildBuildings(
+    outlines, parts, terrain, streetIndex, new StreetPoints(roads), land,
+    (f) => skip.has(f.tags.name ?? '') || onStadiumSite(...ringCentroid(f.outer)), shopSigns,
+  );
   const s = buildings.sources;
   console.log(
     `buildings: ${buildings.total} solids, ${(buildings.mesh.idx.length / 3 / 1000).toFixed(0)}k tris (${buildings.estimated} heights estimated, ${buildings.lifted} lifted over streets) ` +
@@ -919,17 +936,25 @@ async function main() {
   const regionReady = existsSync(new URL('region-osm.json', CACHE_DIR)) && existsSync(new URL('region-dem.json', CACHE_DIR));
   const region: RegionBuild | null = regionReady ? await buildRegion(terrain, roads, lakes, ground) : null;
   console.log(region ? region.summary : 'region: SKIPPED, its data is not fetched (MAP_FETCH=region pnpm map:fetch)');
-  // Lumen Field and T-Mobile Park stand in the region; the far field skips the OSM blocks on their sites.
-  const stadiums = region ? buildStadiums(region.groundAt, region.roads) : null;
+  // Lumen Field and T-Mobile Park stand in the core now, on its terrain and beside its streets,
+  // but stay one deferred region layer: they draw to 8 km like the far masses around them, where
+  // core tiles only draw near the taxi. The core building pass skipped the OSM blocks on their sites.
+  const stadiums = region ? buildStadiums((x, z) => sampleGrid(terrain, x, z), roads) : null;
   if (stadiums) console.log(stadiums.summary);
+  // The region's I-90 east of its cut (REGION_I90) runs over core ground: seat its ribbons in the
+  // terrain and cut its mouths out of the tiles, before anything else stands on that terrain.
+  const i90 = region ? seatRegionI90(terrain, region.roads, roads) : null;
+  for (const line of i90?.lines ?? []) console.log(line);
   // Low-detail land and building masses around the playable map, so no direction shows open sea.
   const farReady = FAR_CACHE_FILES.every((f) => existsSync(new URL(f, CACHE_DIR)));
   const far = farReady ? await buildFarField(terrain, ground, region ?? undefined, measured ?? undefined) : null;
   console.log(far ? far.summary : 'far field: SKIPPED, its data is not fetched (MAP_FETCH=far pnpm map:fetch)');
   const occupied = footprintRaster([...outlines, ...parts], true);
   for (const { ring } of poolRings) blockRing(occupied, ring);
+  if (i90) for (let k = 0; k < occupied.length; k++) occupied[k] |= i90.ribbon[k];
   const trees = placeTrees(osm, byId, roads, ground, occupied, streetIndex, terrain, land, parkPass.blocked);
-  trees.push(...parkPass.trees);
+  // Park trees were placed before the region existed; none may stand on its I-90.
+  trees.push(...(i90 ? parkPass.trees.filter((t) => !i90.ribbon[Math.round((t.z - Z0) / CELL) * COLS + Math.round((t.x - X0) / CELL)]) : parkPass.trees));
   const { signs, signals, lamps, hydrants, bins } = placeFurniture(roads, osm.nodes, osm.nodeTags, terrain, streetIndex, freeways);
   bins.push(...parkPass.bins);
   // A park lamp within a few metres of a street light is the same light.
@@ -1072,7 +1097,7 @@ async function main() {
   let tileTerrainRaw = 0;
   for (const [i, j] of cellsSorted) {
     const id = `x${i}z${j}`;
-    const payload = packTile(id, i, j, layerPacks, streetField, heights, ground);
+    const payload = packTile(id, i, j, layerPacks, streetField, heights, ground, i90?.holes ?? null);
     const gz = gzipSync(payload, { level: 9 });
     await writeFile(new URL(`${id}.bin`, tileDir), payload);
     await writeFile(new URL(`${id}.bin.gz`, tileDir), gz);

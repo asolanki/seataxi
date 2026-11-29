@@ -25,7 +25,7 @@ const DESTINATIONS = new Map([
   ['Burke Museum of Natural History and Culture', 'Burke Museum'], ['Henry Art Gallery', 'Henry Art Gallery'],
   ['Drumheller Fountain', 'Drumheller Fountain'], ['Montlake Bridge', 'Montlake Bridge'], ['Fremont Bridge', 'Fremont Bridge'],
   // Link light rail: the 1 Line's stations inside the map, at their OSM station nodes (railway=station,
-  // station=light_rail). Capitol Hill is above; UW is in VENUES, Chinatown-ID in REGION_PLACES.
+  // station=light_rail). Capitol Hill is above; UW, Chinatown-ID and Beacon Hill are in VENUES.
   ['Westlake', 'Westlake Station'], ['Symphony', 'Symphony Station'], ['Pioneer Square', 'Pioneer Square Station'],
   ['U District', 'U District Station'],
   // Shows: music venues, theatres and clubs OSM names (amenity=theatre/nightclub/arts_centre).
@@ -59,6 +59,20 @@ const DESTINATIONS = new Map([
   ['Seattle Center Armory', 'Seattle Center Armory'], ['Kobe Terrace Park', 'Kobe Terrace'], ["Ivar's Acres of Clams", "Ivar's Acres of Clams"],
   ['Ye Olde Curiosity Shop', 'Ye Olde Curiosity Shop'], ["Dick's Drive-In - Queen Anne", "Dick's Drive-In Queen Anne"],
   ["Ivar's Salmon House", "Ivar's Salmon House"], ['SIFF Cinema Uptown', 'SIFF Cinema Uptown'],
+  // South of Pioneer Square: the Chinatown-International District and Little Saigon, the two
+  // stations, the stadium district and SoDo, north Beacon Hill and the ridge down to Mount Baker.
+  ['Uwajimaya', 'Uwajimaya'], ['Hing Hay Park', 'Hing Hay Park'], ['Wing Luke Museum', 'Wing Luke Museum'],
+  ['Kinokuniya', 'Kinokuniya'], ['Panama Hotel Tea & Coffee', 'Panama Hotel Tea & Coffee'], ['Seattle Pinball Museum', 'Seattle Pinball Museum'],
+  ['Nippon Kan Theater', 'Nippon Kan Theater'], ['Fuji Bakery', 'Fuji Bakery'], ['Maneki', 'Maneki'], ['Dim Sum King', 'Dim Sum King'],
+  ['Tamarind Tree', 'Tamarind Tree'], ['King Street Station', 'King Street Station'], ['Union Station', 'Union Station'],
+  ['Klondike Gold Rush National Historical Park', 'Klondike Gold Rush Museum'], ['The Central Saloon', 'The Central Saloon'],
+  ['Lowrider Brewing', 'Lowrider Brewing'], ['Elysian Fields', 'Elysian Fields'], ['Sluggers', 'Sluggers'],
+  ['WaMu Theater', 'WaMu Theater'], ['Lumen Field Event Center', 'Lumen Field Event Center'], ['Showbox SoDo', 'Showbox SoDo'],
+  ['Hooverville', 'Hooverville'], ['Fast Fashion Brewing', 'Fast Fashion Brewing'], ['Coast Guard Museum Northwest', 'Coast Guard Museum'],
+  ['Starbucks Center', 'Starbucks Center'], ['Macrina Bakery - SODO', 'Macrina Bakery SoDo'],
+  ['Dr. Jose Rizal Park', 'Jose Rizal Park'], ['Pacific Tower', 'Pacific Tower'], ['El Centro de la Raza', 'El Centro de la Raza'],
+  ['Jimi Hendrix Park', 'Jimi Hendrix Park'], ['Northwest African American Museum', 'Northwest African American Museum'],
+  ['Standard Brewing', 'Standard Brewing'],
 ]);
 /**
  * Venues the OSM extract doesn't carry, at their street addresses (geocoded by hand; the place
@@ -123,6 +137,20 @@ const VENUES: { name: string; lon: number; lat: number; address: string }[] = [
   { name: 'Olympic Sculpture Park', lon: -122.35556, lat: 47.61603, address: '2901 Western Ave (PACCAR Pavilion)' },
   { name: 'Freeway Park', lon: -122.33095, lat: 47.61066, address: '700 Seneca St' },
   { name: 'Interlaken Park', lon: -122.30873, lat: 47.63653, address: 'E Interlaken Blvd' },
+  // The stadiums, at their gates: Lumen Field's north plaza on Occidental Ave S (800 Occidental
+  // Ave S) and T-Mobile Park's home plate gate at 1st Ave S & Edgar Martinez Dr S (1250 1st Ave S).
+  { name: 'Lumen Field', lon: -122.3330, lat: 47.5965, address: '800 Occidental Ave S (north plaza)' },
+  { name: 'T-Mobile Park', lon: -122.3338, lat: 47.5905, address: '1250 1st Ave S (home plate gate)' },
+  // The Link stations, at their OSM station nodes: OSM names them "International District/
+  // Chinatown" and "Beacon Hill", and the latter is also the neighbourhood's name.
+  { name: 'Chinatown-ID Station', lon: -122.328005, lat: 47.598321, address: '5th Ave S & S Jackson St' },
+  { name: 'Beacon Hill Station', lon: -122.311794, lat: 47.579271, address: 'Beacon Ave S & S Lander St' },
+  // The neighbourhood pickups: Beacon Hill's spine, Little Saigon's corner, SoDo's main street.
+  { name: 'Beacon Hill', lon: -122.3137, lat: 47.5812, address: 'Beacon Ave S & 15th Ave S' },
+  { name: 'Little Saigon', lon: -122.317, lat: 47.599, address: '12th Ave S & S Jackson St' },
+  { name: 'SoDo', lon: -122.3342, lat: 47.5861, address: '1st Ave S & S Holgate St' },
+  // Avalara's headquarters, 255 S King St (avalara.com/contact), north of Lumen Field: no OSM office node.
+  { name: 'Avalara', lon: -122.3318, lat: 47.598, address: '255 S King St' },
 ];
 /**
  * Places the core fetch's named shop/amenity/tourism nodes carry (fetch-data.ts fetches the full
@@ -246,33 +274,30 @@ const SHOP_SIGNS: { text: string; osm: string[]; near: [number, number] }[] = [
   { text: 'CURIOSITY', osm: ['Ye Olde Curiosity Shop'], near: [-122.340029, 47.604315] },
   { text: "DICK'S", osm: ["Dick's Drive-In - Queen Anne"], near: [-122.356453, 47.623462] },
   { text: "IVAR'S", osm: ["Ivar's Salmon House"], near: [-122.324027, 47.653618] },
+  // The International District's storefronts and SoDo's bars.
+  { text: 'UWAJIMAYA', osm: ['Uwajimaya'], near: [-122.327043, 47.596843] },
+  { text: 'KINOKUNIYA', osm: ['Kinokuniya'], near: [-122.326684, 47.597336] },
+  { text: 'MANEKI', osm: ['Maneki'], near: [-122.326138, 47.599748] },
+  { text: 'DIM SUM KING', osm: ['Dim Sum King'], near: [-122.325584, 47.599033] },
+  { text: 'FUJI BAKERY', osm: ['Fuji Bakery'], near: [-122.326534, 47.598467] },
+  { text: 'TAMARIND', osm: ['Tamarind Tree'], near: [-122.317824, 47.599845] },
+  { text: 'CENTRAL', osm: ['The Central Saloon'], near: [-122.334404, 47.600603] },
+  { text: 'HOOVERVILLE', osm: ['Hooverville'], near: [-122.334481, 47.587563] },
+  { text: 'SHOWBOX SODO', osm: ['Showbox SoDo'], near: [-122.333928, 47.588046] },
 ];
 /**
  * The far side of the service area. Each is a real named place at the end of an exit stub, just
  * inside its ROAD CLOSED barricade; the build snaps it to that barricade's last street node.
- * `street` places are on a region street instead (the stadiums sit on the I-90 exit streets, not
- * at a barricade): they snap to the nearest region or core street node within REGION_PLACE_SNAP.
  */
-const REGION_PLACES: { name: string; lon: number; lat: number; street?: boolean }[] = [
+const REGION_PLACES: { name: string; lon: number; lat: number }[] = [
   // I-90 exit 6 (West Mercer Way), the first Mercer Island exit: a real island address, and the
   // one stub out there whose on-ramp is in the graph, so a fare can leave after dropping off.
   { name: 'Mercer Island', lon: -122.24783, lat: 47.5907 },
-  // The U District used to be the region's east stub at I-5 exit 169. AREA now reaches it, and
-  // the exit is a real street, so its place is a core venue above (see VENUES).
-  // I-90 exit 3 (Rainier Ave S), south stub: Beacon Hill at Rainier Ave S & S Genesee St.
-  { name: 'Beacon Hill', lon: -122.30463, lat: 47.58682 },
+  // The U District, Beacon Hill, the stadiums and the Chinatown-ID station used to be the
+  // region's; AREA now reaches them and they are core venues above (see VENUES).
   // Kirkland's waterfront, at the west end of the street corridor highways.ts walks from I-405
   // exit 18 (NE 85th St, then Central Way): Marina Park, where Central Way meets Lake St.
   { name: 'Kirkland Marina Park', lon: -122.2082, lat: 47.6762 },
-  // The stadiums, south of the core on the I-90 exit streets (Wikipedia coordinates). Lumen Field,
-  // 800 Occidental Ave S: its rider stop is on the 4th Ave S viaduct or Seattle Blvd S, the
-  // nearest drivable streets east of the bowl. T-Mobile Park, 1250 1st Ave S: Edgar Martinez Dr S
-  // runs along its south side to the I-90 ramps.
-  { name: 'Lumen Field', lon: -122.3316, lat: 47.5952, street: true },
-  { name: 'T-Mobile Park', lon: -122.3325, lat: 47.5914, street: true },
-  // The Chinatown-International District Link station, 5th Ave S & S Jackson St (Sound Transit):
-  // just south of the core streets, on 5th Ave S where the I-90 exit streets come in.
-  { name: 'Chinatown-ID Station', lon: -122.3281, lat: 47.5983, street: true },
 ];
 /** The drivable highway region, structurally the subset of highways.ts' RegRoad the router reads. */
 export interface RegionRoad {
@@ -474,8 +499,6 @@ export function buildRoutes(roads: Road[], osm: OsmData, spawn: { x: number; z: 
   const pickupNodes = new Set<number>();
   /** The named streets through each pickup node, so a home can stand on its own street. */
   const nodeStreets = new Map<number, string[]>();
-  /** Region street nodes (exit streets, not ramps): where the stadium places can stand. */
-  const regionStreetNodes = new Set<number>();
   const addNode = (x: number, y: number, z: number, typical: number) => {
     const id = graph.nodes.length;
     graph.nodes.push([x, y, z]);
@@ -555,7 +578,6 @@ export function buildRoutes(roads: Road[], osm: OsmData, spawn: { x: number; z: 
     for (let s = 0; s < stations.length; s++) {
       const i = stations[s];
       const id = regionNode(road.pts[i][0], road.heights[i], road.pts[i][1], typical);
-      if (road.kind === 'street' && road.name) regionStreetNodes.add(id);
       if (previous !== -1 && previous !== id) {
         graph.edges.push([previous, id]);
         if (!directed) graph.edges.push([id, previous]);
@@ -625,14 +647,6 @@ export function buildRoutes(roads: Road[], osm: OsmData, spawn: { x: number; z: 
   };
   for (const p of REGION_PLACES) {
     const [x, z] = project(p.lon, p.lat);
-    if (p.street) {
-      const at = nearestOf([...regionStreetNodes, ...pickupNodes], x, z, REGION_PLACE_SNAP);
-      if (at.node < 0) { console.log(`routing: no street within ${REGION_PLACE_SNAP} m of ${p.name}`); continue; }
-      taken.add(at.node);
-      places.push({ name: p.name, node: at.node });
-      console.log(`routing: ${p.name} on a region street (${at.distance.toFixed(0)} m from its address)`);
-      continue;
-    }
     let best: { node: number; x: number; z: number; street: string } | null = null;
     let distance = REGION_PLACE_SNAP;
     for (const end of stubEnds) {

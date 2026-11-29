@@ -1,9 +1,10 @@
 /**
- * Lumen Field and T-Mobile Park: the two SoDo stadiums on the I-90 exit streets, south of the
- * core map. They stand in the highway region, where the far field's OSM extrusion left them as
- * plain blocks (T-Mobile Park's `building:part`s) or nothing at all (the far-buildings extract
- * carries neither stadium relation's member geometry). Both are built here as one region layer,
- * 'stadiums', which also collides, and the far field skips every OSM building on their sites.
+ * Lumen Field and T-Mobile Park: the two SoDo stadiums on the I-90 exit streets, inside the core
+ * map since it grew south to S Lander St. OSM extrusion would leave them as plain blocks
+ * (T-Mobile Park's `building:part`s) or nothing at all (the relations' outer rings are not
+ * buildings). Both are built here, on the core terrain, as one deferred region layer,
+ * 'stadiums', which also collides and draws to 8 km; the core building pass and the far field
+ * skip every OSM building on their sites.
  *
  * Footprints: OSM, simplified to 0.5 m (relation 2305831 Lumen Field: outer ways 172697827 +
  * 390277267, field opening 172697828, roofs 635152550/635152551, Event Center way 25791508;
@@ -651,8 +652,8 @@ export interface StadiumBuild {
 }
 
 /**
- * Both stadiums as one region layer, a tile (and trimesh collider) each. `roads` are the region's
- * drivable roads: the build reports any stadium vertex inside a road's clearance envelope.
+ * Both stadiums as one region layer, a tile (and trimesh collider) each. `roads` are the drivable
+ * roads around them: the build reports any stadium vertex inside a road's clearance envelope.
  */
 export function buildStadiums(groundAt: (x: number, z: number) => number, roads: StadiumRoad[]): StadiumBuild {
   const parts = [

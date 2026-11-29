@@ -12,8 +12,8 @@
  * traffic never hits a 15 cm lip; the fade reads as real curb ramps.
  */
 import * as THREE from 'three';
-import { MeshData, X0, Z0, CELL, COLS, ROWS, LAKE_LEVEL, smoothstep, sampleGrid, type OsmWay, type Tags, type Ring, wayRing, pointInRing, ringBounds } from './mapdata.ts';
-import { AREA, REGION } from '../area.ts';
+import { MeshData, X0, Z0, CELL, COLS, ROWS, LAKE_LEVEL, smoothstep, sampleGrid, type OsmWay, type Tags, type Ring, wayRing, pointInRing, ringBounds, regionOwnsI90 } from './mapdata.ts';
+import { AREA, REGION_RECTS } from '../area.ts';
 import {
   auditLaneClearance, barrierRuns, BarrierRoadIndex, BarrierSoup, removeTrianglesByKind, stationNormal, sweepWall,
   type BarrierBan,
@@ -225,12 +225,15 @@ function bikeSides(t: Tags): { right: boolean; left: boolean } {
 const IN_X = (x: number) => x > X0 + 4 && x < X0 + (COLS - 1) * CELL - 4;
 const IN_Z = (z: number) => z > Z0 + 4 && z < Z0 + (ROWS - 1) * CELL - 4;
 
-/** Overpass returns whole ways, so long streets run far past the map: keep only in-bounds runs. */
-function clipRuns(pts: [number, number][]): [number, number][][] {
+/**
+ * Overpass returns whole ways, so long streets run far past the map: keep only in-bounds runs.
+ * I-90 east of its cut at the Mount Baker tunnel's west portals is the region's (REGION_I90).
+ */
+function clipRuns(pts: [number, number][], tags: Tags): [number, number][][] {
   const runs: [number, number][][] = [];
   let run: [number, number][] = [];
   for (const p of pts) {
-    if (IN_X(p[0]) && IN_Z(p[1])) run.push(p);
+    if (IN_X(p[0]) && IN_Z(p[1]) && !regionOwnsI90(tags, p[0], p[1])) run.push(p);
     else if (run.length) {
       runs.push(run);
       run = [];
@@ -241,15 +244,16 @@ function clipRuns(pts: [number, number][]): [number, number][][] {
 }
 
 /**
- * A way's resampled centerline, cut into the runs that lie inside the map. Given `shared` (the
- * nodes more than one roadway uses), a ramp's corners are rounded around them (roundCorners).
+ * A way's resampled centerline, cut into the runs that lie inside the map and are the core's.
+ * Given `shared` (the nodes more than one roadway uses), a ramp's corners are rounded around them
+ * (roundCorners).
  */
 export function centerlineRuns(way: OsmWay, nodes: Map<number, [number, number]>, shared?: ReadonlySet<number>): [number, number][][] {
   const ids = way.nodes.filter((id) => nodes.has(id));
   const raw = ids.map((id) => nodes.get(id)!);
   if (raw.length < 2) return [];
   const line = shared && ROUNDED.test(way.tags.highway ?? '') ? roundCorners(raw, (i) => shared.has(ids[i])) : raw;
-  return clipRuns(resample(line));
+  return clipRuns(resample(line), way.tags);
 }
 
 export const endKey = (x: number, z: number) => `${Math.round(x)},${Math.round(z)}`;
@@ -3782,16 +3786,18 @@ const BARRICADE_DEPTH = 0.25;
 const BARRICADE_STRIPE = 0.9;
 
 /**
- * Grid sides with nothing drivable beyond them: the highway region does not extend past AREA
- * there, so a road cut by the map edge would run off the end of the world into the far field
- * (which has no colliders).
+ * Grid sides with nothing drivable beyond them: no rectangle of the highway region extends past
+ * AREA there, so a road cut by the map edge would run off the end of the world into the far
+ * field (which has no colliders).
  */
 function openSides() {
+  const beyond = (past: (r: (typeof REGION_RECTS)[number]) => boolean, alongLon: boolean) =>
+    REGION_RECTS.some((r) => past(r) && (alongLon ? r.west < AREA.east && r.east > AREA.west : r.south < AREA.north && r.north > AREA.south));
   return {
-    north: REGION.north <= AREA.north,
-    south: REGION.south >= AREA.south,
-    west: REGION.west >= AREA.west,
-    east: REGION.east <= AREA.east,
+    north: !beyond((r) => r.north > AREA.north, true),
+    south: !beyond((r) => r.south < AREA.south, true),
+    west: !beyond((r) => r.west < AREA.west, false),
+    east: !beyond((r) => r.east > AREA.east, false),
   };
 }
 

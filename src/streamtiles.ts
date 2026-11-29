@@ -91,6 +91,8 @@ interface TileHeader {
   heights?: CropView;
   /** The tile's own ground class, one byte per 2 m cell over the crop. */
   ground?: CropView;
+  /** Cells (row-major over the chunk's (cols-1) x (rows-1) quads) cut out of chunk and collider. */
+  holes?: number[];
 }
 
 /** Decoded geometry for one layer of one tile, ready for three.js and Rapier. */
@@ -125,6 +127,11 @@ export interface HeightCrop {
   /** World position of q[0], one cell outside the chunk's geometry rect. */
   x0: number;
   z0: number;
+  /**
+   * Cells cut out of the ground (the region's I-90 tunnel mouths, where the core's heightfield
+   * would close the bore): one byte per quad of the geometry rect, (cols-3) x (rows-3), or none.
+   */
+  holes?: Uint8Array;
 }
 
 /** A tile's own ground class raster over its geometry rect. */
@@ -291,7 +298,12 @@ export function decodeTileHeights(opened: OpenedTile): HeightCrop | undefined {
     ? (decodeDeltas(opened.buffer, opened.base, view) as Uint16Array)
     : viewOf<Uint16Array>(opened.buffer, opened.base, view);
   if (q.length !== view.cols * view.rows) return undefined;
-  return { q, cols: view.cols, rows: view.rows, x0: view.x0, z0: view.z0 };
+  let holes: Uint8Array | undefined;
+  if (opened.header.holes?.length) {
+    holes = new Uint8Array((view.cols - 3) * (view.rows - 3));
+    for (const cell of opened.header.holes) holes[cell] = 1;
+  }
+  return { q, cols: view.cols, rows: view.rows, x0: view.x0, z0: view.z0, holes };
 }
 
 export function decodeTileGround(opened: OpenedTile): GroundCrop | undefined {
@@ -438,6 +450,8 @@ class TerrainBuild {
     private readonly lods: [stride: number, distance: number][],
     /** Skirt every level: a chunk whose neighbours may use another grid must seal its edge. */
     private readonly skirtAll: boolean,
+    /** Quads cut out of every level (HeightCrop.holes), one byte per (nc-1) x (nr-1) cell. */
+    private readonly holes?: Uint8Array,
   ) {
     this.nc = nc;
     this.nr = nr;
@@ -567,6 +581,7 @@ class TerrainBuild {
       const r2 = Math.min(r + stride, nr - 1);
       for (let c = 0; c < nc - 1; c += stride) {
         const c2 = Math.min(c + stride, nc - 1);
+        if (this.holes && this.cut(r, r2, c, c2)) continue;
         const a = r * nc + c;
         const b = r * nc + c2;
         const d = r2 * nc + c;
@@ -595,6 +610,14 @@ class TerrainBuild {
       this.level++;
     }
     this.indexAt = o;
+  }
+
+  /** Does the quad over cells [r, r2) x [c, c2) cover a hole? A coarser level drops the whole quad. */
+  private cut(r: number, r2: number, c: number, c2: number): boolean {
+    const holes = this.holes!;
+    const w = this.nc - 1;
+    for (let y = r; y < r2; y++) for (let x = c; x < c2; x++) if (holes[y * w + x]) return true;
+    return false;
   }
 
   /** Hand the finished buffers to the scene as one LOD; all levels share the vertex buffers. */
@@ -896,19 +919,41 @@ export class StreamWorld implements HeightSampler {
     const { cell, y0, yScale } = this.map.terrain;
     const nc = crop.cols - 2;
     const nr = crop.rows - 2;
-    // Rapier heightfields are column-major with rows along z and columns along x, centred on
-    // their position; the inner cells are the geometry rect (crop index 1 is its first vertex).
-    const hf = new Float32Array(nc * nr);
-    for (let r = 0; r < nr; r++) {
-      const row = (r + 1) * crop.cols + 1;
-      for (let c = 0; c < nc; c++) hf[c * nr + r] = y0 + crop.q[row + c] * yScale;
+    let desc: RAPIER.ColliderDesc;
+    if (crop.holes) {
+      // A heightfield cannot leave a cell out, so a tile with tunnel mouths cut into it (the
+      // region's I-90 bores) collides as a trimesh of the same vertices minus those quads.
+      const verts = new Float32Array(nc * nr * 3);
+      for (let r = 0; r < nr; r++) {
+        const row = (r + 1) * crop.cols + 1;
+        for (let c = 0; c < nc; c++) {
+          const v = (r * nc + c) * 3;
+          verts[v] = crop.x0 + (c + 1) * cell;
+          verts[v + 1] = y0 + crop.q[row + c] * yScale;
+          verts[v + 2] = crop.z0 + (r + 1) * cell;
+        }
+      }
+      const tris: number[] = [];
+      for (let r = 0; r < nr - 1; r++) {
+        for (let c = 0; c < nc - 1; c++) {
+          if (crop.holes[r * (nc - 1) + c]) continue;
+          const a = r * nc + c;
+          tris.push(a, a + nc, a + 1, a + 1, a + nc, a + nc + 1);
+        }
+      }
+      desc = RAPIER.ColliderDesc.trimesh(verts, new Uint32Array(tris), RAPIER.TriMeshFlags.FIX_INTERNAL_EDGES);
+    } else {
+      // Rapier heightfields are column-major with rows along z and columns along x, centred on
+      // their position; the inner cells are the geometry rect (crop index 1 is its first vertex).
+      const hf = new Float32Array(nc * nr);
+      for (let r = 0; r < nr; r++) {
+        const row = (r + 1) * crop.cols + 1;
+        for (let c = 0; c < nc; c++) hf[c * nr + r] = y0 + crop.q[row + c] * yScale;
+      }
+      desc = RAPIER.ColliderDesc.heightfield(nr - 1, nc - 1, hf, { x: (nc - 1) * cell, y: 1, z: (nr - 1) * cell }, RAPIER.HeightFieldFlags.FIX_INTERNAL_EDGES)
+        .setTranslation(crop.x0 + cell + ((nc - 1) * cell) / 2, 0, crop.z0 + cell + ((nr - 1) * cell) / 2);
     }
-    const collider = this.physics.createCollider(
-      RAPIER.ColliderDesc.heightfield(nr - 1, nc - 1, hf, { x: (nc - 1) * cell, y: 1, z: (nr - 1) * cell }, RAPIER.HeightFieldFlags.FIX_INTERNAL_EDGES)
-        .setFriction(0.85)
-        .setTranslation(crop.x0 + cell + ((nc - 1) * cell) / 2, 0, crop.z0 + cell + ((nr - 1) * cell) / 2),
-      this.staticBody,
-    );
+    const collider = this.physics.createCollider(desc.setFriction(0.85), this.staticBody);
     const key = this.keyOf(meta);
     const old = this.groundColliders.get(key);
     if (old) this.physics.removeCollider(old, false);
@@ -919,7 +964,7 @@ export class StreamWorld implements HeightSampler {
   private startDetail(crop: HeightCrop, ground: GroundCrop | undefined): TerrainBuild {
     const { cell, y0, yScale } = this.map.terrain;
     const grid = { cols: crop.cols, rows: crop.rows, cell, x0: crop.x0, z0: crop.z0 };
-    return new TerrainBuild(grid, 1, 1, crop.cols - 2, crop.rows - 2, crop.q, y0, yScale, ground ? { ...ground, cell } : this.groundGrid, TERRAIN_LODS, false);
+    return new TerrainBuild(grid, 1, 1, crop.cols - 2, crop.rows - 2, crop.q, y0, yScale, ground ? { ...ground, cell } : this.groundGrid, TERRAIN_LODS, false, crop.holes);
   }
 
   /** Hand a finished detail chunk to the scene in place of the coarse one. */
