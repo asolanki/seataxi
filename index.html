@@ -331,6 +331,20 @@
       #costs .menu-table td:last-child { color: #ff7a6e; }
       .menu-controls td:first-child { font-weight: 800; }
       .menu-controls td:last-child { color: #eceae4; font-weight: 600; font-size: 13px; }
+      /* Today's shift: the day's card, a play button, and the top 20. */
+      #daily-theme { margin: 0 0 10px; font-style: italic; color: var(--amber); }
+      .daily-facts { display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; margin: 0 0 12px; font-size: 13px; }
+      .daily-facts dt { font-weight: 900; color: #9aa5a5; text-transform: uppercase; font-size: 11px; letter-spacing: 0.06em; padding-top: 2px; }
+      .daily-facts dd { margin: 0; }
+      #daily-play { color: #08200f; background: #3ddc6b; }
+      #daily-play:disabled { color: #8f9a9c; background: #1b1b20; transform: none; }
+      .daily-board-head { margin: 16px 0 6px; font: 900 15px/1 var(--led-font); color: var(--amber); letter-spacing: 0.08em; text-transform: uppercase; }
+      #daily-board-status { margin: 0 0 6px; font-size: 13px; opacity: 0.8; }
+      #daily-board { margin: 0; padding: 0; list-style: none; font-size: 14px; }
+      #daily-board li { display: grid; grid-template-columns: 2.4em 1fr auto; gap: 8px; padding: 5px 0; border-bottom: 1px dashed #38383d; }
+      #daily-board li b { color: #9aa5a5; text-align: right; }
+      #daily-board li i { font-style: normal; font-weight: 900; color: var(--led-green); font-variant-numeric: tabular-nums; }
+      #daily-board li.me { color: var(--arcade); }
       .touch-controls { display: none; }
       body.touch .touch-controls { display: table; }
       body.touch .menu-controls.keys, body.touch .menu-hint { display: none; }
@@ -593,6 +607,7 @@
       <div class="menu-head"><button class="menu-back" hidden aria-label="Back">◀ Back</button><h2 id="menu-title">Paused</h2></div>
       <nav class="menu-list">
         <button id="resume" class="menu-item">Resume <kbd>Esc</kbd></button>
+        <button class="menu-item" data-open="daily">Today's shift <small>daily · board</small></button>
         <button class="menu-item" data-open="settings">Settings</button>
         <button class="menu-item" data-open="pays">What pays <small>training data</small></button>
         <button class="menu-item" data-open="costs">What it costs you</button>
@@ -601,6 +616,19 @@
         <button class="menu-item" data-open="credits">Credits</button>
         <button id="menu-clock-out" class="menu-item danger" hidden>Clock out <small>end the shift now</small></button>
       </nav>
+      <section class="menu-panel" data-panel="daily" data-title="Today's shift" hidden>
+        <p id="daily-theme"></p>
+        <dl class="daily-facts">
+          <dt>Date</dt><dd id="daily-date"></dd>
+          <dt>Start</dt><dd id="daily-start"></dd>
+          <dt>Shift</dt><dd id="daily-slot"></dd>
+          <dt>Weather</dt><dd id="daily-weather"></dd>
+        </dl>
+        <button id="daily-play" class="menu-item" type="button" data-autofocus>Play today's shift <small>same riders for everyone</small></button>
+        <h3 class="daily-board-head">Today's top 20</h3>
+        <p id="daily-board-status"></p>
+        <ol id="daily-board"></ol>
+      </section>
       <section class="menu-panel" data-panel="settings" data-title="Settings" hidden>
         <label>Graphics <select id="quality"></select></label>
         <label>Volume <input id="volume" type="range" min="0" max="100" step="1" /></label>

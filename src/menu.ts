@@ -3,11 +3,29 @@ import { COARSE_POINTER } from './perf';
 import { BOUNTIES, MAX_MULTIPLIER, STREAK_WINDOW } from './stunts';
 
 /**
- * Pause menu, like a game's: a short list (Resume, Settings, What pays, What it costs you,
- * Controls, Credits, and Clock out during a shift); each item opens one panel. Esc (or the Menu
- * button) opens it and closes it; inside a panel Esc goes back to the list. Arrow keys move
- * between items. The game is paused while it's open. Settings persist in localStorage.
+ * Pause menu, like a game's: a short list (Resume, Today's shift, Settings, What pays, What it
+ * costs you, Challenges, Controls, Credits, and Clock out during a shift); each item opens one
+ * panel. Esc (or the Menu button) opens it and closes it; inside a panel Esc goes back to the
+ * list. Arrow keys move between items. The game is paused while it's open. Settings persist in
+ * localStorage.
  */
+
+/** The daily panel's card: what today's shift is (see daily.ts). */
+export interface DailyCard {
+  date: string;
+  start: string;
+  slot: string;
+  weather: string;
+  theme: string;
+  /** Why it can't start right now (a shift is running), or null. */
+  blocked: string | null;
+}
+
+/** The daily panel's board: loading, offline, or today's top rows (score in dollars). */
+export type DailyBoard =
+  | { state: 'loading' }
+  | { state: 'offline'; message: string }
+  | { state: 'ready'; me: string | null; entries: { rank: number; handle: string; score: number }[] };
 
 export type Quality = 'auto' | 'high' | 'balanced' | 'low' | 'phone';
 
@@ -46,6 +64,8 @@ export class Menu {
   onChange?: (settings: Settings) => void;
   /** A panel opened; the challenge board uses it to refresh its bests. */
   onPanel?: (panel: string) => void;
+  /** 'Play today's shift' in the daily panel. */
+  onDailyPlay?: () => void;
   private readonly root = document.getElementById('menu')!;
   private readonly button = document.getElementById('menu-toggle') as HTMLButtonElement;
   private readonly title = this.root.querySelector('#menu-title')!;
@@ -54,6 +74,9 @@ export class Menu {
   private readonly panels = [...this.root.querySelectorAll<HTMLElement>('.menu-panel')];
   /** The item whose panel is open, to return focus to it on Back. */
   private from: HTMLButtonElement | null = null;
+  private readonly dailyPlay = this.root.querySelector<HTMLButtonElement>('#daily-play')!;
+  private readonly dailyStatus = this.root.querySelector<HTMLElement>('#daily-board-status')!;
+  private readonly dailyBoard = this.root.querySelector<HTMLOListElement>('#daily-board')!;
 
   /** `blocked()` is true while something else owns Esc (the full map). */
   constructor(private readonly blocked: () => boolean) {
@@ -67,6 +90,7 @@ export class Menu {
     volume.addEventListener('input', () => this.set({ volume: Number(volume.value) / 100 }));
 
     this.root.querySelector('#resume')!.addEventListener('click', () => this.close());
+    this.dailyPlay.addEventListener('click', () => this.onDailyPlay?.());
     for (const item of this.list.querySelectorAll<HTMLButtonElement>('[data-open]')) {
       item.addEventListener('click', () => this.openPanel(item));
     }
@@ -130,7 +154,7 @@ export class Menu {
     this.title.textContent = panel.dataset.title ?? '';
     this.root.classList.toggle('wide', panel.dataset.panel !== 'settings');
     this.onPanel?.(panel.dataset.panel ?? '');
-    (panel.querySelector<HTMLElement>('select, input, a, .challenge-row') ?? this.back).focus();
+    (panel.querySelector<HTMLElement>('select, input, a, .challenge-row, [data-autofocus]:not(:disabled)') ?? this.back).focus();
   }
 
   private closePanel() {
@@ -173,5 +197,39 @@ export class Menu {
     ].join('');
     this.root.querySelector('#costs')!.innerHTML =
       `<p>Fines come out of your cut on the spot. The rest is billed on your shift statement.</p><table class="menu-table">${costs}</table>`;
+  }
+
+  /** Fill the daily panel's card. */
+  renderDaily(card: DailyCard) {
+    const set = (id: string, text: string) => { this.root.querySelector(`#${id}`)!.textContent = text; };
+    set('daily-date', card.date);
+    set('daily-theme', card.theme);
+    set('daily-start', card.start);
+    set('daily-slot', card.slot);
+    set('daily-weather', card.weather);
+    this.dailyPlay.disabled = card.blocked !== null;
+    this.dailyPlay.querySelector('small')!.textContent = card.blocked ?? 'same riders for everyone';
+  }
+
+  /** Today's top 20, or why there isn't one. */
+  renderBoard(board: DailyBoard) {
+    this.dailyBoard.replaceChildren();
+    if (board.state !== 'ready') {
+      this.dailyStatus.textContent = board.state === 'loading' ? 'Fetching the board…' : board.message;
+      return;
+    }
+    this.dailyStatus.textContent = board.entries.length ? '' : 'Nobody has filed today. The top spot is a one-ride shift away.';
+    this.dailyBoard.replaceChildren(...board.entries.map((e) => {
+      const li = document.createElement('li');
+      if (board.me && e.handle === board.me) li.className = 'me';
+      const rank = document.createElement('b');
+      rank.textContent = String(e.rank);
+      const who = document.createElement('span');
+      who.textContent = e.handle;
+      const score = document.createElement('i');
+      score.textContent = `${e.score < 0 ? '-' : ''}$${Math.abs(e.score).toFixed(2)}`;
+      li.append(rank, who, score);
+      return li;
+    }));
   }
 }

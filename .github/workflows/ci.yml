@@ -58,6 +58,8 @@ jobs:
           # The site ships only the .gz map files (scripts/release.ts); keep the cache small.
           find public/map -type f ! -name '*.gz' -delete
 
+      # Daily shift: determinism, variety across days, handle rules (needs the built map).
+      - run: pnpm check:daily
       - run: pnpm exec vite build
       - name: Check the site against Cloudflare's limits
         run: pnpm exec tsx scripts/release.ts --dry-run
