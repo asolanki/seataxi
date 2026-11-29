@@ -101,7 +101,7 @@ export interface Road {
    */
   bank?: number[];
   /**
-   * A city deck's half width (m) on its +n and -n sides at each station, where trimDeckLaps
+   * A deck's half width (m) on its +n and -n sides at each station, where trimDeckLaps
    * pulled an edge back off a lower deck it overlapped; absent for a full-width deck.
    */
   trim?: [number[], number[]];
@@ -1288,8 +1288,10 @@ const UNDERPASS_HEADROOM = 4.9 + 1.3;
 const UNDERPASS_BLEND = 90;
 /** A deck within this much of its own end is landing on a street, not spanning one. */
 const UNDERPASS_END = 8;
-/** The cut fades out over this distance from a bridge landing: the landing height is pinned. */
+/** The cut fades out over at least this distance from a bridge landing: the landing height is pinned… */
 const UNDERPASS_LANDING = 4;
+/** …and over further where it is deeper, climbing out to the landing no steeper than this (m per m). */
+const UNDERPASS_LANDING_GRADE = 0.08;
 /** Only freeways and their ramps are cut: a city street under a low bridge stays as the DEM has it. */
 const UNDERPASS_CLASS = /^(motorway|trunk)(_link)?$/;
 /** A freeway under a deck's landing rides up onto the deck over this much road (m) each side. */
@@ -1350,35 +1352,47 @@ function openUnderpasses(roads: Road[], terrain: Float32Array, locked?: Uint8Arr
   if (!decks.length) return;
 
   // A deck end that lands on a ground street is pinned to the ground there: the cut has to fade
-  // out before it, or the street steps down off its own bridge onto the lowered freeway.
+  // out before it, or the street steps down off its own bridge onto the lowered freeway. A deep
+  // cut fades out over more road, as a grade and not a step: where I-90 westbound goes onto its
+  // bridge to 4th Ave S, a 4 m fade left a 2 m step. A ramp landing where a dug freeway runs on
+  // through on the ground (a merge or a diverge) is not pinned: it goes down with the cut
+  // (landOnStreets lowers its end), as the pin would stand the freeway's lanes on a spike of
+  // uncut ground — 5 m high where I-90's eastbound ramp merges west of 12th Ave S.
   const bridgeEnds = new Set<string>();
   for (const r of roads) if (r.bridge) for (const p of [r.pts[0], r.pts[r.pts.length - 1]]) bridgeEnds.add(endKey(p[0], p[1]));
-  const LANDING_CELL = 24;
-  const landingCells = new Map<string, [number, number][]>();
+  const LANDING_CELL = 48;
+  const landingCells = new Map<string, { x: number; z: number; key: string }[]>();
   for (const r of roads) {
     if (r.bridge) continue;
     for (const p of [r.pts[0], r.pts[r.pts.length - 1]]) {
       if (!bridgeEnds.has(endKey(p[0], p[1]))) continue;
       const key = `${Math.floor(p[0] / LANDING_CELL)},${Math.floor(p[1] / LANDING_CELL)}`;
+      const landing = { x: p[0], z: p[1], key: endKey(p[0], p[1]) };
       const list = landingCells.get(key);
-      if (list) list.push(p);
-      else landingCells.set(key, [p]);
+      if (list) list.push(landing);
+      else landingCells.set(key, [landing]);
     }
   }
-  /** 0 at a bridge landing, 1 beyond UNDERPASS_LANDING: the cut must not move a pinned landing. */
-  const landingFade = (x: number, z: number) => {
-    let best = UNDERPASS_LANDING;
+  /**
+   * The share of a cut `depth` deep kept this near a pinned bridge landing (one not in
+   * `released`): 0 at the landing, 1 beyond UNDERPASS_LANDING — or, for a landing at one of the
+   * dug freeway's `own` ends, its bridge going on from there, beyond the UNDERPASS_LANDING_GRADE
+   * climb-out (a smoothstep over L is steepest at 1.5/L) if that is longer.
+   */
+  const landingFade = (x: number, z: number, depth: number, released: ReadonlySet<string>, own: ReadonlySet<string>) => {
+    const climb = THREE.MathUtils.clamp((1.5 * depth) / UNDERPASS_LANDING_GRADE, UNDERPASS_LANDING, LANDING_CELL);
+    let share = 1;
     const c = Math.floor(x / LANDING_CELL);
     const r = Math.floor(z / LANDING_CELL);
     for (let dz = -1; dz <= 1; dz++) {
       for (let dx = -1; dx <= 1; dx++) {
-        for (const [lx, lz] of landingCells.get(`${c + dx},${r + dz}`) ?? []) {
-          const d = Math.hypot(x - lx, z - lz);
-          if (d < best) best = d;
+        for (const l of landingCells.get(`${c + dx},${r + dz}`) ?? []) {
+          if (released.has(l.key)) continue;
+          share = Math.min(share, smoothstep(0, own.has(l.key) ? climb : UNDERPASS_LANDING, Math.hypot(x - l.x, z - l.z)));
         }
       }
     }
-    return smoothstep(0, UNDERPASS_LANDING, best);
+    return share;
   };
 
   const DECK_CELL = 16;
@@ -1475,6 +1489,8 @@ function openUnderpasses(roads: Road[], terrain: Float32Array, locked?: Uint8Arr
   const cuts = new Float32Array(terrain.length);
   /** Stations of each freeway whose carriageway a deck's landing covers, with that deck's top at five points across. */
   const landed: { road: Road; s: Float64Array; stations: { i: number; tops: { id: number; h: number }[] }[] }[] = [];
+  /** Each freeway to dig, with the depth it needs at its stations. */
+  const dug: { road: Road; s: Float64Array; need: Float64Array }[] = [];
   for (const road of roads) {
     if (road.bridge || !UNDERPASS_CLASS.test(road.way.tags.highway) || road.pts.length < 3) continue;
     const n = road.pts.length;
@@ -1524,22 +1540,32 @@ function openUnderpasses(roads: Road[], terrain: Float32Array, locked?: Uint8Arr
       }
       if (tops.length === 5) stations.push({ i, tops });
     }
-    if (any) {
-      const depthAt = (d: number) => {
-        let m = 0;
-        for (let i = 0; i < n; i++) {
-          if (need[i] === 0) continue;
-          const v = need[i] * (1 - smoothstep(0, UNDERPASS_BLEND, Math.abs(d - s[i])));
-          if (v > m) m = v;
-        }
-        return m;
-      };
-      sweep(road, s, UNDERPASS_BLEND, (k, x, z, along, side) => {
-        const v = depthAt(along) * side * landingFade(x, z);
-        if (v > cuts[k]) cuts[k] = v;
-      });
-    }
+    if (any) dug.push({ road, s, need });
     if (stations.length) landed.push({ road, s, stations });
+  }
+  // Nodes where a dug freeway runs on through on the ground: two ground freeway runs end there.
+  const freewayEnds = new Map<string, number>();
+  for (const r of roads) {
+    if (r.bridge || !UNDERPASS_CLASS.test(r.way.tags.highway)) continue;
+    for (const [x, z] of [r.pts[0], r.pts[r.pts.length - 1]]) freewayEnds.set(endKey(x, z), (freewayEnds.get(endKey(x, z)) ?? 0) + 1);
+  }
+  const through = new Set(dug.flatMap(({ road }) => [road.pts[0], road.pts[road.pts.length - 1]].map(([x, z]) => endKey(x, z))).filter((key) => (freewayEnds.get(key) ?? 0) >= 2));
+  for (const { road, s, need } of dug) {
+    const depthAt = (d: number) => {
+      let m = 0;
+      for (let i = 0; i < need.length; i++) {
+        if (need[i] === 0) continue;
+        const v = need[i] * (1 - smoothstep(0, UNDERPASS_BLEND, Math.abs(d - s[i])));
+        if (v > m) m = v;
+      }
+      return m;
+    };
+    const own = new Set([road.pts[0], road.pts[road.pts.length - 1]].map(([x, z]) => endKey(x, z)));
+    sweep(road, s, UNDERPASS_BLEND, (k, x, z, along, side) => {
+      const depth = depthAt(along);
+      const v = depth * side * landingFade(x, z, depth, through, own);
+      if (v > cuts[k]) cuts[k] = v;
+    });
   }
   if (!cuts.some((v) => v > 0) && !landed.length) return;
   for (let k = 0; k < terrain.length; k++) terrain[k] -= cuts[k];
@@ -1906,8 +1932,14 @@ function solveBridges(roads: Road[], terrain: Float32Array, street: Uint8Array, 
 
 /** A deck end this close (m) to a street's end is landed on it. */
 const LAND_REACH = 1.5;
-/** A street that moved further than this since the deck was solved is not the street it landed on. */
+/** A street that moved further than this since the deck was solved is not the street it landed on… */
 const LAND_MAX = 2;
+/**
+ * …unless the deck ends on the street's own end node: a ramp merging where openUnderpasses dug the
+ * freeway goes down with it. That move spreads along the deck no steeper than this (m per m), as
+ * far as half the deck.
+ */
+const LAND_GRADE = 0.06;
 
 /**
  * openUnderpasses digs ground streets below the decks that cross them, after the decks are
@@ -1917,10 +1949,10 @@ const LAND_MAX = 2;
  * the ground from under the moved decks again.
  */
 function landOnStreets(roads: Road[], terrain: Float32Array, street: Uint8Array) {
-  const ends: { x: number; z: number; h: number }[] = [];
+  const ends: { x: number; z: number; h: number; key: string }[] = [];
   for (const r of roads) {
     if (r.bridge || r.heights.length !== r.pts.length) continue;
-    for (const i of [0, r.pts.length - 1]) ends.push({ x: r.pts[i][0], z: r.pts[i][1], h: r.heights[i] });
+    for (const i of [0, r.pts.length - 1]) ends.push({ x: r.pts[i][0], z: r.pts[i][1], h: r.heights[i], key: endKey(r.pts[i][0], r.pts[i][1]) });
   }
   const moved = new Set<Road>();
   for (const deck of roads) {
@@ -1929,15 +1961,17 @@ function landOnStreets(roads: Road[], terrain: Float32Array, street: Uint8Array)
     const along = cumulativeLengths(deck.pts);
     for (const i of [0, last]) {
       const [x, z] = deck.pts[i];
-      let best: { h: number; d: number } | null = null;
+      const key = endKey(x, z);
+      let best: { h: number; d: number; node: boolean } | null = null;
       for (const e of ends) {
         const d = Math.hypot(e.x - x, e.z - z);
-        if (d <= LAND_REACH && (!best || d < best.d)) best = { h: e.h, d };
+        if (d <= LAND_REACH && (!best || d < best.d)) best = { h: e.h, d, node: e.key === key };
       }
       if (!best) continue;
       const delta = best.h - deck.heights[i];
-      if (Math.abs(delta) < 0.01 || Math.abs(delta) > LAND_MAX) continue;
-      const reach = Math.min(JOIN_BLEND, along[last] / 2);
+      if (Math.abs(delta) < 0.01 || (Math.abs(delta) > LAND_MAX && !best.node)) continue;
+      // A half-cosine of height Δ over `reach` is steepest at (π/2)·Δ/reach.
+      const reach = Math.min(Math.abs(delta) > LAND_MAX ? (Math.PI / 2) * Math.abs(delta) / LAND_GRADE : JOIN_BLEND, along[last] / 2);
       for (let k = 0; k <= last; k++) {
         const d = Math.abs(along[k] - along[i]);
         if (d < reach) deck.heights[k] += delta * 0.5 * (1 + Math.cos((Math.PI * d) / reach));
@@ -3361,10 +3395,32 @@ const LAP_TRIM_KEEP = 3;
  * to the lower deck's edge, so they meet at a drop beside the lanes, as two streets at different
  * levels do. A station with both edges over the lower deck crosses it, and is left whole for the
  * junction plane; so is one the trim would leave under LAP_TRIM_KEEP wide.
+ *
+ * Freeway decks the same, against a lower freeway deck that leaves or joins them at a shared
+ * node (a gore) and runs alongside too low for a car to pass under (within UNDERPASS_HEADROOM):
+ * past the gore of exit 163B (6th Ave S, Forest St), I-5 southbound's 19.5 m ribbon climbs away
+ * over the first half of the off-ramp diverging beneath it, and a car on the ramp rode up onto
+ * the mainline's edge and off it. Freeway decks stacked over lanes that do not branch off them
+ * there (I-5's express lanes) keep their width.
  */
 export function trimDeckLaps(roads: Road[]): { decks: number; stations: number } {
-  const decks = roads.filter(isCityDeck);
+  const city = trimLaps(roads.filter(isCityDeck), OVERLAP_OPEN_LEVEL, false);
+  const freeway = trimLaps(roads.filter(isFreewayDeck), UNDERPASS_HEADROOM, true);
+  return { decks: city.decks + freeway.decks, stations: city.stations + freeway.stations };
+}
+
+/** trimDeckLaps over one set of decks, against lower decks of the set within `level` (m) — with `gore`, only those sharing an end node. */
+function trimLaps(decks: Road[], level: number, gore: boolean): { decks: number; stations: number } {
   const cover = new DeckCover(decks);
+  const atEnd = new Map<string, Road[]>();
+  for (const r of decks) {
+    for (const [x, z] of [r.pts[0], r.pts[r.pts.length - 1]]) {
+      const key = endKey(x, z);
+      const list = atEnd.get(key);
+      if (list) list.push(r);
+      else atEnd.set(key, [r]);
+    }
+  }
   let trimmed = 0;
   let stations = 0;
   for (const road of decks) {
@@ -3372,6 +3428,7 @@ export function trimDeckLaps(roads: Road[]): { decks: number; stations: number }
     const n = road.pts.length;
     const plus = new Array<number>(n).fill(half);
     const minus = new Array<number>(n).fill(half);
+    const branches = new Set([road.pts[0], road.pts[n - 1]].flatMap(([x, z]) => atEnd.get(endKey(x, z)) ?? []));
     let any = false;
     for (let i = 0; i < n; i++) {
       const a = road.pts[Math.max(0, i - 1)];
@@ -3382,7 +3439,7 @@ export function trimDeckLaps(roads: Road[]): { decks: number; stations: number }
       const [x, z] = road.pts[i];
       const bank = road.bank?.[i] ?? 0;
       const overLower = (o: number) =>
-        cover.lapping(x + nx * o, z + nz * o, road.heights[i] + bank * o, road, true).some((hit) => hit.rise <= -LAP_TRIM_STEP);
+        cover.lapping(x + nx * o, z + nz * o, road.heights[i] + bank * o, road, true, level).some((hit) => hit.rise <= -LAP_TRIM_STEP && (!gore || branches.has(hit.road)));
       // Both edges over the lower deck: this deck crosses it, which is the junction plane's to settle.
       const lapPlus = overLower(half);
       const lapMinus = overLower(-half);
@@ -3488,11 +3545,11 @@ class DeckCover {
   }
 
   /**
-   * Every other deck's ribbon the point lies on within OVERLAP_OPEN_LEVEL of height h, with how
-   * far its surface stands off h (`rise`: above h is positive). `bends` also counts the outside of
-   * a ribbon's bends, which a point sampled square off one segment never reaches.
+   * Every other deck's ribbon the point lies on within `level` (m) of height h, with how far its
+   * surface stands off h (`rise`: above h is positive). `bends` also counts the outside of a
+   * ribbon's bends, which a point sampled square off one segment never reaches.
    */
-  lapping(x: number, z: number, h: number, self: Road, bends = false): { road: Road; diff: number; rise: number }[] {
+  lapping(x: number, z: number, h: number, self: Road, bends = false, level = OVERLAP_OPEN_LEVEL): { road: Road; diff: number; rise: number }[] {
     const same = this.continuations(self);
     const out: { road: Road; diff: number; rise: number }[] = [];
     for (const { road, i } of this.cells.get((Math.floor(x / 16) + 4096) * 8192 + Math.floor(z / 16) + 4096) ?? []) {
@@ -3516,7 +3573,7 @@ class DeckCover {
       if (!onDeck(road, i, tc, lateral)) continue;
       const surface = road.heights[i - 1] + (road.heights[i] - road.heights[i - 1]) * tc
         + (road.bank ? (road.bank[i - 1] + (road.bank[i] - road.bank[i - 1]) * tc) * lateral : 0);
-      if (Math.abs(surface - h) <= OVERLAP_OPEN_LEVEL) out.push({ road, diff: Math.abs(surface - h), rise: surface - h });
+      if (Math.abs(surface - h) <= level) out.push({ road, diff: Math.abs(surface - h), rise: surface - h });
     }
     return out;
   }
