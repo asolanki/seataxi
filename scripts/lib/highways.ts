@@ -2389,16 +2389,25 @@ function joinCore(roads: RegRoad[], core: Road[]): number {
       const rdx = (x - road.pts[j][0]) / rd;
       const rdz = (z - road.pts[j][1]) / rd;
       // Same OSM way first: OSM splits at every interchange, but a way that does cross the
-      // boundary is the exact continuation.
-      let best: End | null = null;
-      let bestD = 45;
-      for (const c of endsByWay.get(road.way.id) ?? []) {
-        const d = dist2(x, z, c.x, c.z);
-        if (d < bestD) {
-          bestD = d;
-          best = c;
+      // boundary is the exact continuation. A run kept to CORE_JOIN_DEPTH inside AREA can start on
+      // the core piece's own first point (the I-5 ramp to S Lander St), and snapping to that end
+      // spliced the run to a straight chord. The join is the end that faces the run and lies ahead
+      // of it or on it; failing that, the nearest.
+      const sameWay = (ok: (c: End) => boolean) => {
+        let found: End | null = null;
+        let bestD = 45;
+        for (const c of endsByWay.get(road.way.id) ?? []) {
+          const d = dist2(x, z, c.x, c.z);
+          if (d < bestD && ok(c)) {
+            bestD = d;
+            found = c;
+          }
         }
-      }
+        return found;
+      };
+      let best = sameWay((c) => rdx * c.dx + rdz * c.dz <= -0.2
+        && ((c.x - x) * rdx + (c.z - z) * rdz >= -0.5 || road.pts.some(([px, pz]) => dist2(px, pz, c.x, c.z) < 2.5)))
+        ?? sameWay(() => true);
       if (!best) {
         // Otherwise join geometrically: the nearest core end that points the other way, so the
         // region road carries on from the core's clipped endpoint instead of beginning 40 m
