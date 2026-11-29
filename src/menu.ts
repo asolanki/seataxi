@@ -157,10 +157,11 @@ export class Menu {
   /** What pays and what it costs, written out from the same tables the game prices with. */
   private renderPriceLists() {
     const row = (name: string, what: string, amount: string) => `<tr><td><b>${name}</b><span>${what}</span></td><td>${amount}</td></tr>`;
-    const pays = Object.values(BOUNTIES).map((r) => row(r.label, r.what, `$${r.rate.toFixed(2)}${r.continuous ? '/s' : ''}`)).join('');
+    const pays = Object.values(BOUNTIES).map((r) => row(r.label, r.what, `$${r.rate.toFixed(r.rate < 0.1 ? 3 : 2)}${r.unit ?? (r.continuous ? '/s' : '')}`)).join('');
     this.root.querySelector('#rules')!.innerHTML =
       `<p>SeaTaxi buys every risky clip as training data, at the rate below × your speed² (quoted at 45 mph; nothing under 18 mph). ` +
-      `Sell the next within ${STREAK_WINDOW} s for ×2 … ×${MAX_MULTIPLIER}.</p><table class="menu-table">${pays}</table>`;
+      `Sell the next within ${STREAK_WINDOW} s for ×2 … ×${MAX_MULTIPLIER}. The money feed lists every dollar as it lands: ` +
+      `green in, red out, amber is SeaTaxi's cut, struck through is a clip that was voided.</p><table class="menu-table">${pays}</table>`;
     const c = DRIVER_COSTS;
     const costs = [
       row('Crash damage', 'The autopilot always disengages first, so every crash is yours.', `$${c.DAMAGE_PER_IMPACT} per m/s`),

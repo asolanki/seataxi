@@ -3,8 +3,9 @@
  * left, the running fare with an LED progress bar while a rider is aboard, your cut in big digits
  * that roll up, and what SeaTaxi kept.
  *
- * Every gain flies in: a "+$4.20" chip leaves the bounty feed (or the printed receipt, for fares)
- * and lands in your cut, which flares white. When SeaTaxi takes its share, its line flickers.
+ * Every gain flies in: a "+$4.20" chip leaves its line in the money feed (or the printed receipt,
+ * for fares) and lands in your cut, which flares white. A fine snaps the cut down with a red
+ * flicker. When SeaTaxi takes its share, its line flickers.
  */
 
 /** Seconds for the shown numbers to close most of the gap to the real ones. */
@@ -50,13 +51,16 @@ export class Wallet {
   }
 
   /**
-   * `from` is where a gain's chip starts (an element on screen); defaults to the bounty feed.
+   * `from` is where a gain's chip starts (an element on screen); defaults to the money feed.
    */
   update(dt: number, s: WalletState, from?: Element | null) {
-    // New money: chips fly in, the cut pulses. A drop (new shift) snaps straight down.
+    // New money: chips fly in, the cut pulses. A drop (a fine, or a new shift) snaps straight down.
     const gained = s.earnings - this.lastEarnings;
-    if (gained >= CHIP_MIN) this.fly(gained, from ?? document.getElementById('bounty-feed'));
-    if (gained < 0) this.shownCut = s.earnings;
+    if (gained >= CHIP_MIN) this.fly(gained, from ?? document.getElementById('ledger'));
+    if (gained < 0) {
+      this.shownCut = s.earnings;
+      if (s.earnings !== 0) this.flash(this.root, 'loss'); // a fine, not a new shift
+    }
     this.lastEarnings = s.earnings;
     if (s.kept - this.lastKept >= CHIP_MIN) this.flash(this.kept);
     if (s.kept < this.lastKept) this.shownKept = s.kept;

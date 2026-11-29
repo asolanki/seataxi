@@ -15,8 +15,9 @@ const GRAZE_FLOOR = 0.05;
 const PROP_CELL = 8;
 
 /**
- * What's around the taxi, for training-data detection: which lane it's in, how close the nearest wall
- * runs beside it (physics rays), and which street furniture it just slipped past.
+ * What's around the taxi, for training-data detection: where it is, which lane it's in (and
+ * whether that's an alley), how close the nearest wall runs beside it (physics rays), and which
+ * street furniture it just slipped past.
  */
 export class Surroundings {
   private readonly props = new Map<number, number[]>(); // cell -> [x, z, kind, id, ...]
@@ -24,9 +25,9 @@ export class Surroundings {
   private readonly ray = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 });
   private readonly fwd = new THREE.Vector3();
   private readonly right = new THREE.Vector3();
-  private readonly ctx: StuntContext = { lane: 'ok', wallGap: Infinity, grazes: [], people: [] };
+  private readonly ctx: StuntContext = { lane: 'ok', wallGap: Infinity, grazes: [], people: [], x: 0, y: 0, z: 0, alley: false };
 
-  constructor(meta: MapMeta, private readonly physics: RAPIER.World, private readonly streets: StreetLookup) {
+  constructor(private readonly meta: MapMeta, private readonly physics: RAPIER.World, private readonly streets: StreetLookup) {
     let id = 0;
     const add = (label: string, list: { x: number; z: number }[]) => {
       const kind = this.kinds.push(label) - 1;
@@ -54,6 +55,10 @@ export class Surroundings {
     const right = this.right.set(-fwd.z, 0, fwd.x);
     const ctx = this.ctx;
     ctx.lane = this.streets.laneAt(p.x, p.z, fwd.x, fwd.z);
+    ctx.x = p.x; ctx.y = p.y; ctx.z = p.z;
+    // Service roads (alleys, parking aisles) are mapped streets the router never plans through.
+    const road = ctx.lane === 'offRoad' ? -1 : this.streets.roadAt(p.x, p.z, fwd.x, fwd.z, 0);
+    ctx.alley = road >= 0 && this.meta.streets.roads[road].h === 'service';
 
     // Walls: horizontal rays out of each side at three stations; terrain doesn't count.
     let gap = Infinity;

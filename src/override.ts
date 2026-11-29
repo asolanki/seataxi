@@ -33,9 +33,9 @@ export class Override {
     this.active = false;
   }
 
-  /** A clip was sold: charge the meter. */
-  feed() {
-    this.charge = Math.min(1, this.charge + CHARGE_PER_CLIP);
+  /** A clip was sold: charge the meter (a route optimization counts as `clips` of them). */
+  feed(clips = 1) {
+    this.charge = Math.min(1, this.charge + CHARGE_PER_CLIP * clips);
     this.root.classList.remove('charged');
     void this.root.offsetWidth; // restart the pulse
     this.root.classList.add('charged');
