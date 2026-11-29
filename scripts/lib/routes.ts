@@ -1,6 +1,6 @@
 import { Router, type Place, type RouteGraph } from '../../src/routing.ts';
 import { project, type OsmData } from './mapdata.ts';
-import type { Road } from './streets.ts';
+import { signText, type Road } from './streets.ts';
 
 /** OSM name → the name riders use. Everything here is a pickup or drop-off point. */
 const DESTINATIONS = new Map([
@@ -24,6 +24,41 @@ const DESTINATIONS = new Map([
   ["Dick's Drive-In - Wallingford", "Dick's Drive-In Wallingford"], ['Blue Moon Tavern', 'Blue Moon Tavern'],
   ['Burke Museum of Natural History and Culture', 'Burke Museum'], ['Henry Art Gallery', 'Henry Art Gallery'],
   ['Drumheller Fountain', 'Drumheller Fountain'], ['Montlake Bridge', 'Montlake Bridge'], ['Fremont Bridge', 'Fremont Bridge'],
+  // Link light rail: the 1 Line's stations inside the map, at their OSM station nodes (railway=station,
+  // station=light_rail). Capitol Hill is above; UW is in VENUES, Chinatown-ID in REGION_PLACES.
+  ['Westlake', 'Westlake Station'], ['Symphony', 'Symphony Station'], ['Pioneer Square', 'Pioneer Square Station'],
+  ['U District', 'U District Station'],
+  // Shows: music venues, theatres and clubs OSM names (amenity=theatre/nightclub/arts_centre).
+  ['The Crocodile', 'The Crocodile'], ['Moore Theater', 'Moore Theatre'], ['Neptune Theatre', 'Neptune Theatre'],
+  ['Chop Suey', 'Chop Suey'], ['El Corazón', 'El Corazón'], ["Dimitriou's Jazz Alley", 'Jazz Alley'],
+  ['The Triple Door', 'The Triple Door'], ['5th Avenue Theater', '5th Avenue Theatre'], ['McCaw Hall', 'McCaw Hall'],
+  ['Q Nightclub', 'Q Nightclub'], ['Kremwerk', 'Kremwerk'], ['The Vera Project', 'The Vera Project'],
+  ['Clarence S. "Hec" Edmundson Pavilion', 'Hec Ed Pavilion'],
+  // Bars, one or two per neighbourhood (amenity=bar/pub), so a night out can start anywhere.
+  ['Comet Tavern', 'Comet Tavern'], ['Wildrose', 'Wildrose'], ['Unicorn Bar', 'Unicorn'], ['Pony', 'Pony'], ['Canon', 'Canon'],
+  ['Six Arms', 'Six Arms'], ["Shorty's", "Shorty's"], ['Rob Roy', 'Rob Roy'], ['Bathtub Gin', 'Bathtub Gin & Co.'],
+  ["Merchant's Cafe and Saloon", "Merchant's Cafe"], ["Doc Maynard's Public House", "Doc Maynard's"], ['Flatstick Pub', 'Flatstick Pub'],
+  ['McMenamins Queen Anne', 'McMenamins Queen Anne'], ['Eastlake Zoo Tavern', 'Eastlake Zoo Tavern'], ['The Roanoke', 'The Roanoke'],
+  ['Fremont Brewing Urban Beer Garden', 'Fremont Brewing'], ['The George & Dragon Pub', 'George & Dragon Pub'],
+  ['Schilling Cider House', 'Schilling Cider House'], ["Murphy's", "Murphy's Pub"], ["Al's Tavern", "Al's Tavern"],
+  ['College Inn Pub', 'College Inn Pub'], ['Big Time Brewery and Alehouse', 'Big Time Brewery'], ['The Mountaineering Club', 'The Mountaineering Club'],
+  ['Twilight Exit', 'Twilight Exit'], ['Bottlehouse', 'Bottlehouse'], ["Chuck's Hop Shop", "Chuck's Hop Shop"], ['The Neighbor Lady', 'The Neighbor Lady'],
+  // Offices (office=company/it/research): South Lake Union's campuses and Wallingford's AI lab.
+  ['Meta Dexter', 'Meta Dexter Station'], ['Meta Westlake', 'Meta Westlake'], ['Allen Institute for Brain Science', 'Allen Institute'],
+  ['Allen Institute for Artificial Intelligence', 'Ai2'], ['Gates Foundation Visitor Center', 'Gates Foundation'], ['REI', 'REI Flagship'],
+  // Hospitals (amenity=hospital), at their campus centroids; each snaps to its own street.
+  ['Virginia Mason Hospital & Seattle Medical Center', 'Virginia Mason'], ['Swedish First Hill Medical Center', 'Swedish First Hill'],
+  ['Kaiser Permanente Capitol Hill Campus', 'Kaiser Capitol Hill'], ['University of Washington Medical Center - Montlake', 'UW Medical Center'],
+  // Schools (amenity=school), for the school-run fares.
+  ['Lincoln High School', 'Lincoln High School'], ['The Northwest School', 'The Northwest School'], ['Seattle Academy', 'Seattle Academy'],
+  ['Bush School', 'The Bush School'], ['Hamilton International Middle School', 'Hamilton Middle School'],
+  // Parks, piers and the waterfront and Seattle Center sights beyond the Market.
+  ['Denny Park', 'Denny Park'], ['Museum of History and Industry', 'MOHAI'], ['Center for Wooden Boats', 'Center for Wooden Boats'],
+  ['Victor Steinbrueck Park', 'Victor Steinbrueck Park'], ['Waterfront Park', 'Waterfront Park'], ['Pier 62', 'Pier 62'],
+  ['Louisa Boren Park', 'Louisa Boren Park'], ['Montlake Playfield', 'Montlake Playfield'], ['Chihuly Garden and Glass', 'Chihuly Garden and Glass'],
+  ['Seattle Center Armory', 'Seattle Center Armory'], ['Kobe Terrace Park', 'Kobe Terrace'], ["Ivar's Acres of Clams", "Ivar's Acres of Clams"],
+  ['Ye Olde Curiosity Shop', 'Ye Olde Curiosity Shop'], ["Dick's Drive-In - Queen Anne", "Dick's Drive-In Queen Anne"],
+  ["Ivar's Salmon House", "Ivar's Salmon House"], ['SIFF Cinema Uptown', 'SIFF Cinema Uptown'],
 ]);
 /**
  * Venues the OSM extract doesn't carry, at their street addresses (geocoded by hand; the place
@@ -76,6 +111,18 @@ const VENUES: { name: string; lon: number; lat: number; address: string }[] = [
   { name: 'Wallingford', lon: -122.33434, lat: 47.65946, address: 'N 45th St & Wallingford Ave N' },
   { name: 'Montlake', lon: -122.30304, lat: 47.64141, address: '24th Ave E & E Louisa St' },
   { name: 'Eastlake', lon: -122.3265, lat: 47.6425, address: 'Eastlake Ave E & E Lynn St' },
+  // "University of Washington" is also the campus and a building in OSM, so the Link station is
+  // pinned to its station node (8511481731) on Montlake Blvd NE.
+  { name: 'UW Station', lon: -122.303762, lat: 47.64985, address: '3720 Montlake Blvd NE' },
+  // Google's South Lake Union campus: OSM has two buildings both named "Google" (ways 562078725
+  // and 562328269, 1021 Valley St); this is the west one's centroid, on Valley St.
+  { name: 'Google South Lake Union', lon: -122.336311, lat: 47.625174, address: '1021 Valley St' },
+  // Zillow's headquarters tower, 1301 2nd Ave (zillow.com/corp/contact): no OSM office node.
+  { name: 'Zillow HQ', lon: -122.3375, lat: 47.6076, address: '1301 2nd Ave' },
+  // Parks OSM maps as relations (the POI lookup reads nodes and ways), at their street entrances.
+  { name: 'Olympic Sculpture Park', lon: -122.35556, lat: 47.61603, address: '2901 Western Ave (PACCAR Pavilion)' },
+  { name: 'Freeway Park', lon: -122.33095, lat: 47.61066, address: '700 Seneca St' },
+  { name: 'Interlaken Park', lon: -122.30873, lat: 47.63653, address: 'E Interlaken Blvd' },
 ];
 /**
  * Places the core fetch's named shop/amenity/tourism nodes carry (fetch-data.ts fetches the full
@@ -129,8 +176,7 @@ const SHOP_SIGNS: { text: string; osm: string[]; near: [number, number] }[] = [
   { text: "LOWELL'S", osm: ["Lowell's"], near: [-122.341315, 47.608830] },
   { text: 'STORYVILLE', osm: ['Storyville Coffee'], near: [-122.340602, 47.608974] },
   { text: 'PIROSHKY', osm: ['Piroshky Piroshky'], near: [-122.342458, 47.609932] },
-  // 1st Ave.
-  { text: 'SHOWBOX', osm: ['Showbox at the Market'], near: [-122.3394726, 47.6085136] },
+  // 1st Ave. (The Showbox has its marquee instead: landmarks.ts VENUE_LOOKS.)
   { text: 'JAPONESSA', osm: ['Japonessa'], near: [-122.339037, 47.608052] },
   { text: 'PATAGONIA', osm: ['Patagonia'], near: [-122.343901, 47.612034] },
   { text: 'BISCUIT', osm: ['Biscuit Bitch'], near: [-122.341792, 47.610399] },
@@ -161,12 +207,53 @@ const SHOP_SIGNS: { text: string; osm: string[]; near: [number, number] }[] = [
   // North of the canal: the two Wallingford storefronts visitors ask for by name.
   { text: "DICK'S", osm: ["Dick's Drive-In - Wallingford"], near: [-122.327813, 47.661062] },
   { text: 'BLUE MOON', osm: ['Blue Moon Tavern'], near: [-122.320028, 47.661524] },
+  // Bars and clubs that are fare stops (DESTINATIONS): each gets its name over its own door.
+  { text: 'COMET TAVERN', osm: ['Comet Tavern'], near: [-122.319632, 47.614213] },
+  { text: 'WILDROSE', osm: ['Wildrose'], near: [-122.318296, 47.613971] },
+  { text: 'UNICORN', osm: ['Unicorn Bar'], near: [-122.317246, 47.614234] },
+  { text: 'PONY', osm: ['Pony'], near: [-122.315821, 47.613086] },
+  { text: 'CANON', osm: ['Canon'], near: [-122.31645, 47.611276] },
+  { text: 'SIX ARMS', osm: ['Six Arms'], near: [-122.327754, 47.614135] },
+  { text: "SHORTY'S", osm: ["Shorty's"], near: [-122.346087, 47.614508] },
+  { text: 'ROB ROY', osm: ['Rob Roy'], near: [-122.346605, 47.614804] },
+  { text: 'BATHTUB GIN', osm: ['Bathtub Gin'], near: [-122.345004, 47.613135] },
+  { text: "MERCHANT'S", osm: ["Merchant's Cafe and Saloon"], near: [-122.333441, 47.601564] },
+  { text: 'DOC MAYNARDS', osm: ["Doc Maynard's Public House"], near: [-122.333801, 47.602292] },
+  { text: 'FLATSTICK', osm: ['Flatstick Pub'], near: [-122.338768, 47.625015] },
+  { text: 'MCMENAMINS', osm: ['McMenamins Queen Anne'], near: [-122.351754, 47.625582] },
+  { text: 'ZOO TAVERN', osm: ['Eastlake Zoo Tavern'], near: [-122.3261, 47.639856] },
+  { text: 'ROANOKE', osm: ['The Roanoke'], near: [-122.320285, 47.641746] },
+  { text: 'FREMONT BREW', osm: ['Fremont Brewing Urban Beer Garden'], near: [-122.344374, 47.649042] },
+  { text: 'SCHILLING', osm: ['Schilling Cider House'], near: [-122.349209, 47.649621] },
+  { text: "MURPHY'S", osm: ["Murphy's"], near: [-122.333905, 47.661517] },
+  { text: "AL'S TAVERN", osm: ["Al's Tavern"], near: [-122.33112, 47.661263] },
+  { text: 'COLLEGE INN', osm: ['College Inn Pub'], near: [-122.313119, 47.655535] },
+  { text: 'BIG TIME', osm: ['Big Time Brewery and Alehouse'], near: [-122.313441, 47.657858] },
+  { text: 'TWILIGHT', osm: ['Twilight Exit'], near: [-122.299405, 47.60819] },
+  { text: 'BOTTLEHOUSE', osm: ['Bottlehouse'], near: [-122.289007, 47.613465] },
+  { text: "CHUCK'S", osm: ["Chuck's Hop Shop"], near: [-122.305732, 47.612714] },
+  { text: 'CHOP SUEY', osm: ['Chop Suey'], near: [-122.314473, 47.613601] },
+  { text: 'EL CORAZON', osm: ['El Corazón'], near: [-122.329315, 47.618729] },
+  { text: 'JAZZ ALLEY', osm: ["Dimitriou's Jazz Alley"], near: [-122.339691, 47.614816] },
+  { text: 'TRIPLE DOOR', osm: ['The Triple Door'], near: [-122.337685, 47.608644] },
+  { text: 'Q NIGHTCLUB', osm: ['Q Nightclub'], near: [-122.320336, 47.613746] },
+  { text: 'KREMWERK', osm: ['Kremwerk'], near: [-122.331115, 47.616899] },
+  { text: "LINDA'S", osm: ["Linda's Tavern"], near: [-122.323038, 47.615044] },
+  // Shops and sights that are fare stops.
+  { text: 'REI', osm: ['REI'], near: [-122.329841, 47.620205] },
+  { text: 'MOHAI', osm: ['Museum of History and Industry'], near: [-122.336751, 47.627511] },
+  { text: "IVAR'S", osm: ["Ivar's Acres of Clams"], near: [-122.339058, 47.603995] },
+  { text: 'CURIOSITY', osm: ['Ye Olde Curiosity Shop'], near: [-122.340029, 47.604315] },
+  { text: "DICK'S", osm: ["Dick's Drive-In - Queen Anne"], near: [-122.356453, 47.623462] },
+  { text: "IVAR'S", osm: ["Ivar's Salmon House"], near: [-122.324027, 47.653618] },
 ];
 /**
  * The far side of the service area. Each is a real named place at the end of an exit stub, just
  * inside its ROAD CLOSED barricade; the build snaps it to that barricade's last street node.
+ * `street` places are on a region street instead (the stadiums sit on the I-90 exit streets, not
+ * at a barricade): they snap to the nearest region or core street node within REGION_PLACE_SNAP.
  */
-const REGION_PLACES: { name: string; lon: number; lat: number }[] = [
+const REGION_PLACES: { name: string; lon: number; lat: number; street?: boolean }[] = [
   // I-90 exit 6 (West Mercer Way), the first Mercer Island exit: a real island address, and the
   // one stub out there whose on-ramp is in the graph, so a fare can leave after dropping off.
   { name: 'Mercer Island', lon: -122.24783, lat: 47.5907 },
@@ -177,6 +264,15 @@ const REGION_PLACES: { name: string; lon: number; lat: number }[] = [
   // Kirkland's waterfront, at the west end of the street corridor highways.ts walks from I-405
   // exit 18 (NE 85th St, then Central Way): Marina Park, where Central Way meets Lake St.
   { name: 'Kirkland Marina Park', lon: -122.2082, lat: 47.6762 },
+  // The stadiums, south of the core on the I-90 exit streets (Wikipedia coordinates). Lumen Field,
+  // 800 Occidental Ave S: its rider stop is on the 4th Ave S viaduct or Seattle Blvd S, the
+  // nearest drivable streets east of the bowl. T-Mobile Park, 1250 1st Ave S: Edgar Martinez Dr S
+  // runs along its south side to the I-90 ramps.
+  { name: 'Lumen Field', lon: -122.3316, lat: 47.5952, street: true },
+  { name: 'T-Mobile Park', lon: -122.3325, lat: 47.5914, street: true },
+  // The Chinatown-International District Link station, 5th Ave S & S Jackson St (Sound Transit):
+  // just south of the core streets, on 5th Ave S where the I-90 exit streets come in.
+  { name: 'Chinatown-ID Station', lon: -122.3281, lat: 47.5983, street: true },
 ];
 /** The drivable highway region, structurally the subset of highways.ts' RegRoad the router reads. */
 export interface RegionRoad {
@@ -275,6 +371,81 @@ export function poiSigns(osm: OsmData): { text: string; x: number; z: number }[]
   return signs;
 }
 
+/** A core fare stop before it snaps to the street graph; a home must stand on its own `street`. */
+export interface PlaceCandidate { name: string; x: number; z: number; street?: string }
+
+/** Buildings people live in. */
+const HOME_BUILDINGS = /^(house|detached|semidetached_house|terrace|apartments|residential)$/;
+/** One home per HOME_CELL-metre square, so "take me home" reaches every neighbourhood. */
+const HOME_CELL = 600;
+/** A square is residential when OSM has at least this many addressed homes in it. */
+const HOME_MIN = 8;
+/** A home's stop is on its own addr:street, within this of the building. */
+const HOME_SNAP = 80;
+const COMPASS: [RegExp, string][] = [[/\bNortheast\b/g, 'NE'], [/\bNorthwest\b/g, 'NW'], [/\bSoutheast\b/g, 'SE'], [/\bSouthwest\b/g, 'SW']];
+
+/**
+ * Generated home addresses: in every residential square of the map, one real addressed house or
+ * apartment building from OSM (addr:housenumber + addr:street), picked by a hash of its way id so
+ * every build picks the same one. The rider calls it home, a friend's place or the afterparty;
+ * the name is the street address ("1418 E Thomas St"), which lore.ts recognises as a home.
+ */
+export function homeAddresses(osm: OsmData): PlaceCandidate[] {
+  const cells = new Map<string, { rank: number; home: PlaceCandidate }[]>();
+  for (const w of osm.ways) {
+    const t = w.tags;
+    const number = t['addr:housenumber'];
+    const street = t['addr:street'];
+    if (!HOME_BUILDINGS.test(t.building ?? '') || !number || !street || !/^\d+[A-Z]?$/.test(number)) continue;
+    const pts = w.nodes.map((id) => osm.nodes.get(id)).filter((p): p is [number, number] => !!p);
+    if (!pts.length) continue;
+    const x = pts.reduce((s, p) => s + p[0], 0) / pts.length;
+    const z = pts.reduce((s, p) => s + p[1], 0) / pts.length;
+    const key = `${Math.floor(x / HOME_CELL)},${Math.floor(z / HOME_CELL)}`;
+    const short = signText(COMPASS.reduce((s, [re, sub]) => s.replace(re, sub), street));
+    const entry = { rank: Math.imul(w.id, 2654435761) >>> 0, home: { name: `${number} ${short}`, x, z, street } };
+    const list = cells.get(key);
+    if (list) list.push(entry);
+    else cells.set(key, [entry]);
+  }
+  const homes: PlaceCandidate[] = [];
+  for (const list of cells.values()) {
+    if (list.length < HOME_MIN) continue;
+    homes.push(list.reduce((a, b) => (b.rank < a.rank ? b : a)).home);
+  }
+  return homes;
+}
+
+/**
+ * Every core fare stop: OSM-named destinations, hand-geocoded venues, the shops and the
+ * generated homes, keyed by the name riders see (the first source to claim a name keeps it).
+ */
+export function placeCandidates(osm: OsmData): PlaceCandidate[] {
+  const candidates = new Map<string, PlaceCandidate>();
+  const add = (name: string, [x, z]: [number, number]) => { if (!candidates.has(name)) candidates.set(name, { name, x, z }); };
+  for (const [id, tags] of osm.nodeTags) {
+    const name = DESTINATIONS.get(tags.name);
+    if (name && osm.nodes.has(id)) add(name, osm.nodes.get(id)!);
+  }
+  for (const w of osm.ways) {
+    const name = DESTINATIONS.get(w.tags.name);
+    if (!name || candidates.has(name)) continue;
+    const pts = w.nodes.map((id) => osm.nodes.get(id)).filter((p): p is [number, number] => !!p);
+    if (pts.length) add(name, [pts.reduce((s, p) => s + p[0], 0) / pts.length, pts.reduce((s, p) => s + p[1], 0) / pts.length]);
+  }
+  for (const v of VENUES) {
+    const [x, z] = project(v.lon, v.lat);
+    candidates.set(v.name, { name: v.name, x, z });
+  }
+  for (const poi of POI_PLACES) {
+    const p = poiPoint(osm, poi);
+    if (p) candidates.set(poi.name, { name: poi.name, x: p[0], z: p[1] });
+    else console.log(`routing: no OSM element named ${poi.osm.join(' / ')} for ${poi.name}`);
+  }
+  for (const home of homeAddresses(osm)) if (!candidates.has(home.name)) candidates.set(home.name, home);
+  return [...candidates.values()];
+}
+
 /** Node indices to keep along a region centreline: the ends, regular steps, and real corners. */
 function routeStations(pts: [number, number][]): number[] {
   if (pts.length < 3) return pts.map((_, i) => i);
@@ -301,6 +472,10 @@ export function buildRoutes(roads: Road[], osm: OsmData, spawn: { x: number; z: 
   const speed: number[] = [];
   const shared = new Map<number, number>();
   const pickupNodes = new Set<number>();
+  /** The named streets through each pickup node, so a home can stand on its own street. */
+  const nodeStreets = new Map<number, string[]>();
+  /** Region street nodes (exit streets, not ramps): where the stadium places can stand. */
+  const regionStreetNodes = new Set<number>();
   const addNode = (x: number, y: number, z: number, typical: number) => {
     const id = graph.nodes.length;
     graph.nodes.push([x, y, z]);
@@ -335,7 +510,12 @@ export function buildRoutes(roads: Road[], osm: OsmData, spawn: { x: number; z: 
         speed[id] = Math.max(speed[id], typical);
       }
       // Riders never wait on a freeway or a bridge, and never on a ramp.
-      if (!road.bridge && road.name && !freeway && !ramp) pickupNodes.add(id);
+      if (!road.bridge && road.name && !freeway && !ramp) {
+        pickupNodes.add(id);
+        const streets = nodeStreets.get(id);
+        if (!streets) nodeStreets.set(id, [road.name]);
+        else if (!streets.includes(road.name)) streets.push(road.name);
+      }
       if (previous !== -1 && previous !== id) {
         graph.edges.push([previous, id]);
         if (!directed) graph.edges.push([id, previous]);
@@ -375,6 +555,7 @@ export function buildRoutes(roads: Road[], osm: OsmData, spawn: { x: number; z: 
     for (let s = 0; s < stations.length; s++) {
       const i = stations[s];
       const id = regionNode(road.pts[i][0], road.heights[i], road.pts[i][1], typical);
+      if (road.kind === 'street' && road.name) regionStreetNodes.add(id);
       if (previous !== -1 && previous !== id) {
         graph.edges.push([previous, id]);
         if (!directed) graph.edges.push([id, previous]);
@@ -421,23 +602,7 @@ export function buildRoutes(roads: Road[], osm: OsmData, spawn: { x: number; z: 
   for (const id of reached) { remap.set(id, connectedNodes.length); connectedNodes.push(graph.nodes[id]); connectedSpeed.push(speed[id]); }
   const connected: RouteGraph = { nodes: connectedNodes, edges: [], speed: connectedSpeed };
   for (const [a, b] of graph.edges) if (reached.has(a) && reached.has(b)) connected.edges.push([remap.get(a)!, remap.get(b)!]);
-  const candidates = new Map<string, [number, number]>();
-  for (const [id, tags] of osm.nodeTags) {
-    const name = DESTINATIONS.get(tags.name);
-    if (name && !candidates.has(name) && osm.nodes.has(id)) candidates.set(name, osm.nodes.get(id)!);
-  }
-  for (const w of osm.ways) {
-    const name = DESTINATIONS.get(w.tags.name);
-    if (!name || candidates.has(name)) continue;
-    const pts = w.nodes.map((id) => osm.nodes.get(id)).filter((p): p is [number, number] => !!p);
-    if (pts.length) candidates.set(name, [pts.reduce((s, p) => s + p[0], 0) / pts.length, pts.reduce((s, p) => s + p[1], 0) / pts.length]);
-  }
-  for (const v of VENUES) candidates.set(v.name, project(v.lon, v.lat));
-  for (const poi of POI_PLACES) {
-    const p = poiPoint(osm, poi);
-    if (p) candidates.set(poi.name, p);
-    else console.log(`routing: no OSM element named ${poi.osm.join(' / ')} for ${poi.name}`);
-  }
+  const candidates = placeCandidates(osm);
   const places: Place[] = [];
   const taken = new Set<number>();
   // Stub ends are the only spots out there a rider can stand: just inside a ROAD CLOSED barricade.
@@ -446,8 +611,28 @@ export function buildRoutes(roads: Road[], osm: OsmData, spawn: { x: number; z: 
     const node = remap.get(end.node);
     if (node !== undefined && end.barricaded && end.street) stubEnds.push({ node, x: end.x, z: end.z, street: end.street });
   }
+  /** The nearest untaken connected node of `pool` (pre-remap ids) within `reach` of (x, z). */
+  const nearestOf = (pool: Iterable<number>, x: number, z: number, reach: number, accept: (old: number) => boolean = () => true) => {
+    let best = -1, distance = reach;
+    for (const old of pool) {
+      const id = remap.get(old);
+      if (id === undefined || taken.has(id) || !accept(old)) continue;
+      const p = connected.nodes[id];
+      const d = Math.hypot(p[0] - x, p[2] - z);
+      if (d < distance) { distance = d; best = id; }
+    }
+    return { node: best, distance };
+  };
   for (const p of REGION_PLACES) {
     const [x, z] = project(p.lon, p.lat);
+    if (p.street) {
+      const at = nearestOf([...regionStreetNodes, ...pickupNodes], x, z, REGION_PLACE_SNAP);
+      if (at.node < 0) { console.log(`routing: no street within ${REGION_PLACE_SNAP} m of ${p.name}`); continue; }
+      taken.add(at.node);
+      places.push({ name: p.name, node: at.node });
+      console.log(`routing: ${p.name} on a region street (${at.distance.toFixed(0)} m from its address)`);
+      continue;
+    }
     let best: { node: number; x: number; z: number; street: string } | null = null;
     let distance = REGION_PLACE_SNAP;
     for (const end of stubEnds) {
@@ -460,20 +645,23 @@ export function buildRoutes(roads: Road[], osm: OsmData, spawn: { x: number; z: 
     places.push({ name: p.name, node: best.node });
     console.log(`routing: ${p.name} at the ${best.street} barricade (${distance.toFixed(0)} m from its address)`);
   }
-  for (const [name, [x, z]] of candidates) {
-    // The nearest named-street node not already some other place's stop.
-    let best = -1, distance = Infinity;
-    for (const old of pickupNodes) {
-      const id = remap.get(old);
-      if (id === undefined || taken.has(id)) continue;
-      const p = connected.nodes[id];
-      const d = Math.hypot(p[0] - x, p[2] - z);
-      if (d < distance) { distance = d; best = id; }
+  let homes = 0, homeless = 0;
+  for (const c of candidates) {
+    // A home stands on its own street; anything else at the nearest named-street node that is
+    // not already some other place's stop.
+    const at = c.street
+      ? nearestOf(pickupNodes, c.x, c.z, HOME_SNAP, (old) => !!nodeStreets.get(old)?.includes(c.street!))
+      : nearestOf(pickupNodes, c.x, c.z, PLACE_SNAP);
+    if (at.node < 0) {
+      if (c.street) homeless++;
+      else console.log(`routing: no street within ${PLACE_SNAP} m of ${c.name}`);
+      continue;
     }
-    if (best === -1 || distance > PLACE_SNAP) { console.log(`routing: no street within ${PLACE_SNAP} m of ${name}`); continue; }
-    taken.add(best);
-    places.push({ name, node: best });
+    if (c.street) homes++;
+    taken.add(at.node);
+    places.push({ name: c.name, node: at.node });
   }
+  console.log(`routing: ${homes} home addresses on their own streets (${homeless} with no drivable frontage within ${HOME_SNAP} m skipped)`);
   if (places.length < 2) throw new Error('Fares need at least two reachable mapped places');
   const regionReached = [...reached].filter((id) => id >= coreNodes).length;
   console.log(

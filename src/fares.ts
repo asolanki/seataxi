@@ -1,5 +1,5 @@
 import type { CarTelemetry, Jolts } from './car';
-import { bountyRate, COMFORT_ROUTING_FEE, DRIVER_COSTS, DRIVER_CUT, loadAutonomy, saveAutonomy, SCENARIOS, SLOTS, type Scenario, type Slot } from './lore';
+import { bountyRate, COMFORT_ROUTING_FEE, DRIVER_COSTS, DRIVER_CUT, HOME, HOME_SHARE, isHome, loadAutonomy, saveAutonomy, SCENARIOS, SLOTS, type Scenario, type Slot } from './lore';
 import { Router, type Place } from './routing';
 import type { Stunt } from './stunts';
 
@@ -46,8 +46,10 @@ const SPEED_BONUS = 8;
 const COMFORT_TIP = 0.6; // of the fare, at 100% comfort
 /** A cheer replaces the last remark once it has been up this long (s of its cooldown left). */
 const CHEER_GAP = 2;
-/** New offers come from the nearest few pickup places, not always the nearest. */
-const DISPATCH_CHOICES = 6;
+/** Pickups: riders wait within this straight-line reach of the taxi (they give up in about a minute). */
+const PICKUP_REACH = 1300;
+/** Nearest pickup places dispatch falls back to when none is in reach (the edge of the map). */
+const FALLBACK_PICKUPS = 6;
 /** Riders waiting at once (Crazy Taxi: pick the fare you want). */
 const OFFER_COUNT = 3;
 /** Seconds a rider waits before giving up, [min, max]. */
@@ -57,7 +59,19 @@ const SHORT_RIDE = 800;
 const LONG_RIDE = 1600;
 const CANCEL_LINES = ['took the 49. It was late.', 'is walking. In the rain.', 'booked a rival robotaxi. It is stuck on Pine.', 'gave up and bought a scooter.'];
 const MIN_RIDE = 150; // m
-const LOCAL_RIDE = 2000; // m: rides this long or shorter are preferred
+/** A rider with nowhere on the map in mind goes somewhere within this (straight-line m). */
+const LOCAL_RIDE = 2000;
+/** Ride-length mix dispatch aims for, by share of offers. */
+const TIER_MIX: [Tier, number][] = [['short', 0.35], ['medium', 0.38], ['long', 0.27]];
+/**
+ * Straight-line distance (m) that usually routes into each tier: streets run ~1.4x the crow's
+ * distance here (hills, one bridge per canal). Long stops at ~4.5 km of road unless the rider
+ * asked for somewhere farther by name (Mercer Island, Kirkland).
+ */
+const TIER_BAND: Record<Tier, [number, number]> = { short: [MIN_RIDE, 520], medium: [520, 1050], long: [1050, 3200] };
+/** Places this shift's recent rides used: offered again only at this fraction of their weight. */
+const RECENT_PLACES = 8;
+const RECENT_WEIGHT = 0.12;
 /** Clips on one ride that make a thrill-seeking rider's day; a clean ride gets them to 3 stars. */
 const STUNTS_FOR_FIVE_STARS = 4;
 /** Comfort a rider loses when someone has to leap out of the way. */
@@ -187,9 +201,51 @@ export class FareGame {
   private cleaning = 0;
   private damage = 0;
   private readonly byName: Map<string, Place>;
+  /** The map's home addresses: what a HOME entry in a from/to list stands for. */
+  private readonly homes: Place[];
+  /** Each scenario list resolved to weighted places, once per list. */
+  private readonly resolved = new Map<readonly string[], { place: Place; weight: number }[]>();
+  /** Names of the places this shift's latest rides started and ended at, newest last. */
+  private recent: string[] = [];
 
   constructor(private readonly router: Router, private readonly places: Place[], private readonly random = Math.random) {
     this.byName = new Map(places.map((p) => [p.name, p]));
+    this.homes = places.filter((p) => isHome(p.name));
+  }
+
+  /**
+   * A from/to list as weighted places: each named entry weighs 1 and each HOME entry HOME_SHARE,
+   * spread over every home address, so a list with a home in it does not become all homes.
+   * Names missing from this map are dropped.
+   */
+  private resolve(list: readonly string[]) {
+    let out = this.resolved.get(list);
+    if (out) return out;
+    out = [];
+    for (const name of list) {
+      if (name === HOME) {
+        for (const place of this.homes) out.push({ place, weight: HOME_SHARE / this.homes.length });
+        continue;
+      }
+      const place = this.byName.get(name);
+      if (place) out.push({ place, weight: 1 });
+    }
+    this.resolved.set(list, out);
+    return out;
+  }
+
+  /** Plan position of a place's street node. */
+  private at(place: Place): [number, number] {
+    const p = this.router.graph.nodes[place.node];
+    return [p[0], p[2]];
+  }
+
+  /** Weighted draw; null for an empty or weightless list. */
+  private draw<T extends { weight: number }>(list: T[]): T | null {
+    const total = list.reduce((s, c) => s + c.weight, 0);
+    if (!(total > 0)) return null;
+    let roll = this.random() * total;
+    return list.find((c) => (roll -= c.weight) < 0) ?? list[list.length - 1];
   }
 
   /** 0..1 progress of the current stop. */
@@ -231,7 +287,7 @@ export class FareGame {
     this.fares = this.tips = this.trainingData = this.kept = this.clips = this.incidents = this.incidentData = this.crashes = 0; this.bestStreak = 1; this.ratings = [];
     this.odometer = this.boostSeconds = this.fines = this.cleaning = this.damage = 0; this.lastX = this.lastZ = NaN;
     this.autonomy = null; this.lastRide = null; this.lastPlace = null; this.warned = false; this.chatCooldown = 0;
-    this.offers = []; this.focused = null; this.manualFocus = false;
+    this.offers = []; this.focused = null; this.manualFocus = false; this.recent = [];
     this.bountyRate = bountyRate(loadAutonomy());
     this.dispatch(x, z);
     if (this.phase !== 'ended') this.onEvent?.('start');
@@ -345,38 +401,114 @@ export class FareGame {
     }).filter((c) => Number.isFinite(c.distance)).sort((a, b) => a.distance - b.distance);
   }
 
-  /** Somewhere this kind of rider wants to go from `from`, with the route length; null if nowhere is reachable. */
-  private destinationFor(from: Place, scenario: Scenario) {
-    const wanted = scenario.to.map((n) => this.byName.get(n)).filter((p): p is Place => !!p && p !== from);
-    const usable = (list: Place[]) => this.ranked(from.node, list).filter((c) => c.distance > MIN_RIDE);
-    let pool = usable(wanted);
-    if (!pool.length) {
-      const any = usable(this.places.filter((p) => p !== from));
-      pool = any.filter((c) => c.distance < LOCAL_RIDE);
-      if (!pool.length) pool = any;
-    }
-    return pool.length ? this.pick(pool) : null;
+  /** A ride length to aim for, drawn by TIER_MIX, then the other tiers nearest in length first. */
+  private tierOrder(): Tier[] {
+    const aim = this.draw(TIER_MIX.map(([tier, weight]) => ({ tier, weight })))?.tier ?? 'medium';
+    if (aim === 'short') return ['short', 'medium', 'long'];
+    if (aim === 'long') return ['long', 'medium', 'short'];
+    return this.random() < 0.5 ? ['medium', 'short', 'long'] : ['medium', 'long', 'short'];
   }
 
-  /** Top up the waiting riders to OFFER_COUNT, at pickup places near `from`. */
+  /** Draw from `list` by weight until one routes longer than MIN_RIDE (a few tries); null if none does. */
+  private routeOne(from: Place, list: { place: Place; weight: number }[], tries: number) {
+    const left = [...list];
+    while (left.length && tries-- > 0) {
+      const c = this.draw(left);
+      if (!c) return null;
+      left.splice(left.indexOf(c), 1);
+      const path = this.router.route(from.node, c.place.node);
+      const distance = path.length ? this.router.distance(path) : Infinity;
+      if (Number.isFinite(distance) && distance > MIN_RIDE) return { place: c.place, distance };
+    }
+    return null;
+  }
+
+  /**
+   * Somewhere this kind of rider wants to go from `from`, with the route length; null if nowhere
+   * is reachable. The destination is drawn among the rider's places in the band of the ride
+   * length dispatch aimed for (`tiers`, best first), so a rider with places all over the map takes
+   * short and long rides alike, and the places this shift just visited rarely come up again.
+   */
+  private destinationFor(from: Place, scenario: Scenario, tiers: Tier[]) {
+    const [fx, fz] = this.at(from);
+    const recent = new Set(this.recent);
+    const options = (list: { place: Place; weight: number }[]) => list.flatMap((c) => {
+      if (c.place === from) return [];
+      const [x, z] = this.at(c.place);
+      const crow = Math.hypot(x - fx, z - fz);
+      return crow < MIN_RIDE * 0.7 ? [] : [{ place: c.place, crow, weight: c.weight * (recent.has(c.place.name) ? RECENT_WEIGHT : 1) }];
+    });
+    let pool = options(this.resolve(scenario.to));
+    if (!pool.length) pool = options(this.places.map((place) => ({ place, weight: 1 }))).filter((c) => c.crow < LOCAL_RIDE);
+    for (const tier of tiers) {
+      const [lo, hi] = TIER_BAND[tier];
+      const ride = this.routeOne(from, pool.filter((c) => c.crow >= lo && c.crow < hi), 3);
+      if (ride) return ride;
+    }
+    // Only the far exits (a Mercer Island commuter): whichever of them routes.
+    return this.routeOne(from, pool, 4);
+  }
+
+  /**
+   * Top up the waiting riders to OFFER_COUNT near `from`. Each of the slot's scenarios spreads its
+   * weight over its pickup places and the ones within PICKUP_REACH compete, so a kind of rider
+   * turns up as often as its slot weight says wherever its places are, and every neighbourhood
+   * with places has riders. Recently used places, far ones and riders like the ones already
+   * waiting come up less.
+   */
   private fillOffers(from: number) {
     if (this.offers.length >= OFFER_COUNT) return;
-    const scenarios = SCENARIOS.filter((s) => s.slots.includes(this.slot.id));
-    const starts = new Set(scenarios.flatMap((s) => s.from).map((n) => this.byName.get(n)).filter((p): p is Place => !!p && p !== this.lastPlace));
-    const reachable = this.ranked(from, [...starts]);
-    while (this.offers.length < OFFER_COUNT) {
+    const [hx, , hz] = this.router.graph.nodes[from];
+    const recent = new Set(this.recent);
+    const candidates: { scenario: Scenario; place: Place; crow: number; weight: number }[] = [];
+    for (const scenario of SCENARIOS) {
+      if (!scenario.slots.includes(this.slot.id)) continue;
+      const list = this.resolve(scenario.from);
+      const total = list.reduce((s, c) => s + c.weight, 0);
+      for (const c of list) {
+        if (c.place === this.lastPlace) continue;
+        const [x, z] = this.at(c.place);
+        const share = (scenario.weight * c.weight) / total;
+        candidates.push({ scenario, place: c.place, crow: Math.hypot(x - hx, z - hz), weight: share * (recent.has(c.place.name) ? RECENT_WEIGHT : 1) });
+      }
+    }
+    let pool = candidates.filter((c) => c.crow < PICKUP_REACH);
+    if (!pool.length) {
+      // Out past the last places (a far exit): the nearest few pickup places, whoever waits there.
+      const nearest = new Set<Place>();
+      for (const c of [...candidates].sort((a, b) => a.crow - b.crow)) {
+        if (nearest.size >= FALLBACK_PICKUPS) break;
+        nearest.add(c.place);
+      }
+      pool = candidates.filter((c) => nearest.has(c.place));
+    }
+    for (let tries = 0; this.offers.length < OFFER_COUNT && tries < OFFER_COUNT * 4; tries++) {
       const taken = new Set(this.offers.map((o) => o.place));
-      const near = reachable.filter((r) => !taken.has(r.place)).slice(0, DISPATCH_CHOICES);
-      if (!near.length) return;
-      const at = this.pick(near).place;
-      // Somebody different from who's already waiting, when the place allows it.
-      const here = scenarios.filter((s) => s.from.includes(at.name));
-      const fresh = here.filter((s) => !this.offers.some((o) => o.scenario === s));
-      const pool = fresh.length ? fresh : here;
-      let roll = this.random() * pool.reduce((s, sc) => s + sc.weight, 0);
-      const scenario = pool.find((s) => (roll -= s.weight) < 0) ?? pool[0];
-      const ride = this.destinationFor(at, scenario);
-      if (!ride) { reachable.splice(reachable.findIndex((r) => r.place === at), 1); continue; }
+      // Aim each offer at a ride length first, and favour riders who have somewhere to go at that
+      // length from where they stand: a stadium fan far from the stadium makes a long ride, so
+      // they wait when a long ride is due, and a bar-hopper with a bar round the corner when a
+      // short one is.
+      const tiers = this.tierOrder();
+      const [lo, hi] = TIER_BAND[tiers[0]];
+      const fits = (c: (typeof pool)[number]) => {
+        const [px, pz] = this.at(c.place);
+        return this.resolve(c.scenario.to).some((t) => {
+          if (t.place === c.place) return false;
+          const [x, z] = this.at(t.place);
+          const crow = Math.hypot(x - px, z - pz);
+          return crow >= lo && crow < hi;
+        });
+      };
+      const pick = this.draw(pool.filter((c) => !taken.has(c.place)).map((c) => ({
+        c,
+        weight: c.weight * (this.offers.some((o) => o.scenario === c.scenario) ? 0.25 : 1) * Math.max(0.25, 1 - (0.6 * c.crow) / PICKUP_REACH) * (fits(c) ? 1 : 0.15),
+      })))?.c;
+      if (!pick) return;
+      const at = pick.place;
+      if (at.node !== from && !this.router.route(from, at.node).length) { pool = pool.filter((c) => c.place !== at); continue; }
+      const { scenario } = pick;
+      const ride = this.destinationFor(at, scenario, tiers);
+      if (!ride) { pool = pool.filter((c) => c !== pick); continue; }
       const names = new Set([this.rider, ...this.offers.map((o) => o.rider)]);
       const [youngest, oldest] = scenario.profile.age;
       const patience = OFFER_PATIENCE[0] + this.random() * (OFFER_PATIENCE[1] - OFFER_PATIENCE[0]);
@@ -440,6 +572,7 @@ export class FareGame {
     this.phase = 'dropoff'; this.target = offer.dest; this.route = this.router.route(offer.place.node, offer.dest.node);
     this.from = offer.place.node; this.routeTimer = this.dwell = this.rideTime = this.rideStunts = this.rideIncidents = 0;
     this.rideDistance = offer.rideDistance; this.comfort = 100;
+    this.recent = [...this.recent, offer.place.name, offer.dest.name].slice(-RECENT_PLACES);
     this.rideBase = FLAG_DROP + offer.rideDistance * PER_METER; this.rideTips = 0;
     // Someone else starts waiting while you drive this one.
     this.fillOffers(offer.place.node);
