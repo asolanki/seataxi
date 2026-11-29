@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { FLAG, InstanceSet, POSE, STREETLIFE_UNIFORMS, blobMesh, humanFarGeometry, humanGeometry, packLook, rigMaterial, rigMesh, vehicleGeometry } from './streetlife-rig';
 import type { HeightSampler } from './streamtiles';
 import type { StreetNetwork } from './streets';
 
@@ -151,240 +152,22 @@ const NIGHT_PANTS = [0x121214, 0x1c1c22, 0x2a2a36];
 const NIGHT_ACCENT = [0xff3fa4, 0x39ffe0, 0xb36bff, 0xffe14a, 0xff5a36, 0x6bff7a];
 const JERSEY = [0xe63b2e, 0x2a9df4, 0xffd23a, 0x1fb57a, 0xff7ac8];
 const BIKE_FRAME = [0x2b2f36, 0xd63b2e, 0x1d6fd6, 0xe9e4d8, 0x2f8a5a];
-const BACKPACK = 0x1f2226;
+const BACKPACK = [0x1f2226, 0x2b2f36, 0x3a4a5c, 0x4a3a2a];
 const LIME = 0x5fd400;
 const SCOOTER_HELMET = [0x222222, 0xffffff, LIME];
+const BIKE_HELMET = [0xffffff, 0x222222, 0xff4f2a, 0x2a9df4];
+/** Seattle layers: fleece and puffer vests (the tech uniform) and rain shells. */
+const FLEECE = [0x1f2a3d, 0x2b2b2e, 0x4a5240, 0x5b6470, 0x2e4057, 0x6b3a2a];
+const SHELL = [0x1d6b6b, 0xe2672a, 0x24272c, 0xd6b52a, 0xb3322b, 0x3b5f8a, 0x4a5240];
+const BEANIE = [0x2b2b2e, 0x6b3a2a, 0xc23b3b, 0x2e4057, 0xd6b52a, 0x4a5240, 0xe9e0c9];
+const UMBRELLA = [0x1a1a1e, 0xc23b3b, 0x2a9df4, 0xf2c230, 0x69be28, 0x002244, 0x7b4bd6];
 
-/** Vertex slots: 0 = baked vertex color, 1 = instanceColor, 2.. = packed per-instance palette. */
-const enum Slot {
-  Fixed = 0,
-  Shirt = 1,
-  Pants = 2,
-  Skin = 3,
-  Hair = 4,
-  Badge = 5,
-  Hat = 6,
-  Bag = 7,
-}
-const enum Limb {
-  None = 0,
-  LegL = 1,
-  LegR = 2,
-  ArmL = 3,
-  ArmR = 4,
-}
-const HIP_Y = 0.9;
-const SHOULDER_Y = 1.45;
-
-/**
- * Per-vertex aRig = (slot, limb, pivot y, vehicle kind tag). Per-instance iAnim = (gait phase,
- * leg swing, arms-up 0..1, arm swing | vehicle kind). Humans also carry iPalA = (pants, skin,
- * hair, badge) and iPalB = (hat, bag, leg base angle, arm base angle), colors packed as sRGB
- * 0xRRGGBB, negative = part hidden. Limbs swing about X through their pivot; vehicle meshes
- * collapse the parts that don't match the instance's kind, so every kind shares one draw.
- */
-const RIG_GLSL = /* glsl */ `
-attribute vec4 aRig;
-attribute vec4 iAnim;
-#ifdef SL_HUMAN
-attribute vec4 iPalA;
-attribute vec4 iPalB;
-#endif
-float slAngle() {
-  float limb = aRig.y;
-  if (limb < 0.5) return 0.0;
-  bool arm = limb > 2.5;
-  float s = (limb < 1.5 || limb > 3.5) ? 1.0 : -1.0;
-#ifdef SL_HUMAN
-  float base = arm ? iPalB.w : iPalB.z;
-  float amp = arm ? iAnim.w : iAnim.y;
-#else
-  float base = 0.0;
-  float amp = iAnim.y;
-#endif
-  float a = base + sin(iAnim.x) * amp * s;
-  return arm ? mix(a, -2.7, iAnim.z) : a;
-}
-vec3 slRotX(vec3 v, float a) {
-  float c = cos(a);
-  float s = sin(a);
-  return vec3(v.x, v.y * c - v.z * s, v.y * s + v.z * c);
-}
-bool slHidden() {
-#ifdef SL_HUMAN
-  if (aRig.x > 6.5) return iPalB.y < 0.0;
-  if (aRig.x > 5.5) return iPalB.x < 0.0;
-  if (aRig.x > 4.5) return iPalA.w < 0.0;
-  return false;
-#else
-  return aRig.w > 0.5 && abs(aRig.w - iAnim.w) > 0.5;
-#endif
-}
-vec3 slUnpack(float v) {
-  float r = floor(v / 65536.0);
-  float g = floor((v - r * 65536.0) / 256.0);
-  float b = v - r * 65536.0 - g * 256.0;
-  return pow(vec3(r, g, b) / 255.0, vec3(2.2));
-}
-`;
-
-const BEGIN_GLSL = /* glsl */ `
-#include <begin_vertex>
-transformed = slRotX(transformed - vec3(0.0, aRig.z, 0.0), slAngle()) + vec3(0.0, aRig.z, 0.0);
-if (slHidden()) transformed = vec3(0.0, 1.2, 0.0);
-`;
-
-const COLOR_GLSL = /* glsl */ `
-vColor = vec4(1.0);
-vColor.rgb *= color;
-if (aRig.x > 0.5) {
-  vec3 slc = instanceColor.rgb;
-#ifdef SL_HUMAN
-  if (aRig.x > 6.5) slc = slUnpack(iPalB.y);
-  else if (aRig.x > 5.5) slc = slUnpack(iPalB.x);
-  else if (aRig.x > 4.5) slc = slUnpack(iPalA.w);
-  else if (aRig.x > 3.5) slc = slUnpack(iPalA.z);
-  else if (aRig.x > 2.5) slc = slUnpack(iPalA.y);
-  else if (aRig.x > 1.5) slc = slUnpack(iPalA.x);
-#endif
-  vColor.rgb *= slc;
-}
-`;
-
-function rigMaterial<T extends THREE.Material>(material: T, human: boolean): T {
-  if (human) material.defines = { SL_HUMAN: '' };
-  material.onBeforeCompile = (shader) => {
-    shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', `#include <common>\n${RIG_GLSL}`)
-      .replace('#include <beginnormal_vertex>', '#include <beginnormal_vertex>\nobjectNormal = slRotX(objectNormal, slAngle());')
-      .replace('#include <begin_vertex>', BEGIN_GLSL)
-      .replace('#include <color_vertex>', COLOR_GLSL);
-  };
-  material.customProgramCacheKey = () => (human ? 'streetlife-human' : 'streetlife-vehicle');
-  return material;
-}
-
-/** Merges posed primitives into one rigged geometry (position, normal, color, aRig). */
-class RigBuilder {
-  private readonly pos: number[] = [];
-  private readonly nor: number[] = [];
-  private readonly col: number[] = [];
-  private readonly rig: number[] = [];
-  private readonly idx: number[] = [];
-  private readonly color = new THREE.Color();
-  private readonly m = new THREE.Matrix4();
-  private readonly q = new THREE.Quaternion();
-  private readonly v = new THREE.Vector3();
-
-  add(geo: THREE.BufferGeometry, color: number, slot: Slot, limb = Limb.None, pivot = 0, tag = -1) {
-    const base = this.pos.length / 3;
-    const p = geo.getAttribute('position');
-    const n = geo.getAttribute('normal');
-    if (slot === Slot.Fixed) this.color.setHex(color);
-    else this.color.setRGB(1, 1, 1);
-    for (let i = 0; i < p.count; i++) {
-      this.pos.push(p.getX(i), p.getY(i), p.getZ(i));
-      this.nor.push(n.getX(i), n.getY(i), n.getZ(i));
-      this.col.push(this.color.r, this.color.g, this.color.b);
-      this.rig.push(slot, limb, pivot, tag);
-    }
-    if (geo.index) for (let i = 0; i < geo.index.count; i++) this.idx.push(base + geo.index.getX(i));
-    else for (let i = 0; i < p.count; i++) this.idx.push(base + i);
-    geo.dispose();
-  }
-
-  box(w: number, h: number, d: number, x: number, y: number, z: number, color: number, slot: Slot, limb = Limb.None, pivot = 0, tag = -1) {
-    this.add(new THREE.BoxGeometry(w, h, d).translate(x, y, z), color, slot, limb, pivot, tag);
-  }
-
-  /** A square bar of thickness t from (x1,y1,z1) to (x2,y2,z2). */
-  beam(x1: number, y1: number, z1: number, x2: number, y2: number, z2: number, t: number, color: number, slot: Slot, tag = -1, limb = Limb.None, pivot = 0) {
-    this.v.set(x2 - x1, y2 - y1, z2 - z1);
-    const len = this.v.length();
-    this.q.setFromUnitVectors(new THREE.Vector3(0, 0, 1), this.v.normalize());
-    this.m.compose(new THREE.Vector3((x1 + x2) / 2, (y1 + y2) / 2, (z1 + z2) / 2), this.q, new THREE.Vector3(1, 1, 1));
-    this.add(new THREE.BoxGeometry(t, t, len).applyMatrix4(this.m), color, slot, limb, pivot, tag);
-  }
-
-  build(): THREE.BufferGeometry {
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(this.pos, 3));
-    geo.setAttribute('normal', new THREE.Float32BufferAttribute(this.nor, 3));
-    geo.setAttribute('color', new THREE.Float32BufferAttribute(this.col, 3));
-    geo.setAttribute('aRig', new THREE.Float32BufferAttribute(this.rig, 4));
-    geo.setIndex(this.idx);
-    return geo;
-  }
-}
-
-/** A low-poly person facing +Z, feet at y = 0, standing ~1.75 m. */
-function humanGeometry(): THREE.BufferGeometry {
-  const b = new RigBuilder();
-  const shoe = 0x2b2b2b;
-  for (const [x, limb] of [[-0.1, Limb.LegL], [0.1, Limb.LegR]] as const) {
-    b.box(0.15, 0.84, 0.17, x, HIP_Y - 0.42, 0, 0, Slot.Pants, limb, HIP_Y);
-    b.box(0.16, 0.08, 0.26, x, 0.04, 0.04, shoe, Slot.Fixed, limb, HIP_Y);
-  }
-  b.box(0.42, 0.6, 0.24, 0, 1.2, 0, 0, Slot.Shirt);
-  for (const [x, limb] of [[-0.27, Limb.ArmL], [0.27, Limb.ArmR]] as const) {
-    b.box(0.11, 0.56, 0.12, x, SHOULDER_Y - 0.28, 0, 0, Slot.Shirt, limb, SHOULDER_Y);
-    b.box(0.09, 0.1, 0.1, x, SHOULDER_Y - 0.62, 0, 0, Slot.Skin, limb, SHOULDER_Y);
-  }
-  b.box(0.1, 0.06, 0.1, 0, 1.52, 0, 0, Slot.Skin);
-  b.box(0.22, 0.25, 0.24, 0, 1.66, 0, 0, Slot.Skin);
-  b.box(0.24, 0.08, 0.26, 0, 1.8, -0.005, 0, Slot.Hair);
-  b.box(0.24, 0.18, 0.06, 0, 1.71, -0.11, 0, Slot.Hair);
-  b.box(0.27, 0.08, 0.29, 0, 1.84, 0, 0, Slot.Hat);
-  // Lanyard: two straps from the collar down to the badge.
-  b.beam(-0.08, 1.49, 0.125, 0, 1.3, 0.128, 0.022, 0, Slot.Badge);
-  b.beam(0.08, 1.49, 0.125, 0, 1.3, 0.128, 0.022, 0, Slot.Badge);
-  b.box(0.09, 0.12, 0.02, 0, 1.24, 0.13, 0, Slot.Badge);
-  b.box(0.3, 0.36, 0.12, 0, 1.24, -0.18, 0, Slot.Bag);
-  return b.build();
-}
-
-/** Scooter (tag 1), bicycle (tag 2) and delivery robot (tag 3), all facing +Z, in one geometry. */
-function vehicleGeometry(): THREE.BufferGeometry {
-  const b = new RigBuilder();
-  const tyre = 0x1c1c1e;
-  // ---- Lime scooter ----
-  b.box(0.16, 0.06, 0.82, 0, 0.12, 0, LIME, Slot.Fixed, Limb.None, 0, Kind.Scooter);
-  b.beam(0, 0.12, 0.38, 0, 1.0, 0.44, 0.05, LIME, Slot.Fixed, Kind.Scooter);
-  b.box(0.48, 0.04, 0.04, 0, 1.0, 0.44, 0x2b2b2b, Slot.Fixed, Limb.None, 0, Kind.Scooter);
-  b.box(0.06, 0.12, 0.08, 0, 0.75, 0.43, 0xffffff, Slot.Fixed, Limb.None, 0, Kind.Scooter);
-  for (const z of [-0.38, 0.42]) {
-    b.add(new THREE.CylinderGeometry(0.1, 0.1, 0.05, 10).rotateZ(Math.PI / 2).translate(0, 0.1, z), tyre, Slot.Fixed, Limb.None, 0, Kind.Scooter);
-  }
-  // ---- bicycle ----
-  for (const z of [-0.52, 0.52]) {
-    b.add(new THREE.TorusGeometry(0.33, 0.035, 4, 14).rotateY(Math.PI / 2).translate(0, 0.34, z), tyre, Slot.Fixed, Limb.None, 0, Kind.Cyclist);
-  }
-  const seat = [0, 0.86, -0.18] as const;
-  const head = [0, 0.84, 0.36] as const;
-  const crank = [0, 0.32, 0.02] as const;
-  const frame = (a: readonly number[], c: readonly number[]) => b.beam(a[0], a[1], a[2], c[0], c[1], c[2], 0.045, 0, Slot.Shirt, Kind.Cyclist);
-  frame(seat, head);
-  frame(head, crank);
-  frame(seat, crank);
-  frame(crank, [0, 0.34, -0.52]);
-  frame(seat, [0, 0.34, -0.52]);
-  frame(head, [0, 0.34, 0.52]);
-  b.box(0.12, 0.05, 0.24, 0, 0.92, -0.2, 0x1a1a1a, Slot.Fixed, Limb.None, 0, Kind.Cyclist);
-  b.box(0.52, 0.04, 0.04, 0, 1.0, 0.4, 0x1a1a1a, Slot.Fixed, Limb.None, 0, Kind.Cyclist);
-  b.beam(0, 0.84, 0.36, 0, 1.0, 0.4, 0.04, 0x1a1a1a, Slot.Fixed, Kind.Cyclist);
-  // ---- six-wheeled sidewalk delivery robot with its tall safety flag ----
-  b.box(0.58, 0.36, 0.72, 0, 0.42, 0, 0xf4f4f0, Slot.Fixed, Limb.None, 0, Kind.Robot);
-  b.box(0.54, 0.06, 0.66, 0, 0.63, 0, 0xdcdcd6, Slot.Fixed, Limb.None, 0, Kind.Robot);
-  b.box(0.4, 0.06, 0.02, 0, 0.5, 0.365, 0x22262c, Slot.Fixed, Limb.None, 0, Kind.Robot);
-  for (const x of [-0.32, 0.32]) {
-    for (const z of [-0.26, 0, 0.26]) {
-      b.add(new THREE.CylinderGeometry(0.12, 0.12, 0.08, 10).rotateZ(Math.PI / 2).translate(x, 0.12, z), 0x2a2d33, Slot.Fixed, Limb.None, 0, Kind.Robot);
-    }
-  }
-  b.box(0.025, 1.45, 0.025, 0.2, 1.36, -0.3, 0xdddddd, Slot.Fixed, Limb.None, 0, Kind.Robot);
-  b.box(0.015, 0.22, 0.34, 0.2, 1.96, -0.47, 0xff6a00, Slot.Fixed, Limb.None, 0, Kind.Robot);
-  return b.build();
-}
+/** Agents farther than this from the taxi draw as the low-detail silhouette. */
+const LOD_RADIUS = 120;
+/** Taxi speeds (m/s) over which heads start, then fully, turning to look at it. */
+const LOOK_SPEED: [number, number] = [2, 7];
+/** Blob shadow half sizes (width, length) per kind. */
+const BLOB: [number, number][] = [[0.34, 0.34], [0.3, 0.55], [0.32, 0.85], [0.42, 0.5]];
 
 /** One agent; allocated once per pool slot and reused across spawns. */
 class Agent {
@@ -445,38 +228,33 @@ class Agent {
   py = 0;
   yaw = 0;
   lastMiss = -1e9;
-  // Looks.
-  scale = 1;
+  // Looks: colours are sRGB 0xRRGGBB, the outfit word is packLook (see streetlife-rig.ts).
   phase = 0;
   legAmp = 0;
-  armAmp = 0;
-  shirtR = 1;
-  shirtG = 1;
-  shirtB = 1;
+  top = 0;
   pants = 0;
   skin = 0;
   hair = 0;
-  badge = -1;
-  hat = -1;
-  bag = -1;
-  legBase = 0;
-  armBase = 0;
-  frameR = 0;
-  frameG = 0;
-  frameB = 0;
+  hat = 0;
+  gear = 0;
+  accent = 0;
+  outfit = 0;
+  frame = 0;
   readonly miss = { id: 0, label: '' };
 }
 
 const pick = <T>(list: readonly T[]) => list[Math.floor(Math.random() * list.length)];
 const range = (r: readonly [number, number]) => r[0] + Math.random() * (r[1] - r[0]);
+const chance = (p: number) => Math.random() < p;
 
 /**
  * Street life: pedestrians on the sidewalks (daytime lanyards and tourists, or the Capitol Hill
  * night crowd), Lime scooters and cyclists at the road edge, and six-wheeled delivery robots,
  * kept alive in a ring around the taxi. Agents walk the real street polylines at sidewalk or
  * bike-lane offsets, turn corners onto connected roads, wait at crossings, and comedically leap
- * out of the taxi's way — they can't be hit and have no colliders. Two instanced draws (people,
- * vehicles), each with a matching shadow draw; limbs animate in the vertex shader.
+ * out of the taxi's way — they can't be hit and have no colliders. Four instanced draws (people,
+ * distant people, vehicles, blob shadows); limbs, glances and rain gear are posed in the vertex
+ * shader, so the per-agent CPU work is the simulation plus a few float writes.
  */
 export class StreetLife {
   /** Things the taxi slipped past this frame within the near-miss gap. Reset each update. */
@@ -502,13 +280,10 @@ export class StreetLife {
   private hasCar = false;
   private readonly lastCar = new THREE.Vector3();
 
-  private readonly humans: THREE.InstancedMesh;
-  private readonly vehicles: THREE.InstancedMesh;
-  private readonly humanAnim: THREE.InstancedBufferAttribute;
-  private readonly humanPalA: THREE.InstancedBufferAttribute;
-  private readonly humanPalB: THREE.InstancedBufferAttribute;
-  private readonly vehicleAnim: THREE.InstancedBufferAttribute;
-  private readonly dummy = new THREE.Object3D();
+  private readonly near: InstanceSet;
+  private readonly far: InstanceSet;
+  private readonly vehicles: InstanceSet;
+  private readonly blobs: InstanceSet;
 
   constructor(
     scene: THREE.Scene,
@@ -547,19 +322,13 @@ export class StreetLife {
 
     this.pools = CAPACITY.map((cap) => Array.from({ length: cap }, () => new Agent()));
 
-    const humanGeo = humanGeometry();
-    this.humanAnim = new THREE.InstancedBufferAttribute(new Float32Array(HUMAN_CAPACITY * 4), 4);
-    this.humanPalA = new THREE.InstancedBufferAttribute(new Float32Array(HUMAN_CAPACITY * 4), 4);
-    this.humanPalB = new THREE.InstancedBufferAttribute(new Float32Array(HUMAN_CAPACITY * 4), 4);
-    humanGeo.setAttribute('iAnim', this.humanAnim);
-    humanGeo.setAttribute('iPalA', this.humanPalA);
-    humanGeo.setAttribute('iPalB', this.humanPalB);
-    this.humans = this.instanced(humanGeo, HUMAN_CAPACITY, gradient, true);
-    const vehicleGeo = vehicleGeometry();
-    this.vehicleAnim = new THREE.InstancedBufferAttribute(new Float32Array(VEHICLE_CAPACITY * 4), 4);
-    vehicleGeo.setAttribute('iAnim', this.vehicleAnim);
-    this.vehicles = this.instanced(vehicleGeo, VEHICLE_CAPACITY, gradient, false);
-    scene.add(this.humans, this.vehicles);
+    const material = rigMaterial(gradient, true);
+    const humanLayout = { iPos: 4, iAnim: 4, iPalA: 4, iPalB: 4 };
+    this.near = new InstanceSet(rigMesh(humanGeometry().geometry, material, 'streetlife-people'), humanLayout, HUMAN_CAPACITY);
+    this.far = new InstanceSet(rigMesh(humanFarGeometry().geometry, material, 'streetlife-people-far'), humanLayout, HUMAN_CAPACITY);
+    this.vehicles = new InstanceSet(rigMesh(vehicleGeometry(), rigMaterial(gradient, false), 'streetlife-vehicles'), { iPos: 4, iVeh: 4 }, VEHICLE_CAPACITY);
+    this.blobs = new InstanceSet(blobMesh(), { iBlob: 4, iBlobSize: 2 }, HUMAN_CAPACITY + CAPACITY[Kind.Robot]);
+    scene.add(this.near.mesh, this.far.mesh, this.vehicles.mesh, this.blobs.mesh);
   }
 
   setMix(mix: StreetLifeMix) {
@@ -592,8 +361,11 @@ export class StreetLife {
     }
 
     const speed = Math.hypot(car.velocity.x, car.velocity.z);
-    let h = 0;
+    STREETLIFE_UNIFORMS.slTaxi.value.set(cp.x, cp.y, cp.z, THREE.MathUtils.smoothstep(speed, LOOK_SPEED[0], LOOK_SPEED[1]));
+    let n = 0;
+    let f = 0;
     let v = 0;
+    let b = 0;
     for (let k = 0; k < 4; k++) {
       const pool = this.pools[k];
       for (let i = 0; i < this.live[k]; i++) {
@@ -601,33 +373,22 @@ export class StreetLife {
         this.step(a, dt);
         this.react(a, dt, car, speed, time);
         this.animate(a, dt);
-        if (k !== Kind.Robot) this.writeHuman(a, h++);
-        if (k !== Kind.Ped) this.writeVehicle(a, v++);
+        const hop = a.hopT < 1 ? 4 * DODGE_HOP * a.hopT * (1 - a.hopT) : 0;
+        if (k !== Kind.Robot) {
+          if ((a.px - cp.x) ** 2 + (a.pz - cp.z) ** 2 > LOD_RADIUS * LOD_RADIUS) this.writeHuman(a, this.far, f++, hop);
+          else this.writeHuman(a, this.near, n++, hop);
+        }
+        if (k !== Kind.Ped) this.writeVehicle(a, v++, hop);
+        this.writeBlob(a, b++, hop);
       }
     }
-    this.humans.count = h;
-    this.vehicles.count = v;
-    this.humans.instanceMatrix.needsUpdate = this.vehicles.instanceMatrix.needsUpdate = true;
-    this.humans.instanceColor!.needsUpdate = this.vehicles.instanceColor!.needsUpdate = true;
-    this.humanAnim.needsUpdate = this.humanPalA.needsUpdate = this.humanPalB.needsUpdate = this.vehicleAnim.needsUpdate = true;
+    this.near.commit(n);
+    this.far.commit(f);
+    this.vehicles.commit(v);
+    this.blobs.commit(b);
   }
 
   // ---------------------------------------------------------------- setup
-
-  private instanced(geo: THREE.BufferGeometry, count: number, gradient: THREE.Texture, human: boolean) {
-    const material = rigMaterial(new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: gradient }), human);
-    const mesh = new THREE.InstancedMesh(geo, material, count);
-    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(count * 3), 3);
-    mesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
-    mesh.customDepthMaterial = rigMaterial(new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking }), human);
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    mesh.frustumCulled = false;
-    mesh.count = 0;
-    mesh.name = human ? 'streetlife-people' : 'streetlife-vehicles';
-    return mesh;
-  }
 
   private buildNodes() {
     const ids = new Map<number, number>();
@@ -837,82 +598,138 @@ export class StreetLife {
   // ---------------------------------------------------------------- looks
 
   private dress(a: Agent, kind: Kind) {
-    a.badge = a.hat = a.bag = -1;
-    a.legBase = a.armBase = 0;
-    a.scale = 0.93 + Math.random() * 0.12;
-    a.skin = pick(SKIN);
-    a.hair = pick(HAIR);
     if (kind === Kind.Ped) {
       const r = Math.random();
       this.dressPed(a, Math.random() < this.night ? Look.Night : r < 0.5 ? Look.Tech : r < 0.85 ? Look.Tourist : Look.Jogger);
-    } else if (kind === Kind.Scooter) {
+      return;
+    }
+    a.skin = pick(SKIN);
+    a.hair = pick(HAIR);
+    a.gear = pick(BACKPACK);
+    a.accent = 0;
+    let flags = 0;
+    if (kind === Kind.Scooter) {
       a.look = Look.ScooterRider;
-      this.shirt(a, Math.random() < this.night ? pick(NIGHT_SHIRT) : pick(Math.random() < 0.5 ? TECH_SHIRT : TOURIST_SHIRT));
-      a.pants = pick(Math.random() < this.night ? NIGHT_PANTS : TECH_PANTS);
-      a.hat = Math.random() < 0.35 ? pick(SCOOTER_HELMET) : -1;
-      a.bag = Math.random() < 0.5 ? BACKPACK : -1;
-      a.legBase = 0;
-      a.armBase = -0.85;
+      const night = Math.random() < this.night;
+      a.top = night ? pick(NIGHT_SHIRT) : chance(0.3) ? pick(SHELL) : pick(chance(0.5) ? TECH_SHIRT : TOURIST_SHIRT);
+      a.pants = pick(night ? NIGHT_PANTS : TECH_PANTS);
+      a.hat = pick(SCOOTER_HELMET);
+      if (chance(0.35)) flags |= FLAG.beanie;
+      if (chance(0.5)) flags |= FLAG.backpack;
+      if (chance(0.3)) flags |= FLAG.hoodie;
+      if (chance(0.6)) flags |= FLAG.longSleeves;
+      this.outfit(a, flags, POSE.scooter);
     } else if (kind === Kind.Cyclist) {
       a.look = Look.CyclistRider;
-      this.shirt(a, pick(JERSEY));
+      a.top = pick(JERSEY);
       a.pants = 0x1a1a1e;
-      a.hat = pick([0xffffff, 0x222222, 0xff4f2a, 0x2a9df4]);
-      a.bag = Math.random() < 0.3 ? BACKPACK : -1;
-      a.legBase = -0.1;
-      a.armBase = -1.15;
-      this.scratchColor.setHex(pick(BIKE_FRAME));
-      a.frameR = this.scratchColor.r;
-      a.frameG = this.scratchColor.g;
-      a.frameB = this.scratchColor.b;
+      a.hat = pick(BIKE_HELMET);
+      a.frame = pick(BIKE_FRAME);
+      flags = FLAG.beanie;
+      if (chance(0.3)) flags |= FLAG.backpack;
+      if (chance(0.5)) flags |= FLAG.shorts;
+      if (chance(0.4)) flags |= FLAG.longSleeves;
+      this.outfit(a, flags, POSE.cyclist);
     } else {
       a.look = Look.Robot;
-      a.scale = 1;
     }
   }
 
   private dressPed(a: Agent, look: Look) {
     a.look = look;
-    a.badge = a.hat = a.bag = -1;
-    a.legBase = a.armBase = 0;
-    a.scale = 0.93 + Math.random() * 0.12;
     a.skin = pick(SKIN);
     a.hair = pick(HAIR);
+    a.gear = pick(BACKPACK);
+    a.hat = pick(BEANIE);
+    a.accent = 0;
+    let flags = 0;
+    let pose: number = POSE.walk;
     if (look === Look.Tech) {
-      this.shirt(a, pick(TECH_SHIRT));
+      // The South Lake Union uniform: fleece vest or rain shell, lanyard, backpack. No umbrella.
+      const layer = Math.random();
+      if (layer < 0.4) {
+        a.top = pick(FLEECE);
+        flags |= FLAG.puffer | FLAG.longSleeves;
+      } else if (layer < 0.65) {
+        a.top = pick(SHELL);
+        flags |= FLAG.hoodie | FLAG.longSleeves;
+      } else {
+        a.top = pick(TECH_SHIRT);
+        if (chance(0.6)) flags |= FLAG.longSleeves;
+        if (chance(0.3)) flags |= FLAG.hoodie;
+      }
       a.pants = pick(TECH_PANTS);
-      a.badge = pick(BADGE);
-      a.bag = Math.random() < 0.7 ? BACKPACK : -1;
+      if (chance(0.85)) {
+        flags |= FLAG.lanyard;
+        a.accent = pick(BADGE);
+      }
+      if (chance(0.7)) flags |= FLAG.backpack;
+      if (chance(0.12)) flags |= FLAG.beanie;
     } else if (look === Look.Tourist) {
-      this.shirt(a, pick(TOURIST_SHIRT));
+      if (chance(0.25)) {
+        a.top = pick(SHELL);
+        flags |= FLAG.puffer | FLAG.longSleeves;
+      } else {
+        a.top = pick(TOURIST_SHIRT);
+        if (chance(0.3)) flags |= FLAG.longSleeves;
+      }
       a.pants = pick(TOURIST_PANTS);
-      a.hat = Math.random() < 0.45 ? pick(TOURIST_HAT) : -1;
-      a.bag = Math.random() < 0.5 ? pick(TOURIST_BAG) : -1;
+      if (chance(0.3)) flags |= FLAG.shorts;
+      if (chance(0.45)) {
+        flags |= FLAG.cap;
+        a.hat = pick(TOURIST_HAT);
+      }
+      const bag = Math.random();
+      if (bag < 0.3) {
+        flags |= FLAG.tote;
+        a.gear = pick(TOURIST_BAG);
+      } else if (bag < 0.55) flags |= FLAG.backpack;
+      // Visitors packed an umbrella; the locals can tell.
+      if (chance(0.65)) {
+        flags |= FLAG.umbrella;
+        a.accent = pick(UMBRELLA);
+      }
     } else if (look === Look.Jogger) {
-      this.shirt(a, pick(JOG_SHIRT));
+      a.top = pick(JOG_SHIRT);
       a.pants = 0x18181c;
-      a.hat = Math.random() < 0.4 ? pick([0x18181c, 0xffffff]) : -1;
+      if (chance(0.6)) flags |= FLAG.shorts;
+      if (chance(0.3)) flags |= FLAG.longSleeves;
+      if (chance(0.4)) {
+        flags |= FLAG.cap;
+        a.hat = pick([0x18181c, 0xffffff]);
+      }
       a.speed = range(JOG_SPEED);
-      a.armBase = -0.5;
+      pose = POSE.jog;
     } else {
-      this.shirt(a, pick(NIGHT_SHIRT));
+      a.top = pick(NIGHT_SHIRT);
       a.pants = pick(NIGHT_PANTS);
-      if (Math.random() < 0.35) a.hair = pick(HAIR_DYED);
-      a.hat = Math.random() < 0.35 ? pick(NIGHT_ACCENT) : -1;
-      a.bag = Math.random() < 0.35 ? pick(NIGHT_ACCENT) : -1;
+      if (chance(0.3)) flags |= FLAG.puffer;
+      if (chance(0.4)) flags |= FLAG.hoodie;
+      if (chance(0.7)) flags |= FLAG.longSleeves;
+      if (chance(0.35)) a.hair = pick(HAIR_DYED);
+      if (chance(0.25)) flags |= FLAG.beanie;
+      else if (chance(0.15)) {
+        flags |= FLAG.cap;
+        a.hat = pick(NIGHT_ACCENT);
+      }
+      if (chance(0.3)) {
+        flags |= FLAG.tote;
+        a.gear = pick(NIGHT_ACCENT);
+      }
       // The lanyard, Capitol Hill edition: a glow-stick necklace.
-      a.badge = Math.random() < 0.4 ? pick(NIGHT_ACCENT) : -1;
+      if (chance(0.4)) {
+        flags |= FLAG.lanyard | FLAG.glow;
+        a.accent = pick(NIGHT_ACCENT);
+      }
     }
+    this.outfit(a, flags, pose);
   }
 
-  private shirt(a: Agent, hex: number) {
-    this.scratchColor.setHex(hex);
-    a.shirtR = this.scratchColor.r;
-    a.shirtG = this.scratchColor.g;
-    a.shirtB = this.scratchColor.b;
+  /** Pack the outfit word: some long hair, a per-person rain tolerance, and a height. */
+  private outfit(a: Agent, flags: number, pose: number) {
+    if (chance(0.35)) flags |= FLAG.longHair;
+    a.outfit = packLook(flags, pose, Math.floor(Math.random() * 16), 3 + Math.floor(Math.random() * 13));
   }
-
-  private readonly scratchColor = new THREE.Color();
 
   // ---------------------------------------------------------------- movement
 
@@ -1221,85 +1038,68 @@ export class StreetLife {
     const walking = a.moving > 0.05 && a.leap <= 0;
     if (a.kind === Kind.Ped) {
       if (walking) a.phase += (dt * a.moving * Math.PI) / STRIDE;
-      const jog = a.look === Look.Jogger;
-      a.legAmp += ((walking ? (jog ? 0.8 : 0.5) : 0) - a.legAmp) * Math.min(1, dt * 8);
-      a.armAmp += ((walking ? (jog ? 0.9 : 0.4) : 0) - a.armAmp) * Math.min(1, dt * 8);
+      a.legAmp += ((walking ? (a.look === Look.Jogger ? 0.8 : 0.5) : 0) - a.legAmp) * Math.min(1, dt * 8);
     } else if (a.kind === Kind.Cyclist) {
       if (a.moving > 0.05) a.phase += dt * a.moving * 1.6;
       a.legAmp = 0.35;
-      a.armAmp = 0;
     } else if (a.kind === Kind.Scooter) {
       a.phase = Math.PI / 2;
       a.legAmp = 0.22;
-      a.armAmp = 0;
     }
+    // Keep the gait phase small: the shader takes its sine in 32-bit floats.
+    if (a.phase > Math.PI * 2) a.phase -= Math.PI * 2;
   }
 
   // ---------------------------------------------------------------- drawing
 
-  private hop(a: Agent) {
-    return a.hopT < 1 ? 4 * DODGE_HOP * a.hopT * (1 - a.hopT) : 0;
+  /** Pose and outfit for the person shader (pitch, lift, arm swing and bob come from the pose bits). */
+  private writeHuman(a: Agent, set: InstanceSet, i: number, hop: number) {
+    const pos = set.arrays[0];
+    const anim = set.arrays[1];
+    const palA = set.arrays[2];
+    const palB = set.arrays[3];
+    const j = i * 4;
+    pos[j] = a.px;
+    pos[j + 1] = a.py + hop;
+    pos[j + 2] = a.pz;
+    pos[j + 3] = a.yaw;
+    anim[j] = a.phase;
+    anim[j + 1] = a.legAmp;
+    anim[j + 2] = a.up;
+    anim[j + 3] = a.roll;
+    palA[j] = a.top;
+    palA[j + 1] = a.pants;
+    palA[j + 2] = a.skin;
+    palA[j + 3] = a.hair;
+    palB[j] = a.hat;
+    palB[j + 1] = a.gear;
+    palB[j + 2] = a.accent;
+    palB[j + 3] = a.outfit;
   }
 
-  private writeHuman(a: Agent, i: number) {
-    let lift = 0;
-    let pitch = 0;
-    let bob = 0;
-    let back = 0;
-    if (a.kind === Kind.Ped) {
-      bob = Math.abs(Math.sin(a.phase)) * 0.06 * (a.legAmp / 0.5);
-      pitch = a.look === Look.Jogger ? 0.08 : 0;
-    } else if (a.kind === Kind.Scooter) {
-      lift = 0.15;
-      pitch = 0.06;
-    } else {
-      // Hips over the saddle: the forward lean pivots at the feet, so start further back.
-      lift = 0.1;
-      pitch = 0.3;
-      back = 0.45;
-    }
-    const o = this.dummy;
-    o.position.set(a.px - Math.sin(a.yaw) * back, a.py + lift + bob + this.hop(a), a.pz - Math.cos(a.yaw) * back);
-    o.rotation.set(pitch, a.yaw, a.roll, 'YXZ');
-    o.scale.setScalar(a.scale);
-    o.updateMatrix();
-    this.humans.setMatrixAt(i, o.matrix);
-    const color = this.humans.instanceColor!.array as Float32Array;
-    color[i * 3] = a.shirtR;
-    color[i * 3 + 1] = a.shirtG;
-    color[i * 3 + 2] = a.shirtB;
-    const anim = this.humanAnim.array as Float32Array;
-    anim[i * 4] = a.phase;
-    anim[i * 4 + 1] = a.legAmp;
-    anim[i * 4 + 2] = a.up;
-    anim[i * 4 + 3] = a.armAmp;
-    const pa = this.humanPalA.array as Float32Array;
-    pa[i * 4] = a.pants;
-    pa[i * 4 + 1] = a.skin;
-    pa[i * 4 + 2] = a.hair;
-    pa[i * 4 + 3] = a.badge;
-    const pb = this.humanPalB.array as Float32Array;
-    pb[i * 4] = a.hat < 0 ? -1 : a.hat;
-    pb[i * 4 + 1] = a.bag;
-    pb[i * 4 + 2] = a.legBase;
-    pb[i * 4 + 3] = a.armBase;
+  private writeVehicle(a: Agent, i: number, hop: number) {
+    const pos = this.vehicles.arrays[0];
+    const veh = this.vehicles.arrays[1];
+    const j = i * 4;
+    pos[j] = a.px;
+    pos[j + 1] = a.py + hop;
+    pos[j + 2] = a.pz;
+    pos[j + 3] = a.yaw;
+    veh[j] = a.roll * (a.kind === Kind.Robot ? 0.5 : 1);
+    veh[j + 1] = a.kind;
+    veh[j + 2] = a.frame;
   }
 
-  private writeVehicle(a: Agent, i: number) {
-    const o = this.dummy;
-    o.position.set(a.px, a.py + this.hop(a), a.pz);
-    o.rotation.set(0, a.yaw, a.roll * (a.kind === Kind.Robot ? 0.5 : 1), 'YXZ');
-    o.scale.setScalar(1);
-    o.updateMatrix();
-    this.vehicles.setMatrixAt(i, o.matrix);
-    const color = this.vehicles.instanceColor!.array as Float32Array;
-    color[i * 3] = a.frameR;
-    color[i * 3 + 1] = a.frameG;
-    color[i * 3 + 2] = a.frameB;
-    const anim = this.vehicleAnim.array as Float32Array;
-    anim[i * 4] = 0;
-    anim[i * 4 + 1] = 0;
-    anim[i * 4 + 2] = 0;
-    anim[i * 4 + 3] = a.kind;
+  /** A soft contact shadow on the ground, shrinking as the agent leaps. */
+  private writeBlob(a: Agent, i: number, hop: number) {
+    const blob = this.blobs.arrays[0];
+    const size = this.blobs.arrays[1];
+    const shrink = 1 - hop * 0.6;
+    blob[i * 4] = a.px;
+    blob[i * 4 + 1] = a.py;
+    blob[i * 4 + 2] = a.pz;
+    blob[i * 4 + 3] = a.yaw;
+    size[i * 2] = BLOB[a.kind][0] * shrink;
+    size[i * 2 + 1] = BLOB[a.kind][1] * shrink;
   }
 }
