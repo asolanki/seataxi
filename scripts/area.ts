@@ -39,5 +39,23 @@ export const REGION = {
   east: -122.222,
 };
 
+/**
+ * The Eastside leg of the highway region: SR 520 from Evergreen Point across Yarrow and Hunts
+ * Point to its I-405 interchange in Bellevue, and I-405 north to Kirkland's NE 85th St exit,
+ * with the downtown streets west of it down to the waterfront. A second rectangle rather than
+ * a wider REGION: everything keyed to REGION's edges against AREA (the core's open map-edge
+ * sides, the far field's cached frame) keeps the meaning it has, and the leg adds only the
+ * ground the corridor needs. Its west edge is REGION's east edge, so the two share a border.
+ */
+export const REGION_EAST = {
+  south: 47.623,
+  west: REGION.east,
+  north: 47.69,
+  east: -122.173,
+};
+
+/** Every rectangle of the highway region; its ground is their union. */
+export const REGION_RECTS = [REGION, REGION_EAST] as const;
+
 export const CACHE_DIR = new URL('../data/cache/', import.meta.url);
 export const OUT_DIR = new URL('../public/map/', import.meta.url);

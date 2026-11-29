@@ -174,6 +174,9 @@ const REGION_PLACES: { name: string; lon: number; lat: number }[] = [
   // the exit is a real street, so its place is a core venue above (see VENUES).
   // I-90 exit 3 (Rainier Ave S), south stub: Beacon Hill at Rainier Ave S & S Genesee St.
   { name: 'Beacon Hill', lon: -122.30463, lat: 47.58682 },
+  // Kirkland's waterfront, at the west end of the street corridor highways.ts walks from I-405
+  // exit 18 (NE 85th St, then Central Way): Marina Park, where Central Way meets Lake St.
+  { name: 'Kirkland Marina Park', lon: -122.2082, lat: 47.6762 },
 ];
 /** The drivable highway region, structurally the subset of highways.ts' RegRoad the router reads. */
 export interface RegionRoad {

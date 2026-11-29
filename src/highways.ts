@@ -232,6 +232,35 @@ interface RegionChunk {
 }
 
 /**
+ * The vertices and triangles one region tile's collider needs. A trimesh collider keeps its own
+ * copy of the vertex array it is built from, so building every tile from the layer's whole
+ * buffer (hundreds of thousands of vertices) held that buffer once per tile in the physics
+ * world: gigabytes of vertex copies for the freeway region. `remap` is a scratch table, -1 where
+ * a vertex is unused, left all -1 again on return.
+ */
+function tileTrimesh(pos: Float32Array, tris: Uint32Array, remap: Int32Array): { vertices: Float32Array; indices: Uint32Array } {
+  const indices = new Uint32Array(tris.length);
+  const used: number[] = [];
+  for (let i = 0; i < tris.length; i++) {
+    const v = tris[i];
+    if (remap[v] < 0) {
+      remap[v] = used.length;
+      used.push(v);
+    }
+    indices[i] = remap[v];
+  }
+  const vertices = new Float32Array(used.length * 3);
+  for (let n = 0; n < used.length; n++) {
+    const v = used[n];
+    vertices[n * 3] = pos[v * 3];
+    vertices[n * 3 + 1] = pos[v * 3 + 1];
+    vertices[n * 3 + 2] = pos[v * 3 + 2];
+    remap[v] = -1;
+  }
+  return { vertices, indices };
+}
+
+/**
  * Add the deferred highway region: one mesh per merged tile chunk, trimesh colliders on road decks
  * and barriers, simple box colliders for far buildings beside the roads, signs and lamps.
  */
@@ -286,6 +315,7 @@ export function createRegion(
             polygonOffsetUnits: layer.name === 'ground' ? -2 : 0,
           });
     const collides = new Set(layer.collideTiles);
+    const remap = new Int32Array(pos.length / 3).fill(-1);
     const chunks = new Map<string, RegionChunk>();
     let tileIndex = 0;
     for (let t = 0; t < tileTable.length; t += TILE_STRIDE) {
@@ -303,8 +333,9 @@ export function createRegion(
         chunks.set(key, { box, range, parts: [start, count] });
       }
       if (collides.has(tileIndex)) {
+        const tile = tileTrimesh(pos, idx.subarray(start, start + count), remap);
         physics.createCollider(
-          RAPIER.ColliderDesc.trimesh(pos, idx.subarray(start, start + count), RAPIER.TriMeshFlags.FIX_INTERNAL_EDGES).setFriction(0.7),
+          RAPIER.ColliderDesc.trimesh(tile.vertices, tile.indices, RAPIER.TriMeshFlags.FIX_INTERNAL_EDGES).setFriction(0.7),
           staticBody,
         );
       }

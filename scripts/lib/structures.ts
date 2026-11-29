@@ -10,7 +10,7 @@
  */
 import * as THREE from 'three';
 import { CELL, COLS, ROWS, X0, Z0, MeshData, pointInRing, sampleGrid, type OsmWay, type Ring } from './mapdata.ts';
-import { centerlineRuns, endKey, isRoadway, isTunnel, roadWidth, solveEnds, type Road, type SegmentIndex } from './streets.ts';
+import { centerlineRuns, endKey, isDrivableCover, isRoadway, isTunnel, roadWidth, solveEnds, type Road, type SegmentIndex } from './streets.ts';
 import { stationNormal } from './barriers.ts';
 
 /** Ways that run in the I-5 trench: the only tubes the DEM shows uncovered. */
@@ -119,16 +119,10 @@ export function buildTubes(ways: OsmWay[], nodes: Map<number, [number, number]>,
     const below = layerOf(way) < 0 || (!!way.tags.covered && way.tags.covered !== 'no');
     const runs = centerlineRuns(way, nodes);
     if (!isTunnel(way.tags) && !(freeway && below && runs.length && insideShare(runs.flat(), parks) >= UNDER_PARK)) continue;
-    // The downtown mainline under Freeway Park and the Convention Center is OSM-covered. A core
-    // lid is a raised heightfield with no drivable bore, so lidding this 350 m cuts I-5 in half.
-    // Keep the mainline at grade instead: the Convention Center's own footprint spans the lanes
-    // and extrudes as a building passage (Pike St's pattern), and Freeway Park becomes a trench.
-    // The Express lanes and every longer bore stay tubes. Decision recorded in the round ledger.
-    if (freeway && /^I ?5$/.test(way.tags.ref ?? way.tags.name ?? '') && runs.every((pts) => {
-      let length = 0;
-      for (let i = 1; i < pts.length; i++) length += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
-      return length < 400;
-    })) continue;
+    // Covered freeway the core keeps drivable at grade (I-5 and its express lanes under Freeway Park
+    // and the Convention Center, SR 520 under the Montlake lid): a raised lid has no bore, so
+    // lidding it would sever the corridor and spray portals at every OSM way joint.
+    if (isDrivableCover(way.tags)) continue;
     // Untagged tunnel depth: assume just below the surface.
     const lid = freeway && (way.tags.layer === undefined || layerOf(way) >= LID_MIN_LAYER);
     for (const pts of runs) tubes.push({ way, pts, width: roadWidth(way.tags), lid, heights: [] });
@@ -471,7 +465,9 @@ export function buildPiers(roads: Road[], terrain: Float32Array, index: SegmentI
       const len = Math.hypot(bx - ax, bz - az) || 1;
       const ux = (bx - ax) / len;
       const uz = (bz - az) / len;
-      const soffit = road.heights[i] - FASCIA_DEPTH;
+      const bank = road.bank?.[i] ?? 0;
+      /** The deck's underside over lateral offset o (a banked deck is lower on one side). */
+      const soffitAt = (o: number) => road.heights[i] + bank * o - FASCIA_DEPTH;
       const offsets = road.width >= 10 ? [-(half - 1.5), half - 1.5] : [0];
       const cols = offsets
         .map((o) => ({ o, x: x - uz * o, z: z + ux * o }))
@@ -482,14 +478,19 @@ export function buildPiers(roads: Road[], terrain: Float32Array, index: SegmentI
         .filter((c) => !roads.some((o) => o !== road && o.bridge && o.layer < road.layer && o.name === road.name
           && o.heights.length === o.pts.length && o.pts.some(([ox, oz]) => Math.hypot(ox - c.x, oz - c.z) < o.width / 2)))
         .map((c) => ({ ...c, g: sampleGrid(terrain, c.x, c.z) }))
-        .filter((c) => soffit - c.g > PIER_MIN_GAP);
+        .filter((c) => soffitAt(c.o) - c.g > PIER_MIN_GAP);
       if (!cols.length) continue;
       next = along + PIER_SPACING;
       const s = PIER_SIZE / 2;
-      for (const c of cols) box(decks, c.x, c.z, ux, uz, -s, s, -s, s, c.g - 0.5, soffit - 0.5, CONCRETE);
-      const v0 = Math.min(...cols.map((c) => c.o)) - s - 0.4;
-      const v1 = Math.max(...cols.map((c) => c.o)) + s + 0.4;
-      box(decks, x, z, ux, uz, -s - 0.1, s + 0.1, v0, v1, soffit - 0.6, soffit, CONCRETE_DARK);
+      for (const c of cols) box(decks, c.x, c.z, ux, uz, -s, s, -s, s, c.g - 0.5, soffitAt(c.o) - 0.5, CONCRETE);
+      if (Math.abs(bank) < 0.005) {
+        const v0 = Math.min(...cols.map((c) => c.o)) - s - 0.4;
+        const v1 = Math.max(...cols.map((c) => c.o)) + s + 0.4;
+        box(decks, x, z, ux, uz, -s - 0.1, s + 0.1, v0, v1, soffitAt(0) - 0.6, soffitAt(0), CONCRETE_DARK);
+      } else {
+        // A cross beam would have to tilt with the deck: each column takes a cap of its own.
+        for (const c of cols) box(decks, c.x, c.z, ux, uz, -s - 0.1, s + 0.1, -s - 0.4, s + 0.4, soffitAt(c.o) - 0.6, soffitAt(c.o), CONCRETE_DARK);
+      }
       n++;
     }
   }

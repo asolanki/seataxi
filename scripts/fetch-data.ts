@@ -23,9 +23,9 @@
  * Run: pnpm map:fetch (MAP_FETCH=osm|dem|far|region|horizon fetches just one part)
  */
 import { existsSync, statSync } from 'node:fs';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { fromArrayBuffer } from 'geotiff';
-import { AREA, CACHE_DIR, REGION } from './area.ts';
+import { AREA, CACHE_DIR, REGION, REGION_EAST, REGION_RECTS } from './area.ts';
 import { FAR_AREA, FAR_BUILDING_REACH, FAR_DEM_RES, HORIZON_AREA, HORIZON_DEM_RES } from './lib/farfield.ts';
 import { M_PER_DEG_LAT, M_PER_DEG_LON } from './lib/mapdata.ts';
 
@@ -164,10 +164,12 @@ async function fetchDem(): Promise<void> {
 /**
  * The main Overpass server first; public mirrors when it is at capacity. One entry per server:
  * overpass.kumi.systems is a CNAME for overpass.private.coffee, so listing both only doubles the
- * wait when that host hangs.
+ * wait when that host hangs. overpass.openstreetmap.fr serves the live planet too (private.coffee's
+ * copy was months old when the Eastside leg was fetched), so it comes before the stale mirror.
  */
 const OVERPASS_ENDPOINTS = [
   'https://overpass-api.de/api/interpreter',
+  'https://overpass.openstreetmap.fr/api/interpreter',
   'https://overpass.private.coffee/api/interpreter',
   'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
 ];
@@ -300,17 +302,20 @@ out tags geom qt;`;
  * refuse parallel requests, so tiles are fetched one at a time. A tile that keeps failing is split
  * in four. Elements straddle tile borders and appear in several tiles, so they are deduplicated.
  * Some tiles are skipped (buildings beyond drawing reach); returns null when already cached.
+ * `tiles` is a count per side or a { x, y } grid; `mergeFile = false` skips the merged file
+ * (neither read as "done" nor written), for callers that merge several fetches themselves.
  */
 async function fetchTiles(
   name: string,
   bounds: { south: number; west: number; north: number; east: number },
-  tiles: number,
+  tiles: number | { x: number; y: number },
   query: (bbox: string) => string,
   keep: (el: OsmElement) => boolean = () => true,
   skipTile?: (s0: number, w0: number, s1: number, w1: number) => boolean,
+  mergeFile = true,
 ): Promise<OsmElement[] | null> {
   const merged = new URL(`${name}.json`, CACHE_DIR);
-  if (existsSync(merged)) return null;
+  if (mergeFile && existsSync(merged)) return null;
   const cached = (file: string) => existsSync(new URL(file, CACHE_DIR));
   const seen = new Set<string>();
   const elements: OsmElement[] = [];
@@ -344,17 +349,18 @@ async function fetchTiles(
     const quads = [[s0, w0, sm, wm], [s0, wm, sm, w1], [sm, w0, s1, wm], [sm, wm, s1, w1]];
     for (const [q, [a, b, c, d]] of quads.entries()) await fetchTile(`${tile}.${q}`, a, b, c, d, depth + 1);
   };
-  for (let j = 0; j < tiles; j++) {
-    for (let i = 0; i < tiles; i++) {
-      const s0 = bounds.south + ((bounds.north - bounds.south) * j) / tiles;
-      const s1 = bounds.south + ((bounds.north - bounds.south) * (j + 1)) / tiles;
-      const w0 = bounds.west + ((bounds.east - bounds.west) * i) / tiles;
-      const w1 = bounds.west + ((bounds.east - bounds.west) * (i + 1)) / tiles;
+  const grid = typeof tiles === 'number' ? { x: tiles, y: tiles } : tiles;
+  for (let j = 0; j < grid.y; j++) {
+    for (let i = 0; i < grid.x; i++) {
+      const s0 = bounds.south + ((bounds.north - bounds.south) * j) / grid.y;
+      const s1 = bounds.south + ((bounds.north - bounds.south) * (j + 1)) / grid.y;
+      const w0 = bounds.west + ((bounds.east - bounds.west) * i) / grid.x;
+      const w1 = bounds.west + ((bounds.east - bounds.west) * (i + 1)) / grid.x;
       if (skipTile?.(s0, w0, s1, w1)) continue;
       await fetchTile(`${j}-${i}`, s0, w0, s1, w1, 0);
     }
   }
-  await writeFile(merged, JSON.stringify({ elements }));
+  if (mergeFile) await writeFile(merged, JSON.stringify({ elements }));
   return elements;
 }
 
@@ -489,22 +495,49 @@ function regionQuery(bbox: string): string {
 out body geom qt;`;
 }
 
+/** The Eastside leg is 3.7 km wide and 7.5 km tall: one tile column, two rows. */
+const REGION_EAST_OSM_TILES = { x: 1, y: 2 };
+
 /**
  * The highway region's OSM data. Tiled like the far field's (same resumable scheme) because a
- * whole-region query is close to Overpass's time/memory limit.
+ * whole-region query is close to Overpass's time/memory limit. Each rectangle of REGION_RECTS is
+ * fetched on its own tile grid (the main one keeps the tile files it always had) and the merged
+ * region-osm.json records the rectangles it covers: a cached file for other rectangles is
+ * rebuilt from the tile files, fetching only the tiles that are missing.
  */
 async function fetchRegionOsm(): Promise<void> {
-  const elements = await fetchTiles('region-osm', REGION, REGION_OSM_TILES, regionQuery, (el) =>
-    // waterway=canal lines are centrelines; only closed ones (or explicit areas) are water.
-    el.type !== 'way' || el.tags?.waterway !== 'canal' || !!el.tags.natural || !!el.tags.water || el.tags.area === 'yes' || closedWay(el),
-  );
-  if (!elements) {
-    console.log('region-osm.json: cached');
-    return;
+  const merged = new URL('region-osm.json', CACHE_DIR);
+  const bounds = JSON.stringify(REGION_RECTS);
+  if (existsSync(merged)) {
+    const cached = JSON.parse(await readFile(merged, 'utf8')) as { bounds?: string };
+    if (cached.bounds === bounds) {
+      console.log('region-osm.json: cached');
+      return;
+    }
   }
+  // waterway=canal lines are centrelines; only closed ones (or explicit areas) are water.
+  const keep = (el: OsmElement) =>
+    el.type !== 'way' || el.tags?.waterway !== 'canal' || !!el.tags.natural || !!el.tags.water || el.tags.area === 'yes' || closedWay(el);
+  const seen = new Set<string>();
+  const elements: OsmElement[] = [];
+  const grids = [
+    { name: 'region-osm', rect: REGION, tiles: { x: REGION_OSM_TILES, y: REGION_OSM_TILES } },
+    { name: 'region-east-osm', rect: REGION_EAST, tiles: REGION_EAST_OSM_TILES },
+  ];
+  for (const { name, rect, tiles } of grids) {
+    for (const el of (await fetchTiles(name, rect, tiles, regionQuery, keep, undefined, false)) ?? []) {
+      const key = `${el.type}/${el.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      elements.push(el);
+    }
+  }
+  // Written aside and renamed: a map build reading the cache never sees half a file.
+  await writeFile(`${merged.pathname}.tmp`, JSON.stringify({ bounds, elements }));
+  await rename(`${merged.pathname}.tmp`, merged);
   const count = (pred: (el: OsmElement) => boolean) => elements.filter(pred).length;
   console.log(
-    `region-osm.json: ${(statSync(new URL('region-osm.json', CACHE_DIR)).size / 1e6).toFixed(1)} MB, ${elements.length} elements ` +
+    `region-osm.json: ${(statSync(merged).size / 1e6).toFixed(1)} MB, ${elements.length} elements ` +
     `(${count((el) => !!el.tags?.highway && el.type === 'way')} highway ways, ` +
     `${count((el) => el.tags?.highway === 'motorway_junction')} junctions, ` +
     `${count((el) => el.tags?.man_made === 'bridge')} bridges, ` +
@@ -512,46 +545,64 @@ async function fetchRegionOsm(): Promise<void> {
   );
 }
 
-/** Bare-earth elevation over REGION at REGION_DEM_RES, in a tile grid the export endpoint won't clamp. */
+/** The Eastside leg's DEM is cut into this many tiles, north to south. */
+const REGION_EAST_DEM_TILES = 2;
+
+/**
+ * Bare-earth elevation over every rectangle of the region at REGION_DEM_RES, in tiles the export
+ * endpoint won't clamp: the main rectangle's 2x2 grid (`region-dem-<row><col>.tif`) and the
+ * Eastside leg's column (`region-dem-e<row>.tif`). The index lists them all; the loader samples
+ * each tile where it lives, so tiles need not share a pixel grid.
+ */
 async function fetchRegionDem(): Promise<void> {
   const index = new URL('region-dem.json', CACHE_DIR);
-  if (existsSync(index)) {
-    console.log('region-dem.json: cached');
-    return;
-  }
-  const tiles: { file: string; bbox: [number, number, number, number] }[] = [];
-  const jobs: Promise<void>[] = [];
-  const w = Math.round(regionW / REGION_DEM_TILES / REGION_DEM_RES);
-  const h = Math.round(regionH / REGION_DEM_TILES / REGION_DEM_RES);
+  const tiles: { file: string; bbox: [number, number, number, number]; w: number; h: number }[] = [];
+  const mainW = Math.round(regionW / REGION_DEM_TILES / REGION_DEM_RES);
+  const mainH = Math.round(regionH / REGION_DEM_TILES / REGION_DEM_RES);
   for (let j = 0; j < REGION_DEM_TILES; j++) {
     for (let i = 0; i < REGION_DEM_TILES; i++) {
       const west = REGION.west + ((REGION.east - REGION.west) * i) / REGION_DEM_TILES;
       const east = REGION.west + ((REGION.east - REGION.west) * (i + 1)) / REGION_DEM_TILES;
       const north = REGION.north - ((REGION.north - REGION.south) * j) / REGION_DEM_TILES;
       const south = REGION.north - ((REGION.north - REGION.south) * (j + 1)) / REGION_DEM_TILES;
-      const bbox: [number, number, number, number] = [west, south, east, north];
-      const file = `region-dem-${j}${i}.tif`;
-      tiles.push({ file, bbox });
-      if (existsSync(new URL(file, CACHE_DIR))) continue;
-      jobs.push(
-        withRetry(file, async () => {
-          const buf = await export3dep(bbox, w, h, false);
-          // The service silently clamps oversized exports; check the raster covers the tile we asked for.
-          const img = await (await fromArrayBuffer(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer)).getImage();
-          const [gw, gs, ge, gn] = img.getBoundingBox();
-          const off = Math.max(Math.abs(gw - west), Math.abs(gs - south), Math.abs(ge - east), Math.abs(gn - north));
-          if (img.getWidth() !== w || img.getHeight() !== h || off > 1e-7) {
-            throw new Error(`${file}: got ${img.getWidth()}x${img.getHeight()} over ${[gw, gs, ge, gn].map((v) => v.toFixed(6))}, wanted ${w}x${h}`);
-          }
-          await writeFile(new URL(file, CACHE_DIR), buf);
-          const px = ((east - west) * M_PER_DEG_LON) / w;
-          console.log(`${file}: ${(buf.length / 1e6).toFixed(1)} MB, ${w}x${h} px @ ${px.toFixed(2)} m`);
-        }),
-      );
+      tiles.push({ file: `region-dem-${j}${i}.tif`, bbox: [west, south, east, north], w: mainW, h: mainH });
     }
   }
+  const eastW = Math.round(((REGION_EAST.east - REGION_EAST.west) * M_PER_DEG_LON) / REGION_DEM_RES);
+  const eastH = Math.round(((REGION_EAST.north - REGION_EAST.south) * M_PER_DEG_LAT) / REGION_EAST_DEM_TILES / REGION_DEM_RES);
+  for (let j = 0; j < REGION_EAST_DEM_TILES; j++) {
+    const north = REGION_EAST.north - ((REGION_EAST.north - REGION_EAST.south) * j) / REGION_EAST_DEM_TILES;
+    const south = REGION_EAST.north - ((REGION_EAST.north - REGION_EAST.south) * (j + 1)) / REGION_EAST_DEM_TILES;
+    tiles.push({ file: `region-dem-e${j}.tif`, bbox: [REGION_EAST.west, south, REGION_EAST.east, north], w: eastW, h: eastH });
+  }
+  const jobs: Promise<void>[] = [];
+  for (const { file, bbox, w, h } of tiles) {
+    if (existsSync(new URL(file, CACHE_DIR))) continue;
+    const [west, south, east, north] = bbox;
+    jobs.push(
+      withRetry(file, async () => {
+        const buf = await export3dep(bbox, w, h, false);
+        // The service silently clamps oversized exports; check the raster covers the tile we asked for.
+        const img = await (await fromArrayBuffer(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer)).getImage();
+        const [gw, gs, ge, gn] = img.getBoundingBox();
+        const off = Math.max(Math.abs(gw - west), Math.abs(gs - south), Math.abs(ge - east), Math.abs(gn - north));
+        if (img.getWidth() !== w || img.getHeight() !== h || off > 1e-7) {
+          throw new Error(`${file}: got ${img.getWidth()}x${img.getHeight()} over ${[gw, gs, ge, gn].map((v) => v.toFixed(6))}, wanted ${w}x${h}`);
+        }
+        await writeFile(new URL(file, CACHE_DIR), buf);
+        const px = ((east - west) * M_PER_DEG_LON) / w;
+        console.log(`${file}: ${(buf.length / 1e6).toFixed(1)} MB, ${w}x${h} px @ ${px.toFixed(2)} m`);
+      }),
+    );
+  }
   await Promise.all(jobs);
-  await writeFile(index, JSON.stringify({ res: REGION_DEM_RES, tiles }));
+  const next = JSON.stringify({ res: REGION_DEM_RES, tiles: tiles.map(({ file, bbox }) => ({ file, bbox })) });
+  if (existsSync(index) && (await readFile(index, 'utf8')) === next) {
+    console.log('region-dem.json: cached');
+    return;
+  }
+  await writeFile(`${index.pathname}.tmp`, next);
+  await rename(`${index.pathname}.tmp`, index);
   console.log(`region-dem.json: ${tiles.length} tiles at ${REGION_DEM_RES} m`);
 }
 
