@@ -245,9 +245,11 @@ const FIT_CELL = 0.7;
  * across): mean roof height per 0.7 m cell, central-difference slopes on interior cells, then
  * which way the pitched cells face. Slopes facing ±b only: a gable with its ridge along the long
  * side; ±a only: a gable across; both, with the ±a slopes facing away from the middle at both
- * ends: a hip; mostly one way: a skillion. Checked against OSM-tagged roofs and aerial photos of
- * four Seattle blocks (scripts/bldg-proto.py): 15 of 16 tagged roofs, ridge bearing within 20°
- * of the footprint's axes for ~85% of pitched houses.
+ * ends: a hip; mostly one way: a skillion. A hip needs its end slope at each end: the cells on the
+ * ridge line within B of either end face outward there. A gable with one hipped end, or a front
+ * gable with a hipped wing behind (Queen Anne's 2109 2nd Ave N), stays a gable. Checked against
+ * 356 OSM-tagged roofs of 50-300 m² in the core: 140 of 188 tagged gables and 25 of 41 hips
+ * right before the per-end test, 165 and 32 with it.
  */
 function fitRoof(xs: number[], ys: number[], zs: number[], ring: Pt[]): Omit<LidarMeasure, 'ground' | 'top' | 'level' | 'trees'> | null {
   const f = boxFrame(ring);
@@ -272,6 +274,7 @@ function fitRoof(xs: number[], ys: number[], zs: number[], ring: Pt[]): Omit<Lid
   const da: number[] = [];
   const db: number[] = [];
   const ac: number[] = [];
+  const bc: number[] = [];
   const zc: number[] = [];
   for (let ia = 1; ia < na - 1; ia++) {
     for (let ib = 1; ib < nb - 1; ib++) {
@@ -281,6 +284,7 @@ function fitRoof(xs: number[], ys: number[], zs: number[], ring: Pt[]): Omit<Lid
       da.push(ga);
       db.push(gb);
       ac.push((ia + 0.5) * FIT_CELL - A);
+      bc.push((ib + 0.5) * FIT_CELL - B);
       const zz = z(ia, ib);
       if (Number.isFinite(zz)) zc.push(zz);
     }
@@ -292,12 +296,17 @@ function fitRoof(xs: number[], ys: number[], zs: number[], ring: Pt[]): Omit<Lid
   const q = { pb: 0, mb: 0, pa: 0, ma: 0 };
   let ends = 0;
   let outward = 0;
+  // Per end (+a, -a): sloped cells on the ridge line within B of that end, and how many face out.
+  const endCells = [0, 0];
+  const endOut = [0, 0];
   for (let i = 0; i < da.length; i++) {
     const s = Math.hypot(da[i], db[i]);
     if (s <= 0.2 || s >= 1.8) continue;
     slopes.push(s);
     const pa = -da[i];
     const pb = -db[i];
+    const end = Math.abs(ac[i]) > A - B && Math.abs(bc[i]) < 0.5 * B ? (ac[i] > 0 ? 0 : 1) : -1;
+    if (end >= 0) endCells[end]++;
     if (Math.abs(pb) >= Math.abs(pa)) {
       if (pb > 0) q.pb++;
       else q.mb++;
@@ -306,7 +315,10 @@ function fitRoof(xs: number[], ys: number[], zs: number[], ring: Pt[]): Omit<Lid
       else q.ma++;
       ends++;
       // A hip's end slopes face away from the middle; a cross gable's or dormer's sit side by side.
-      if (Math.sign(pa) * ac[i] > 0) outward++;
+      if (Math.sign(pa) * ac[i] > 0) {
+        outward++;
+        if (end >= 0) endOut[end]++;
+      }
     }
   }
   const share = slopes.length / da.length;
@@ -316,6 +328,8 @@ function fitRoof(xs: number[], ys: number[], zs: number[], ring: Pt[]): Omit<Lid
   const sb = pb + mb;
   const sa = pa + ma;
   const out = ends ? outward / ends : 0;
+  // The weaker end's outward share: near 1 at both ends of a hip, near 0 at a gable end.
+  const hipEnds = Math.min(...[0, 1].map((e) => (endCells[e] ? endOut[e] / endCells[e] : 0)));
   const along = bearingOf(ux, uy) % 180;
   const across = bearingOf(-uy, ux) % 180;
   slopes.sort((p, q2) => p - q2);
@@ -328,9 +342,13 @@ function fitRoof(xs: number[], ys: number[], zs: number[], ring: Pt[]): Omit<Lid
     const dir = top === pb ? bearingOf(-uy, ux) : top === mb ? bearingOf(uy, -ux) : top === pa ? bearingOf(ux, uy) : bearingOf(-ux, -uy);
     return { roof: RoofKind.Skillion, bearing: Math.round(dir) % 360, pitch, rise: rise(top === pb || top === mb ? 2 * B : 2 * A) };
   }
-  if (sb >= 0.72 && Math.min(pb, mb) >= 0.15) return { roof: RoofKind.Gable, bearing: Math.round(along) % 180, pitch, rise: rise(B) };
+  const hip = { roof: RoofKind.Hip, bearing: Math.round(along) % 180, pitch, rise: rise(B) };
   if (sa >= 0.72 && Math.min(pa, ma) >= 0.15) return { roof: RoofKind.Gable, bearing: Math.round(across) % 180, pitch, rise: rise(A) };
-  if (Math.min(sa, sb) >= 0.2 && Math.min(pa, ma) >= 0.07 && out >= 0.8) return { roof: RoofKind.Hip, bearing: Math.round(along) % 180, pitch, rise: rise(B) };
+  // A long hip's ends are a small share of its roof (B / 2A), so a clear end slope at both ends
+  // makes it a hip ahead of the share test below.
+  if (hipEnds >= 0.4 && sa >= 0.1 && Math.min(pb, mb) >= 0.15 && out >= 0.8) return hip;
+  if (sb >= 0.72 && Math.min(pb, mb) >= 0.15) return { roof: RoofKind.Gable, bearing: Math.round(along) % 180, pitch, rise: rise(B) };
+  if (Math.min(sa, sb) >= 0.2 && Math.min(pa, ma) >= 0.07 && out >= 0.8 && hipEnds >= 0.25) return hip;
   return sb >= sa
     ? { roof: RoofKind.Gable, bearing: Math.round(along) % 180, pitch, rise: rise(B) }
     : { roof: RoofKind.Gable, bearing: Math.round(across) % 180, pitch, rise: rise(A) };
