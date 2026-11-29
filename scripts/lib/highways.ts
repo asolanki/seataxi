@@ -101,6 +101,8 @@ const DECK_ITERATIONS = 2400;
 /** Ground under a deck is cut this far below it (a bridge is not a tunnel). */
 const DECK_CUT = 0.35;
 const DECK_CUT_BLEND = 11;
+/** A ground road's asphalt stands this far (m) above the ground field under it. */
+const STREET_LIFT = 0.12;
 /**
  * Vertical curves: a deck profile's grade changes by at most 1/VERTICAL_RADIUS per metre of
  * road. A clearance clamp left the SR 520 deck over 108th Ave NE turning from a 16% climb to
@@ -1177,7 +1179,13 @@ function eachRegionCell(a: [number, number], b: [number, number], reach: number,
   }
 }
 
-/** The masked street-height blur: one smooth surface through every ground road and its shoulder. */
+/**
+ * The masked street-height blur: one smooth surface through every ground road and its shoulder.
+ * The mask is each road's carriageway (roadWidth without a ramp's shoulders). The shoulders a
+ * one-lane ramp is drawn with pushed its strip into the unconnected ramp beside it at the SR 520 /
+ * I-405 interchange, and the blend lifted the flyover that starts there 1.4 m over the ramp it
+ * crosses at grade; the shoulder band grades the verge out to the drawn edge either way.
+ */
 function solveGroundRoads(grid: RegionGrid, roads: RegRoad[]) {
   const N = grid.h.length;
   grid.street.fill(0);
@@ -1186,14 +1194,13 @@ function solveGroundRoads(grid: RegionGrid, roads: RegRoad[]) {
   const band: number[] = [];
   const bandMark = new Uint8Array(N);
   const edge = new Float32Array(N).fill(Infinity);
-  const halfOf = (road: RegRoad) => road.width / 2 + 1.2;
+  const halves = new Map(roads.map((road) => [road, roadWidth(road.way.tags, false) / 2 + 1.2]));
 
   for (const road of roads) {
     if (road.bridge || road.tunnel) continue;
-    const reach = halfOf(road) + SHOULDER;
+    const half = halves.get(road)!;
     for (let i = 1; i < road.pts.length; i++) {
-      eachRegionCell(road.pts[i - 1], road.pts[i], reach, (k, _t, d) => {
-        if (d > halfOf(road)) return;
+      eachRegionCell(road.pts[i - 1], road.pts[i], half, (k) => {
         if (!street[k]) {
           street[k] = 1;
           cells.push(k);
@@ -1201,11 +1208,12 @@ function solveGroundRoads(grid: RegionGrid, roads: RegRoad[]) {
       });
     }
   }
+
   // The shoulder is the band just outside the street cells; it needs its own distance field so
   // natural hillside and cut slope meet the road surface over SHOULDER meters, not a wall.
   for (const road of roads) {
     if (road.bridge || road.tunnel) continue;
-    const half = halfOf(road);
+    const half = halves.get(road)!;
     for (let i = 1; i < road.pts.length; i++) {
       eachRegionCell(road.pts[i - 1], road.pts[i], half + SHOULDER, (k, _t, d) => {
         if (street[k]) return;
@@ -1270,7 +1278,7 @@ function solveGroundRoads(grid: RegionGrid, roads: RegRoad[]) {
   }
   // The asphalt strip stands a whisker above the ground field; without this the two surfaces
   // are coplanar and the road shimmers against its own shoulder.
-  for (const k of cells) grid.h[k] -= 0.12;
+  for (const k of cells) grid.h[k] -= STREET_LIFT;
 }
 
 /** Blend a road's end heights into the core endpoint heights they continue as. */
@@ -1804,6 +1812,203 @@ function protectLowerNeighbourEdges(roads: RegRoad[], index: RoadIndex, walls: S
   return protectedStations;
 }
 
+/** How far (m) a lid's freeway profile reaches back into the open road before a portal. */
+const LID_REACH = 45;
+
+/** Stations `from`..`to` of an open road a lid profile lowered: the ground under them is cut. */
+interface Lowered {
+  road: RegRoad;
+  from: number;
+  to: number;
+}
+
+/**
+ * Shallow (layer > -2) tunnels are a freeway under a lid (SR 520 through Medina, I-90 on Mercer
+ * Island). 3DEP strips the lid, so the streets over it sit on the trench floor a metre or two
+ * above the freeway, and the taxi drove into them. The freeway ducks under every road that
+ * crosses it with a deck's clearance, in one profile through the lid's ways end to end and up to
+ * LID_REACH back into the open road before each portal (to its first junction), leaving the
+ * approach on a vertical curve: a straight dip from the pinned portal stood 15-20% crests at the
+ * Medina lid entrances, and the taxi flew 0.2-0.45 s off each. Returns the open-road stations
+ * it lowered.
+ */
+function solveLids(lids: RegRoad[], roads: RegRoad[], ends: Map<RegRoad, [number, number]>, index: RoadIndex): Lowered[] {
+  const atKey = new Map<string, { road: RegRoad; e: 0 | 1 }[]>();
+  for (const road of roads) {
+    for (const e of [0, 1] as const) {
+      const k = endKey(...road.pts[e === 0 ? 0 : road.pts.length - 1]);
+      const list = atKey.get(k);
+      if (list) list.push({ road, e });
+      else atKey.set(k, [{ road, e }]);
+    }
+  }
+  const isLid = new Set(lids);
+  const solved = (road: RegRoad) => road.heights.length === road.pts.length;
+  const done = new Set<RegRoad>();
+  const lowered: Lowered[] = [];
+  const lastOf = (road: RegRoad, e: 0 | 1) => (e === 0 ? 0 : road.pts.length - 1);
+  /** The lid way continuing `road` past its end `e`, when that joint joins nothing else. */
+  const nextLid = (road: RegRoad, e: 0 | 1, skip: Set<RegRoad>) => {
+    const list = atKey.get(endKey(...road.pts[lastOf(road, e)])) ?? [];
+    const other = list.length === 2 ? list.find((x) => x.road !== road) : undefined;
+    return other && isLid.has(other.road) && !skip.has(other.road) ? other : undefined;
+  };
+  /** Rise per metre toward station `at` of a solved road, over up to 12 m walked from it by `step`. */
+  const gradeInto = (road: RegRoad, at: number, step: 1 | -1): number | undefined => {
+    let j = at;
+    let run = 0;
+    while (run < 12 && j + step >= 0 && j + step < road.pts.length) {
+      run += dist2(...road.pts[j], ...road.pts[j + step]);
+      j += step;
+    }
+    return run > 1 ? (road.heights[at] - road.heights[j]) / run : undefined;
+  };
+  /** The grade traffic arrives at station `at` of `road` with, from beyond it (`step` points away from the lid). */
+  const approach = (road: RegRoad, at: number, step: 1 | -1, skip: Set<RegRoad>): number => {
+    const own = !skip.has(road) && solved(road) ? gradeInto(road, at, step) : undefined;
+    if (own !== undefined) return own;
+    for (const o of atKey.get(endKey(...road.pts[at])) ?? []) {
+      if (o.road === road || skip.has(o.road) || !solved(o.road)) continue;
+      const g = gradeInto(o.road, lastOf(o.road, o.e), o.e === 0 ? 1 : -1);
+      if (g !== undefined) return g;
+    }
+    return 0;
+  };
+  /**
+   * The open road beyond a chain end, walked outward to LID_REACH or its first junction: its
+   * station indices from the portal out (the last is the new pin), or undefined where the portal
+   * is itself a junction or the road beyond is a deck.
+   */
+  const reachOut = (road: RegRoad, e: 0 | 1) => {
+    const list = atKey.get(endKey(...road.pts[lastOf(road, e)])) ?? [];
+    const o = list.length === 2 ? list.find((x) => x.road !== road) : undefined;
+    if (!o || o.road.bridge || o.road.tunnel || !solved(o.road) || lowered.some((l) => l.road === o.road)) return undefined;
+    const step: 1 | -1 = o.e === 0 ? 1 : -1;
+    const idx = [lastOf(o.road, o.e)];
+    let run = 0;
+    for (let i = idx[0]; run < LID_REACH && i + step >= 0 && i + step < o.road.pts.length; ) {
+      run += dist2(...o.road.pts[i], ...o.road.pts[i + step]);
+      i += step;
+      idx.push(i);
+      if ((atKey.get(endKey(...o.road.pts[i])) ?? []).some((x) => x.road !== o.road)) break;
+    }
+    return idx.length > 1 ? { road: o.road, idx, step } : undefined;
+  };
+  /** Height `d` m in from a pin at `h` entered at grade `g`: a vertical curve, then DECK_GRADE down. */
+  const endCurve = (h: number, g: number, d: number) => {
+    const bend = (g + DECK_GRADE) * VERTICAL_RADIUS;
+    if (d <= bend) return h + g * d - (d * d) / (2 * VERTICAL_RADIUS);
+    return h + g * bend - (bend * bend) / (2 * VERTICAL_RADIUS) - DECK_GRADE * (d - bend);
+  };
+
+  for (const seed of lids) {
+    if (done.has(seed)) continue;
+    // Walk back to the chain's first way, then lay the ways head to tail.
+    let head = seed;
+    let out: 0 | 1 = 0;
+    const walked = new Set([seed]);
+    for (let n = nextLid(head, out, walked); n; n = nextLid(head, out, walked)) {
+      walked.add(n.road);
+      head = n.road;
+      out = n.e === 0 ? 1 : 0;
+    }
+    const runs: { road: RegRoad; entry: 0 | 1 }[] = [];
+    for (let step: { road: RegRoad; e: 0 | 1 } | undefined = { road: head, e: out }; step; ) {
+      runs.push({ road: step.road, entry: step.e });
+      done.add(step.road);
+      step = nextLid(step.road, step.e === 0 ? 1 : 0, done);
+    }
+    const chainRoads = new Set(runs.map((r) => r.road));
+    // Stations: the open road reached into before the first portal, the lid ways, the open road after.
+    const first = runs[0];
+    const last = runs[runs.length - 1];
+    const exitOf = (r: { road: RegRoad; entry: 0 | 1 }): 0 | 1 => (r.entry === 0 ? 1 : 0);
+    const before = reachOut(first.road, first.entry);
+    if (before) lowered.push({ road: before.road, from: Math.min(...before.idx), to: Math.max(...before.idx) });
+    const after = reachOut(last.road, exitOf(last));
+    if (after) lowered.push({ road: after.road, from: Math.min(...after.idx), to: Math.max(...after.idx) });
+    const pts: [number, number][] = [];
+    const at: { road: RegRoad; i: number }[][] = [];
+    const original: number[] = [];
+    if (before) {
+      for (let q = before.idx.length - 1; q >= 1; q--) {
+        pts.push(before.road.pts[before.idx[q]]);
+        at.push([{ road: before.road, i: before.idx[q] }]);
+        original.push(before.road.heights[before.idx[q]]);
+      }
+    }
+    for (const { road, entry } of runs) {
+      road.heights = road.pts.map(() => 0);
+      for (let q = 0; q < road.pts.length; q++) {
+        const i = entry === 0 ? q : road.pts.length - 1 - q;
+        if (q === 0 && road !== first.road) {
+          at[at.length - 1].push({ road, i });
+          continue;
+        }
+        pts.push(road.pts[i]);
+        at.push([{ road, i }]);
+        original.push(NaN);
+      }
+    }
+    // The portals: the open road's end there takes the lid's height.
+    if (before) at[before.idx.length - 1].push({ road: before.road, i: before.idx[0] });
+    if (after) {
+      at[at.length - 1].push({ road: after.road, i: after.idx[0] });
+      for (let q = 1; q < after.idx.length; q++) {
+        pts.push(after.road.pts[after.idx[q]]);
+        at.push([{ road: after.road, i: after.idx[q] }]);
+        original.push(after.road.heights[after.idx[q]]);
+      }
+    }
+    const hA = before ? before.road.heights[before.idx[before.idx.length - 1]] : ends.get(first.road)![first.entry];
+    const hB = after ? after.road.heights[after.idx[after.idx.length - 1]] : ends.get(last.road)![exitOf(last)];
+    const gIn = before
+      ? approach(before.road, before.idx[before.idx.length - 1], before.step, chainRoads)
+      : approach(first.road, lastOf(first.road, first.entry), first.entry === 0 ? -1 : 1, chainRoads);
+    const gOut = after
+      ? approach(after.road, after.idx[after.idx.length - 1], after.step, chainRoads)
+      : approach(last.road, lastOf(last.road, exitOf(last)), exitOf(last) === 0 ? -1 : 1, chainRoads);
+
+    const s = cumulative(pts);
+    const n = s.length;
+    const total = s[n - 1] || 1;
+    const dirs = dirsOf(pts);
+    const lower = new Float64Array(n).fill(-Infinity);
+    const upper = new Float64Array(n).fill(Infinity);
+    for (let i = 1; i < n - 1; i++) {
+      // The open road only ever goes down into the cut; the lid clears every road over it.
+      if (!Number.isNaN(original[i])) upper[i] = original[i];
+      const base = hA + (hB - hA) * (s[i] / total);
+      for (const other of index.underpasses(pts[i][0], pts[i][1], -1, dirs[i], at[i][0].road.width / 2)) {
+        if (other.h > base - 0.7) upper[i] = Math.min(upper[i], other.h - CLEARANCE);
+      }
+    }
+    // No point is lower than the curve off each pin allows (entered at the approach grade), nor
+    // steeper than DECK_GRADE from either pin. A curve gives way to whatever it cannot reach at
+    // DECK_GRADE (a clearance, or the other pin), and DECK_GRADE beats clearance (a ramp crossing
+    // 14 m in from the Evergreen Point portal asked for a cliff in the freeway).
+    const gA = clamp(gIn, -DECK_GRADE, DECK_GRADE);
+    const gB = clamp(gOut, -DECK_GRADE, DECK_GRADE);
+    const cap = Float64Array.from(upper);
+    cap[0] = hA;
+    cap[n - 1] = hB;
+    for (let i = 1; i < n; i++) cap[i] = Math.min(cap[i], cap[i - 1] + DECK_GRADE * (s[i] - s[i - 1]));
+    for (let i = n - 2; i >= 0; i--) cap[i] = Math.min(cap[i], cap[i + 1] + DECK_GRADE * (s[i + 1] - s[i]));
+    for (let i = 1; i < n - 1; i++) {
+      const steepest = Math.max(hA - DECK_GRADE * s[i], hB - DECK_GRADE * (total - s[i]));
+      const curve = Math.max(endCurve(hA, gA, s[i]), endCurve(hB, gB, total - s[i]));
+      lower[i] = Math.max(steepest, Math.min(curve, cap[i]));
+      upper[i] = Math.max(upper[i], lower[i]);
+    }
+    const h = relaxProfile(s, hA, hB, lower, upper);
+    h.forEach((y, q) => {
+      for (const { road, i } of at[q]) road.heights[i] = y;
+    });
+    for (const road of chainRoads) index.add(road, roads.indexOf(road));
+  }
+  return lowered;
+}
+
 /** Solve every bridge and tunnel: end heights, chain profiles, clearance and layer stacking. */
 function solveDecks(grid: RegionGrid, roads: RegRoad[]): number {
   const ground = roads.filter((r) => !r.bridge && !r.tunnel);
@@ -1894,34 +2099,16 @@ function solveDecks(grid: RegionGrid, roads: RegRoad[]): number {
   const tunnels = decks.filter((r) => r.tunnel);
   const bridges = decks.filter((r) => !r.tunnel);
   // Tunnels first: their portal heights come from the ground roads they join, and no deck
-  // clearance applies inside a bore. A shallow (layer -1) tunnel is a freeway under a lid
-  // (SR 520 through Medina, I-90 on Mercer Island): 3DEP strips the lid, so the streets over it
-  // sit on the trench floor a metre or two above the freeway, and the taxi drove into them.
-  // The freeway ducks under every road that crosses it with a deck's clearance; solveDecks then
-  // opens its trench.
+  // clearance applies inside a bore. Shallow ones are lids (solveLids); solveDecks then opens
+  // their trench.
   for (const road of tunnels) {
+    if (road.layer > -2) continue;
     const [h0, h1] = ends.get(road)!;
     const s = cumulative(road.pts);
-    const n = s.length;
-    const lower = new Float64Array(n).fill(-Infinity);
-    const upper = new Float64Array(n).fill(Infinity);
-    if (road.layer > -2) {
-      const dirs = dirsOf(road.pts);
-      const total = s[n - 1] || 1;
-      for (let i = 1; i < n - 1; i++) {
-        const base = h0 + (h1 - h0) * (s[i] / total);
-        for (const other of allIndex.underpasses(road.pts[i][0], road.pts[i][1], -1, dirs[i], road.width / 2)) {
-          if (other.h > base - 0.7) upper[i] = Math.min(upper[i], other.h - CLEARANCE);
-        }
-        // No steeper than DECK_GRADE down from either pinned end: a ramp crossing 14 m in from
-        // the Evergreen Point portal asked for a 5 m drop there, a cliff in the freeway.
-        lower[i] = Math.max(h0 - DECK_GRADE * s[i], h1 - DECK_GRADE * (total - s[i]));
-        upper[i] = Math.max(upper[i], lower[i]);
-      }
-    }
-    road.heights = [...relaxProfile(s, h0, h1, lower, upper)];
+    road.heights = [...relaxProfile(s, h0, h1, new Float64Array(s.length).fill(-Infinity), new Float64Array(s.length).fill(Infinity))];
     allIndex.add(road, roads.indexOf(road));
   }
+  const lowered = solveLids(tunnels.filter((r) => r.layer > -2), roads, ends, allIndex);
   // Chains span layer changes: OSM tags the express lanes layer 1 and 2 on the same deck, and
   // grouping by layer broke that deck into three pieces with a 6 m dip between them. Process
   // chains highest first so a lower deck can duck under the one above it.
@@ -2049,19 +2236,23 @@ function solveDecks(grid: RegionGrid, roads: RegRoad[]): number {
     if (!road.heights.length) road.heights = road.pts.map(() => sampleRegion(grid, road.pts[0][0], road.pts[0][1]));
   }
   // Ground under a deck is cut away, easing back to natural ground beside it; so is the ground
-  // over a shallow tunnel, whose freeway now runs in an open trench under its lid streets.
-  for (const road of [...bridges, ...tunnels.filter((r) => r.layer > -2)]) {
-    if (road.floating) continue;
+  // over a shallow tunnel, whose freeway now runs in an open trench under its lid streets, and
+  // under the open road a lid profile lowered into that trench.
+  const cuts = [...bridges, ...tunnels.filter((r) => r.layer > -2)]
+    .filter((road) => !road.floating)
+    .map((road) => ({ road, from: 0, to: road.pts.length - 1, cut: DECK_CUT }))
+    .concat(lowered.map((l) => ({ ...l, cut: STREET_LIFT })));
+  for (const { road, from, to, cut } of cuts) {
     const half = road.width / 2;
     const reach = half + 2 + DECK_CUT_BLEND;
-    for (let i = 1; i < road.pts.length; i++) {
+    for (let i = from + 1; i <= to; i++) {
       const [ax, az] = road.pts[i - 1];
       const [bx, bz] = road.pts[i];
       const ha = road.heights[i - 1];
       const hb = road.heights[i];
       eachRegionCell([ax, az], [bx, bz], reach, (k, t, d) => {
         if (grid.water[k]) return;
-        const deckY = THREE.MathUtils.lerp(ha, hb, t) - DECK_CUT;
+        const deckY = THREE.MathUtils.lerp(ha, hb, t) - cut;
         if (d <= half + 2) grid.h[k] = Math.min(grid.h[k], deckY);
         else {
           const f = smoothstep(0, DECK_CUT_BLEND, d - (half + 2));
