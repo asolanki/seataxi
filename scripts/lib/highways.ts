@@ -101,6 +101,19 @@ const DECK_ITERATIONS = 2400;
 /** Ground under a deck is cut this far below it (a bridge is not a tunnel). */
 const DECK_CUT = 0.35;
 const DECK_CUT_BLEND = 11;
+/**
+ * Vertical curves: a deck profile's grade changes by at most 1/VERTICAL_RADIUS per metre of
+ * road. A clearance clamp left the SR 520 deck over 108th Ave NE turning from a 16% climb to
+ * level in one 3 m station, and the taxi left the deck there at 65 mph; at 30 m/s this radius
+ * is 4.5 m/s² of crest, under gravity.
+ */
+const VERTICAL_RADIUS = 200;
+/** How far (m) a rounded crest may dip below its clearance bound, or a sag rise above its cap. */
+const VERTICAL_SLACK = 0.8;
+/** Two decks leaving one node within this angle are a fork or a merge: their ribbons share asphalt. */
+const FORK_ANGLE = Math.cos(THREE.MathUtils.degToRad(35));
+/** Past the shared asphalt, a branch eases back to its own profile at most this much extra grade. */
+const FORK_GRADE = 0.025;
 /** The Ship Canal Bridge is a high-level crossing: its mainline deck clears the canal by this. */
 const SHIP_CANAL_CLEARANCE = 35;
 /** The express lanes ride one full structure below the mainline on the Ship Canal Bridge. */
@@ -1498,7 +1511,145 @@ function relaxProfile(s: Float64Array, h0: number, h1: number, lower: Float64Arr
   for (let i = 1; i < n - 1; i++) h[i] = clamp(h[i], lower[i], upper[i]);
   h[0] = h0;
   h[n - 1] = h1;
+  roundProfile(s, h, lower, upper);
   return h;
+}
+
+/**
+ * Round the corners a clamp leaves in a relaxed profile into vertical curves (VERTICAL_RADIUS):
+ * each station with a sharper grade change moves toward its neighbours' chord, at most
+ * VERTICAL_SLACK past its clearance bounds. The ends stay put.
+ */
+function roundProfile(s: Float64Array, h: Float64Array, lower: Float64Array, upper: Float64Array) {
+  const n = s.length;
+  for (let pass = 0; pass < 800; pass++) {
+    let moved = false;
+    for (let i = 1; i < n - 1; i++) {
+      const before = s[i] - s[i - 1] || 1;
+      const after = s[i + 1] - s[i] || 1;
+      const turn = (h[i + 1] - h[i]) / after - (h[i] - h[i - 1]) / before;
+      if (Math.abs(turn) <= ((before + after) / 2) / VERTICAL_RADIUS) continue;
+      const chord = h[i - 1] + ((h[i + 1] - h[i - 1]) * before) / (before + after);
+      const next = clamp(h[i] + (chord - h[i]) * 0.5, lower[i] - VERTICAL_SLACK, upper[i] + VERTICAL_SLACK);
+      if (Math.abs(next - h[i]) < 1e-4) continue;
+      h[i] = next;
+      moved = true;
+    }
+    if (!moved) break;
+  }
+}
+
+/**
+ * Forks and merges between decks: two runs leaving one node in nearly the same direction (the
+ * Mount Baker tunnel splitting I-90 eastbound into its mainline and HOV bores) overlap in plan
+ * for a hundred metres before their ribbons part. Each run's own profile split them at once, so
+ * the overlap stood a 1.5 m step across the lanes. Both runs follow the pair's mean height while
+ * their ribbons share asphalt, then ease back to their own profiles (FORK_GRADE).
+ */
+function alignForks(decks: RegRoad[]): { pairs: number; moved: number; at: string } {
+  const runs = decks.filter((r) => r.heights.length === r.pts.length && r.pts.length >= 2);
+  const byKey = new Map<string, { road: RegRoad; e: 0 | 1 }[]>();
+  for (const road of runs) {
+    for (const e of [0, 1] as const) {
+      const [x, z] = road.pts[e === 0 ? 0 : road.pts.length - 1];
+      const k = endKey(x, z);
+      const list = byKey.get(k);
+      if (list) list.push({ road, e });
+      else byKey.set(k, [{ road, e }]);
+    }
+  }
+  /** Stations walking away from end e: point index and distance from the node. */
+  const walk = (road: RegRoad, e: 0 | 1) => {
+    const n = road.pts.length;
+    const out: { i: number; s: number }[] = [];
+    let s = 0;
+    for (let k = 0; k < n; k++) {
+      const i = e === 0 ? k : n - 1 - k;
+      if (k > 0) {
+        const j = e === 0 ? i - 1 : i + 1;
+        s += Math.hypot(road.pts[i][0] - road.pts[j][0], road.pts[i][1] - road.pts[j][1]);
+      }
+      out.push({ i, s });
+    }
+    return out;
+  };
+  /** Heading away from the node, read 8 m out so a kinked first segment does not decide it. */
+  const heading = (road: RegRoad, e: 0 | 1): [number, number] => {
+    const stations = walk(road, e);
+    const node = road.pts[stations[0].i];
+    const far = road.pts[(stations.find((st) => st.s >= 8) ?? stations[stations.length - 1]).i];
+    const len = Math.hypot(far[0] - node[0], far[1] - node[1]) || 1;
+    return [(far[0] - node[0]) / len, (far[1] - node[1]) / len];
+  };
+  /** Distance from (x, z) to a run's centreline and the run's height there. */
+  const nearest = (road: RegRoad, x: number, z: number) => {
+    let d = Infinity;
+    let h = road.heights[0];
+    for (let i = 1; i < road.pts.length; i++) {
+      const [ax, az] = road.pts[i - 1];
+      const vx = road.pts[i][0] - ax;
+      const vz = road.pts[i][1] - az;
+      const t = clamp(((x - ax) * vx + (z - az) * vz) / (vx * vx + vz * vz || 1), 0, 1);
+      const di = Math.hypot(x - ax - vx * t, z - az - vz * t);
+      if (di < d) {
+        d = di;
+        h = road.heights[i - 1] + (road.heights[i] - road.heights[i - 1]) * t;
+      }
+    }
+    return { d, h };
+  };
+  /** One branch's new heights: the pair's mean while the ribbons overlap, then an ease back. */
+  const plan = (road: RegRoad, e: 0 | 1, other: RegRoad) => {
+    const stations = walk(road, e);
+    const share = (road.width + other.width) / 2;
+    const out: { i: number; h: number }[] = [];
+    let edge = -1;
+    for (const { i, s } of stations) {
+      const o = nearest(other, road.pts[i][0], road.pts[i][1]);
+      if (o.d >= share) break;
+      out.push({ i, h: (road.heights[i] + o.h) / 2 });
+      edge = s;
+    }
+    if (out.length < 2) return { out: [], moved: 0 };
+    const offset = out[out.length - 1].h - road.heights[out[out.length - 1].i];
+    const total = stations[stations.length - 1].s;
+    const blend = Math.min(Math.max(20, Math.abs(offset) / FORK_GRADE), Math.max(0, total - edge));
+    for (const { i, s } of stations) {
+      if (s <= edge) continue;
+      if (s >= edge + blend) break;
+      out.push({ i, h: road.heights[i] + offset * (1 - smoothstep(edge, edge + blend, s)) });
+    }
+    return { out, moved: Math.max(...out.map((p) => Math.abs(p.h - road.heights[p.i]))) };
+  };
+  let pairs = 0;
+  let moved = 0;
+  let at = '';
+  for (const group of byKey.values()) {
+    for (let p = 0; p < group.length; p++) {
+      for (let q = p + 1; q < group.length; q++) {
+        const a = group[p];
+        const b = group[q];
+        if (a.road === b.road) continue;
+        const [ax, az] = heading(a.road, a.e);
+        const [bx, bz] = heading(b.road, b.e);
+        if (ax * bx + az * bz < FORK_ANGLE) continue;
+        // Both plans read the heights as they stand, then both are laid.
+        const pa = plan(a.road, a.e, b.road);
+        const pb = plan(b.road, b.e, a.road);
+        if (!pa.out.length && !pb.out.length) continue;
+        for (const { i, h } of pa.out) a.road.heights[i] = h;
+        for (const { i, h } of pb.out) b.road.heights[i] = h;
+        pairs++;
+        const worst = Math.max(pa.moved, pb.moved);
+        if (worst > moved) {
+          moved = worst;
+          const [x, z] = a.road.pts[a.e === 0 ? 0 : a.road.pts.length - 1];
+          at = `${Math.round(x)},${Math.round(z)} (${a.road.label || a.road.way.id} / ${b.road.label || b.road.way.id})`;
+        }
+      }
+    }
+  }
+  return { pairs, moved, at };
 }
 
 /**
@@ -1718,8 +1869,24 @@ function solveDecks(grid: RegionGrid, roads: RegRoad[]): number {
   ground.forEach((road, i) => allIndex.add(road, i));
   // Every deck/tunnel end gets a starting height: the pinned core/ground height, else the
   // ground under it. solveEnds then equalizes shared unpinned ends up the ladder of OSM ways.
+  // A joint only tunnel runs share is inside the hill: the ground there is the ridge above the
+  // bore, which stood I-90's Mount Baker joints 9-12 m over its portals (a 27% climb 35 m in
+  // from the west portal, and the taxi left the road at its crest). Those joints are free.
   const decks = roads.filter((r) => (r.bridge || r.tunnel) && !r.floating);
-  const ends = solveEnds(decks, grid.h, (k) => fixed.get(k) ?? groundAtKey(k));
+  const atKey = new Map<string, RegRoad[]>();
+  for (const road of decks) {
+    for (const [x, z] of [road.pts[0], road.pts[road.pts.length - 1]]) {
+      const k = endKey(x, z);
+      const list = atKey.get(k);
+      if (list) list.push(road);
+      else atKey.set(k, [road]);
+    }
+  }
+  const insideBore = (k: string) => {
+    const runs = atKey.get(k) ?? [];
+    return runs.length >= 2 && runs.every((r) => r.tunnel);
+  };
+  const ends = solveEnds(decks, (x, z) => sampleRegion(grid, x, z), (k) => fixed.get(k) ?? (insideBore(k) ? undefined : groundAtKey(k)));
   function groundAtKey(k: string): number {
     const [xs, zs] = k.split(',');
     return sampleRegion(grid, Number(xs), Number(zs));
@@ -1727,11 +1894,32 @@ function solveDecks(grid: RegionGrid, roads: RegRoad[]): number {
   const tunnels = decks.filter((r) => r.tunnel);
   const bridges = decks.filter((r) => !r.tunnel);
   // Tunnels first: their portal heights come from the ground roads they join, and no deck
-  // clearance applies inside a bore.
+  // clearance applies inside a bore. A shallow (layer -1) tunnel is a freeway under a lid
+  // (SR 520 through Medina, I-90 on Mercer Island): 3DEP strips the lid, so the streets over it
+  // sit on the trench floor a metre or two above the freeway, and the taxi drove into them.
+  // The freeway ducks under every road that crosses it with a deck's clearance; solveDecks then
+  // opens its trench.
   for (const road of tunnels) {
     const [h0, h1] = ends.get(road)!;
     const s = cumulative(road.pts);
-    road.heights = [...relaxProfile(s, h0, h1, new Float64Array(s.length).fill(-Infinity), new Float64Array(s.length).fill(Infinity))];
+    const n = s.length;
+    const lower = new Float64Array(n).fill(-Infinity);
+    const upper = new Float64Array(n).fill(Infinity);
+    if (road.layer > -2) {
+      const dirs = dirsOf(road.pts);
+      const total = s[n - 1] || 1;
+      for (let i = 1; i < n - 1; i++) {
+        const base = h0 + (h1 - h0) * (s[i] / total);
+        for (const other of allIndex.underpasses(road.pts[i][0], road.pts[i][1], -1, dirs[i], road.width / 2)) {
+          if (other.h > base - 0.7) upper[i] = Math.min(upper[i], other.h - CLEARANCE);
+        }
+        // No steeper than DECK_GRADE down from either pinned end: a ramp crossing 14 m in from
+        // the Evergreen Point portal asked for a 5 m drop there, a cliff in the freeway.
+        lower[i] = Math.max(h0 - DECK_GRADE * s[i], h1 - DECK_GRADE * (total - s[i]));
+        upper[i] = Math.max(upper[i], lower[i]);
+      }
+    }
+    road.heights = [...relaxProfile(s, h0, h1, lower, upper)];
     allIndex.add(road, roads.indexOf(road));
   }
   // Chains span layer changes: OSM tags the express lanes layer 1 and 2 on the same deck, and
@@ -1851,6 +2039,8 @@ function solveDecks(grid: RegionGrid, roads: RegRoad[]): number {
     }
     road.heights = clamped;
   }
+  const forks = alignForks(decks);
+  console.log(`region forks: ${forks.pairs} deck forks share their asphalt until the ribbons part, largest move ${forks.moved.toFixed(2)} m${forks.at ? ` @ ${forks.at}` : ''}`);
   // Heal shared-node steps after every profile (including the express stack) has settled.
   const healed = harmonizeJoints(roads);
   // Ends of decks that meet nothing pinned: keep the solved profile's end heights as pins for
@@ -1858,8 +2048,9 @@ function solveDecks(grid: RegionGrid, roads: RegRoad[]): number {
   for (const road of decks) {
     if (!road.heights.length) road.heights = road.pts.map(() => sampleRegion(grid, road.pts[0][0], road.pts[0][1]));
   }
-  // Ground under a deck is cut away, easing back to natural ground beside it.
-  for (const road of bridges) {
+  // Ground under a deck is cut away, easing back to natural ground beside it; so is the ground
+  // over a shallow tunnel, whose freeway now runs in an open trench under its lid streets.
+  for (const road of [...bridges, ...tunnels.filter((r) => r.layer > -2)]) {
     if (road.floating) continue;
     const half = road.width / 2;
     const reach = half + 2 + DECK_CUT_BLEND;
@@ -2080,7 +2271,7 @@ function paintStrip(soup: Soup, road: RegRoad, o0: number, o1: number, color: TH
   }
 }
 
-function addRoadSurface(road: RegRoad, top: Soup, marks: Soup, structures: Soup, roadIndex: number) {
+function addRoadSurface(road: RegRoad, top: Soup, marks: Soup, structures: Soup, roadIndex: number, grid: RegionGrid) {
   if (!road.heights.length) return;
   top.kind = 'deck';
   top.road = roadIndex;
@@ -2102,7 +2293,8 @@ function addRoadSurface(road: RegRoad, top: Soup, marks: Soup, structures: Soup,
       [a.x + a.nx * half, a.h, a.z + a.nz * half],
       ASPHALT,
     );
-    if (bridge) {
+    // A street over a shallow tunnel's open trench has lost its ground: it is a lid slab too.
+    if (bridge || sampleRegion(grid, (a.x + b.x) / 2, (a.z + b.z) / 2) < Math.min(a.h, b.h) - 1) {
       // Fascia and underside: a deck is a slab, not a painted strip floating in the air.
       const depth = road.floating ? 1.1 : 1.4;
       for (const side of [1, -1] as const) {
@@ -2639,12 +2831,44 @@ function tunnelMouths(roads: RegRoad[]): Mouth[] {
   return mouths;
 }
 
-function addTunnel(road: RegRoad, walls: Soup, glow: Soup) {
+/**
+ * One bore's shell: ceiling, side walls, cove lights. Where two bores fork (Mount Baker, I-90
+ * eastbound) their ribbons overlap, and a wall standing inside the other bore's roadway was drawn
+ * across its lanes (the taxi passes through it: the shell is visual only). Such wall stretches
+ * are left out; the shared ceiling still closes the bore.
+ */
+function addTunnel(road: RegRoad, walls: Soup, glow: Soup, bores: RegRoad[]) {
   const half = road.width / 2 + 0.9;
   const ceilingY = 5.7;
   const st = road.pts.map(([x, z], i) => {
     const [nx, nz] = stationNormal(road, i);
     return { x, z, nx, nz, h: road.heights[i] };
+  });
+  const box = (r: RegRoad) => {
+    const xs = r.pts.map((p) => p[0]);
+    const zs = r.pts.map((p) => p[1]);
+    return [Math.min(...xs), Math.min(...zs), Math.max(...xs), Math.max(...zs)];
+  };
+  const own = box(road);
+  const neighbours = bores.filter((o) => {
+    if (o === road || !o.heights.length) return false;
+    const b = box(o);
+    return b[0] < own[2] + 20 && b[2] > own[0] - 20 && b[1] < own[3] + 20 && b[3] > own[1] - 20;
+  });
+  /** Is a wall foot at (x, z, h) inside another bore's roadway at about its level? Past the
+   *  other bore's own ends it is the next OSM way of the same tube, not a neighbour. */
+  const inOtherBore = (x: number, z: number, h: number) => neighbours.some((o) => {
+    for (let i = 1; i < o.pts.length; i++) {
+      const [px, pz] = o.pts[i - 1];
+      const vx = o.pts[i][0] - px;
+      const vz = o.pts[i][1] - pz;
+      const along = ((x - px) * vx + (z - pz) * vz) / (vx * vx + vz * vz || 1);
+      if ((i === 1 && along < 0) || (i === o.pts.length - 1 && along > 1)) continue;
+      const t = clamp(along, 0, 1);
+      if (Math.hypot(x - px - vx * t, z - pz - vz * t) >= o.width / 2) continue;
+      if (Math.abs(o.heights[i - 1] + (o.heights[i] - o.heights[i - 1]) * t - h) < 3) return true;
+    }
+    return false;
   });
   for (let i = 1; i < st.length; i++) {
     const a = st[i - 1];
@@ -2663,6 +2887,7 @@ function addTunnel(road: RegRoad, walls: Soup, glow: Soup) {
       const az = a.z + a.nz * half * side;
       const bx = b.x + b.nx * half * side;
       const bz = b.z + b.nz * half * side;
+      if (inOtherBore(ax, az, a.h) || inOtherBore(bx, bz, b.h)) continue;
       walls.quad(
         walls.vert(ax, a.h - 0.4, az, TUNNEL_WALL), walls.vert(bx, b.h - 0.4, bz, TUNNEL_WALL),
         walls.vert(bx, b.h + ceilingY, bz, TUNNEL_WALL), walls.vert(ax, a.h + ceilingY, az, TUNNEL_WALL),
@@ -3603,8 +3828,9 @@ export async function buildRegion(coreTerrain: Float32Array, coreRoads: Road[], 
   });
   const protectedEdgeStations = protectLowerNeighbourEdges(roads, fullIndex, walls);
   const sr520North = sr520NorthDeck(roads);
+  const bores = roads.filter((r) => r.tunnel && r.layer <= -2);
   roads.forEach((road, roadIndex) => {
-    addRoadSurface(road, top, marks, structures, roadIndex);
+    addRoadSurface(road, top, marks, structures, roadIndex, grid);
     addBarriers(road, roadIndex, walls, fullIndex, roadEnds, []);
     addPiers(road, structures, fullIndex, grid);
     addTruss(road, structures);
@@ -3613,7 +3839,7 @@ export async function buildRegion(coreTerrain: Float32Array, coreRoads: Road[], 
       addSr520Median(road, structures);
       addSr520Path(road, structures);
     }
-    if (road.tunnel && road.layer <= -2) { walls.kind = 'tunnel'; walls.road = roadIndex; addTunnel(road, walls, glow); }
+    if (road.tunnel && road.layer <= -2) { walls.kind = 'tunnel'; walls.road = roadIndex; addTunnel(road, walls, glow, bores); }
     if (road.kind !== 'street') addLamps([road], lamps);
     for (const e of [0, 1] as const) if (road.barricade[e]) addBarricade(road, e, walls, signs);
   });

@@ -45,9 +45,14 @@ const ROAD_WIDTH: Record<string, number> = {
 const ROAD_RANK: Record<string, number> = {
   motorway: 7, trunk: 6, primary: 5, secondary: 4, tertiary: 3, residential: 2, unclassified: 2, living_street: 1, pedestrian: 1, service: 0,
 };
-/** City streets usually carry a parking lane each side that OSM `lanes` doesn't count. */
+/**
+ * City streets usually carry a parking lane each side that OSM `lanes` doesn't count; freeways and
+ * their ramps carry shoulders. A one-lane ramp read as 4.3 m between its barriers (narrower than
+ * an untagged ramp's 7 m), and the taxi scraped both walls of the I-5 to SR 520 ramps at 40 mph.
+ */
 const CURBSIDE: Record<string, number> = {
-  motorway: 3, trunk: 3, primary: 4.8, secondary: 4.8, tertiary: 4.8, unclassified: 4.8, residential: 4.8, living_street: 2.4,
+  motorway: 3, trunk: 3, motorway_link: 3, trunk_link: 3,
+  primary: 4.8, secondary: 4.8, tertiary: 4.8, unclassified: 4.8, residential: 4.8, living_street: 2.4,
 };
 /** Sidewalk width per side. Alleys, pedestrian streets and freeways have none. */
 const SIDEWALK: Record<string, number> = {
@@ -93,6 +98,11 @@ export interface Road {
    * it with a crossfall instead of leaving a ledge where its ribbon overlaps the other's.
    */
   bank?: number[];
+  /**
+   * A city deck's half width (m) on its +n and -n sides at each station, where trimDeckLaps
+   * pulled an edge back off a lower deck it overlapped; absent for a full-width deck.
+   */
+  trim?: [number[], number[]];
   /** A street's span over a covered freeway (spanCovers): a deck even when it barely clears the trench. */
   overCover?: boolean;
 }
@@ -630,6 +640,8 @@ export function carveRoads(terrain: Float32Array, roads: Road[], locked?: Uint8A
   const junctions = fitDeckJunctions(roads);
   if (junctions.touched.length) cutUnderDecks(junctions.touched, terrain, street);
   console.log(junctions.summary);
+  const trimmed = trimDeckLaps(roads);
+  console.log(`deck laps: ${trimmed.decks} decks trimmed back off a lower deck beside them (${trimmed.stations} stations)`);
   const ledges = auditDeckLedges(roads);
   console.log(ledges.summary);
   if (process.env.BRIDGE_AUDIT) for (const line of ledges.details) console.log(`deck ledge: ${line}`);
@@ -665,10 +677,12 @@ function cumulativeLengths(pts: [number, number][]): Float64Array {
 /**
  * End heights for runs linked end to end (bridge decks, tunnel tubes). `fixed` pins an end
  * (where a ground street meets it); an end no other run shares — a tunnel mouth, the map
- * edge — sits on the terrain; ends shared only between runs interpolate up the runs that meet
- * there, weighted by their lengths, so a long ladder of OSM ways still reads as one grade.
+ * edge — sits on the ground (`ground`: the core terrain grid, or a sampler for another grid);
+ * ends shared only between runs interpolate up the runs that meet there, weighted by their
+ * lengths, so a long ladder of OSM ways still reads as one grade.
  */
-export function solveEnds<T extends Linked>(runs: T[], terrain: Float32Array, fixed: (key: string) => number | undefined): Map<T, [number, number]> {
+export function solveEnds<T extends Linked>(runs: T[], ground: Float32Array | ((x: number, z: number) => number), fixed: (key: string) => number | undefined): Map<T, [number, number]> {
+  const groundAt = typeof ground === 'function' ? ground : (x: number, z: number) => sampleGrid(ground, x, z);
   const endHeight = new Map<string, number>();
   const neighbours = new Map<string, { key: string; weight: number }[]>();
   const keys = runs.map((r) => [endKey(r.pts[0][0], r.pts[0][1]), endKey(r.pts[r.pts.length - 1][0], r.pts[r.pts.length - 1][1])] as const);
@@ -679,7 +693,7 @@ export function solveEnds<T extends Linked>(runs: T[], terrain: Float32Array, fi
     for (const [k, other, p] of [[ka, kz, r.pts[0]], [kz, ka, r.pts[r.pts.length - 1]]] as const) {
       if (!neighbours.has(k)) neighbours.set(k, []);
       neighbours.get(k)!.push({ key: other, weight });
-      if (!endHeight.has(k)) endHeight.set(k, fixed(k) ?? sampleGrid(terrain, p[0], p[1]));
+      if (!endHeight.has(k)) endHeight.set(k, fixed(k) ?? groundAt(p[0], p[1]));
     }
   });
   const free = [...neighbours].filter(([k, nbrs]) => fixed(k) === undefined && nbrs.length > 1);
@@ -1743,8 +1757,12 @@ const JUNCTION_MAX_ZONE = 24;
 const JUNCTION_MAX_ZONE_COVER = 50;
 /** The plane is fitted to each arm's profile out to the zone plus this much (m). */
 const JUNCTION_FIT_MARGIN = 4;
-/** A plane further than this (m) from a deck station inside the zone is not that road's surface: the junction is left alone. */
-const JUNCTION_RESIDUAL = 0.8;
+/**
+ * A plane further than this (m) from a deck station inside the zone is not that road's surface:
+ * the junction is left alone. Olive Way over Minor Ave needs 0.93 m once the I-5 ramps under it
+ * carry their shoulders, against a 1.2 m ledge left unlaid.
+ */
+const JUNCTION_RESIDUAL = 1.0;
 /**
  * On a lid junction (every arm over a covered freeway) the decks were solved one by one over the
  * same ground and disagree by up to ~1.5 m where they overlap; the plane is the fix, not a misfit.
@@ -2867,6 +2885,78 @@ function lerpStation(a: Station, b: Station, t: number): Station {
 }
 
 /**
+ * Is lateral offset `lateral` (+n positive) on a deck's surface, a fraction t from station i-1 to
+ * i? Its own width, or the strip trimDeckLaps left it.
+ */
+function onDeck(road: Road, i: number, t: number, lateral: number): boolean {
+  if (!road.trim) return Math.abs(lateral) <= road.width / 2;
+  const [plus, minus] = road.trim;
+  return lateral <= plus[i - 1] + (plus[i] - plus[i - 1]) * t && -lateral <= minus[i - 1] + (minus[i] - minus[i - 1]) * t;
+}
+
+/** A deck this far (m) or more above a deck it overlaps at one level stands a ledge in that deck's lanes. */
+const LAP_TRIM_STEP = 0.15;
+/** Lateral sampling (m) for where a deck's edge starts to lie over a lower deck. */
+const LAP_TRIM_PITCH = 0.25;
+/** A side trim that would leave less deck than this (m) wide is a crossing, not a side overlap. */
+const LAP_TRIM_KEEP = 3;
+
+/**
+ * Two city decks whose ribbons overlap at one level and still disagree after the junction plane
+ * (a street leaving the junction at a sharp angle and climbing away: Terry Ave beside Hubbell Pl
+ * at Pike, its landing on the hillside inside the plane's zone) stood the higher deck's edge over
+ * the lower deck's lanes, a 1.15 m ledge across Hubbell. The higher deck's side is trimmed back
+ * to the lower deck's edge, so they meet at a drop beside the lanes, as two streets at different
+ * levels do. A station with both edges over the lower deck crosses it, and is left whole for the
+ * junction plane; so is one the trim would leave under LAP_TRIM_KEEP wide.
+ */
+export function trimDeckLaps(roads: Road[]): { decks: number; stations: number } {
+  const decks = roads.filter(isCityDeck);
+  const cover = new DeckCover(decks);
+  let trimmed = 0;
+  let stations = 0;
+  for (const road of decks) {
+    const half = road.width / 2;
+    const n = road.pts.length;
+    const plus = new Array<number>(n).fill(half);
+    const minus = new Array<number>(n).fill(half);
+    let any = false;
+    for (let i = 0; i < n; i++) {
+      const a = road.pts[Math.max(0, i - 1)];
+      const b = road.pts[Math.min(n - 1, i + 1)];
+      const len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+      const nx = -(b[1] - a[1]) / len;
+      const nz = (b[0] - a[0]) / len;
+      const [x, z] = road.pts[i];
+      const bank = road.bank?.[i] ?? 0;
+      const overLower = (o: number) =>
+        cover.lapping(x + nx * o, z + nz * o, road.heights[i] + bank * o, road, true).some((hit) => hit.rise <= -LAP_TRIM_STEP);
+      // Both edges over the lower deck: this deck crosses it, which is the junction plane's to settle.
+      const lapPlus = overLower(half);
+      const lapMinus = overLower(-half);
+      if (lapPlus === lapMinus) continue;
+      // Keep the deck from its clear edge across to where the lower deck begins, which may be past
+      // the centre line (a half width below zero: the kept strip lies all on the other side).
+      const side = lapPlus ? 1 : -1;
+      let edge = half;
+      for (let o = -half; o <= half + 1e-6; o += LAP_TRIM_PITCH) {
+        if (!overLower(side * o)) continue;
+        edge = o - LAP_TRIM_PITCH;
+        break;
+      }
+      if (edge + half < LAP_TRIM_KEEP) continue;
+      (side > 0 ? plus : minus)[i] = edge;
+      any = true;
+      stations++;
+    }
+    if (!any) continue;
+    road.trim = [plus, minus];
+    trimmed++;
+  }
+  return { decks: trimmed, stations };
+}
+
+/**
  * Where a city deck's edges and centre line lie on another deck's ribbon at its own level: the
  * edge a crossing street's lanes run across, the centre line it paints over. Those stretches get
  * no parapet, no fascia and no paint; everywhere else the deck keeps them, so a parapet only
@@ -2937,7 +3027,7 @@ class DeckCover {
       if (t < -COVER_SEAM / len || t > 1 + COVER_SEAM / len) continue;
       const tc = Math.min(1, Math.max(0, t));
       const lateral = ((x - ax - vx * t) * -vz + (z - az - vz * t) * vx) / len;
-      if (Math.abs(lateral) > road.width / 2) continue;
+      if (!onDeck(road, i, tc, lateral)) continue;
       const surface = road.heights[i - 1] + (road.heights[i] - road.heights[i - 1]) * tc
         + (road.bank ? (road.bank[i - 1] + (road.bank[i] - road.bank[i - 1]) * tc) * lateral : 0);
       if (Math.abs(surface - h) <= OVERLAP_OPEN_LEVEL) return true;
@@ -2945,10 +3035,14 @@ class DeckCover {
     return false;
   }
 
-  /** Every other deck's ribbon the point lies on within OVERLAP_OPEN_LEVEL of height h, with how far its surface stands off h. */
-  lapping(x: number, z: number, h: number, self: Road): { road: Road; diff: number }[] {
+  /**
+   * Every other deck's ribbon the point lies on within OVERLAP_OPEN_LEVEL of height h, with how
+   * far its surface stands off h (`rise`: above h is positive). `bends` also counts the outside of
+   * a ribbon's bends, which a point sampled square off one segment never reaches.
+   */
+  lapping(x: number, z: number, h: number, self: Road, bends = false): { road: Road; diff: number; rise: number }[] {
     const same = this.continuations(self);
-    const out: { road: Road; diff: number }[] = [];
+    const out: { road: Road; diff: number; rise: number }[] = [];
     for (const { road, i } of this.cells.get((Math.floor(x / 16) + 4096) * 8192 + Math.floor(z / 16) + 4096) ?? []) {
       if (road === self || road.way.id === self.way.id || same.has(road) || (self.name !== '' && road.name === self.name)) continue;
       const [ax, az] = road.pts[i - 1];
@@ -2958,12 +3052,19 @@ class DeckCover {
       const len2 = vx * vx + vz * vz || 1;
       const len = Math.sqrt(len2);
       const t = ((x - ax) * vx + (z - az) * vz) / len2;
-      if (t < 0 || t > 1) continue;
-      const lateral = ((x - ax - vx * t) * -vz + (z - az - vz * t) * vx) / len;
-      if (Math.abs(lateral) > road.width / 2) continue;
-      const surface = road.heights[i - 1] + (road.heights[i] - road.heights[i - 1]) * t
-        + (road.bank ? (road.bank[i - 1] + (road.bank[i] - road.bank[i - 1]) * t) * lateral : 0);
-      if (Math.abs(surface - h) <= OVERLAP_OPEN_LEVEL) out.push({ road, diff: Math.abs(surface - h) });
+      // With `bends`, past a segment's end too where it bends into the next one: the ribbon turns
+      // round the joint, and a point outside the bend lies beyond both segments. A way's own first
+      // and last stations end it square.
+      if (bends ? (t < 0 && i === 1) || (t > 1 && i === road.pts.length - 1) : t < 0 || t > 1) continue;
+      const tc = Math.min(1, Math.max(0, t));
+      const ox = x - ax - vx * tc;
+      const oz = z - az - vz * tc;
+      const across = (ox * -vz + oz * vx) / len;
+      const lateral = tc === t ? across : Math.sign(across) * Math.hypot(ox, oz);
+      if (!onDeck(road, i, tc, lateral)) continue;
+      const surface = road.heights[i - 1] + (road.heights[i] - road.heights[i - 1]) * tc
+        + (road.bank ? (road.bank[i - 1] + (road.bank[i] - road.bank[i - 1]) * tc) * lateral : 0);
+      if (Math.abs(surface - h) <= OVERLAP_OPEN_LEVEL) out.push({ road, diff: Math.abs(surface - h), rise: surface - h });
     }
     return out;
   }
@@ -3014,7 +3115,8 @@ export function auditDeckLedges(roads: Road[]): { summary: string; details: stri
       const nx = -(b[1] - a[1]) / len;
       const nz = (b[0] - a[0]) / len;
       for (const f of [-1, -0.5, 0, 0.5, 1]) {
-        const o = f * half;
+        // A side trimDeckLaps pulled in is sampled at its own edge.
+        const o = f * (road.trim ? road.trim[f >= 0 ? 0 : 1][i] : half);
         const x = road.pts[i][0] + nx * o;
         const z = road.pts[i][1] + nz * o;
         for (const hit of cover.lapping(x, z, road.heights[i] + (road.bank?.[i] ?? 0) * o, road)) {
@@ -3278,13 +3380,18 @@ export function buildStreetMesh(roads: Road[], markings: MeshData, decks: MeshDa
     const at = (i: number, d: number) => lerpStation(st[i - 1], st[i], (d - along[i - 1]) / (along[i] - along[i - 1] || 1));
     /** Deck surface at lateral offset o of a station. */
     const surface = (s: Station, o: number) => s.h + s.bank * o;
+    // Half widths per station on the +n and -n sides: trimDeckLaps may have pulled a side in.
+    const reach = road.trim ?? [st.map(() => half), st.map(() => half)];
+    /** Is the side (+1: +n) trimmed at either end of segment i? There the edge is a drop onto a lower deck. */
+    const trimmedAt = (i: number, side: number) => reach[side > 0 ? 0 : 1][i - 1] < half - 1e-6 || reach[side > 0 ? 0 : 1][i] < half - 1e-6;
     for (let i = 1; i < st.length; i++) {
       const a = st[i - 1];
       const b = st[i];
-      const aLeft = decks.vert(a.x + a.nx * half, surface(a, half), a.z + a.nz * half, ASPHALT_COLOR);
-      const bLeft = decks.vert(b.x + b.nx * half, surface(b, half), b.z + b.nz * half, ASPHALT_COLOR);
-      const bRight = decks.vert(b.x - b.nx * half, surface(b, -half), b.z - b.nz * half, ASPHALT_COLOR);
-      const aRight = decks.vert(a.x - a.nx * half, surface(a, -half), a.z - a.nz * half, ASPHALT_COLOR);
+      const [ap, bp, am, bm] = [reach[0][i - 1], reach[0][i], reach[1][i - 1], reach[1][i]];
+      const aLeft = decks.vert(a.x + a.nx * ap, surface(a, ap), a.z + a.nz * ap, ASPHALT_COLOR);
+      const bLeft = decks.vert(b.x + b.nx * bp, surface(b, bp), b.z + b.nz * bp, ASPHALT_COLOR);
+      const bRight = decks.vert(b.x - b.nx * bm, surface(b, -bm), b.z - b.nz * bm, ASPHALT_COLOR);
+      const aRight = decks.vert(a.x - a.nx * am, surface(a, -am), a.z - a.nz * am, ASPHALT_COLOR);
       if (Math.abs(a.bank) > 1e-4 || Math.abs(b.bank) > 1e-4) {
         // A banked ribbon twists between stations: one quad would put its diagonal over the centre
         // line and bury the paint. Two halves meeting on the centre line keep it on the surface.
@@ -3293,20 +3400,24 @@ export function buildStreetMesh(roads: Road[], markings: MeshData, decks: MeshDa
         decks.quad(aLeft, bLeft, bMid, aMid);
         decks.quad(aMid, bMid, bRight, aRight);
       } else decks.quad(aLeft, bLeft, bRight, aRight);
-      // The fascia under each edge, except where a road joins the deck there.
+      // The fascia under each edge, except where a road joins the deck there; a trimmed edge is
+      // a drop onto the lower deck beside it and always gets its face.
       for (const [side, open] of [[1, openLeft], [-1, openRight]] as const) {
-        const o = side * half;
-        for (const [r0, r1] of closedRuns(open, along[i - 1], along[i])) {
+        const [ra, rb] = side > 0 ? [ap, bp] : [am, bm];
+        const runs: [number, number][] = trimmedAt(i, side) ? [[along[i - 1], along[i]]] : closedRuns(open, along[i - 1], along[i]);
+        for (const [r0, r1] of runs) {
           const p = at(i, r0);
           const q = at(i, r1);
-          const top = (s: Station) => decks.vert(s.x + s.nx * o, surface(s, o), s.z + s.nz * o, FASCIA_COLOR);
-          const foot = (s: Station) => decks.vert(s.x + s.nx * o, surface(s, o) - DECK_FASCIA, s.z + s.nz * o, FASCIA_COLOR);
-          if (side > 0) decks.quad(top(p), top(q), foot(q), foot(p));
-          else decks.quad(top(p), foot(p), foot(q), top(q));
+          const op = side * (ra + ((rb - ra) * (r0 - along[i - 1])) / (along[i] - along[i - 1] || 1));
+          const oq = side * (ra + ((rb - ra) * (r1 - along[i - 1])) / (along[i] - along[i - 1] || 1));
+          const top = (s: Station, o: number) => decks.vert(s.x + s.nx * o, surface(s, o), s.z + s.nz * o, FASCIA_COLOR);
+          const foot = (s: Station, o: number) => decks.vert(s.x + s.nx * o, surface(s, o) - DECK_FASCIA, s.z + s.nz * o, FASCIA_COLOR);
+          if (side > 0) decks.quad(top(p, op), top(q, oq), foot(q, oq), foot(p, op));
+          else decks.quad(top(p, op), foot(p, op), foot(q, oq), top(q, oq));
         }
       }
       const foot = (s: Station, o: number) => decks.vert(s.x + s.nx * o, surface(s, o) - DECK_FASCIA, s.z + s.nz * o, FASCIA_COLOR);
-      decks.quad(foot(a, half), foot(b, half), foot(b, -half), foot(a, -half));
+      decks.quad(foot(a, ap), foot(b, bp), foot(b, -bm), foot(a, -am));
     }
     // Low parapets: they keep the car on the deck and read as a bridge edge from the park.
     // A freeway deck gets the swept jersey wall laid after this mesh instead; a second wall at
@@ -3316,6 +3427,8 @@ export function buildStreetMesh(roads: Road[], markings: MeshData, decks: MeshDa
         const inner = side * (half - PARAPET_THICK);
         const outer = side * half;
         for (let i = 1; i < st.length; i++) {
+          // A trimmed edge stands back off another deck's lanes: no parapet in the air over them.
+          if (trimmedAt(i, side)) continue;
           for (const [r0, r1] of closedRuns(open, along[i - 1], along[i])) {
             const a = at(i, r0);
             const b = at(i, r1);
@@ -3339,6 +3452,7 @@ export function buildStreetMesh(roads: Road[], markings: MeshData, decks: MeshDa
     // The street paint continues over the deck: a blank grey slab reads as a car park.
     const line = (o0: number, o1: number, color: THREE.Color, open: [number, number][] = []) => {
       for (let i = 1; i < st.length; i++) {
+        if (Math.abs(o0) > 1 && trimmedAt(i, o0)) continue;
         for (const [r0, r1] of closedRuns(open, along[i - 1], along[i])) {
           const a = at(i, r0);
           const b = at(i, r1);
