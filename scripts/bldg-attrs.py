@@ -61,6 +61,7 @@ for box in ('capitol', 'wallingford', 'madrona'):
     hs.sort(key=lambda r: r['id'])
     for r in hs[:: max(1, len(hs) // 4)][:4]:
         t, lr, kc = r['tags'], r['lidar_roof'], r['kca']
+        roof = f"{r['naip_roof']} ({roof_class(r['naip_roof'])})" if r.get('naip_roof') else 'under leaves'
         print(f"  {t['addr:housenumber']} {t['addr:street']} ({box}): built {kc['year']}, {kc['stories']:g} storeys, brick {kc['brick']}% | "
-              f"lidar {r['lidar_top']} m ridge, eaves ~{r['lidar_eave']} m, {lr['shape']} {lr['pitch']}°"
-              f"{' ridge ' + str(r['lidar_ridge']) + '°' if 'lidar_ridge' in r else ''} | roof {r.get('naip_roof')} ({roof_class(r['naip_roof'])}) | today {r['cur_top']} m {r['cur_roof']}")
+              f"lidar {r['lidar_top']} m ridge, eaves ~{round(r['lidar_top'] - lr['rise'], 1)} m, {lr['shape']} {lr['pitch']}°"
+              f"{' ridge ' + str(r['lidar_ridge']) + '°' if 'lidar_ridge' in r else ''} | roof {roof} | today {r['cur_top']} m {r['cur_roof']}")
