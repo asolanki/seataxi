@@ -18,16 +18,18 @@ case "${1:-}" in
   publish)
     tag="data-$(date -u +%Y%m%d-%H%M)"
     tmp=$(mktemp -d)
-    # Exactly what `pnpm map:build` reads; per-tile fetch fragments and data/cache/metro are left out.
+    # Exactly what `pnpm map:build` reads; per-tile fetch fragments, data/cache/buildings/ (the
+    # building fetch's lidar/NAIP work files) and data/cache/metro are left out.
     (cd data/cache && tar -czf "$tmp/$ASSET" \
       osm.json dem.json dem-??.tif \
       region-osm.json region-dem.json region-dem-??.tif \
       far-osm.json far-dem.json far-dem.tif far-buildings.json \
-      horizon-dem.json horizon-dem.tif)
+      horizon-dem.json horizon-dem.tif \
+      buildings.bin)
     du -h "$tmp/$ASSET"
     gh release create "$tag" "$tmp/$ASSET" --prerelease --latest=false \
       --title "Map data $tag" \
-      --notes "Source data for \`pnpm map:build\` (OpenStreetMap © contributors, ODbL; USGS 3DEP, public domain). Pinned by data/VERSION; fetched by \`pnpm data:pull\`."
+      --notes "Source data for \`pnpm map:build\` (OpenStreetMap © contributors, ODbL; USGS 3DEP elevation and lidar, USDA NAIP imagery, public domain; King County Assessor building records, free to redistribute, not to sell). Pinned by data/VERSION; fetched by \`pnpm data:pull\`."
     echo "$tag" > data/VERSION
     rm -rf "$tmp"
     echo "published $tag; commit data/VERSION"

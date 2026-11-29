@@ -8,6 +8,8 @@
  * without a single texture.
  */
 import * as THREE from 'three';
+import { BuildingUse, RoofKind, type BuildingRecord } from './buildingdata.ts';
+import { houseRidge, roofFromPhoto, wallFromRecord } from './buildinglook.ts';
 import {
   CELL, COLS, hash01, MeshData, mulberry32, pointInRing, ringBounds, ROWS, sampleGrid, SEABED, signedArea, wayRing, X0, Z0,
   type OsmData, type OsmRelation, type OsmWay, type Ring, type Tags,
@@ -154,7 +156,8 @@ export const districtAt = (x: number, z: number): District => {
 };
 
 // ---------- footprints ----------
-export interface Footprint { outer: Ring; holes: Ring[]; tags: Tags; id: number }
+/** `data`: the footprint's measured record (lidar, NAIP, assessor), when buildings.bin has one. */
+export interface Footprint { outer: Ring; holes: Ring[]; tags: Tags; id: number; data?: BuildingRecord }
 
 /** Stitch relation member ways into closed rings of projected points. */
 function stitch(members: OsmWay[], nodes: Map<number, [number, number]>): Ring[] {
@@ -528,13 +531,39 @@ const HOUSE_DISTRICTS: readonly District[] = ['capitol', 'firsthill', 'central',
 /** A pier shed's inferred gable rises at ~17° up to this. */
 const PIER_ROOF_MAX = 5;
 
-interface Heights { top: number; base: number; estimated: boolean; roof: Roof }
+/** Where a building's height came from, for the build log. */
+export type HeightSource = 'tagged' | 'lidar' | 'assessor' | 'estimated';
+
+interface Heights { top: number; base: number; estimated: boolean; roof: Roof; source: HeightSource }
+
+/** A footprint's measured record (buildingdata.ts) and the ground its heights stand on. */
+export interface Measured { data: BuildingRecord; ref: number }
+
+/** The roof frame for a measured shape: gables and hips along their ridge, a skillion falling toward its bearing. */
+function measuredFrame(ring: Ring, kind: RoofKind, bearing: number): RoofFrame {
+  const [dx, dz] = bearingVec(bearing);
+  if (kind === RoofKind.Skillion) return frameAlong(ring, -dz, dx, dx, dz);
+  const f = frameAlong(ring, dx, dz, -dz, dx);
+  // A hip's ridge runs along the long side; the bearing is quantized, so keep it that way.
+  return kind === RoofKind.Hip && f.A < f.B ? frameAlong(ring, -dz, dx, dx, dz) : f;
+}
+
+const MEASURED_SHAPE: Partial<Record<RoofKind, RoofShape>> = {
+  [RoofKind.Flat]: 'flat', [RoofKind.Gable]: 'gabled', [RoofKind.Hip]: 'hipped', [RoofKind.Skillion]: 'skillion',
+};
 
 /**
  * Heights per Simple 3D Buildings: `height` includes the roof, `building:levels` doesn't (the roof sits
  * on top of them). The roof is `roof:height`, else `roof:levels` storeys, else a pitch for its shape.
+ *
+ * A measured record (lidar, assessor) ranks below a hand-checked look and an explicit `height` tag,
+ * above `building:levels` (house levels tagged in OSM stand ~3 m taller than the lidar sees). The
+ * lidar roof elevation is measured against the game's own ground under the building, so a house
+ * on a slope keeps its real ridge line; a pitched roof's top is its ridge, a flat roof's the
+ * median roof surface (penthouses and plant rooms stand on it). A measured roof shape, bearing and
+ * rise replace the guessed ones.
  */
-export function buildingHeight(f: Footprint, area: number, district: District, frame: RoofFrame, house: boolean): Heights {
+export function buildingHeight(f: Footprint, area: number, district: District, frame: RoofFrame, house: boolean, measured: Measured | null = null): Heights {
   const t = f.tags;
   // A hand-checked look stands in for the tags OSM leaves out (Sutton Place has no height at all).
   const look = BUILDING_LOOKS[f.id];
@@ -556,12 +585,35 @@ export function buildingHeight(f: Footprint, area: number, district: District, f
   // massing and pitched-roof guesses below would turn Madrona's 34th Ave block into cottages.
   const commercial = commercialUse(t);
 
+  const data = measured?.data;
+  const lidar = data && Number.isFinite(data.top) && Number.isFinite(data.ground) && height === null && !look?.levels && !canopy && minHeight === 0 ? data : null;
+  const lidarShape = lidar ? MEASURED_SHAPE[lidar.roof] : undefined;
   let walls: number;
   let estimated = false;
+  let source: HeightSource = 'tagged';
+  // Height that already includes the roof (a tagged height, lidar, an assessor house) rather than walls under it.
+  let includesRoof = height !== null || canopy;
   if (canopy) walls = Math.max(tagged ?? 0, 6);
-  else if (tagged !== null) walls = tagged;
-  else {
+  else if (lidar) {
+    const pitched = lidarShape !== undefined && lidarShape !== 'flat';
+    const roofZ = pitched || area < 150 ? lidar.top : lidar.level;
+    const above = roofZ - lidar.ground;
+    // Against the game's ground; where that disagrees with the lidar's own (a cut, a fill, a
+    // coarse cell) by more than a third of the height, the lidar's height above its ground.
+    const onRef = roofZ - measured!.ref;
+    walls = onRef > above * 0.67 && onRef < above * 1.33 + 1 ? onRef : above;
+    source = 'lidar';
+    includesRoof = true;
+  } else if (tagged !== null) walls = tagged;
+  else if (data && data.storeys > 0) {
+    source = 'assessor';
+    if (data.use === BuildingUse.Residential) {
+      walls = houseRidge(data.storeys);
+      includesRoof = true;
+    } else walls = data.storeys * LEVEL + 1;
+  } else {
     estimated = true;
+    source = 'estimated';
     const guess =
       // Houses: 1-storey bungalows to 2.5-storey foursquares, the stock of Queen Anne, Madrona
       // and the Central District. The old flat two storeys made a whole block read as one.
@@ -590,7 +642,11 @@ export function buildingHeight(f: Footprint, area: number, district: District, f
   const shapeTag = (t['roof:shape'] ?? '').toLowerCase();
   let shape: RoofShape = ROOF_SHAPES[shapeTag] ?? 'flat';
   let roofHeight: number;
-  if (!shapeTag && (CHURCH.test(type) || t.amenity === 'place_of_worship') && walls - minHeight < 30 && f.holes.length === 0) {
+  if (!shapeTag && lidarShape) {
+    shape = lidarShape;
+    frame = measuredFrame(f.outer, lidar!.roof, lidar!.bearing);
+    roofHeight = lidar!.rise;
+  } else if (!shapeTag && (CHURCH.test(type) || t.amenity === 'place_of_worship') && walls - minHeight < 30 && f.holes.length === 0) {
     // A cross-shaped or wide plan under one ridge looks like a barn, so big churches get a
     // hipped roof; a small chapel keeps the steep gable.
     shape = area > 700 || f.outer.length > 9 ? 'hipped' : 'gabled';
@@ -619,15 +675,15 @@ export function buildingHeight(f: Footprint, area: number, district: District, f
 
   let top = walls;
   if (shape !== 'flat') {
-    // A tagged height already includes the roof; levels (and guesses) carry it on top.
-    if (height !== null || canopy) roofHeight = Math.min(roofHeight, Math.max(0, walls - minHeight - (canopy ? 0.6 : 1)));
+    // A tagged or measured height already includes the roof; levels (and guesses) carry it on top.
+    if (includesRoof) roofHeight = Math.min(roofHeight, Math.max(0, walls - minHeight - (canopy ? 0.6 : 1)));
     else top += roofHeight;
     if (roofHeight < 0.3) shape = 'flat';
   }
   const roof: Roof = { shape, height: shape === 'flat' ? 0 : roofHeight, frame };
   // Canopies (building=roof) are a slab overhead, not a solid block: cars drive under them.
-  if (canopy) return { top, base: Math.max(minHeight, top - roof.height - 0.6), estimated: tagged === null, roof };
-  return { top, base: minHeight, estimated, roof };
+  if (canopy) return { top, base: Math.max(minHeight, top - roof.height - 0.6), estimated: tagged === null, roof, source };
+  return { top, base: minHeight, estimated, roof, source };
 }
 
 const ROOF_DARK = new THREE.Color('#3f3c38');
@@ -752,9 +808,13 @@ function styleFor(f: Footprint, height: number, district: District, signed: bool
   const windowless = (!tower && (material === 'metal' || material === 'steel' || material === 'aluminium'))
     || t.windows === 'no' || t.window === 'no' || t['building:windows'] === 'no';
 
+  // The assessor's year and brick share pick the wall where OSM names no colour or material.
+  const era = tagged || material || hospital || glassy ? null : wallFromRecord(f.data, house, hash01(f.id + 5));
+
   let wall: THREE.Color;
   if (tagged) wall = tagged;
   else if (hospital) wall = new THREE.Color(pick(HOSPITAL_WALLS, seed));
+  else if (era) wall = era;
   else if (apartment && !house && district === 'center' && height < 30) wall = new THREE.Color(pick(APARTMENT_WALLS, hash01(f.id + 7)));
   else if (glassy) wall = new THREE.Color(pick(GLASS_WALLS, seed));
   else if (brick) wall = new THREE.Color(pick(palette.brick, hash01(f.id + 3)));
@@ -771,9 +831,12 @@ function styleFor(f: Footprint, height: number, district: District, signed: bool
   const look = BUILDING_LOOKS[f.id];
   if (look?.wall) wall = new THREE.Color(look.wall);
 
+  // Roof: tagged colour, tagged material, the roof as NAIP photographed it, else a shade of the wall.
   const roofMaterial = ROOF_MATERIAL[(t['roof:material'] ?? '').toLowerCase()];
   const roof = parseColour(t['roof:colour'])
-    ?? (roofMaterial ? new THREE.Color(roofMaterial) : wall.clone().lerp(house ? HOUSE_ROOF : ROOF_DARK, house ? 0.85 : 0.6));
+    ?? (roofMaterial ? new THREE.Color(roofMaterial) : null)
+    ?? (f.data?.colour ? roofFromPhoto(f.data.colour, house) : null)
+    ?? wall.clone().lerp(house ? HOUSE_ROOF : ROOF_DARK, house ? 0.85 : 0.6);
 
   // Storefronts only where OSM says people shop: a mapped shop/amenity in the building, a
   // shop POI at its door, or the shop strip the block context found. Everything else is a
@@ -894,6 +957,7 @@ export interface Solid {
   bottom: number;
   top: number;
   estimated: boolean;
+  source: HeightSource;
   /** Raised off the ground: min_height, canopies, skybridges over a street. */
   overhead: boolean;
   /** Streets passing under a grounded solid, and the ceiling over them. */
@@ -1012,20 +1076,21 @@ export function planSolids(
     const house = !pier && houseAt(owner, Math.abs(signedArea(owner.outer)), land);
     const [ox, oz] = centroid(owner.outer);
     const storefront = !pier && land.shops(ox, oz) > SHOPFRONT_AREA;
-    const h = buildingHeight(f, area, district, roofFrame(f.outer, f.tags), house);
-    const massing = MASSING.get(f.id);
-    if (massing) h.top = massing.sections[massing.sections.length - 1].y;
-    if (h.top < 2.2) return null;
     const parent = parentOf.get(f);
     const ref = refs.get(parent ?? f) ?? meanGround((parent ?? f).outer);
     refs.set(parent ?? f, ref);
+    // An outline drawn under its parts is a plain slab: the parts carry the building's heights.
+    const h = buildingHeight(f, area, district, roofFrame(f.outer, f.tags), house, f.data && !underParts ? { data: f.data, ref } : null);
+    const massing = MASSING.get(f.id);
+    if (massing) h.top = massing.sections[massing.sections.length - 1].y;
+    if (h.top < 2.2) return null;
     const streets = streetPoints.under(f.outer);
     const ceiling = streets ? Math.max(...streets.flatMap((r) => r.pts.map((p) => p.h))) + PASSAGE_CLEARANCE : -Infinity;
     // Too low to keep a street running under it clear.
     if (ref + h.top <= ceiling + 0.6) return null;
     const type = f.tags.building ?? f.tags['building:part'] ?? '';
     const d: Draft = {
-      f, district, area, ref, height: h.top, minHeight: h.base, estimated: h.estimated, underParts, streets, ceiling,
+      f, district, area, ref, height: h.top, minHeight: h.base, estimated: h.estimated, source: h.source, underParts, streets, ceiling,
       canopy: type === 'roof' || type === 'carport',
       spans: type === 'bridge' || f.tags['building:part'] === 'bridge' || parseInt(f.tags.layer ?? '0', 10) >= 1,
       roof: underParts ? { ...h.roof, shape: 'flat', height: 0 } : h.roof,
@@ -1106,7 +1171,7 @@ export function planSolids(
     const bottom = overhead ? Math.max(base ?? -Infinity, ceiling) : lowestGround(d.f, terrain) - GROUND_SINK;
     if (top <= bottom + 0.6) continue;
     solids.push({
-      f: d.f, district: d.district, area: d.area, ref: d.ref, height: d.height, bottom, top, estimated: d.estimated,
+      f: d.f, district: d.district, area: d.area, ref: d.ref, height: d.height, bottom, top, estimated: d.estimated, source: d.source,
       overhead, passage: overhead ? null : streets, ceiling, underParts: d.underParts, roof: d.roof, summit: true,
       house: d.house, storefront: d.storefront,
     });
@@ -1131,7 +1196,7 @@ export function buildBuildings(
   land: ResidentialLand,
   excluded: (f: Footprint) => boolean,
   signs: StorefrontSign[] = [],
-): { mesh: MeshData; total: number; estimated: number; lifted: number; houses: number; storefronts: number } {
+): { mesh: MeshData; total: number; estimated: number; lifted: number; houses: number; storefronts: number; sources: Record<HeightSource, number>; audit: BuildingAudit[] } {
   const mesh = new MeshData('building');
   // Hand-built landmarks stand in for their OSM outlines (and so all their parts).
   const solids = planSolids(outlines, parts, terrain, streetPoints, (f) => excluded(f) || LANDMARK_WAYS.has(f.id), land);
@@ -1165,10 +1230,25 @@ export function buildBuildings(
   }
   let houses = 0;
   let storefronts = 0;
+  const sources: Record<HeightSource, number> = { tagged: 0, lidar: 0, assessor: 0, estimated: 0 };
+  const audit: BuildingAudit[] = [];
   for (const s of solids) {
-    const facade = extrude(mesh, s, terrain, streets, signed.get(s.f.id));
+    const style = styleFor(s.f, s.height, s.district, !!signed.get(s.f.id)?.length, s.house, s.storefront);
+    const facade = extrude(mesh, s, terrain, streets, style, signed.get(s.f.id));
     if (facade === Facade.House) houses++;
     else if (facade === Facade.Storefront) storefronts++;
+    sources[s.source]++;
+    const t = s.f.tags;
+    if (t['addr:housenumber'] && !t['building:part']) {
+      const { frame } = s.roof;
+      audit.push({
+        address: `${t['addr:housenumber']} ${t['addr:street'] ?? ''}`.trim(), id: s.f.id, centroid: centroid(s.f.outer),
+        height: Math.round(s.height * 10) / 10, roof: s.roof.shape, rise: Math.round(s.roof.height * 10) / 10,
+        ridge: Math.round(((Math.atan2(frame.rx, -frame.rz) * 180) / Math.PI + 360) % 180),
+        wall: `#${style.wall.getHexString(THREE.SRGBColorSpace)}`, roofColour: `#${style.roof.getHexString(THREE.SRGBColorSpace)}`,
+        source: s.source, house: s.house, year: s.f.data?.year ?? 0,
+      });
+    }
   }
   amazonSpheres(mesh, parts, terrain);
   climatePledgeArena(mesh, parts, terrain);
@@ -1179,7 +1259,26 @@ export function buildBuildings(
     lifted: solids.filter((s) => s.ceiling > -Infinity).length,
     houses,
     storefronts,
+    sources,
+    audit,
   };
+}
+
+/** What the build drew for an addressed building: for checking a block against the real one. */
+export interface BuildingAudit {
+  address: string;
+  id: number;
+  centroid: [number, number];
+  /** Meters above the building's ground; the roof's shape, rise and ridge bearing (0-179°). */
+  height: number;
+  roof: string;
+  rise: number;
+  ridge: number;
+  wall: string;
+  roofColour: string;
+  source: HeightSource;
+  house: boolean;
+  year: number;
 }
 
 /** Axis-aligned box in the building mesh, with plain (window-less) facade. */
@@ -1253,9 +1352,8 @@ function passageLintel(x: number, z: number, runs: StreetRun[]): number | null {
   return lintel;
 }
 
-function extrude(mesh: MeshData, s: Solid, terrain: Float32Array, streets: StreetProbe, signs?: StorefrontSign[]): Facade {
-  const { f, area, height, bottom, district, roof } = s;
-  const style = styleFor(f, height, district, !!signs?.length, s.house, s.storefront);
+function extrude(mesh: MeshData, s: Solid, terrain: Float32Array, streets: StreetProbe, style: Style, signs?: StorefrontSign[]): Facade {
+  const { f, area, height, bottom, roof } = s;
   const massing = MASSING.get(f.id);
   if (massing) {
     extrudeMassing(mesh, s, massing, style, terrain);
@@ -1316,7 +1414,7 @@ function extrude(mesh: MeshData, s: Solid, terrain: Float32Array, streets: Stree
   if (signs?.length && !s.passage && height > 5) for (const sign of signs) storefrontSign(mesh, outer, sign, terrain, streets);
 
   if (roof.shape !== 'flat') {
-    pitchedRoof(mesh, outer, eaves, roof, style);
+    pitchedRoof(mesh, outer, eaves, roof, style, s.house && !f.tags['building:part'] ? HOUSE_EAVES : 0);
     return style.facade;
   }
   // Flat roof with a parapet and rooftop kit. An outline drawn under its parts stays a plain slab:
@@ -1456,13 +1554,18 @@ function areaCentroid(ring: Ring): [number, number] {
   return Math.abs(a) < 1e-9 ? centroid(ring) : [x / (3 * a), z / (3 * a)];
 }
 
+/** How far a house's roof overhangs its walls: Seattle's bungalows and foursquares carry deep eaves. */
+const HOUSE_EAVES = 0.45;
+
 /**
  * A pitched roof on walls ending at `eaves` (ring wound like the walls). Pyramids and domes rise
  * to the footprint's center when every wall can see it; every other shape is the lowest of its
  * planes, each plane drawn over the part of the footprint where it is lowest, with the walls
- * carried up to the roofline at the gable ends.
+ * carried up to the roofline at the gable ends. With an `overhang`, the planes run on past the
+ * walls by that much and dip below the wall top there (the material is double-sided, so the
+ * underside reads as the soffit).
  */
-function pitchedRoof(mesh: MeshData, ring: Ring, eaves: number, roof: Roof, style: Style) {
+function pitchedRoof(mesh: MeshData, ring: Ring, eaves: number, roof: Roof, style: Style, overhang = 0) {
   const h = roof.height;
   const roofVert = (x: number, y: number, z: number) => mesh.vert(x, y, z, style.roof, 0, 0, style.seed, Facade.Roof);
   if (roof.shape === 'pyramidal' || roof.shape === 'dome') {
@@ -1497,14 +1600,14 @@ function pitchedRoof(mesh: MeshData, ring: Ring, eaves: number, roof: Roof, styl
   const planes = roofPlanes(roof);
   const roofAt = (x: number, z: number) => Math.max(0, Math.min(...planes.map((p) => planeAt(p, x, z))));
   planes.forEach((p, i) => {
-    let piece = ring;
+    let piece = overhang ? inset(ring, -overhang) : ring;
     for (let j = 0; j < planes.length && piece.length >= 3; j++) {
       if (j !== i) piece = clipBelow(piece, [p[0] - planes[j][0], p[1] - planes[j][1], p[2] - planes[j][2]]);
     }
     piece = piece.filter((q, k) => Math.hypot(q[0] - piece[(k + 1) % piece.length][0], q[1] - piece[(k + 1) % piece.length][1]) > 1e-3);
     if (piece.length < 3 || Math.abs(signedArea(piece)) < 0.01) return;
     const contour = piece.map(([x, z]) => new THREE.Vector2(x, z));
-    const verts = piece.map(([x, z]) => roofVert(x, eaves + Math.max(0, planeAt(p, x, z)), z));
+    const verts = piece.map(([x, z]) => roofVert(x, eaves + (overhang ? planeAt(p, x, z) : Math.max(0, planeAt(p, x, z))), z));
     for (const [a, b, c] of THREE.ShapeUtils.triangulateShape(contour, [])) {
       const [pa, pb, pc] = [contour[a], contour[b], contour[c]];
       const up = (pb.y - pa.y) * (pc.x - pa.x) - (pb.x - pa.x) * (pc.y - pa.y);
