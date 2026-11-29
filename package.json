@@ -9,6 +9,7 @@
     "build": "pnpm typecheck && vite build",
     "typecheck": "tsc && tsc -p scripts && tsc -p worker",
     "preview": "vite preview",
+    "check:daily": "tsx scripts/daily-check.ts",
     "map:fetch": "tsx scripts/fetch-data.ts",
     "map:build": "tsx scripts/build-map.ts",
     "release": "pnpm build && tsx scripts/release.ts",

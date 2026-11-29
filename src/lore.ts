@@ -1186,3 +1186,107 @@ export function saveAutonomy(bounties: number): { before: number; after: number;
   const memos = AUTONOMY_MILESTONES.filter((m) => before < m.at && after >= m.at).map((m) => m.memo);
   return { before, after, memos };
 }
+
+/*
+ * The daily shift (daily.ts): one seeded shift per Seattle calendar day, the same for everyone.
+ * The date picks a start place, a slot, the weather and a theme from these lists.
+ */
+
+/** Where a daily shift starts: a map place (its street node) and what the menu calls it. */
+export interface DailyStart { place: string; label: string }
+
+/** Recognisable starts spread over the map; names missing from the built map are skipped. */
+export const DAILY_STARTS: DailyStart[] = [
+  { place: 'Cal Anderson Park', label: 'Cal Anderson, Pike/Pine' },
+  { place: 'Pike Place Market', label: 'Pike Place Market' },
+  { place: 'Pioneer Square Station', label: 'Pioneer Square' },
+  { place: 'Westlake Center', label: 'Westlake' },
+  { place: 'Space Needle', label: 'Seattle Center' },
+  { place: 'Fremont Troll', label: 'Fremont' },
+  { place: 'U District Station', label: 'U District' },
+  { place: 'Capitol Hill Station', label: 'Capitol Hill Station' },
+  { place: 'Madrona Park', label: 'Madrona' },
+  { place: 'MOHAI', label: 'South Lake Union' },
+  { place: "Dick's Drive-In Queen Anne", label: 'Queen Anne' },
+  { place: 'Chinatown-ID Station', label: 'Chinatown-International District' },
+  { place: 'T-Mobile Park', label: 'SoDo' },
+  { place: 'Gas Works Park', label: 'Wallingford, Gas Works' },
+];
+
+/** The day's sky; Seattle's range, mostly grey. `weight` is how often it comes up. */
+export interface DailyWeather { label: string; rain: number; overcast: number; weight: number }
+
+export const DAILY_WEATHER: DailyWeather[] = [
+  { label: 'Drizzle. Locals call it "not raining."', rain: 0.35, overcast: 0.75, weight: 3 },
+  { label: 'Atmospheric river. The wipers have opinions.', rain: 1, overcast: 1, weight: 1.5 },
+  { label: 'Showers, then more showers.', rain: 0.6, overcast: 0.9, weight: 2 },
+  { label: 'Marine layer. Burning off any minute now, since 9 AM.', rain: 0.05, overcast: 0.85, weight: 2 },
+  { label: 'Sunbreak. Everyone is outside, briefly.', rain: 0, overcast: 0.25, weight: 1.5 },
+  { label: 'Clear and cold. The mountain is out.', rain: 0, overcast: 0.08, weight: 1 },
+];
+
+/**
+ * A theme of the day: one line for the menu and the dispatch radio, and how it tilts the rider
+ * mix (scenario label -> weight multiplier; riders not named keep their weight). `weight` is how
+ * often it comes up (default 1).
+ */
+export interface DailyTheme { line: string; boost: Record<string, number>; weight?: number }
+
+export const DAILY_THEMES: DailyTheme[] = [
+  {
+    line: "Tech layoffs: everyone's going home early.",
+    boost: { 'Laid-off engineer, returning a laptop': 5, 'Going home': 3, 'Tech worker, hybrid on a Saturday': 0.3, 'Amazon PM, RTO day': 0.5 },
+  },
+  {
+    line: 'Return-to-office memo went out overnight. Badges are being swiped in anger.',
+    boost: { 'Amazon PM, RTO day': 3, 'Meta engineer, metaverse retired': 3, 'Googler, campus shuttle cancelled': 3, 'Fremont tech commuter, badge in hand': 3, 'Tech worker, hybrid on a Saturday': 2 },
+  },
+  {
+    line: 'Link is single-tracking again. The bus bridge is you.',
+    boost: { 'Link rider, bus-bridge refugee': 5, 'Link rider, last mile': 3, 'Last train, wrong station': 3 },
+  },
+  {
+    line: 'Hospital shift change: scrubs on every corner, nobody has slept.',
+    boost: { 'Night-shift nurse': 5, 'Discharged, ride arranged by the hospital': 3 },
+  },
+  {
+    line: 'Game day. Every jersey in the city wants a ride to the same block.',
+    boost: { 'Mariners fan, hope intact': 3, 'Seahawks fan, 12th man, louder than the stadium': 3, 'Kraken fan': 3, 'Husky game-day dad, sailgate': 3 },
+  },
+  {
+    line: 'AI summit at the convention center. Every founder needs a ride and an audience.',
+    boost: { 'AI founder': 5, 'UW robotics student, training the rival': 2.5, 'Bellevue tech bro, out of range': 2.5, 'Meta engineer, metaverse retired': 1.5 },
+  },
+  {
+    line: 'The bridges are up. Fremont, University, Montlake: all of them, all day.',
+    boost: { 'Eastlake houseboat, bridge is up': 5, 'Fremont tech commuter, badge in hand': 2, 'UW grad student, defense at 3': 2, 'Wallingford parent, stroller in the trunk': 2 },
+  },
+  {
+    line: 'Lifers day: everyone remembers when this was all parking lots.',
+    boost: { 'Seattle lifer': 5, 'Central District church elder': 3, 'Beacon Hill homeowner, priced in': 3, 'Bookseller, closing shift': 2 },
+  },
+  {
+    line: 'Every marquee is lit. Doors at 8, which means 9.',
+    boost: { 'Going to a show': 3, 'Concertgoer, dressed up for once': 3, 'Symphony subscriber': 3, 'Bar hop, different neighbourhood': 2 },
+  },
+  {
+    line: 'Budget vote at City Hall. The dais is in a hurry and expensing it.',
+    boost: { 'City Council member': 6, 'Seattle lifer': 2, 'Beacon Hill homeowner, priced in': 2 },
+  },
+  {
+    line: 'Move-in weekend at UW. Minivans, mini-fridges, mini-crises.',
+    boost: { 'Campus tour parent': 5, 'UW grad student, defense at 3': 2, 'UW robotics student, training the rival': 2, 'Husky game-day dad, sailgate': 2 },
+  },
+  {
+    line: 'One dry hour in the forecast. The whole city has a picnic plan.',
+    boost: { 'Picnic, one dry hour forecast': 5, 'Gas Works kite flyer, wind dependent': 3, 'Leschi sailor, wind died': 3, 'Arboretum birder, five-hour stakeout': 2 },
+  },
+  {
+    line: 'Influencer week: every corner is content, every ride is a reel.',
+    boost: { 'Influencer, live': 5, 'First robotaxi ride': 3, 'Cruise-ship tourists': 2 },
+  },
+  {
+    line: 'Ordinary day. SeaTaxi calls it "steady-state demand." You call it Tuesday.',
+    boost: {}, weight: 0.3,
+  },
+];

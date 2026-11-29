@@ -40,6 +40,7 @@ import { Override } from './override';
 import { BoostFX } from './boostfx';
 import { drawPortrait } from './portraits';
 import { Challenges } from './challenges';
+import { BoardError, checkHandle, dailyShift, dateLabel, fetchBoard, loadHandle, postScore, saveHandle, seattleDate, stream, type DailyShift, type ScoreSubmission } from './daily';
 
 const STEP = 1 / 60;
 const MAX_STEPS_PER_FRAME = 5;
@@ -174,6 +175,11 @@ const SLOT_LABELS: Record<SlotId, string> = {
   fri: 'Friday night, Capitol Hill',
   sun: 'Sunday evening, Climate Pledge',
 };
+/** "Friday night from SoDo": a daily shift's slot, starting where the day says. */
+const dailyLabel = (daily: DailyShift) => `${SLOT_LABELS[daily.slot.id].split(',')[0]} from ${daily.start.label}`;
+/** Build id for score submissions. */
+const BUILD: string = import.meta.env.VITE_BUILD_SHA ?? 'dev';
+const SESSION = crypto.randomUUID();
 const results = new ResultsScreen();
 game.onEvent = (kind) => {
   audio.chime(kind);
@@ -189,14 +195,67 @@ game.onEvent = (kind) => {
     }
   }
   if (kind !== 'gameover') return;
-  track('shift_end', { slot: game.slot.id, earnings: game.earnings, rides: game.completed, clips: game.clips, crashes: game.crashes, seconds: game.elapsed });
-  results.show({
-    slotId: game.slot.id, slotLabel: SLOT_LABELS[game.slot.id], rides: game.completed,
+  const daily = dailyRun;
+  track('shift_end', { slot: game.slot.id, earnings: game.earnings, rides: game.completed, clips: game.clips, crashes: game.crashes, seconds: game.elapsed, daily: daily ? 1 : 0 });
+  const takeHome = results.show({
+    slotId: game.slot.id, slotLabel: daily ? `Today's shift · ${dailyLabel(daily)}` : SLOT_LABELS[game.slot.id], rides: game.completed,
     fares: game.fares, tips: game.tips, trainingData: game.trainingData, clips: game.clips, shortcuts, bestStreak: game.bestStreak,
     kept: game.kept, incidents: game.incidents, incidentData: game.incidentData, crashes: game.crashes,
     costs: game.costs, hours: game.hours, minimumWage: SEATTLE_MINIMUM_WAGE,
     rating: game.rating, autonomy: game.autonomy,
+    daily: daily ? { day: dateLabel(daily.date) } : undefined,
   });
+  if (!daily) return;
+  // The daily board: file the take-home once, under the saved handle or after asking for one.
+  unfiled = {
+    board: daily.board, handle: '', score: Math.round(takeHome * 100), seed: daily.seed, v: BUILD, session: SESSION,
+    stats: { rides: game.completed, earnings: Math.round((game.fares + game.tips + game.trainingData) * 100) / 100, clips: game.clips, crashes: game.crashes, seconds: Math.round(game.elapsed) },
+  };
+  const handle = loadHandle();
+  if (handle) void fileScore(handle);
+  else results.board({ state: 'sign' });
+};
+/** Today's shift, recomputed when Seattle's date rolls over. */
+let today: DailyShift | null = null;
+const todayShift = () => {
+  const date = seattleDate();
+  if (today?.date !== date) today = dailyShift(date, map.meta.places, map.meta.graph);
+  return today;
+};
+/** The daily the current (or last) shift is playing; null for a free shift. Retry replays it. */
+let dailyRun: DailyShift | null = null;
+/** The finished daily's score, until it is filed (once). */
+let unfiled: ScoreSubmission | null = null;
+/** Bumped per filing so a late reply never lands on a newer statement. */
+let filing = 0;
+async function fileScore(handle: string) {
+  const score = unfiled;
+  if (!score) return;
+  unfiled = null;
+  const id = ++filing;
+  results.board({ state: 'posting', handle });
+  try {
+    const { rank, best } = await postScore({ ...score, handle });
+    const entries = await fetchBoard(score.board, 10);
+    if (id !== filing) return;
+    results.board({
+      state: 'ranked', handle, rank, best, score: score.score / 100,
+      entries: entries.map((e) => ({ rank: e.rank, handle: e.handle, score: e.score / 100 })),
+    });
+  } catch (e) {
+    if (id !== filing) return;
+    // A rejected handle (the server's filter is stricter) gets another go; anything else is offline.
+    if (e instanceof BoardError && e.status === 400) {
+      unfiled = score;
+      results.board({ state: 'sign', error: e.message });
+    } else results.board({ state: 'offline', message: e instanceof BoardError ? e.message : 'Leaderboard offline.' });
+  }
+}
+results.onSign = (raw) => {
+  const checked = checkHandle(raw);
+  if ('error' in checked) { results.board({ state: 'sign', error: checked.error }); return; }
+  saveHandle(checked.handle);
+  void fileScore(checked.handle);
 };
 const stunts = new StuntTracker();
 const override = new Override();
@@ -286,29 +345,58 @@ function logRide(r: RideReceipt) {
 }
 const startButton = document.getElementById('start-shift') as HTMLButtonElement;
 const muteButton = document.getElementById('mute') as HTMLButtonElement;
-const startShift = () => {
+/** Radio chatter draws for the shift: seeded on a daily so the replay sounds the same. */
+let shiftRandom = Math.random;
+/** Put the taxi down at a street node, facing `yaw`, at rest. */
+function placeCar(x: number, y: number, z: number, yaw: number) {
+  car.body.setTranslation({ x, y: y + 1.2, z }, true);
+  car.body.setRotation(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw), true);
+  car.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+  car.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+  car.mesh.position.set(x, y + 1.2, z);
+}
+/** Start a shift: a free one where the taxi is, or `daily` from its start place with its seeded streams. */
+const startShift = (daily: DailyShift | null = null) => {
   audio.start();
   challenges.cancel();
   stunts.reset();
   override.reset();
-  game.start(car.mesh.position.x, car.mesh.position.z);
-  track('shift_start', { slot: game.slot.id, place: streets.neighborhood(car.mesh.position.x, car.mesh.position.z) });
+  dailyRun = daily;
+  unfiled = null;
+  filing++;
+  if (daily) {
+    const { x, y, z, yaw } = daily.start;
+    placeCar(x, y, z, yaw);
+    game.start(x, z, { slot: daily.slot, dispatch: daily.dispatch(), chatter: daily.chatter(), boost: daily.boost, bountyRate: 1 });
+  } else game.start(car.mesh.position.x, car.mesh.position.z);
+  shiftRandom = daily ? stream(daily.seed, 'radio') : Math.random;
+  track('shift_start', {
+    slot: game.slot.id,
+    place: daily ? daily.start.label : streets.neighborhood(car.mesh.position.x, car.mesh.position.z),
+    daily: daily ? 1 : 0,
+  });
   moneyFeed.ledger.clear();
   shortcuts = 0;
-  if (game.bountyRate < 1) {
+  if (daily) {
+    moneyFeed.ledger.add({ key: 'rate', amount: 0, tone: 'note', reason: `Today's shift · ${dateLabel(daily.date)}`, detail: 'same riders for everyone · standard bounty rate' });
+  } else if (game.bountyRate < 1) {
     moneyFeed.ledger.add({ key: 'rate', amount: 0, tone: 'note', reason: `Bounty rate ${Math.round(game.bountyRate * 100)}%`, detail: "SeaTaxi's autonomy memos trimmed it" });
   }
   setTimeOfDay(game.slot.night);
-  ticker.restart(game.slot.headline);
+  ticker.restart(daily ? `Today's shift: ${daily.theme.line}` : game.slot.headline);
+  if (daily) ticker.queue.push(game.slot.headline);
   const swept = encampments.sweep(SWEEPS_PER_SHIFT);
-  const sweptTents = 6 + Math.floor(Math.random() * 12);
-  const notice = SWEEP_NOTICES[Math.floor(Math.random() * SWEEP_NOTICES.length)];
+  const sweptTents = 6 + Math.floor(shiftRandom() * 12);
+  const notice = SWEEP_NOTICES[Math.floor(shiftRandom() * SWEEP_NOTICES.length)];
   if (swept.length) ticker.queue.push(notice.replace('{site}', swept[0]).replace('{n}', String(sweptTents)));
   streetLife.setMix({ ...game.slot.crowd, night: game.slot.night });
   traffic.setMix({ ...game.slot.traffic, night: game.slot.night });
-  weather.set(SHIFT_WEATHER[game.slot.id] ?? FREE_DRIVE_WEATHER);
+  weather.set(daily ? { rain: daily.weather.rain, overcast: daily.weather.overcast } : SHIFT_WEATHER[game.slot.id] ?? FREE_DRIVE_WEATHER);
 };
-results.onRestart = startShift;
+const playToday = () => startShift(todayShift());
+// One more shift: a daily retries the same day (same seed), a free shift deals a new one.
+results.onRestart = () => startShift(dailyRun);
+results.onDaily = playToday;
 // The statement tallies like an arcade score: a blip per earning, a thud per cost, a slam at the end.
 results.onTick = (kind) => {
   if (kind === 'income') audio.bounty(2);
@@ -316,7 +404,7 @@ results.onTick = (kind) => {
   else if (kind === 'total') audio.chime('dropoff');
   else audio.impact(0.9);
 };
-startButton.addEventListener('click', startShift);
+startButton.addEventListener('click', () => startShift());
 muteButton.addEventListener('click', () => {
   audio.start();
   userMuted = !userMuted;
@@ -576,7 +664,7 @@ const ticker = {
     const rating = game.rating;
     if (rating && rating < RETRAIN_RATING) pool.push(`Your rating is ${rating.toFixed(2)}. Below ${RETRAIN_RATING} you will be "retrained." Retraining is a webinar.`);
     pool.push(`SeaTaxi autonomy: ${loadAutonomy().toFixed(2)}%. Every clip you sell brings it closer to 100%. Keep up the great work.`);
-    return pool[Math.floor(Math.random() * pool.length)];
+    return pool[Math.floor(shiftRandom() * pool.length)];
   },
   update(dt: number) {
     this.timer -= dt;
@@ -804,7 +892,27 @@ const challenges = new Challenges(scene, router, map.meta.places, game, car, {
   setTraffic: (racing) => traffic.setMix({ ...(racing ? CHALLENGE_TRAFFIC_MIX : FREE_TRAFFIC_MIX), night: nightLevel }),
 });
 const menu = new Menu(() => minimap.expanded || challenges.modal);
-menu.onPanel = (panel) => { if (panel === 'challenges') challenges.refreshMenu(); };
+menu.onPanel = (panel) => {
+  if (panel === 'challenges') challenges.refreshMenu();
+  if (panel === 'daily') void showDailyPanel();
+};
+menu.onDailyPlay = () => { menu.close(); playToday(); };
+/** The menu's daily panel: today's card, then the top 20 (or 'offline'). */
+async function showDailyPanel() {
+  const day = todayShift();
+  const busy = game.phase === 'pickup' || game.phase === 'dropoff';
+  menu.renderDaily({
+    date: dateLabel(day.date), start: day.start.label, slot: dailyLabel(day), weather: day.weather.label, theme: day.theme.line,
+    blocked: busy ? 'Clock out of this shift first.' : null,
+  });
+  menu.renderBoard({ state: 'loading' });
+  try {
+    const entries = await fetchBoard(day.board, 20);
+    menu.renderBoard({ state: 'ready', me: loadHandle(), entries: entries.map((e) => ({ rank: e.rank, handle: e.handle, score: e.score / 100 })) });
+  } catch (e) {
+    menu.renderBoard({ state: 'offline', message: e instanceof BoardError ? e.message : 'Leaderboard offline.' });
+  }
+}
 const applySettings = (s: Settings) => {
   const preset = PRESETS[s.quality];
   if (preset.tier !== tier) applyTier(preset.tier);

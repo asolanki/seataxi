@@ -36,7 +36,19 @@ export interface ShiftStats {
   minimumWage: number;
   rating: number | null;
   autonomy: { before: number; after: number; memos: string[] } | null;
+  /** A daily shift: the statement prints the day's board and Retry replays the same day. */
+  daily?: { day: string };
 }
+
+/** One row of the daily board. */
+export interface BoardRow { rank: number; handle: string; /** Dollars. */ score: number }
+
+/** What the daily board on the statement shows. */
+export type BoardView =
+  | { state: 'sign'; error?: string }
+  | { state: 'posting'; handle: string }
+  | { state: 'offline'; message: string }
+  | { state: 'ranked'; handle: string; rank: number; best: boolean; score: number; entries: BoardRow[] };
 
 type SlotId = ShiftStats['slotId'];
 
@@ -120,6 +132,7 @@ const ENTER_ARM_MS = 600;
 
 const SKIP_LABEL = 'Skip the tally · Enter';
 const RESTART_LABEL = 'One more shift · Enter';
+const DAILY_RESTART_LABEL = "Retry today's shift · Enter";
 
 const TIERS: Record<TierId, Tier> = {
   platinum: { label: 'Platinum Partner', blurb: 'Congratulations. Your bonus is a badge.' },
@@ -588,7 +601,40 @@ const STYLE = `
   }
   #st-results .st-secondary:hover { background: #2c2c31; }
   #st-results .st-secondary:active { transform: translateY(4px); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 1px 0 #0b0b0d; }
+  #st-results .st-daily {
+    flex: 1 1 0; font-size: 13px; color: #0b2a22; background: #3fd0b0;
+    border: 4px solid #0b0b0d; box-shadow: 0 5px 0 #0b0b0d;
+  }
+  #st-results .st-daily:hover { filter: brightness(1.06); }
+  #st-results .st-daily:active { transform: translateY(4px); box-shadow: 0 1px 0 #0b0b0d; }
   #st-results .st-actions button:focus-visible { outline: 3px solid #ffb000; outline-offset: 3px; }
+
+  /* The daily board: today's top ten printed under the stamp, and where you landed. */
+  #st-results .st-board { margin-top: 10px; padding-top: 6px; border-top: 2px dashed rgba(34, 34, 34, 0.3); }
+  #st-results .st-board .st-sec-head::before { background: #b07a00; }
+  #st-results .st-board-day { margin-left: 2px; font: 500 8.5px/1 'IBM Plex Mono', monospace; letter-spacing: 0.03em; color: #7d776a; }
+  #st-results .st-sign { margin: 7px 0 0; }
+  #st-results .st-sign-label { display: block; font-size: 9px; font-weight: 700; letter-spacing: 0.03em; text-transform: uppercase; color: #222; }
+  #st-results .st-sign-row { display: flex; gap: 6px; margin-top: 4px; }
+  #st-results .st-handle {
+    flex: 1 1 auto; min-width: 0; padding: 5px 7px 4px; box-sizing: border-box;
+    font: 700 13px/1.2 'IBM Plex Mono', monospace; color: #14130f; background: #fffdf4;
+    border: 2px solid #222; border-radius: 4px;
+  }
+  #st-results .st-handle:focus { outline: 2px solid #ffb000; outline-offset: 1px; }
+  #st-results .st-sign-go {
+    flex: 0 0 auto; padding: 4px 12px 3px; cursor: pointer;
+    font: italic 900 12px/1 'Rubik', sans-serif; text-transform: uppercase; color: #14130f;
+    background: #ffe400; border: 2px solid #0b0b0d; border-radius: 4px; box-shadow: 0 2px 0 #0b0b0d;
+  }
+  #st-results .st-board-status { margin: 5px 0 0; font-size: 9.5px; line-height: 1.4; color: #3b362c; }
+  #st-results .st-board-status.st-err { color: #b02318; }
+  #st-results .st-board-list { margin: 5px 0 0; padding: 0; list-style: none; }
+  #st-results .st-board-list .st-row { min-height: 16px; font-size: 10.5px; }
+  #st-results .st-board-list .st-key b { display: inline-block; min-width: 3ch; font-weight: 700; color: #7d776a; }
+  #st-results .st-board-list .st-me { margin: 0 -4px; padding: 0 4px; background: rgba(255, 228, 0, 0.45); }
+  #st-results .st-board-list .st-me .st-key { font-weight: 700; }
+  #st-results .st-board-list .st-gap { text-align: center; color: #8a8172; font-size: 9px; line-height: 1.2; }
 
   @keyframes st-results-in { from { opacity: 0; } to { opacity: 1; } }
   @keyframes st-card-in { from { opacity: 0; transform: translateY(10px) scale(0.99); } to { opacity: 1; transform: none; } }
@@ -647,6 +693,7 @@ const STYLE = `
     #st-results .st-actions button { min-height: 44px; }
     #st-results .st-primary { font-size: 13.5px; }
     #st-results .st-secondary { font-size: 11.5px; }
+    #st-results .st-daily { font-size: 11.5px; }
     #st-results .st-barcode { height: 20px; margin-top: 9px; }
   }
   @media (max-width: 380px) {
@@ -674,6 +721,10 @@ export class ResultsScreen {
   onRestart?: () => void;
   /** 'Free drive': dismiss without a new shift. */
   onClose?: () => void;
+  /** 'Play today's shift' (shown after a shift that wasn't the daily). */
+  onDaily?: () => void;
+  /** The driver signed the daily statement with a handle (raw text; the caller validates). */
+  onSign?: (handle: string) => void;
   /**
    * Called as each line of the tally lands, for sound: 'income' and 'cost' as each line slams
    * in, 'total' when the take-home lands, 'stamp' when the verdict is stamped. Skipping fires
@@ -720,6 +771,14 @@ export class ResultsScreen {
   private readonly srEl: HTMLElement;
   private readonly primary: HTMLButtonElement;
   private readonly secondary: HTMLButtonElement;
+  private readonly dailyButton: HTMLButtonElement;
+  private readonly boardEl: HTMLElement;
+  private readonly boardDay: HTMLElement;
+  private readonly signForm: HTMLFormElement;
+  private readonly handleInput: HTMLInputElement;
+  private readonly boardStatus: HTMLElement;
+  private readonly boardList: HTMLOListElement;
+  private daily = false;
   private readonly lines: Line[] = [];
   /** The lines that print this shift, in the order they land. */
   private order: Line[] = [];
@@ -871,6 +930,19 @@ export class ResultsScreen {
                 </div>
               </div>
 
+              <section class="st-board" hidden>
+                <h3 class="st-sec-head">Daily board <small class="st-board-day"></small></h3>
+                <form class="st-sign" hidden>
+                  <label class="st-sign-label" for="st-handle">Sign this statement for the board</label>
+                  <div class="st-sign-row">
+                    <input id="st-handle" class="st-handle" maxlength="16" autocomplete="nickname" spellcheck="false" placeholder="your handle" />
+                    <button class="st-sign-go" type="submit">Sign</button>
+                  </div>
+                </form>
+                <p class="st-board-status" aria-live="polite"></p>
+                <ol class="st-board-list"></ol>
+              </section>
+
               <div class="st-fine-print">
                 <div class="st-settle">
                   <p class="st-kept"></p>
@@ -900,6 +972,7 @@ export class ResultsScreen {
         <div class="st-actions">
           <button class="st-primary" type="button" aria-keyshortcuts="Enter">${SKIP_LABEL}</button>
           <button class="st-secondary" type="button" aria-keyshortcuts="Escape">Free drive · Esc</button>
+          <button class="st-daily" type="button">Play today's shift</button>
         </div>
       </section>`;
 
@@ -966,6 +1039,15 @@ export class ResultsScreen {
 
     this.primary.addEventListener('click', this.onPrimary);
     this.secondary.addEventListener('click', this.close);
+    this.dailyButton = q<HTMLButtonElement>('.st-daily');
+    this.boardEl = q('.st-board');
+    this.boardDay = q('.st-board-day');
+    this.signForm = q<HTMLFormElement>('.st-sign');
+    this.handleInput = q<HTMLInputElement>('.st-handle');
+    this.boardStatus = q('.st-board-status');
+    this.boardList = q<HTMLOListElement>('.st-board-list');
+    this.dailyButton.addEventListener('click', () => { this.hide(); this.onDaily?.(); });
+    this.signForm.addEventListener('submit', (e) => { e.preventDefault(); this.onSign?.(this.handleInput.value); });
     this.bodyEl.addEventListener('wheel', this.onUserScroll, { passive: true });
     this.bodyEl.addEventListener('touchstart', this.onUserScroll, { passive: true });
 
@@ -977,7 +1059,8 @@ export class ResultsScreen {
     return this.visible;
   }
 
-  show(stats: ShiftStats) {
+  /** Print the statement for `stats`; returns the take-home it printed. */
+  show(stats: ShiftStats): number {
     this.stopTicker();
 
     const reducedNow = matchMedia(REDUCED_QUERY).matches;
@@ -1051,6 +1134,13 @@ export class ResultsScreen {
       : `Best take-home in this slot ${money(this.bestBar)}`;
     this.bestLine.classList.remove('on');
     this.srEl.textContent = '';
+    this.daily = !!stats.daily;
+    this.dailyButton.hidden = this.daily;
+    this.boardEl.hidden = !stats.daily;
+    this.boardDay.textContent = stats.daily ? `· ${stats.daily.day}` : '';
+    this.signForm.hidden = true;
+    this.boardStatus.textContent = '';
+    this.boardList.replaceChildren();
     this.tagTake.classList.toggle('on', this.takeBest);
     this.tagRides.classList.toggle('on', rides > slotBest.rides && rides > 0);
     this.lineTag.classList.toggle('on', trainingData > slotBest.trainingData + COST_EPS && trainingData > 0);
@@ -1147,11 +1237,56 @@ export class ResultsScreen {
 
     if (reducedNow) {
       this.settle(true);
-      return;
+      return takeHome;
     }
     this.phase = 'tally';
     this.tallyAt = performance.now();
     this.raf = requestAnimationFrame(this.tick);
+    return takeHome;
+  }
+
+  /** Show the daily board block: the handle prompt, a status line, or today's top ten and your rank. */
+  board(view: BoardView) {
+    if (!this.daily) return;
+    this.signForm.hidden = view.state !== 'sign';
+    this.boardStatus.classList.toggle('st-err', view.state === 'offline' || (view.state === 'sign' && !!view.error));
+    this.boardList.replaceChildren();
+    if (view.state === 'sign') {
+      this.boardStatus.textContent = view.error ?? '2-16 letters, digits, spaces, _ - . This device remembers it.';
+      if (this.phase === 'done') this.handleInput.focus({ preventScroll: true });
+      return;
+    }
+    if (this.handleInput === document.activeElement) this.primary.focus({ preventScroll: true });
+    if (view.state === 'posting') { this.boardStatus.textContent = `Filing as ${view.handle}…`; return; }
+    if (view.state === 'offline') { this.boardStatus.textContent = view.message; return; }
+    this.boardStatus.textContent = view.best
+      ? `Filed as ${view.handle}: #${view.rank} today.`
+      : `Filed as ${view.handle}. Your better shift today keeps you at #${view.rank}; this one took home ${money(view.score)}.`;
+    const row = (rank: number, handle: string, score: number, me: boolean) => {
+      const li = document.createElement('li');
+      li.className = me ? 'st-row st-me' : 'st-row';
+      const key = document.createElement('span');
+      key.className = 'st-key';
+      const no = document.createElement('b');
+      no.textContent = `${rank}`;
+      key.append(no, ` ${handle}`);
+      const lead = document.createElement('span');
+      lead.className = 'st-lead';
+      const val = document.createElement('span');
+      val.className = 'st-val';
+      val.textContent = money(score);
+      li.append(key, lead, val);
+      return li;
+    };
+    const rows = view.entries.map((e) => row(e.rank, e.handle, e.score, e.rank === view.rank && e.handle === view.handle));
+    const last = view.entries.at(-1)?.rank ?? 0;
+    if (view.best && view.rank > last) {
+      const gap = document.createElement('li');
+      gap.className = 'st-gap';
+      gap.textContent = '⋯';
+      rows.push(gap, row(view.rank, view.handle, view.score, true));
+    }
+    this.boardList.replaceChildren(...rows);
   }
 
   hide() {
@@ -1283,7 +1418,8 @@ export class ResultsScreen {
     this.stampEl.classList.add(this.reduced ? 'st-shown' : 'st-slam');
     this.reveal(this.stampEl);
     this.meterSide.textContent = 'No. 0042 · printed';
-    this.primary.textContent = RESTART_LABEL;
+    this.primary.textContent = this.daily ? DAILY_RESTART_LABEL : RESTART_LABEL;
+    if (!this.signForm.hidden) this.handleInput.focus({ preventScroll: true });
     this.srEl.textContent = this.summary();
     if (skipped && !this.reduced) this.onTick?.('stamp');
   }
@@ -1433,6 +1569,13 @@ export class ResultsScreen {
 
   private readonly onKeyDown = (e: KeyboardEvent) => {
     if (!this.visible) return;
+    // Enter in the handle field signs the statement; it does not start a shift.
+    if (e.target === this.handleInput && e.code === 'Enter') {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (!e.repeat) this.signForm.requestSubmit();
+      return;
+    }
     if (e.code !== 'Enter' && e.code !== 'Escape') return;
     e.preventDefault();
     e.stopImmediatePropagation();
