@@ -2,7 +2,12 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <!-- Added to the home screen, the game runs full screen with no browser bar to pull on. -->
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="SeaTaxi" />
     <title>SeaTaxi</title>
     <meta name="description" content="A driving game across a faithful, toon-shaded Seattle. SeaTaxi says the taxi drives itself. It doesn't: you do, and every risky move gets sold as training data." />
     <meta name="author" content="adarsh solanki" />
@@ -50,7 +55,10 @@
         --arcade-font: Rubik, Impact, sans-serif;
         --mono-font: 'IBM Plex Mono', monospace;
       }
-      html, body { margin: 0; height: 100%; overflow: hidden; background: #d9e3ea; font-family: var(--sign-font); }
+      html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: none; background: #d9e3ea; font-family: var(--sign-font); }
+      /* No browser gesture (pan, pull to refresh, pinch or double-tap zoom) may start on the game; scrolling panels opt back in. */
+      html { touch-action: none; -webkit-text-size-adjust: 100%; -webkit-tap-highlight-color: transparent; }
+      body.touch { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
       canvas { display: block; }
       body > canvas { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; }
       body > canvas.orbiting { cursor: grabbing; }
@@ -220,20 +228,52 @@
       /* Frame profiler (backquote). */
       #perf { position: fixed; left: 50%; top: 60px; transform: translateX(-50%); margin: 0; padding: 8px 12px; z-index: 10; pointer-events: none; font: 12px/1.35 var(--mono-font); color: #eaf3f3; background: rgba(16, 22, 28, 0.85); border-radius: 8px; }
 
-      /* Touch controls: arcade buttons. */
-      #touch { position: fixed; inset: auto 0 0 0; height: 0; pointer-events: none; z-index: 3; }
-      #touch-steer, #touch button { pointer-events: auto; touch-action: none; user-select: none; -webkit-user-select: none; }
-      #touch-steer { position: fixed; left: 16px; bottom: 20px; width: min(42vw, 260px); height: 72px; border-radius: 36px; display: flex; align-items: center; justify-content: center; background: #0b0b0dcc; border: 3px solid #000; }
-      #touch-steer i { width: 60px; height: 60px; border-radius: 50%; background: var(--arcade); border: 3px solid #000; transition: transform 0.12s; }
-      #touch-steer.on i { transition: none; }
-      #touch-pedals { position: fixed; right: 16px; bottom: 20px; display: grid; grid-template-columns: auto auto; gap: 10px; }
-      #touch button { min-width: 74px; min-height: 64px; font: italic 900 16px/1 var(--arcade-font); text-transform: uppercase; border: 3px solid #000; border-radius: 14px; box-shadow: 0 4px 0 #000; background: #2f7dd1; color: #fff; }
-      #touch button.gas { grid-row: span 2; min-height: 138px; background: #3ddc6b; color: #08200f; }
-      #touch button[data-code="KeyS"] { background: #e8423a; }
-      #touch button.boost { background: var(--arcade); color: #000; }
-      #touch button.on { transform: translateY(3px); box-shadow: 0 1px 0 #000; filter: brightness(1.2); }
+      /*
+       * Touch controls. The stick zone sits under the HUD (so panels keep their own taps) but over
+       * the canvas; the stick, Boost, Drift and Reset are drawn above everything in the HUD.
+       */
+      #stick-zone { position: fixed; left: 14px; top: 0; bottom: 0; width: calc(45vw - 14px); touch-action: none; }
+      #touch { position: fixed; inset: 0; pointer-events: none; z-index: 3; }
+      #touch button { pointer-events: auto; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+      /* The floating stick: a ring and a knob that appear under the left thumb. */
+      #stick { position: fixed; left: 0; top: 0; width: 0; height: 0; opacity: 0; pointer-events: none; will-change: transform; transition: opacity 0.12s; }
+      #stick.on { opacity: 1; }
+      #stick .ring { position: absolute; left: -64px; top: -64px; width: 128px; height: 128px; box-sizing: border-box; border-radius: 50%; background: #0b0b0d99; border: 3px solid #000; box-shadow: inset 0 0 0 3px #ffffff38, 0 4px 0 #0006; }
+      #stick .ring b { position: absolute; left: 0; right: 0; text-align: center; font: italic 900 11px/1 var(--arcade-font); letter-spacing: 0.08em; color: #fff; opacity: 0.8; -webkit-text-stroke: 3px #000; paint-order: stroke fill; }
+      #stick .up { top: 6px; }
+      #stick .down { bottom: 6px; }
+      #stick .down .rev, body.reversing #stick .down .brk { display: none; }
+      body.reversing #stick .down .rev { display: inline; color: var(--amber); }
+      #stick .knob { position: absolute; left: -28px; top: -28px; width: 56px; height: 56px; box-sizing: border-box; border-radius: 50%; background: var(--arcade); border: 3px solid #000; box-shadow: 0 3px 0 #000; display: grid; place-items: center; font: italic 900 30px/1 var(--arcade-font); color: #000; }
+      #stick[data-mode="gas"] .knob { background: #3ddc6b; }
+      #stick[data-mode="brake"] .knob { background: #e8423a; }
+      body.reversing #stick .knob { background: var(--amber); }
+      body.reversing #stick .knob::after { content: 'R'; }
+      /* Where the stick will appear until a thumb is down. */
+      #stick-ghost { position: fixed; left: calc(env(safe-area-inset-left, 0px) + 84px); bottom: calc(env(safe-area-inset-bottom, 0px) + 72px); width: 0; height: 0; opacity: 0.6; transition: opacity 0.2s; }
+      #touch.held #stick-ghost { opacity: 0; }
+      #stick-ghost i { position: absolute; left: -52px; top: -52px; width: 104px; height: 104px; box-sizing: border-box; border-radius: 50%; border: 3px dashed #fff; box-shadow: 0 0 0 2px #0007; }
+      #stick-ghost b { position: absolute; left: -52px; width: 104px; text-align: center; white-space: nowrap; font: italic 900 11px/1 var(--arcade-font); letter-spacing: 0.06em; color: #fff; -webkit-text-stroke: 3px #000; paint-order: stroke fill; }
+      #stick-ghost .up { top: -34px; }
+      #stick-ghost .mid { top: -5px; font-size: 10px; opacity: 0.85; }
+      #stick-ghost .down { top: 22px; }
+      /* Boost, Drift and Reset: arcade buttons in an arc under the right thumb. */
+      #touch-buttons { position: fixed; right: calc(env(safe-area-inset-right, 0px) + 14px); bottom: calc(env(safe-area-inset-bottom, 0px) + 14px); width: 200px; height: 190px; pointer-events: none; }
+      #touch-buttons button { position: absolute; padding: 0; border-radius: 50%; font: italic 900 15px/1 var(--arcade-font); text-transform: uppercase; color: #fff; -webkit-text-stroke: 4px #000; paint-order: stroke fill; background: #2f7dd1; border: 3px solid #000; box-shadow: 0 4px 0 #000; }
+      #touch-buttons button.on { transform: translateY(3px); box-shadow: 0 1px 0 #000; filter: brightness(1.2); }
+      #touch-buttons #btn-boost { right: 0; bottom: 0; width: 100px; height: 100px; font-size: 17px; --charge: 0.5; background: linear-gradient(to top, var(--arcade) calc(var(--charge) * 100%), #5b5520 calc(var(--charge) * 100%)); }
+      #touch-buttons #btn-boost.ready { box-shadow: 0 4px 0 #000, 0 0 0 3px #ffe40088; }
+      #touch-buttons #btn-boost.firing { animation: boost-fire 0.28s linear infinite; }
+      @keyframes boost-fire { 0%, 100% { box-shadow: 0 4px 0 #000, 0 0 10px 2px #ffb300; } 50% { box-shadow: 0 4px 0 #000, 0 0 22px 8px #ff7a00; } }
+      #touch-buttons #btn-drift { right: 110px; bottom: 6px; width: 80px; height: 80px; }
+      #touch-buttons #btn-reset { right: 18px; bottom: 116px; width: 46px; height: 46px; font-size: 22px; -webkit-text-stroke: 0; background: #2a2a30dd; }
+      /* One line on the first touches. */
+      #touch-hint { position: fixed; left: 50%; top: calc(env(safe-area-inset-top, 0px) + 54px); transform: translateX(-50%); margin: 0; max-width: calc(100vw - 32px); padding: 8px 14px 6px; box-sizing: border-box; border-radius: 10px; background: #0b0b0df2; border: 3px solid var(--amber); box-shadow: 0 4px 0 #000; color: #fff; text-align: center; font: 800 14px/1.25 var(--sign-font); animation: toast-in 0.35s cubic-bezier(0.3, 1.5, 0.5, 1); }
+      /* Reverse gear chip beside the speed readout. */
+      .spd { display: flex; justify-content: flex-end; align-items: center; gap: 6px; }
+      #gear { display: none; padding: 3px 7px 1px; border-radius: 6px; background: var(--amber); color: #000; font: italic 900 14px/1 var(--arcade-font); letter-spacing: 0; animation: flicker 0.9s steps(1) infinite; }
+      body.touch.reversing #gear { display: block; }
       body.touch #help { display: none; }
-      body.touch #dash { bottom: 248px; }
 
       /* Full map: a see-through, click-through overlay; the game keeps running underneath. */
       #map-overlay { position: fixed; inset: 56px 24px 64px; pointer-events: none; color: #fff; display: flex; flex-direction: column; align-items: center; }
@@ -272,6 +312,9 @@
       #costs .menu-table td:last-child { color: #ff7a6e; }
       .menu-controls td:first-child { font-weight: 800; }
       .menu-controls td:last-child { color: #eceae4; font-weight: 600; font-size: 13px; }
+      .touch-controls { display: none; }
+      body.touch .touch-controls { display: table; }
+      body.touch .menu-controls.keys, body.touch .menu-hint { display: none; }
 
       /* Timed challenges: a metal plate on the dash, an arcade countdown, a SeaTaxi scorecard. */
       #challenge-hud { position: absolute; left: 16px; top: 114px; min-width: 236px; padding: 7px 12px 8px 14px; border-radius: 6px; background: #0b0b0de6; box-shadow: 0 4px 0 #0008, inset 0 0 0 2px #2c2c30; border-left: 5px solid var(--arcade); font: 700 11px/1.2 var(--sign-font); color: #eceae4; }
@@ -348,7 +391,6 @@
         #wallet { width: 210px; padding: 7px 10px 8px; }
         #wallet-cut-value { font-size: 28px; }
         #wallet-time-value { font-size: 20px; }
-        body.touch #dash { right: 190px; bottom: 16px; }
         #stunt { top: 52px; transform: translateX(-50%) scale(0.45); }
         #stunt.on { transform: translateX(-50%) scale(0.7) rotate(-3deg); }
         #bounty-feed { top: 130px; }
@@ -361,9 +403,76 @@
       @media (max-width: 760px) {
         #ticker, #help, #bubble { display: none !important; }
       }
+
+      /*
+       * Touch layout. Left thumb: the floating stick (it appears where the thumb lands, in the left
+       * 45% of the screen, below every HUD panel). Right thumb: Boost, Drift and a small Reset;
+       * dragging anywhere else on the right still orbits the camera. The HUD keeps clear of both
+       * thumbs and of the notch and home bar (viewport-fit=cover; #hud is inset by the safe areas).
+       */
+      body.touch #hud { inset: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px); }
+      body.touch #hud kbd, body.touch .menu-item kbd, body.touch #override kbd { display: none; }
+      body.touch #offers li { cursor: pointer; }
+      /* The taxi meter: one strip along the bottom between the thumbs. */
+      body.touch #dash { left: 50%; right: auto; bottom: 12px; transform: translateX(-50%); }
+      body.touch #wallet { width: auto; display: flex; align-items: flex-end; gap: 16px; padding: 6px 12px 8px; }
+      body.touch #wallet-fare-bar, body.touch #override, body.touch #data, body.touch #wallet-kept { display: none; }
+      body.touch #wallet-cut { margin-top: 0; gap: 14px; }
+      body.touch #wallet .m-row { gap: 14px; }
+      body.touch #toast { bottom: 86px; }
+      /* Phones, either way up: the dash phone and the meter shrink to fit beside the thumbs. */
+      @media (max-height: 500px), (max-width: 700px) {
+        body.touch #phone { left: 12px; right: auto; width: 204px; padding: 5px; border-radius: 18px; }
+        body.touch .app-bar { padding: 6px 10px 4px; }
+        body.touch #app-nav { margin: 6px; padding: 6px 9px 5px; }
+        body.touch #fare-title { font-size: 15px; }
+        body.touch #fare-objective { margin-top: 2px; font-size: 11px; line-height: 1.25; }
+        body.touch #rider-card { margin: 0 6px 6px; grid-template-columns: 40px 1fr; gap: 7px; }
+        body.touch #rider-portrait { width: 40px; height: 40px; }
+        body.touch #rider-name { font-size: 14px; }
+        body.touch #heart, body.touch #clock-out, body.touch #rider-role, body.touch #app-intro, body.touch #street-sub { display: none; }
+        body.touch #start-shift { width: calc(100% - 12px); margin: 0 6px 7px; padding: 9px 6px 7px; font-size: 15px; }
+        body.touch #offers { margin: 0 6px 6px; gap: 4px; }
+        body.touch #offers li { grid-template-columns: 24px 1fr auto; gap: 6px; padding: 4px 7px 6px; }
+        body.touch #offers canvas { width: 24px; height: 24px; }
+        body.touch #offers b { font-size: 12px; }
+        body.touch #offers li > div { font-size: 11px; }
+        body.touch #offers em { font-size: 15px; -webkit-text-stroke-width: 3px; }
+        body.touch #wallet-time-value, body.touch #wallet-fare-value { font-size: 20px; }
+        body.touch #wallet-cut-value { font-size: 28px; }
+        body.touch #speed { font-size: 22px; }
+        body.touch #stunt { z-index: 2; }
+      }
+      /* Landscape phone: street sign and the dash phone stack top-left; notices and combos drop in at the top. */
+      @media (orientation: landscape) and (max-height: 500px) {
+        body.touch #phone { top: 54px; max-height: min(190px, calc(100vh - 150px)); }
+        body.touch #challenge-hud { left: 228px; }
+        body.touch #toast { top: 54px; bottom: auto; }
+        body.touch #stunt { top: 104px; }
+        body.touch #bounty-feed { top: 172px; }
+      }
+      /* Portrait phone: sign and status up top, the meter a strip under them, the dash phone below that. */
+      @media (orientation: portrait) and (max-width: 700px) {
+        body.touch { --map: 104px; }
+        body.touch #toplight { left: 12px; top: 8px; transform: none; padding: 6px 12px 4px; }
+        body.touch #status-text { font-size: 14px; letter-spacing: 0.03em; }
+        body.touch #street { top: 52px; left: 12px; gap: 5px; }
+        body.touch #street-name { font-size: 22px; padding: 6px 12px 3px; }
+        body.touch #minimap { right: 12px; top: 8px; }
+        body.touch #corner { right: 12px; top: 120px; flex-direction: row; gap: 6px; }
+        body.touch #corner button { padding: 7px 10px 5px; font-size: 12px; }
+        body.touch #dash { left: 12px; right: 12px; top: 158px; bottom: auto; transform: none; }
+        body.touch #wallet { justify-content: space-between; }
+        body.touch #phone { top: 224px; max-height: 190px; }
+        body.touch #challenge-hud { left: 12px; top: 224px; }
+        body.touch #toast { top: 430px; bottom: auto; max-width: calc(100vw - 24px); font-size: 14px; }
+        body.touch #stunt { top: 300px; }
+        body.touch #bounty-feed { top: 400px; }
+      }
     </style>
   </head>
   <body>
+    <div id="stick-zone" hidden></div>
     <div id="hud">
       <div id="street">
         <div id="street-name">&nbsp;</div>
@@ -411,7 +520,7 @@
           <div id="wallet-fare-bar"></div>
           <div id="wallet-cut" class="m-row">
             <div class="m-col"><span>YOUR CUT $</span><span id="wallet-cut-value" class="seg">0.00</span></div>
-            <div class="m-col"><span style="text-align:right">MPH</span><span id="speed" class="seg">0</span></div>
+            <div class="m-col"><span style="text-align:right">MPH</span><div class="spd"><b id="gear" aria-hidden="true">R</b><span id="speed" class="seg">0</span></div></div>
           </div>
           <div id="data"><span>TRAINING</span><span id="data-count" class="seg">0</span><span>CLIPS $</span><span id="data-value" class="seg">0.00</span><span id="data-best"></span></div>
           <div id="wallet-kept">SEATAXI KEPT <b id="wallet-kept-value">$0.00</b></div>
@@ -423,12 +532,16 @@
       <div id="attribution"><a href="https://adarshsolanki.com" target="_blank" rel="noopener">built by adarsh solanki</a> · <span id="attribution-data"></span></div>
     </div>
     <div id="touch" hidden>
-      <div id="touch-steer" aria-label="Steer: drag left or right"><i></i></div>
-      <div id="touch-pedals">
-        <button data-code="Space">Drift</button>
-        <button data-code="KeyW" class="gas">Go</button>
-        <button data-code="KeyS">Brake</button>
-        <button data-code="KeyE" class="boost">Boost</button>
+      <div id="stick-ghost" aria-hidden="true"><i></i><b class="up">▲ GAS</b><b class="mid">◀ STEER ▶</b><b class="down">▼ BRAKE · R</b></div>
+      <div id="stick" aria-hidden="true">
+        <div class="ring"><b class="up">GAS</b><b class="down"><span class="brk">BRAKE</span><span class="rev">REVERSE</span></b></div>
+        <i class="knob"></i>
+      </div>
+      <p id="touch-hint" hidden>Left thumb: steer + gas, pull back to brake/reverse</p>
+      <div id="touch-buttons">
+        <button id="btn-reset" type="button" data-code="KeyR" aria-label="Reset the taxi">↺</button>
+        <button id="btn-drift" type="button" data-code="Space">Drift</button>
+        <button id="btn-boost" type="button" data-code="KeyE">Boost</button>
       </div>
     </div>
     <div id="map-overlay" hidden>
@@ -473,7 +586,15 @@
         <button id="challenge-cancel" type="button" hidden>Leave this challenge</button>
       </section>
       <section class="menu-panel" data-panel="controls" data-title="Controls" hidden>
-        <table class="menu-table menu-controls">
+        <table class="menu-table menu-controls touch-controls">
+          <tr><td>Steer · gas</td><td>left thumb: it lands where you touch · left / right steers, up is gas</td></tr>
+          <tr><td>Brake · reverse</td><td>pull the thumb down to brake; keep holding it down at a stop to reverse (the stick shows R)</td></tr>
+          <tr><td>Boost · Drift</td><td>big buttons, right thumb</td></tr>
+          <tr><td>Reset</td><td>small ↺ button</td></tr>
+          <tr><td>Pick a rider</td><td>tap them on the phone</td></tr>
+          <tr><td>Look around</td><td>drag the right side · double-tap recenters</td></tr>
+        </table>
+        <table class="menu-table menu-controls keys">
           <tr><td>Drive</td><td><kbd>W</kbd> <kbd>S</kbd> · pad RT / LT</td></tr>
           <tr><td>Steer</td><td><kbd>A</kbd> <kbd>D</kbd> · left stick</td></tr>
           <tr><td>Drift</td><td><kbd>Space</kbd> · pad A</td></tr>

@@ -1,4 +1,5 @@
 import { DRIVER_COSTS } from './lore';
+import { COARSE_POINTER } from './perf';
 import { BOUNTIES, MAX_MULTIPLIER, STREAK_WINDOW } from './stunts';
 
 /**
@@ -8,7 +9,7 @@ import { BOUNTIES, MAX_MULTIPLIER, STREAK_WINDOW } from './stunts';
  * between items. The game is paused while it's open. Settings persist in localStorage.
  */
 
-export type Quality = 'auto' | 'high' | 'balanced' | 'low';
+export type Quality = 'auto' | 'high' | 'balanced' | 'low' | 'phone';
 
 export interface Settings {
   quality: Quality;
@@ -19,11 +20,13 @@ export interface Settings {
 const STORAGE_KEY = 'seataxi.settings';
 const DEFAULTS: Settings = { quality: 'auto', volume: 0.8 };
 
+/** Auto picks the render tier from the device (perf.ts); Phone is that tier for a phone, selectable anywhere. */
 const QUALITY_LABELS: Record<Quality, string> = {
-  auto: 'Auto (holds 120 fps)',
+  auto: COARSE_POINTER ? 'Auto (phone-tuned, 60 fps)' : 'Auto (holds 120 fps)',
   high: 'High',
   balanced: 'Balanced',
   low: 'Low',
+  phone: 'Phone (smooth)',
 };
 
 function load(): Settings {

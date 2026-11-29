@@ -13,6 +13,13 @@ export interface FarLayer {
 const TILE_STRIDE = 9;
 
 /**
+ * Draw distances of the two building tiers the build writes (SMALL_RANGE and BIG_RANGE in
+ * scripts/lib/farfield.ts). A tile carries only its range, so the tier is read back from it.
+ */
+const HOUSE_RANGE = 4500;
+const BLOCK_RANGE = 8000;
+
+/**
  * Aerial perspective for the deferred distance. The near city keeps the scene's linear fog; the
  * far layers use a slower exponential haze so Lake Washington's far shore (~3.5 km), Bellevue
  * (~6.5 km) and Bainbridge (~12.5 km) stay legible, and the horizon ring at 20-30 km is still
@@ -88,7 +95,7 @@ function seaSkirt(): THREE.Mesh {
 export function createFarField(layers: { layer: FarLayer; receiveShadow: boolean }[], gradient: THREE.Texture) {
   const group = new THREE.Group();
   group.name = 'farfield';
-  const tiles: { mesh: THREE.Mesh; box: THREE.Box3; range: number }[] = [];
+  const tiles: { mesh: THREE.Mesh; box: THREE.Box3; range: number; limit: number }[] = [];
   const material = flatMaterial(gradient, { fog: false });
   material.onBeforeCompile = (shader) => {
     shader.uniforms.hazeColor = haze.color;
@@ -121,7 +128,7 @@ export function createFarField(layers: { layer: FarLayer; receiveShadow: boolean
       mesh.receiveShadow = receiveShadow;
       mesh.matrixAutoUpdate = false;
       group.add(mesh);
-      tiles.push({ mesh, box, range });
+      tiles.push({ mesh, box, range, limit: range });
     }
     if (carriesSeaSkirt(layer)) {
       skirt = seaSkirt();
@@ -130,6 +137,10 @@ export function createFarField(layers: { layer: FarLayer; receiveShadow: boolean
   }
   return {
     group,
+    /** Cap how far the house and block tiers draw (a phone does not need 4.5 km of rooftops); taller buildings and the land keep their full reach. */
+    setRanges(house: number, block: number) {
+      for (const t of tiles) t.limit = t.range === HOUSE_RANGE ? Math.min(t.range, house) : t.range === BLOCK_RANGE ? Math.min(t.range, block) : t.range;
+    },
     update(camera: THREE.Vector3) {
       // The scene fog follows the hour and the weather; the far haze tracks it, just slower.
       const scene = group.parent as THREE.Scene | null;
@@ -138,7 +149,7 @@ export function createFarField(layers: { layer: FarLayer; receiveShadow: boolean
         haze.color.value.copy(fog.color);
         haze.scale.value = (fog.near + (fog.far - fog.near) * HAZE_MATCH) / HAZE_FIT;
       }
-      for (const t of tiles) t.mesh.visible = t.box.distanceToPoint(camera) < t.range;
+      for (const t of tiles) t.mesh.visible = t.box.distanceToPoint(camera) < t.limit;
       if (skirt) (skirt.material as THREE.MeshBasicMaterial).color.copy(haze.color.value);
     },
   };

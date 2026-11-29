@@ -12,9 +12,17 @@ export interface DriveInput {
   reset: boolean;
 }
 
+/** What the touch controls and the HUD show about the car; set once a frame (see Input.setCues). */
+export interface TouchCues {
+  /** The taxi is rolling backwards: the R cue on the stick and the gear chip. */
+  reversing: boolean;
+  /** Override meter, 0..1: fills the Boost button. */
+  charge: number;
+  /** The boost is firing this frame. */
+  boosting: boolean;
+}
+
 const DEADZONE = 0.15;
-/** Fraction of the steering pad's half-width that still counts as straight ahead. */
-const TOUCH_DEADZONE = 0.08;
 /**
  * Keyboard steering is a pair of switches, so ramp them into a virtual stick. Rising at 20/s
  * reaches full lock in 50 ms (three frames) — quick enough to feel connected, soft enough that
@@ -29,6 +37,25 @@ const PAD_STEER_CURVE = 1.45;
 const PAD_TRIGGER_CURVE = 1.2;
 /** Boost rumble re-fires this often while held (ms), so the pad keeps buzzing without spam. */
 const BOOST_RUMBLE_EVERY = 180;
+
+/**
+ * Finger travel (CSS px) from the stick's centre to full deflection; past it the stick follows the
+ * thumb. Where a thumb may start the stick (the left 45% of the screen) is CSS: #stick-zone.
+ */
+const STICK_RADIUS = 56;
+/** Share of the travel that still reads as centred, on each axis. */
+const STICK_DEAD = 0.14;
+/** Steer curve: >1 keeps small thumb movements fine while full lock is unchanged. */
+const STICK_STEER_CURVE = 1.3;
+/** The pedals reach full at this share of the travel, so a firm push never needs the rim. */
+const STICK_PEDAL_REACH = 0.9;
+/** Charge above which the Boost button reads as ready (Override's own minimum start). */
+const BOOST_READY = 0.12;
+
+/** The first-touch hint shows on this many launches, then stays out of the way. */
+const HINT_KEY = 'seataxi.touchHint';
+const HINT_LAUNCHES = 3;
+const HINT_SECONDS = 7;
 
 /** Chrome's haptics call is not in every TypeScript lib yet; the shape is stable. */
 interface RumbleActuator {
@@ -47,18 +74,112 @@ function bindHold(el: HTMLElement, down: (e: PointerEvent) => void, up: () => vo
   el.addEventListener('pointerup', release);
   el.addEventListener('pointercancel', release);
   el.addEventListener('lostpointercapture', release);
+  el.addEventListener('contextmenu', (e) => e.preventDefault());
+}
+
+/** A dead zone with the rest of the travel rescaled to 0..1, then bent by `curve`. */
+function shape(v: number, reach: number, curve: number): number {
+  const m = (Math.abs(v) / reach - STICK_DEAD) / (1 - STICK_DEAD);
+  return m > 0 ? Math.sign(v) * Math.min(1, m) ** curve : 0;
+}
+
+/**
+ * The floating thumbstick. A thumb that lands anywhere in the left of the screen (outside the HUD
+ * panels, which sit above the zone) puts the stick's centre under itself: push up for gas (analog),
+ * pull down for the brake (and, once stopped, reverse), left/right to steer (analog). Dragging past
+ * the rim pulls the stick along, so the thumb never runs out of travel.
+ */
+class Thumbstick {
+  steer = 0;
+  throttle = 0;
+  brake = 0;
+  private id = -1;
+  private cx = 0;
+  private cy = 0;
+  private mode = '';
+  private readonly knob: HTMLElement;
+
+  constructor(zone: HTMLElement, private readonly stick: HTMLElement, private readonly root: HTMLElement, onTouch: () => void) {
+    this.knob = stick.querySelector('.knob')!;
+    zone.addEventListener('pointerdown', (e) => {
+      onTouch();
+      if (this.id !== -1 || e.pointerType === 'mouse') return;
+      e.preventDefault();
+      this.id = e.pointerId;
+      zone.setPointerCapture(e.pointerId);
+      this.cx = e.clientX;
+      this.cy = e.clientY;
+      root.classList.add('held');
+      stick.classList.add('on');
+      this.move(e.clientX, e.clientY);
+    });
+    zone.addEventListener('pointermove', (e) => {
+      if (e.pointerId === this.id) this.move(e.clientX, e.clientY);
+    });
+    const end = (e: PointerEvent) => { if (e.pointerId === this.id) this.release(); };
+    zone.addEventListener('pointerup', end);
+    zone.addEventListener('pointercancel', end);
+    zone.addEventListener('lostpointercapture', end);
+    zone.addEventListener('contextmenu', (e) => e.preventDefault());
+  }
+
+  get held(): boolean {
+    return this.id !== -1;
+  }
+
+  release() {
+    if (this.id === -1) return;
+    this.id = -1;
+    this.steer = this.throttle = this.brake = 0;
+    this.setMode('');
+    this.root.classList.remove('held');
+    this.stick.classList.remove('on');
+    this.knob.style.transform = '';
+  }
+
+  private move(x: number, y: number) {
+    let dx = x - this.cx;
+    let dy = y - this.cy;
+    const d = Math.hypot(dx, dy);
+    if (d > STICK_RADIUS) {
+      // Past the rim the stick comes with the thumb.
+      const pull = (d - STICK_RADIUS) / d;
+      this.cx += dx * pull;
+      this.cy += dy * pull;
+      dx = x - this.cx;
+      dy = y - this.cy;
+    }
+    this.stick.style.transform = `translate3d(${this.cx.toFixed(1)}px, ${this.cy.toFixed(1)}px, 0)`;
+    this.knob.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0)`;
+    const nx = dx / STICK_RADIUS;
+    const ny = dy / STICK_RADIUS;
+    this.steer = shape(nx, 1, STICK_STEER_CURVE);
+    const pedal = shape(ny, STICK_PEDAL_REACH, 1);
+    this.throttle = pedal < 0 ? -pedal : 0;
+    this.brake = pedal > 0 ? pedal : 0;
+    this.setMode(this.brake > 0 ? 'brake' : this.throttle > 0 ? 'gas' : '');
+  }
+
+  private setMode(mode: string) {
+    if (mode === this.mode) return;
+    this.mode = mode;
+    this.stick.dataset.mode = mode;
+  }
 }
 
 export class Input {
   private readonly keys = new Set<string>();
   private resetHeld = false;
-  /** Analog steer from the touch pad, or null when no finger is on it. */
-  private touchSteer: number | null = null;
+  /** The floating thumbstick, once the touch controls are mounted. */
+  private thumb: Thumbstick | null = null;
   /** The keyboard's virtual stick, ramped so a key press is not a full-lock step. */
   private keySteer = 0;
   private lastBoost = false;
   private boostRumbleAt = 0;
   private pad: Gamepad | null = null;
+  private boostButton: HTMLElement | null = null;
+  private cues: TouchCues = { reversing: false, charge: -1, boosting: false };
+  private hintTimer = 0;
 
   constructor(target: Window) {
     target.addEventListener('keydown', (e) => {
@@ -73,7 +194,12 @@ export class Input {
       this.keys.delete(e.code);
       if (e.code === 'Space') e.preventDefault();
     });
-    target.addEventListener('blur', () => this.keys.clear());
+    const letGo = () => {
+      this.keys.clear();
+      this.thumb?.release();
+    };
+    target.addEventListener('blur', letGo);
+    document.addEventListener('visibilitychange', () => { if (document.hidden) letGo(); });
     if (matchMedia('(pointer: coarse)').matches) this.mountTouch();
     else target.addEventListener('pointerdown', (e) => { if (e.pointerType === 'touch') this.mountTouch(); });
   }
@@ -107,8 +233,11 @@ export class Input {
     // Touch and pad are already analog: take them straight. The keyboard drives a virtual
     // stick that bites in fast and unwinds faster, so taps are partial lock, not a snap.
     const keysSteer = k('KeyD', 'ArrowRight') - k('KeyA', 'ArrowLeft');
-    if (this.touchSteer !== null) {
-      this.keySteer = this.touchSteer;
+    const thumb = this.thumb?.held ? this.thumb : null;
+    if (thumb) {
+      throttle = Math.max(throttle, thumb.throttle);
+      brake = Math.max(brake, thumb.brake);
+      this.keySteer = thumb.steer;
     } else if (stick !== 0) {
       this.keySteer = stick;
     } else {
@@ -153,28 +282,70 @@ export class Input {
   }
 
   /**
-   * On-screen controls for phones and tablets: a steering pad (drag left/right, analog) and
-   * Drift / Brake / Go / Reset buttons that hold the matching keyboard keys. Each control keeps
-   * its own pointer, so steering and the pedals work with two thumbs at once.
+   * Once a frame: what the touch controls and the HUD should show. The body's `reversing` class
+   * lights the R cue on the stick and the gear chip; the Boost button fills with the meter.
+   * Writes the DOM only when something changed.
+   */
+  setCues(next: TouchCues): void {
+    const cues = this.cues;
+    if (next.reversing !== cues.reversing) {
+      cues.reversing = next.reversing;
+      document.body.classList.toggle('reversing', next.reversing);
+    }
+    const button = this.boostButton;
+    if (!button) return;
+    const charge = Math.round(next.charge * 50) / 50;
+    if (charge !== cues.charge) {
+      cues.charge = charge;
+      button.style.setProperty('--charge', charge.toFixed(2));
+      button.classList.toggle('ready', charge > BOOST_READY);
+    }
+    if (next.boosting !== cues.boosting) {
+      cues.boosting = next.boosting;
+      button.classList.toggle('firing', next.boosting);
+    }
+  }
+
+  /**
+   * On-screen controls for phones and tablets. Left: a floating thumbstick (steer, gas, brake,
+   * reverse). Right: big Boost and Drift buttons and a small Reset, which hold the matching
+   * keyboard keys; a drag anywhere else on the right still orbits the camera. Every control keeps
+   * its own pointer, so the stick, Drift and Boost work together with two thumbs.
    */
   private mountTouch() {
     const root = document.getElementById('touch');
-    if (!root || !root.hidden) return;
+    const zone = document.getElementById('stick-zone');
+    const stick = document.getElementById('stick');
+    if (!root || !zone || !stick || !root.hidden) return;
     root.hidden = false;
+    zone.hidden = false;
     document.body.classList.add('touch');
-    const pad = document.getElementById('touch-steer')!;
-    const knob = pad.querySelector('i')!;
-    const steerAt = (e: PointerEvent) => {
-      const r = pad.getBoundingClientRect();
-      const u = Math.max(-1, Math.min(1, ((e.clientX - r.left) / r.width) * 2 - 1));
-      this.touchSteer = Math.abs(u) < TOUCH_DEADZONE ? 0 : u;
-      knob.style.transform = `translateX(${(u * r.width) / 2}px)`;
-    };
-    bindHold(pad, steerAt, () => { this.touchSteer = null; knob.style.transform = ''; });
-    pad.addEventListener('pointermove', (e) => { if (pad.hasPointerCapture(e.pointerId)) steerAt(e); });
+    const hint = document.getElementById('touch-hint')!;
+    const thumb = new Thumbstick(zone, stick, root, () => this.showHint(hint));
+    this.thumb = thumb;
+    // A mouse on a touch laptop must reach the camera drag under the zone, so the zone only
+    // listens while the last pointer was a finger or a pen.
+    addEventListener('pointerdown', (e) => { zone.style.pointerEvents = e.pointerType === 'mouse' ? 'none' : ''; }, { capture: true, passive: true });
+    // Pinch and double-tap zoom belong to the page on iOS even with touch-action set on some versions.
+    for (const gesture of ['gesturestart', 'gesturechange']) document.addEventListener(gesture, (e) => e.preventDefault());
     for (const button of root.querySelectorAll<HTMLButtonElement>('button[data-code]')) {
       const code = button.dataset.code!;
-      bindHold(button, () => this.keys.add(code), () => this.keys.delete(code));
+      bindHold(button, () => {
+        this.keys.add(code);
+        navigator.vibrate?.(8); // Android only; iOS has no haptics API
+      }, () => this.keys.delete(code));
     }
+    this.boostButton = document.getElementById('btn-boost');
+  }
+
+  /** One line on the first touches: where the thumbs go. Shown on the first few launches only. */
+  private showHint(hint: HTMLElement) {
+    if (this.hintTimer) return;
+    let launches = 0;
+    try { launches = Number(localStorage.getItem(HINT_KEY)) || 0; } catch { /* private window */ }
+    if (launches >= HINT_LAUNCHES) { this.hintTimer = -1; return; }
+    try { localStorage.setItem(HINT_KEY, String(launches + 1)); } catch { /* private window */ }
+    hint.hidden = false;
+    this.hintTimer = window.setTimeout(() => { hint.hidden = true; }, HINT_SECONDS * 1000);
   }
 }

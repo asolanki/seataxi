@@ -14,6 +14,8 @@ export interface PerfStats {
   gpu: number | null;
   /** Worst frame interval in the window (ms): hitches show up here before they move the mean. */
   worst: number;
+  /** Mean frame interval without the window's single worst frame: a stream hitch must not read as a slow GPU. */
+  typical: number;
   sections: Record<string, number>;
   calls: number;
   triangles: number;
@@ -25,7 +27,7 @@ export interface PerfStats {
  * post). Backquote toggles the overlay; `stats` is always available for automated checks.
  */
 export class Profiler {
-  stats: PerfStats = { fps: 0, frame: 0, cpu: 0, gpu: null, worst: 0, sections: {}, calls: 0, triangles: 0 };
+  stats: PerfStats = { fps: 0, frame: 0, cpu: 0, gpu: null, worst: 0, typical: 0, sections: {}, calls: 0, triangles: 0 };
   private readonly gl: WebGL2RenderingContext;
   private readonly timer: { TIME_ELAPSED_EXT: number; GPU_DISJOINT_EXT: number } | null;
   private readonly free: WebGLQuery[] = [];
@@ -115,6 +117,7 @@ export class Profiler {
       cpu: this.sumCpu / n,
       gpu: this.gpuSamples ? this.sumGpu / this.gpuSamples : null,
       worst: this.worst,
+      typical: n > 2 ? (this.sumInterval - this.worst) / (n - 2) : this.sumInterval / (n - 1),
       sections,
       calls: Math.round(this.sumCalls / n),
       triangles: Math.round(this.sumTris / n),
@@ -157,30 +160,106 @@ export class Profiler {
   }
 }
 
-/** GPU time per frame the governor aims under (ms): 120 Hz leaves 8.3 ms; the rest is headroom. */
-const GPU_BUDGET = 6;
-/** Below this the resolution steps back up. */
-const GPU_COMFORT = 4.2;
-/** Without GPU timers, frames slower than this (ms) count as over budget. */
-const FRAME_BUDGET = 8.9;
+/** Touch-first device (phone or tablet): the render budget is a fraction of a desktop's. */
+export const COARSE_POINTER = matchMedia('(pointer: coarse)').matches;
+
+/**
+ * What a class of device gets to draw. DESKTOP is the original look; PHONE keeps the same city,
+ * light and ink, and spends fewer pixels, passes and far-away triangles on it.
+ */
+export interface RenderTier {
+  /** Highest device-pixel ratio of the canvas, before the governor's scale. */
+  maxPixelRatio: number;
+  /** Multisample count of the scene target (the outline and contact-shading passes read its depth). */
+  msaa: number;
+  /** Shadow map side in texels, and the half-width (m) of the box that follows the taxi. */
+  shadowMap: number;
+  shadowHalf: number;
+  /** The taxi's parts smaller than this (m across) stay out of the shadow pass (wheels, sensors, light bars). */
+  shadowMinPart: number;
+  /** Contact-shading samples per pixel (of 12) and bloom blur rounds (of 2). */
+  aoTaps: number;
+  bloomRounds: number;
+  /** The minimap redraws every Nth frame. */
+  minimapEvery: number;
+  /** Tile streaming: load and unload rings (m) and the decode time per frame (ms). */
+  loadRadius: number;
+  unloadRadius: number;
+  decodeMs: number;
+  /** How far the far field draws its house tier and its block tier (m); taller buildings and the land keep their reach. */
+  houseRange: number;
+  blockRange: number;
+  /** How far from the taxi (m) trees and street furniture still cast shadows. */
+  propShadowRange: number;
+  /** How the resolution governor reads the frame. */
+  governor: Governor;
+}
+
+/** How the resolution governor reads the profiler. Desktop aims at 120 Hz; phones at a locked 60. */
+export interface Governor {
+  /** With GPU timers: ms above which the resolution steps down, and below which it may step back up. */
+  gpuBudget: number;
+  gpuComfort: number;
+  /** Without them (Safari): frame interval (ms) over which it steps down, and under which it may step up. */
+  frameBudget: number;
+  frameComfort: number;
+  /** Without them: a frame whose JS alone takes this long (ms) is the CPU's fault, not the resolution's. */
+  cpuBound: number;
+  /** Seconds after any change before the resolution may step back up. */
+  upAfter: number;
+  /** A step up that falls straight back down lowers the ceiling for good, so the scale settles instead of oscillating. */
+  ratchet: boolean;
+}
+
+const DESKTOP_GOVERNOR: Governor = { gpuBudget: 6, gpuComfort: 4.2, frameBudget: 8.9, frameComfort: 8.5, cpuBound: 4, upAfter: 1, ratchet: false };
+const PHONE_GOVERNOR: Governor = { gpuBudget: 11, gpuComfort: 7.5, frameBudget: 21, frameComfort: 18, cpuBound: Infinity, upAfter: 8, ratchet: true };
+
+export const DESKTOP_TIER: RenderTier = {
+  maxPixelRatio: 1.5, msaa: 4, shadowMap: 2048, shadowHalf: 120, shadowMinPart: 0, aoTaps: 12, bloomRounds: 2, minimapEvery: 1,
+  loadRadius: 2400, unloadRadius: 3200, decodeMs: 5, houseRange: 4500, blockRange: 8000, propShadowRange: 240,
+  governor: DESKTOP_GOVERNOR,
+};
+
+export const PHONE_TIER: RenderTier = {
+  maxPixelRatio: 1.25, msaa: 2, shadowMap: 1024, shadowHalf: 90, shadowMinPart: 1, aoTaps: 8, bloomRounds: 1, minimapEvery: 2,
+  loadRadius: 1700, unloadRadius: 2300, decodeMs: 3, houseRange: 2500, blockRange: 5000, propShadowRange: 110,
+  governor: PHONE_GOVERNOR,
+};
+
 const SCALE_MIN = 0.6;
 const SCALE_STEP = 0.05;
 /** Seconds between changes: each one reallocates the canvas and the post target. */
 const SETTLE = 1;
+/** A step up that goes over budget again within this many seconds found the ceiling. */
+const RETRY_WINDOW = 12;
 
 /**
  * Dynamic resolution: trades pixels for frame rate when the GPU is the bottleneck, so a big
- * window or a heavy view keeps 120 fps instead of dropping frames. Reads the profiler once
+ * window or a heavy view keeps its frame rate instead of dropping frames. Reads the profiler once
  * per window; `scale` multiplies the renderer's pixel ratio.
  */
 export class AdaptiveResolution {
   scale = 1;
   /** A fixed scale (quality preset) turns the governor off; null lets it adapt. */
   fixed: number | null = null;
+  private tuning = DESKTOP_GOVERNOR;
   private settle = 0;
+  private clock = 0;
+  private upAt = 0;
+  private lastUp = -Infinity;
+  private ceiling = 1;
   private seen: PerfStats | null = null;
 
   constructor(private readonly profiler: Profiler, private readonly apply: (scale: number) => void) {}
+
+  /** Switch how the frame is read (a new quality preset): forget any ceiling learned under the old one. */
+  setTuning(tuning: Governor) {
+    if (tuning === this.tuning) return;
+    this.tuning = tuning;
+    this.ceiling = 1;
+    this.lastUp = -Infinity;
+    this.upAt = this.clock;
+  }
 
   setFixed(scale: number | null) {
     this.fixed = scale;
@@ -190,21 +269,31 @@ export class AdaptiveResolution {
   }
 
   update(dt: number) {
+    this.clock += dt;
     this.settle -= dt;
     if (this.fixed !== null) return;
     const s = this.profiler.stats;
     if (s === this.seen || this.settle > 0 || !s.fps) return;
     this.seen = s;
+    const g = this.tuning;
     const timed = s.gpu !== null;
-    const over = timed ? s.gpu! > GPU_BUDGET : s.frame > FRAME_BUDGET && s.cpu < 4;
-    const under = timed ? s.gpu! < GPU_COMFORT : s.frame < 8.5;
+    // The phone tier reads the frame without its single worst interval: a tile-stream hitch is not a slow GPU.
+    const frame = g.ratchet ? s.typical : s.frame;
+    const over = timed ? s.gpu! > g.gpuBudget : frame > g.frameBudget && s.cpu < g.cpuBound;
+    const under = timed ? s.gpu! < g.gpuComfort : frame < g.frameComfort;
     let next = this.scale;
-    if (over) next = Math.max(SCALE_MIN, this.scale - SCALE_STEP * (timed && s.gpu! > GPU_BUDGET * 1.3 ? 2 : 1));
-    else if (under) next = Math.min(1, this.scale + SCALE_STEP);
+    if (over) {
+      next = Math.max(SCALE_MIN, this.scale - SCALE_STEP * (timed && s.gpu! > g.gpuBudget * 1.3 ? 2 : 1));
+      if (g.ratchet && this.clock - this.lastUp < RETRY_WINDOW) this.ceiling = Math.min(this.ceiling, next);
+    } else if (under && this.clock >= this.upAt) {
+      next = Math.min(this.ceiling, this.scale + SCALE_STEP);
+    }
     next = Math.round(next / SCALE_STEP) * SCALE_STEP;
     if (next === this.scale) return;
+    if (next > this.scale) this.lastUp = this.clock;
     this.scale = next;
     this.settle = SETTLE;
+    this.upAt = this.clock + g.upAfter;
     this.apply(next);
   }
 }

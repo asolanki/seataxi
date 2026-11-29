@@ -8,7 +8,7 @@ import { createWater, type Water } from './water';
 import { createFarField, type FarLayer } from './farfield';
 import { createRegion, type RegionMeta } from './highways';
 import {
-  decodeStreamTile, LOAD_RADIUS, RESIDENT_RADIUS, StreamWorld, tileDistance,
+  decodeStreamTile, RESIDENT_RADIUS, StreamWorld, tileDistance,
   type BufferView, type HeightSampler, type StreamStats, type StreamTileData, type StreamTileMeta,
 } from './streamtiles';
 import type { Place, RouteGraph } from './routing';
@@ -94,6 +94,19 @@ export interface MapPayload {
 /** Progress callback: bytes (or maps) loaded, total if known (0 = unknown), and a status label. */
 export type LoadReport = (loaded: number, total: number, label: string) => void;
 
+/** How much of the world a device keeps resident and draws (see RenderTier in perf.ts). */
+export interface WorldBudget {
+  /** Tile streaming: load and unload rings (m) and decode time per frame (ms). */
+  loadRadius: number;
+  unloadRadius: number;
+  decodeMs: number;
+  /** Far-field reach (m) of the house tier and the block tier. */
+  houseRange: number;
+  blockRange: number;
+  /** How far from the taxi (m) trees and street furniture still cast shadows. */
+  propShadowRange: number;
+}
+
 export interface MapRuntime {
   water: Water;
   /** Hide small props far from the camera and stream the core tiles; call once per frame. */
@@ -128,6 +141,8 @@ export interface MapRuntime {
   readyAt(x: number, z: number): boolean;
   /** Resolve when every tile within `radius` of (x, z) is resident. */
   waitForArea(x: number, z: number, radius?: number): Promise<void>;
+  /** Smaller rings, shorter far-field reach and fewer prop shadows for a phone; call before the first frame, or any time. */
+  setBudget(budget: WorldBudget): void;
 }
 
 const LAMP_GLOW = new THREE.Color('#ffc978'); // sodium-ish warm white
@@ -376,7 +391,8 @@ export function buildMap(
   performance.mark('seataxi-scene-ready');
 
   // Low-detail land and building masses around the playable map arrive after the first frame.
-  const far: { group: THREE.Group; update(camera: THREE.Vector3): void }[] = [];
+  const far: { group: THREE.Group; update(camera: THREE.Vector3): void; setRanges?(house: number, block: number): void }[] = [];
+  let budget: WorldBudget | null = null;
   let farLoad: Promise<void> | null = null;
   const loadFarField = () => {
     if (!meta.far && !meta.region) return Promise.resolve();
@@ -384,7 +400,7 @@ export function buildMap(
       // The far field is 25 MB of wire and would starve the core tiles, whose colliders the taxi
       // needs. Let the near ring settle first, then fetch both deferred worlds side by side.
       try {
-        await stream.waitForArea(meta.spawn.x, meta.spawn.z, LOAD_RADIUS);
+        await stream.waitForArea(meta.spawn.x, meta.spawn.z);
       } catch {
         // A failed wait only delays the far field; it must never block the core city.
       }
@@ -401,6 +417,7 @@ export function buildMap(
             await nextFrame();
             const part = createFarField([{ layer, receiveShadow: layerMeta.receiveShadow }], gradient);
             scene.add(part.group);
+            if (budget) part.setRanges(budget.houseRange, budget.blockRange);
             far.push(part);
           }
         }
@@ -431,6 +448,12 @@ export function buildMap(
     NIGHT.value = n;
     props.setNight(n);
   };
+  const setBudget = (next: WorldBudget) => {
+    budget = next;
+    stream.setBudget(next.loadRadius, next.unloadRadius, next.decodeMs);
+    props.setShadowRange(next.propShadowRange);
+    for (const part of far) part.setRanges?.(next.houseRange, next.blockRange);
+  };
   return {
     water,
     updateProps,
@@ -445,6 +468,7 @@ export function buildMap(
     streamStats: () => stream.stats(),
     readyAt: (x, z) => stream.readyAt(x, z),
     waitForArea: (x, z, radius) => stream.waitForArea(x, z, radius),
+    setBudget,
   };
 }
 
@@ -496,7 +520,7 @@ interface PropTile {
  * shadow frustum) are culled, tiles beyond PROP_RANGE switch off, and canopy swaps to a cheap
  * silhouette away from the car.
  */
-function scenery(meta: MapMeta, gradient: THREE.Texture): { group: THREE.Group; update(camera: THREE.Vector3): void; setNight(n: number): void } {
+function scenery(meta: MapMeta, gradient: THREE.Texture): { group: THREE.Group; update(camera: THREE.Vector3): void; setNight(n: number): void; setShadowRange(m: number): void } {
   const group = new THREE.Group();
   const draws: PropDraw[] = [];
   const up = new THREE.Vector3(0, 1, 0);
@@ -726,6 +750,8 @@ function scenery(meta: MapMeta, gradient: THREE.Texture): { group: THREE.Group; 
     if (tile.soft.length) draws.push({ mesh: bake(tile.soft, softMaterial, false), x: tile.x, z: tile.z, canCast: false });
   }
 
+  /** Props farther than this from the taxi stop casting shadows (the shadow box is smaller on phones). */
+  let shadowRange = PROP_SHADOW_RANGE;
   return {
     group,
     update(camera) {
@@ -742,12 +768,15 @@ function scenery(meta: MapMeta, gradient: THREE.Texture): { group: THREE.Group; 
           const want = near > TREE_LOD_RANGE ? d.coarse : d.fine;
           if (d.mesh.geometry !== want) d.mesh.geometry = want;
         }
-        const cast = d.canCast && near < PROP_SHADOW_RANGE;
+        const cast = d.canCast && near < shadowRange;
         if (d.mesh.castShadow !== cast) d.mesh.castShadow = cast;
       }
     },
     setNight(n) {
       glowLevel.value = n * LAMP_GLOW_INTENSITY;
+    },
+    setShadowRange(m) {
+      shadowRange = m;
     },
   };
 }
