@@ -26,6 +26,10 @@ const FONT: Record<string, string[]> = {
   V: ['101', '101', '101', '101', '010'], W: ['101', '101', '111', '111', '101'], X: ['101', '101', '010', '101', '101'],
   Y: ['101', '101', '010', '010', '010'], Z: ['111', '001', '010', '100', '111'], ' ': ['000', '000', '000', '000', '000'],
   '-': ['000', '000', '111', '000', '000'], '.': ['000', '000', '000', '000', '010'], "'": ['010', '010', '000', '000', '000'],
+  '0': ['111', '101', '101', '101', '111'], '1': ['010', '110', '010', '010', '111'], '2': ['110', '001', '010', '100', '111'],
+  '3': ['110', '001', '010', '001', '110'], '4': ['101', '101', '111', '001', '001'], '5': ['111', '100', '110', '001', '110'],
+  '6': ['011', '100', '111', '101', '111'], '7': ['111', '001', '010', '010', '010'], '8': ['111', '101', '111', '101', '111'],
+  '9': ['111', '101', '111', '001', '110'], '&': ['010', '101', '010', '101', '011'],
 };
 
 function box(mesh: MeshData, center: THREE.Vector3, size: THREE.Vector3, yaw: number, color: THREE.Color) {
@@ -1116,6 +1120,8 @@ export interface NorthSites {
   husky: [number, number];
   fremont: BridgeSite | null;
   montlake: BridgeSite | null;
+  /** Fare stops with a hand-built look (Link entrances, theatre marquees, campus signs). */
+  fronts: VenueFront[];
 }
 
 const largestRing = (rings: Ring[]): Ring | null =>
@@ -1218,6 +1224,7 @@ export function northSites(osm: OsmData, roads: Road[]): NorthSites {
     husky: NORTH_SITE.husky,
     fremont: bridgeSite(roads, -122.34976, 47.6483, 37),
     montlake: bridgeSite(roads, -122.30462, 47.64729, 23),
+    fronts: venueFronts(roads),
   };
 }
 
@@ -2363,6 +2370,265 @@ export interface ParkLandmarks {
   cemetery: Ring | null;
 }
 
+// ---------- fare-stop signage: Link entrances, theatre marquees, campus signs ----------
+/** A venue's hand-built look, by kind. */
+type VenueLook =
+  | { kind: 'link'; station: string }
+  | { kind: 'theatre'; marquee: string; blade?: string; bladePx?: number; board: string; letters: string }
+  | { kind: 'campus'; text: string; colors: string[]; base: string };
+/**
+ * Fare stops whose OSM building is a generic box, given the look that names them from the road.
+ * `lon`/`lat` is the door (an OSM node or outline centroid); the sign goes on the back of the
+ * named street's sidewalk nearest it, on the door's side, facing the street.
+ */
+const VENUE_LOOKS: { name: string; source: string; lon: number; lat: number; street: string; look: VenueLook }[] = [
+  // Link light rail: every 1 Line entrance has a canopy and a station-name band, and a pylon with
+  // the green "1" line bullet (Sound Transit's 1 Line colour) over the word LINK.
+  // https://www.soundtransit.org/ride-with-us/stops-stations, Sound Transit wayfinding standards.
+  { name: 'Westlake Station', source: 'OSM node 8511481742; entrances on Pine St at Westlake Park', lon: -122.336191, lat: 47.611775, street: 'Pine Street', look: { kind: 'link', station: 'WESTLAKE' } },
+  { name: 'Symphony Station', source: 'OSM node 8511481743; 3rd Ave & University St entrance', lon: -122.335938, lat: 47.607737, street: '3rd Avenue', look: { kind: 'link', station: 'SYMPHONY' } },
+  { name: 'Pioneer Square Station', source: 'OSM node 8511481744; 3rd Ave & James St entrance', lon: -122.331349, lat: 47.602719, street: '3rd Avenue', look: { kind: 'link', station: 'PIONEER SQUARE' } },
+  { name: 'Capitol Hill Station', source: 'OSM node 8511481732; Broadway entrance', lon: -122.32021, lat: 47.619176, street: 'Broadway East', look: { kind: 'link', station: 'CAPITOL HILL' } },
+  { name: 'U District Station', source: 'OSM way 746277336, south entrance at Brooklyn Ave NE & NE 43rd St', lon: -122.314061, lat: 47.659976, street: 'Brooklyn Avenue Northeast', look: { kind: 'link', station: 'U DISTRICT' } },
+  { name: 'UW Station', source: 'OSM node 8511481731, Montlake Blvd NE by Husky Stadium', lon: -122.303762, lat: 47.64985, street: 'Montlake Boulevard Northeast', look: { kind: 'link', station: 'UNIVERSITY OF WASHINGTON' } },
+  // Theatres: their real marquees and vertical blade signs (Wikipedia / Wikimedia Commons photos).
+  {
+    name: 'Paramount Theatre', source: 'https://en.wikipedia.org/wiki/Paramount_Theatre_(Seattle): marquee and vertical PARAMOUNT blade on Pine St; OSM way 115042486',
+    lon: -122.331255, lat: 47.613115, street: 'Pine Street', look: { kind: 'theatre', marquee: 'PARAMOUNT', blade: 'PARAMOUNT', bladePx: 0.3, board: '#8c1d1d', letters: '#f6e7b0' },
+  },
+  {
+    name: 'Moore Theatre', source: 'https://en.wikipedia.org/wiki/Moore_Theatre: blade sign and marquee over 2nd Ave; OSM node 1999270661',
+    lon: -122.34142, lat: 47.61173, street: '2nd Avenue', look: { kind: 'theatre', marquee: 'MOORE', blade: 'MOORE', bladePx: 0.34, board: '#1c1c1c', letters: '#ff4b3a' },
+  },
+  {
+    name: 'The Showbox', source: 'https://en.wikipedia.org/wiki/The_Showbox: the SHOWBOX marquee over 1st Ave; OSM node 2397493611',
+    lon: -122.339473, lat: 47.60851, street: '1st Avenue', look: { kind: 'theatre', marquee: 'THE SHOWBOX', board: '#151515', letters: '#ff5a8a' },
+  },
+  {
+    name: 'Neptune Theatre', source: 'https://en.wikipedia.org/wiki/Neptune_Theatre_(Seattle): NEPTUNE blade and marquee at NE 45th St & Brooklyn Ave NE; OSM node 31368542',
+    lon: -122.314034, lat: 47.661136, street: 'Northeast 45th Street', look: { kind: 'theatre', marquee: 'NEPTUNE', blade: 'NEPTUNE', bladePx: 0.26, board: '#173a5e', letters: '#ffffff' },
+  },
+  {
+    name: '5th Avenue Theatre', source: 'https://en.wikipedia.org/wiki/5th_Avenue_Theatre: 5TH AVENUE blade and marquee on 5th Ave; OSM node 2404244806',
+    lon: -122.33399, lat: 47.609167, street: '5th Avenue', look: { kind: 'theatre', marquee: '5TH AVENUE', blade: '5TH AVENUE', bladePx: 0.28, board: '#2a1f14', letters: '#f2c14e' },
+  },
+  {
+    name: 'The Crocodile', source: 'https://en.wikipedia.org/wiki/The_Crocodile: green marquee at 1st Ave & Wall St (2505 1st Ave); OSM node 2968389933',
+    lon: -122.349077, lat: 47.614644, street: '1st Avenue', look: { kind: 'theatre', marquee: 'THE CROCODILE', board: '#1d4d2b', letters: '#f3f0e0' },
+  },
+  // Campuses: the wordmark on a monument at the street, in the brand's own colours.
+  {
+    name: 'Google South Lake Union', source: 'Google wordmark colours (Google brand guidelines); OSM way 562328269, 1021 Valley St',
+    lon: -122.336311, lat: 47.625174, street: 'Valley Street', look: { kind: 'campus', text: 'GOOGLE', colors: ['#4285f4', '#ea4335', '#fbbc05', '#4285f4', '#34a853', '#ea4335'], base: '#f1f1ee' },
+  },
+  {
+    name: 'Google Fremont', source: 'Google wordmark colours; 601 N 34th St',
+    lon: -122.350463, lat: 47.649219, street: 'North 34th Street', look: { kind: 'campus', text: 'GOOGLE', colors: ['#4285f4', '#ea4335', '#fbbc05', '#4285f4', '#34a853', '#ea4335'], base: '#f1f1ee' },
+  },
+  {
+    name: 'Meta Dexter Station', source: 'Meta wordmark blue #0866FF (Meta brand resources); OSM way 328504370 "Meta Dexter"',
+    lon: -122.343048, lat: 47.62896, street: 'Dexter Avenue North', look: { kind: 'campus', text: 'META', colors: ['#0866ff'], base: '#f4f6f8' },
+  },
+  {
+    name: 'Meta Westlake', source: 'Meta wordmark blue #0866FF; OSM way 338546128 "Meta Westlake"',
+    lon: -122.341447, lat: 47.629158, street: 'Westlake Avenue North', look: { kind: 'campus', text: 'META', colors: ['#0866ff'], base: '#f4f6f8' },
+  },
+  {
+    name: 'Amazon Day 1', source: 'Amazon wordmark and smile orange #FF9900; OSM way 398816073 "Amazon.com Day 1", 2121 7th Ave',
+    lon: -122.3401, lat: 47.615983, street: '7th Avenue', look: { kind: 'campus', text: 'AMAZON', colors: ['#232f3e'], base: '#ff9900' },
+  },
+  {
+    name: 'Zillow HQ', source: 'Zillow brand blue #006AFF; 1301 2nd Ave',
+    lon: -122.3375, lat: 47.6076, street: '2nd Avenue', look: { kind: 'campus', text: 'ZILLOW', colors: ['#006aff'], base: '#f4f6f8' },
+  },
+  {
+    name: 'Tableau Software', source: 'Tableau wordmark navy; 1621 N 34th St',
+    lon: -122.338384, lat: 47.647615, street: 'North 34th Street', look: { kind: 'campus', text: 'TABLEAU', colors: ['#1f457e'], base: '#eef0f2' },
+  },
+  {
+    name: 'Adobe Fremont', source: 'Adobe red #FA0F00; 801 N 34th St',
+    lon: -122.348032, lat: 47.648043, street: 'North 34th Street', look: { kind: 'campus', text: 'ADOBE', colors: ['#fa0f00'], base: '#f2f2f0' },
+  },
+];
+
+/** A venue look resolved onto its street: the back of the sidewalk, and the way to the street. */
+export interface VenueFront {
+  name: string;
+  look: VenueLook;
+  /** Back of the sidewalk (the building line) nearest the door. */
+  x: number;
+  z: number;
+  /** Unit vector from the building line toward the street. */
+  nx: number;
+  nz: number;
+  /** Sidewalk width there (m). */
+  sidewalk: number;
+}
+
+/** How far from its door a venue's street may be. */
+const VENUE_STREET_REACH = 120;
+
+/** Resolve each VENUE_LOOKS entry onto the nearest stretch of its named street. */
+function venueFronts(roads: Road[]): VenueFront[] {
+  const fronts: VenueFront[] = [];
+  for (const v of VENUE_LOOKS) {
+    const [ax, az] = project(v.lon, v.lat);
+    if (!inArea(ax, az)) continue;
+    let best: { road: Road; qx: number; qz: number; dx: number; dz: number; d: number } | null = null;
+    for (const road of roads) {
+      if (road.name !== v.street || road.bridge) continue;
+      for (let i = 1; i < road.pts.length; i++) {
+        const [x0, z0] = road.pts[i - 1];
+        const [x1, z1] = road.pts[i];
+        const len = Math.hypot(x1 - x0, z1 - z0);
+        if (len < 1e-3) continue;
+        const dx = (x1 - x0) / len, dz = (z1 - z0) / len;
+        const t = THREE.MathUtils.clamp((ax - x0) * dx + (az - z0) * dz, 0, len);
+        const qx = x0 + dx * t, qz = z0 + dz * t;
+        const d = Math.hypot(ax - qx, az - qz);
+        if (d < VENUE_STREET_REACH && (!best || d < best.d)) best = { road, qx, qz, dx, dz, d };
+      }
+    }
+    if (!best) {
+      console.log(`landmarks: no ${v.street} within ${VENUE_STREET_REACH} m of ${v.name}, its look is skipped`);
+      continue;
+    }
+    // The door's side of the street; a door on the centreline (a station node) takes the left side.
+    const px = -best.dz, pz = best.dx;
+    const side = (ax - best.qx) * px + (az - best.qz) * pz >= 0 ? 1 : -1;
+    const out = best.road.width / 2 + best.road.sidewalk;
+    fronts.push({
+      name: v.name, look: v.look,
+      x: best.qx + px * side * out, z: best.qz + pz * side * out,
+      nx: -px * side, nz: -pz * side, sidewalk: best.road.sidewalk,
+    });
+  }
+  return fronts;
+}
+
+/** Screen axes for a face looking along `n`: right as seen by a viewer facing it, and its rotation. */
+function faceBasis(nx: number, nz: number) {
+  const facing = new THREE.Vector3(nx, 0, nz);
+  const up = new THREE.Vector3(0, 1, 0);
+  const right = new THREE.Vector3(nz, 0, -nx);
+  return { right, up, facing, q: new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(right, up, facing)) };
+}
+
+/** Text centred on a face at `center` (its middle), `px` per font pixel, in one colour or one per letter. */
+function faceText(mesh: MeshData, text: string, center: THREE.Vector3, nx: number, nz: number, px: number, colors: THREE.Color[]) {
+  const basis = faceBasis(nx, nz);
+  const width = (text.length * 4 - 1) * px;
+  const origin = center.clone().addScaledVector(basis.right, -width / 2).addScaledVector(basis.up, -2.5 * px);
+  if (colors.length === 1) { blockText(mesh, text, origin, basis, px, 0.06, colors[0]); return; }
+  for (let i = 0; i < text.length; i++) {
+    blockText(mesh, text[i], origin.clone().addScaledVector(basis.right, i * 4 * px), basis, px, 0.06, colors[i % colors.length]);
+  }
+}
+
+/** Letters stacked top to bottom on a face, `px` per font pixel, from `top` down. */
+function stackedText(mesh: MeshData, text: string, top: THREE.Vector3, nx: number, nz: number, px: number, color: THREE.Color) {
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === ' ') continue;
+    faceText(mesh, text[i], top.clone().setY(top.y - (i * 6 + 2.5) * px), nx, nz, px, [color]);
+  }
+}
+
+const LINK_GREEN = new THREE.Color('#3f9f45');
+const LINK_GREY = new THREE.Color('#2c3136');
+const LINK_GLASS = new THREE.Color('#a9c9d3');
+const LINK_STEEL = new THREE.Color('#6d757b');
+const CANOPY_HEIGHT = 3.3;
+
+/**
+ * A Link station entrance at the back of the sidewalk: a glass canopy on two steel posts with the
+ * station name on its street-side band, and a pylon beside it showing the green 1 Line bullet
+ * over LINK to traffic coming either way.
+ */
+function linkEntrance(mesh: MeshData, terrain: Float32Array, f: VenueFront, station: string) {
+  const { right } = faceBasis(f.nx, f.nz);
+  const yaw = Math.atan2(f.nx, f.nz);
+  const g = sampleGrid(terrain, f.x + f.nx * 1.5, f.z + f.nz * 1.5);
+  const depth = THREE.MathUtils.clamp(f.sidewalk - 0.9, 1.6, 2.8);
+  const cols = station.length * 4 - 1;
+  const length = Math.max(7, cols * 0.13 + 1.2);
+  const at = (along: number, out: number, y: number) => new THREE.Vector3(f.x + right.x * along + f.nx * out, y, f.z + right.z * along + f.nz * out);
+  box(mesh, at(0, depth / 2, g + CANOPY_HEIGHT), new THREE.Vector3(length, 0.16, depth), yaw, LINK_GLASS);
+  box(mesh, at(0, depth, g + CANOPY_HEIGHT + 0.12), new THREE.Vector3(length, 0.62, 0.14), yaw, LINK_GREY);
+  faceText(mesh, station, at(0, depth + 0.08, g + CANOPY_HEIGHT + 0.12), f.nx, f.nz, Math.min(0.09, (length - 0.8) / cols), [new THREE.Color('#ffffff')]);
+  for (const s of [-1, 1]) box(mesh, at(s * (length / 2 - 0.3), depth - 0.2, g + CANOPY_HEIGHT / 2), new THREE.Vector3(0.14, CANOPY_HEIGHT, 0.14), yaw, LINK_STEEL);
+  // The pylon stands past the canopy's right end, broad faces up and down the street.
+  const pylon = at(length / 2 + 0.9, depth - 0.5, g + 2.3);
+  box(mesh, pylon, new THREE.Vector3(0.3, 4.6, 0.9), yaw, LINK_GREY);
+  for (const s of [-1, 1]) {
+    const fx = right.x * s, fz = right.z * s;
+    const face = pylon.clone().addScaledVector(right, s * 0.16);
+    const bullet = face.clone().setY(g + 3.9);
+    mesh.append(
+      new THREE.CylinderGeometry(0.34, 0.34, 0.04, 20),
+      new THREE.Matrix4().compose(bullet, new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3(fx, 0, fz)), new THREE.Vector3(1, 1, 1)),
+      LINK_GREEN,
+    );
+    faceText(mesh, '1', bullet.clone().addScaledVector(right, s * 0.03), fx, fz, 0.08, [new THREE.Color('#ffffff')]);
+    stackedText(mesh, 'LINK', face.clone().setY(g + 3.3), fx, fz, 0.11, new THREE.Color('#ffffff'));
+  }
+}
+
+/** Lights trim on a marquee's edges: bulbs read as a warm strip at toon-shader scale. */
+const BULBS = new THREE.Color('#ffe9a8');
+
+/**
+ * A theatre's marquee projecting over the sidewalk above the doors, its name on the street face,
+ * bulb strips along the top and bottom; and, where the real one has it, a vertical blade sign
+ * above, its letters stacked and readable from both directions along the street.
+ */
+function theatreSigns(mesh: MeshData, terrain: Float32Array, f: VenueFront, look: Extract<VenueLook, { kind: 'theatre' }>) {
+  const { right } = faceBasis(f.nx, f.nz);
+  const yaw = Math.atan2(f.nx, f.nz);
+  const board = new THREE.Color(look.board);
+  const letters = new THREE.Color(look.letters);
+  const g = sampleGrid(terrain, f.x + f.nx * 1.5, f.z + f.nz * 1.5);
+  const depth = THREE.MathUtils.clamp(f.sidewalk - 0.6, 1.5, 3.2);
+  const px = 0.2;
+  const width = (look.marquee.length * 4 - 1) * px + 1.4;
+  const height = 5 * px + 0.7;
+  const bottom = g + 3.7;
+  const at = (along: number, out: number, y: number) => new THREE.Vector3(f.x + right.x * along + f.nx * out, y, f.z + right.z * along + f.nz * out);
+  box(mesh, at(0, depth / 2, bottom + height / 2), new THREE.Vector3(width, height, depth), yaw, board);
+  faceText(mesh, look.marquee, at(0, depth + 0.01, bottom + height / 2), f.nx, f.nz, px, [letters]);
+  for (const y of [bottom + 0.05, bottom + height - 0.05]) box(mesh, at(0, depth + 0.03, y), new THREE.Vector3(width, 0.1, 0.1), yaw, BULBS);
+  for (const s of [-1, 1]) box(mesh, at(s * (width / 2 + 0.03), depth / 2, bottom + height - 0.05), new THREE.Vector3(0.1, 0.1, depth), yaw, BULBS);
+  if (!look.blade) return;
+  const bpx = look.bladePx ?? 0.28;
+  const span = 3 * bpx + 1.0;
+  const tall = look.blade.length * 6 * bpx + 0.8;
+  const base = bottom + height + 0.8;
+  const center = at(-width / 2 + 0.4, 0.3 + span / 2, base + tall / 2);
+  box(mesh, center, new THREE.Vector3(0.36, tall, span), yaw, board);
+  for (const y of [base + 0.05, base + tall - 0.05]) box(mesh, center.clone().setY(y), new THREE.Vector3(0.44, 0.1, span), yaw, BULBS);
+  for (const s of [-1, 1]) {
+    const face = center.clone().addScaledVector(right, s * 0.19).setY(base + tall - 0.4);
+    stackedText(mesh, look.blade, face, right.x * s, right.z * s, bpx, letters);
+  }
+}
+
+/**
+ * A campus monument sign at the building line: a low slab with the company wordmark on its
+ * street face in the brand's colours (one per letter for Google), the same on the back.
+ */
+function campusSign(mesh: MeshData, terrain: Float32Array, f: VenueFront, text: string, colors: string[], base: string) {
+  const yaw = Math.atan2(f.nx, f.nz);
+  const px = 0.26;
+  const width = (text.length * 4 - 1) * px + 1.2;
+  const height = 5 * px + 0.7;
+  const x = f.x + f.nx * 0.5, z = f.z + f.nz * 0.5;
+  const g = sampleGrid(terrain, x, z);
+  const center = new THREE.Vector3(x, g + height / 2, z);
+  box(mesh, center, new THREE.Vector3(width, height + 0.3, 0.5), yaw, new THREE.Color(base));
+  const tint = colors.map((c) => new THREE.Color(c));
+  faceText(mesh, text, center.clone().add(new THREE.Vector3(f.nx * 0.26, 0.1, f.nz * 0.26)), f.nx, f.nz, px, tint);
+  faceText(mesh, text, center.clone().add(new THREE.Vector3(-f.nx * 0.26, 0.1, -f.nz * 0.26)), -f.nx, -f.nz, px, tint);
+}
+
 export function buildLandmarks(
   terrain: Float32Array,
   rings: { ring: Ring; tags: Tags }[],
@@ -2461,6 +2727,13 @@ export function buildLandmarks(
   if (north.montlake && inArea(north.montlake.piers[0].x, north.montlake.piers[0].z)) {
     montlakeBridgeLook(mesh, north.montlake);
     names.push('Montlake Bridge towers');
+  }
+  for (const front of north.fronts) {
+    const { look } = front;
+    if (look.kind === 'link') linkEntrance(mesh, terrain, front, look.station);
+    else if (look.kind === 'theatre') theatreSigns(mesh, terrain, front, look);
+    else campusSign(mesh, terrain, front, look.text, look.colors, look.base);
+    names.push(`${front.name} (${look.kind})`);
   }
   const round = (v: number) => Math.round(v * 100) / 100;
   return { mesh, names, monorail: tracks.map((t) => t.flatMap((p) => [round(p.x), round(p.y), round(p.z)])) };

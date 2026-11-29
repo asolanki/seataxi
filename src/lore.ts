@@ -187,13 +187,65 @@ export interface Scenario {
   profile: { look: Look; age: [number, number]; bios: string[] };
 }
 
-const HOODS = ['Capitol Hill Station', 'Cal Anderson Park', 'Elliott Bay Book Company', 'Westlake Center', 'Occidental Square', 'Seattle Central College'];
+/**
+ * A home address. scripts/lib/routes.ts generates one real OSM street address per residential
+ * square of the map and names it "<number> <street>"; a from/to list naming HOME means any of them.
+ */
+export const HOME = '@home';
+/** All home addresses together weigh this many named places in a from/to list. */
+export const HOME_SHARE = 4;
+/** A generated home address ("1418 E Thomas St"; never "5th Avenue Theatre"). */
+export const isHome = (name: string) => /^\d+[A-Z]? /.test(name);
+
+/** Neighbourhood spots across the map, plus home: where an ordinary day starts or ends. */
+const HOODS = [
+  HOME, 'Capitol Hill Station', 'Cal Anderson Park', 'Elliott Bay Book Company', 'Westlake Center', 'Occidental Square', 'Seattle Central College',
+  'Fremont', 'Wallingford', 'U District', 'Eastlake', 'Montlake', 'Madrona Park', 'Denny Park', 'Victrola Coffee (15th Ave E)',
+];
 const DOWNTOWN = ['Westlake Center', 'Pacific Place', 'Westlake Park', 'Seattle Art Museum', 'Benaroya Hall', 'City Hall', 'Smith Tower'];
-const SIGHTS = ['Pike Place Market', 'Space Needle', 'Gum Wall', 'Starbucks Reserve Roastery', 'Seattle Aquarium', 'Seattle Great Wheel', 'MoPOP'];
+/** What a visitor came to see: downtown's classics and the ones a local would send them to. */
+const SIGHTS = [
+  'Pike Place Market', 'Space Needle', 'Gum Wall', 'Starbucks Reserve Roastery', 'Seattle Aquarium', 'Seattle Great Wheel', 'MoPOP',
+  'Chihuly Garden and Glass', 'Olympic Sculpture Park', 'Ye Olde Curiosity Shop', 'MOHAI', 'Smith Tower', 'Fremont Troll',
+  'Gas Works Park', 'Volunteer Park Conservatory', 'Kobe Terrace', 'Washington Park Arboretum', 'Waiting for the Interurban',
+];
+/** Link light rail stations on the map. */
+const STATIONS = ['Westlake Station', 'Symphony Station', 'Pioneer Square Station', 'Chinatown-ID Station', 'Capitol Hill Station', 'U District Station', 'UW Station'];
+/** Bars, a few per neighbourhood. */
+const BARS = [
+  "Linda's Tavern", 'Comet Tavern', 'Wildrose', 'Unicorn', 'Pony', 'Canon', 'Six Arms', 'Elysian Brewing', // Capitol Hill
+  "Shorty's", 'Rob Roy', 'Bathtub Gin & Co.', // Belltown
+  "Merchant's Cafe", "Doc Maynard's", // Pioneer Square
+  'Flatstick Pub', 'McMenamins Queen Anne', // South Lake Union, Uptown
+  'Eastlake Zoo Tavern', 'The Roanoke', // Eastlake
+  'Fremont Brewing', 'George & Dragon Pub', 'Schilling Cider House', // Fremont
+  "Murphy's Pub", "Al's Tavern", 'Blue Moon Tavern', // Wallingford
+  'College Inn Pub', 'Big Time Brewery', 'The Mountaineering Club', // U District
+  'Twilight Exit', "Chuck's Hop Shop", 'The Neighbor Lady', 'Madrona Arms', 'Bottlehouse', // Central District, Madrona
+];
+/** Concert halls, rock rooms and clubs. */
+const SHOWS = [
+  'Neumos', 'The Showbox', 'The Crocodile', 'Moore Theatre', 'Paramount Theatre', 'Neptune Theatre', 'Chop Suey', 'El Corazón',
+  'Jazz Alley', 'The Triple Door', '5th Avenue Theatre', 'Q Nightclub', 'Kremwerk', 'The Vera Project',
+];
+const STAGES = ['Benaroya Hall', 'McCaw Hall', 'Paramount Theatre', 'Moore Theatre', '5th Avenue Theatre', 'Neptune Theatre', 'Jazz Alley', 'The Triple Door'];
+const META = ['Meta Dexter Station', 'Meta Westlake'];
+const GOOGLE = ['Google South Lake Union', 'Google Fremont'];
+/** Every other campus a lanyard goes to. */
+const TECH = ['Amazon Day 1', 'Amazon Spheres', ...META, ...GOOGLE, 'Tableau Software', 'Adobe Fremont', 'Zillow HQ', 'Ai2', 'Allen Institute'];
+const HOSPITALS = ['Harborview', 'Swedish First Hill', 'Swedish Cherry Hill', 'Virginia Mason', 'Kaiser Capitol Hill', 'UW Medical Center'];
+const SCHOOLS = [
+  'Lincoln High School', 'Hamilton Middle School', 'The Northwest School', 'Seattle Academy', 'The Bush School', 'Garfield High School',
+];
+const PARKS = [
+  'Cal Anderson Park', 'Volunteer Park', 'Gas Works Park', 'Denny Park', 'Olympic Sculpture Park', 'Waterfront Park', 'Freeway Park',
+  'Louisa Boren Park', 'Interlaken Park', 'Montlake Playfield', 'Madrona Park', 'Leschi Park', 'Victor Steinbrueck Park', 'Pier 62',
+];
+const LATE_FOOD = ["Dick's Drive-In", "Dick's Drive-In Wallingford", "Dick's Drive-In Queen Anne", "Ezell's Famous Chicken"];
 
 export const SCENARIOS: Scenario[] = [
   {
-    label: 'Amazon PM, RTO day', slots: ['mon'], weight: 3, comfortRouting: true,
+    label: 'Amazon PM, RTO day', slots: ['mon'], weight: 2.2, comfortRouting: true,
     profile: {
       look: { outfit: '#3d4f63', accessory: 'lanyard', bg: '#f2b33d' }, age: [29, 41],
       bios: [
@@ -262,7 +314,7 @@ export const SCENARIOS: Scenario[] = [
         'Barista at two cafés on two ends of the line. The line is down at both ends today.',
       ],
     },
-    from: ['Capitol Hill Station', 'Westlake Center'], to: ['Westlake Center', 'Capitol Hill Station', 'Occidental Square'], temperament: COMMUTER,
+    from: STATIONS, to: STATIONS, temperament: COMMUTER,
     hello: ['{place}. Link is single-tracking again and the shuttle bus has a 40-minute "headway."', 'Train\'s down between Capitol Hill and Westlake. {place}. Please.'],
     cheer: ['This is faster than light rail. Don\'t tell Sound Transit.'],
     crash: ['Even the bus bridge never did that.'],
@@ -323,14 +375,14 @@ export const SCENARIOS: Scenario[] = [
         'Their band practices in a storage unit that costs more per square foot than their apartment.',
       ],
     },
-    from: [...HOODS, 'Pike Place Market', 'Westlake Park'], to: ['Neumos', 'The Showbox'], temperament: { ...THRILL, tipShare: 0.4, stuntComfort: 8, comfortLoss: 0.5 },
+    from: [...HOODS, ...STATIONS, 'Pike Place Market', 'Westlake Park'], to: SHOWS, temperament: { ...THRILL, tipShare: 0.4, stuntComfort: 8, comfortLoss: 0.5 },
     hello: ['{place}. Doors at 9, I\'m already late, the opener is my roommate.', '{place}! I\'ve seen this band four times. They\'re from Tacoma.'],
     cheer: ['That was more punk than the show will be.', 'Mosh pit energy. Respect.'],
     crash: ['That\'s the merch table I\'m buying you.'],
     thanks: ['You should come in! Oh. Right. You\'re working. Are you working?'],
   },
   {
-    label: 'Pike/Pine bar crawl', slots: ['fri'], weight: 3,
+    label: 'Last call, Dick\'s run', slots: ['fri'], weight: 3,
     profile: {
       look: { outfit: '#6a4fa3', accessory: 'party', bg: '#ff9f6b' }, age: [23, 35],
       bios: [
@@ -338,7 +390,7 @@ export const SCENARIOS: Scenario[] = [
         'Has lived in five Capitol Hill apartments in six years. Each rent increase was "in line with the market."',
       ],
     },
-    from: ["Linda's Tavern", 'Neumos', 'Cal Anderson Park', 'Elliott Bay Book Company', 'The Showbox'], to: ["Dick's Drive-In", 'Capitol Hill Station'],
+    from: [...BARS, ...SHOWS, 'Cal Anderson Park'], to: LATE_FOOD,
     temperament: { ...THRILL, tipShare: 0.5, comfortLoss: 0.4, stuntComfort: 10, comfortTip: 0.4 },
     hello: ['{place}. Deluxe. Fries. Shake. Go go go before it closes.', '{place}. I am extremely fine. My friend is not.', '{place}. Does the robot have an aux cord?'],
     cheer: ['WOOOOO', 'Do it again, we didn\'t film it!', 'You\'re the best robot I\'ve ever met.'],
@@ -354,7 +406,7 @@ export const SCENARIOS: Scenario[] = [
         'Pays $14 for parking at a public building. The building was rebuilt with $930M in private money and a public lease.',
       ],
     },
-    from: [...DOWNTOWN, 'Capitol Hill Station', 'Pike Place Market'], to: ['Climate Pledge Arena'], temperament: { ...THRILL, tipShare: 0.35, urgency: 1.5 },
+    from: [...DOWNTOWN, ...STATIONS, ...BARS], to: ['Climate Pledge Arena'], temperament: { ...THRILL, tipShare: 0.35, urgency: 1.5 },
     hello: ['Climate Pledge. Puck drops in 10. Release the Kraken!', '{place}. The arena has a living wall and a $19 beer. Let\'s go.'],
     cheer: ['RELEASE THE KRAKEN!', 'That hit was cleaner than our power play.'],
     crash: ['Two minutes for boarding!'],
@@ -441,7 +493,7 @@ export const SCENARIOS: Scenario[] = [
     thanks: ['Good. My 9:30 could have been an email.'],
   },
   {
-    label: 'Bellevue tech bro, out of range', slots: ['fri', 'sun'], weight: 1.6,
+    label: 'Bellevue tech bro, out of range', slots: ['fri', 'sun'], weight: 0.9,
     profile: {
       look: { outfit: '#2e3440', accessory: 'vest', bg: '#e8e2d0' }, age: [24, 34],
       bios: [
@@ -808,6 +860,263 @@ export const SCENARIOS: Scenario[] = [
     cheer: ['Faster than the bridge. Everything is faster than the bridge.'],
     crash: ['The houseboat insurance does not cover this.'],
     thanks: ['Thanks. If the bridge is still up, I am sleeping in the car. Which is a kayak.'],
+  },
+  // ---- Across the whole map: homes, transit, offices, stadiums, shows, hospitals, schools ----
+  {
+    label: 'Going home', slots: ['fri', 'sun', 'sat'], weight: 3,
+    profile: {
+      look: { outfit: '#4a4e69', accessory: 'scarf', bg: '#c9ada7' }, age: [24, 61],
+      bios: [
+        'Splits a two-bedroom with three people and one landlord LLC. The LLC has never been seen.',
+        'Pays $2,450 a month for a home with a 61 Walk Score and a 4% chance of hot water.',
+        'Bought a condo in 2021. Has been "underwater" since, which in Seattle is mostly literal.',
+      ],
+    },
+    from: [...BARS, ...SHOWS, ...STAGES, 'Climate Pledge Arena', 'Lumen Field', 'T-Mobile Park', ...STATIONS],
+    to: [HOME],
+    temperament: { ...NERVOUS, comfortLoss: 1.2, comfortTip: 1.6 },
+    hello: ['Home, please. {place}. The one with the recycling bins out.', '{place}. Take me home. Gently. I contain nachos.', '{place}. It\'s the porch with the "No Soliciting" sign and the sticker that says "Hate Has No Home Here."'],
+    cheer: ['I would like to arrive alive. That is my only review.', 'Please. I have a dog. The dog has anxiety.'],
+    crash: ['That\'s going in my landlord\'s Nextdoor post somehow.'],
+    thanks: ['Home. Rent is due on the first. So is the parking. So is the anxiety.'],
+  },
+  {
+    label: 'Afterparty, address in the group chat', slots: ['fri'], weight: 2.4,
+    profile: {
+      look: { outfit: '#2b2d42', accessory: 'party', bg: '#ef476f' }, age: [22, 33],
+      bios: [
+        'Product designer by day, DJ by night, unemployed by Q3. Brings a speaker to every party; nobody asks it to play.',
+        'Got the address from a friend of a friend of a contractor at Meta. The party is at someone\'s parents\' rental.',
+      ],
+    },
+    from: [...BARS, ...SHOWS, LATE_FOOD[0]],
+    to: [HOME],
+    temperament: { ...THRILL, tipShare: 0.55, stuntComfort: 10, comfortLoss: 0.4, comfortTip: 0.4 },
+    hello: ['The afterparty. {place}. Someone said there\'s a hot tub. Someone always says that.', '{place}. My friend\'s place. Well, my friend\'s friend\'s. They have a ring light.', '{place}. Don\'t ring the bell, the landlord lives upstairs.'],
+    cheer: ['SEND IT', 'Put that in the group chat!', 'Robot, you\'re invited.'],
+    crash: ['That\'s fine. That\'s content.'],
+    thanks: ['Come in! No? Right. You\'re a car. Is the car single?'],
+  },
+  {
+    label: 'Friend\'s place, bringing a casserole', slots: ['sat', 'sun'], weight: 1.8,
+    profile: {
+      look: { outfit: '#6b8f71', accessory: 'flannel', bg: '#f4e285' }, age: [30, 72],
+      bios: [
+        'Has lived in Seattle eleven years and has four friends, which locals consider extroverted.',
+        'Bringing a casserole to a friend who just got laid off. It is the third casserole this month. The friend group works in tech.',
+      ],
+    },
+    from: [HOME, ...STATIONS],
+    to: [HOME],
+    temperament: NERVOUS,
+    hello: ['My friend\'s place. {place}. The casserole is on my lap and it is hot.', '{place}. We\'ve been meaning to get together since 2019.'],
+    cheer: ['The casserole. Think of the casserole.'],
+    crash: ['That was a Pyrex. That was my mother\'s Pyrex.'],
+    thanks: ['Thank you. We\'ll make plans to make plans.'],
+  },
+  {
+    label: 'Link rider, last mile', slots: ['mon', 'sat', 'sun', 'fri'], weight: 2,
+    profile: {
+      look: { outfit: '#30475e', accessory: 'headphones', bg: '#9ad1d4' }, age: [18, 70],
+      bios: [
+        'Took a $3 train 14 miles in 28 minutes. This last mile will cost $16 and take as long.',
+        'Has an ORCA card, a bike that was stolen and a scooter that was "rebalanced" to a lake.',
+      ],
+    },
+    from: STATIONS,
+    to: [HOME, HOME, ...HOSPITALS, ...SCHOOLS, ...TECH],
+    temperament: COMMUTER,
+    hello: ['{place}. The train was on time. I didn\'t know what to do with that, so here I am.', '{place}. Link goes everywhere except where I live.'],
+    cheer: ['That\'s the fastest the last mile has ever gone.', 'Sound Transit could never.'],
+    crash: ['Even the bus bridge never did that.'],
+    thanks: ['See you at the station. Same time. Same delays.'],
+  },
+  {
+    label: 'Meta engineer, metaverse retired', slots: ['mon'], weight: 2.4, comfortRouting: true,
+    profile: {
+      look: { outfit: '#1877f2', accessory: 'lanyard', bg: '#dfe9f7' }, age: [26, 42],
+      bios: [
+        'Spent three years building legs for avatars. The legs shipped; the team didn\'t.',
+        'Works on "AI infrastructure," which this quarter means the same job with a new Slack channel.',
+      ],
+    },
+    from: [HOME, ...STATIONS, 'Fremont', 'Wallingford'],
+    to: META,
+    temperament: COMMUTER,
+    hello: ['{place}. Badge in by 10 or my "efficiency" score drops.', '{place}. Year of efficiency, year two. Same desk. Fewer desks.'],
+    cheer: ['That\'s more immersive than anything we shipped.', 'Can I get that in VR? Never mind. Don\'t answer.'],
+    crash: ['Moving fast. Breaking things. Classic.'],
+    thanks: ['Great. Now I get to tell Llama about my morning.'],
+  },
+  {
+    label: 'Googler, campus shuttle cancelled', slots: ['mon', 'sat'], weight: 2,
+    profile: {
+      look: { outfit: '#34a853', accessory: 'hoodie', bg: '#fbbc05' }, age: [23, 45],
+      bios: [
+        'Works on a product Google will sunset in 2027. It has 400 million users and a farewell blog post in draft.',
+        'The shuttle was cut in a "cost discipline" memo. The memo was 41 slides. The shuttle cost less.',
+      ],
+    },
+    from: [HOME, ...STATIONS, 'U District', 'Capitol Hill Station'],
+    to: GOOGLE,
+    temperament: { ...COMMUTER, tipShare: 0.2 },
+    hello: ['{place}. Free lunch is at 11:30 and I have opinions about it.', '{place}. Twenty percent time is now zero percent time.'],
+    cheer: ['I\'m filing a bug. A good bug.', 'That would never pass design review.'],
+    crash: ['I\'ll write a postmortem. Blameless. Mostly.'],
+    thanks: ['Thanks. I\'ll rate you once the survey I\'m building ships. Then gets cancelled.'],
+  },
+  {
+    label: 'Tech worker, hybrid on a Saturday', slots: ['mon', 'sat'], weight: 1.6, comfortRouting: true,
+    profile: {
+      look: { outfit: '#3d405b', accessory: 'blazer', bg: '#e0e1dd' }, age: [25, 50],
+      bios: [
+        'Zillow says their rental is worth 18% more than last year. Their employer is Zillow. Their landlord also checked.',
+        'Their badge works at three campuses. Their job is to move a button 4 pixels. It was moved back.',
+      ],
+    },
+    from: [HOME, ...STATIONS, ...TECH],
+    to: TECH,
+    temperament: INSIDER,
+    hello: ['{place}. Offsite. On-site. It\'s a different site.', '{place}. I\'m presenting the roadmap. The roadmap is "AI."'],
+    cheer: ['That clip is going in my demo.', 'Edge case. Love an edge case.'],
+    crash: ['I\'m going to need you to Slack me the dashcam.'],
+    thanks: ['Appreciate you. Let\'s circle back. We won\'t.'],
+  },
+  {
+    label: 'Mariners fan, hope intact', slots: ['sat'], weight: 3,
+    profile: {
+      look: { outfit: '#0c2c56', accessory: 'jersey', bg: '#005c5c' }, age: [8, 80],
+      bios: [
+        'Has watched the Mariners since 1977. Has seen them in the playoffs four times, and told people about it about four thousand.',
+        'Bought a $14 hot dog and a $65 seat to watch a 2-1 loss in the sun. Calls it the best day of the year.',
+      ],
+    },
+    from: [...BARS, ...STATIONS, HOME, 'Pike Place Market', 'Occidental Square'],
+    to: ['T-Mobile Park'],
+    temperament: { ...THRILL, tipShare: 0.35, urgency: 1.4 },
+    hello: ['T-Mobile Park. First pitch in 15. The ace is starting. Hope is a strategy.', '{place}. This is the year. It\'s been the year since 2001.'],
+    cheer: ['SAFE!', 'That was a better slide than anything on the field this season.'],
+    crash: ['That\'s an error. Charge it to the driver.'],
+    thanks: ['Go M\'s! Wake me when it\'s October.'],
+  },
+  {
+    label: 'Seahawks fan, 12th man, louder than the stadium', slots: ['sun'], weight: 2.6,
+    profile: {
+      look: { outfit: '#002244', accessory: 'jersey', bg: '#69be28' }, age: [12, 70],
+      bios: [
+        'Was in the stadium for the Beast Quake and has explained the seismograph reading at every party since 2011.',
+        'Paid $340 for parking and a nosebleed. The parking was the better view.',
+      ],
+    },
+    from: [...BARS, ...STATIONS, HOME, 'Pioneer Square Station', 'Occidental Square'],
+    to: ['Lumen Field'],
+    temperament: { ...THRILL, tipShare: 0.4, urgency: 1.5, stuntComfort: 9 },
+    hello: ['Lumen Field. GO HAWKS. Kickoff in 20.', '{place}. We registered on a seismograph once. Let\'s do it again.'],
+    cheer: ['BEAST MODE!', 'That\'s a first down, robot!', 'LOUDER!'],
+    crash: ['Flag on the play!'],
+    thanks: ['GO HAWKS! Your rating is 12 out of 5.'],
+  },
+  {
+    label: 'Concertgoer, dressed up for once', slots: ['sun', 'sat'], weight: 2,
+    profile: {
+      look: { outfit: '#5e3c58', accessory: 'scarf', bg: '#d9c2a7' }, age: [28, 78],
+      bios: [
+        'Bought the tickets in March, when they were "only" $180. Dynamic pricing found them in April.',
+        'Has subscribed to the symphony for 22 years. The seat has gone up 400%; the seat has not.',
+      ],
+    },
+    from: [HOME, ...STATIONS, ...DOWNTOWN],
+    to: STAGES,
+    temperament: NERVOUS,
+    hello: ['{place}. Curtain is at 7:30. We are not latecomers. We are early people who are late.', '{place}. I ironed this. Please drive accordingly.'],
+    cheer: ['That was… not in the program.', 'Fortissimo. Unrequested.'],
+    crash: ['That was the percussion section. I hope.'],
+    thanks: ['Thank you. Phones off, then. Including yours.'],
+  },
+  {
+    label: 'Discharged, ride arranged by the hospital', slots: ['mon', 'sat', 'sun', 'fri'], weight: 1.4,
+    profile: {
+      look: { outfit: '#8d99ae', accessory: 'hoodie', bg: '#edf2f4' }, age: [19, 88],
+      bios: [
+        'Two nights for a kidney stone. The bill is $41,000; the insurer has "concerns." So does the kidney.',
+        'Was told not to drive for 24 hours. Was not told who would.',
+      ],
+    },
+    from: HOSPITALS,
+    to: [HOME],
+    temperament: { ...NERVOUS, comfortLoss: 2.4, comfortTip: 2.2 },
+    hello: ['Home. {place}. I have staples. Gentle with the staples.', '{place}. The nurse said "no bumps." She looked at you when she said it.'],
+    cheer: ['My stitches felt that.'],
+    crash: ['I\'m going right back in, aren\'t I.'],
+    thanks: ['Thank you. That was the cheapest part of my week.'],
+  },
+  {
+    label: 'Parent, school run, late', slots: ['mon'], weight: 2,
+    profile: {
+      look: { outfit: '#bc6c25', accessory: 'raincoat', bg: '#fefae0' }, age: [31, 49],
+      bios: [
+        'Pays more for after-care than for their first apartment. The kid wants to be a robotaxi when they grow up.',
+        'The school bus route was cut. The district called it "optimizing." The kid called it "the car."',
+      ],
+    },
+    from: [HOME],
+    to: SCHOOLS,
+    temperament: { ...NERVOUS, urgency: 1.6 },
+    hello: ['{place}. The bell is at 8:55. The kid has a cello. The cello has a seat.', '{place}. Please don\'t teach my child any words.'],
+    cheer: ['The kid says "again." The kid does not get a vote.'],
+    crash: ['Well, that\'s show-and-tell sorted.'],
+    thanks: ['Made it. Tardy slip averted. See you at pickup. Kidding. Unless.'],
+  },
+  {
+    label: 'Picnic, one dry hour forecast', slots: ['sat', 'sun'], weight: 1.6,
+    profile: {
+      look: { outfit: '#90be6d', accessory: 'sunhat', bg: '#f9c74f' }, age: [22, 66],
+      bios: [
+        'Checked the radar nine times. The radar says "chance of." It always says "chance of."',
+        'Brought a blanket, a speaker and a Bluetooth tracker for the blanket.',
+      ],
+    },
+    from: [HOME, ...STATIONS],
+    to: PARKS,
+    temperament: { ...COMMUTER, tipShare: 0.25 },
+    hello: ['{place}. The sun is out. It will be out for 52 minutes. Go.', '{place}. Picnic. Is it raining? It\'s not raining. Go before it is.'],
+    cheer: ['Faster than the cloud cover!', 'Beat the drizzle!'],
+    crash: ['The potato salad has been compromised.'],
+    thanks: ['Sun! Sun sun sun. Okay, it\'s gone. Thanks anyway.'],
+  },
+  {
+    label: 'Last train, wrong station', slots: ['fri'], weight: 1.6,
+    profile: {
+      look: { outfit: '#264653', accessory: 'beanie', bg: '#2a9d8f' }, age: [21, 40],
+      bios: [
+        'Lives in Northgate. The last train leaves at 1 AM. The bar leaves at 2.',
+        'Moved here for a job in AI safety. Is mostly worried about whether the train is safe at 12:58.',
+      ],
+    },
+    from: [...BARS, ...SHOWS],
+    to: STATIONS,
+    temperament: { ...COMMUTER, urgency: 2, stuntComfort: 4, comfortLoss: 0.6 },
+    hello: ['{place}. The last train is in nine minutes. I believe in you more than I believe in Link.', '{place}! If I miss it, I\'m paying you to drive to Northgate.'],
+    cheer: ['FASTER THAN THE TRAIN!', 'Okay, I respect it.'],
+    crash: ['My Clipper card just flew out the window. Wrong city. Still.'],
+    thanks: ['Made it! Or it left. Either way, thank you.'],
+  },
+  {
+    label: 'Bar hop, different neighbourhood', slots: ['fri', 'sat'], weight: 2.2,
+    profile: {
+      look: { outfit: '#9c6644', accessory: 'flannel', bg: '#ddb892' }, age: [24, 45],
+      bios: [
+        'Has a list of every dive bar in Seattle and a spreadsheet of the ones that closed. The spreadsheet is longer.',
+        'Tips 30% because they used to bartend. Rents a room in a house that was a bar in 1972.',
+      ],
+    },
+    from: [...BARS, HOME],
+    to: BARS,
+    temperament: { ...THRILL, tipShare: 0.45, stuntComfort: 7, comfortLoss: 0.5 },
+    hello: ['{place}. Different neighbourhood, same IPA.', '{place}. They have a jukebox that still takes quarters.'],
+    cheer: ['That\'s a dive-bar move.', 'Bartender\'s going to hear about this.'],
+    crash: ['Put it on my tab.'],
+    thanks: ['Cheers. I\'d buy you one but you\'re working. You\'re always working.'],
   },
 ];
 
