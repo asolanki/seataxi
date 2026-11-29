@@ -55,8 +55,28 @@ export function rod(mesh: MeshData, a: THREE.Vector3, b: THREE.Vector3, radius: 
   mesh.append(geo, new THREE.Matrix4().compose(a.clone().add(b).multiplyScalar(0.5), q, new THREE.Vector3(1, 1, 1)), color);
 }
 
-// ---------- Pike Place Market sign ----------
-const NEON = new THREE.Color('#e3342c');
+// ---------- pixel text ----------
+/**
+ * Pixel-font text as horizontal runs of lit pixels: row 0 is the top, columns run from the first
+ * letter's left edge (4 columns a letter, the fourth blank). The text is `text.length * 4 - 1` wide.
+ */
+export function glyphRuns(text: string): { row: number; from: number; to: number }[] {
+  const cols = text.length * 4 - 1;
+  const runs: { row: number; from: number; to: number }[] = [];
+  for (let row = 0; row < 5; row++) {
+    let run = -1;
+    for (let col = 0; col <= cols; col++) {
+      const glyph = FONT[text[Math.floor(col / 4)]?.toUpperCase()] ?? FONT[' '];
+      const lit = col < cols && col % 4 !== 3 && glyph[row][col % 4] === '1';
+      if (lit && run < 0) run = col;
+      if (!lit && run >= 0) {
+        runs.push({ row, from: run, to: col });
+        run = -1;
+      }
+    }
+  }
+  return runs;
+}
 
 /**
  * Pixel-font text as run-length boxes (one box per horizontal run of lit pixels),
@@ -71,88 +91,16 @@ export function blockText(
   depth: number,
   color: THREE.Color,
 ): number {
-  const cols = text.length * 4 - 1;
   const box = new THREE.BoxGeometry(1, 1, 1);
   const m = new THREE.Matrix4();
-  for (let row = 0; row < 5; row++) {
-    let run = -1;
-    for (let col = 0; col <= cols; col++) {
-      const ch = Math.floor(col / 4);
-      const glyph = FONT[text[ch]?.toUpperCase()] ?? FONT[' '];
-      const lit = col < cols && col % 4 !== 3 && glyph[row][col % 4] === '1';
-      if (lit && run < 0) run = col;
-      if (!lit && run >= 0) {
-        const center = origin.clone()
-          .addScaledVector(basis.right, ((run + col) / 2) * px)
-          .addScaledVector(basis.up, (4.5 - row) * px);
-        m.compose(center, basis.q, new THREE.Vector3((col - run) * px * 0.96, px * 0.9, depth));
-        mesh.append(box, m, color);
-        run = -1;
-      }
-    }
+  for (const { row, from, to } of glyphRuns(text)) {
+    const center = origin.clone()
+      .addScaledVector(basis.right, ((from + to) / 2) * px)
+      .addScaledVector(basis.up, (4.5 - row) * px);
+    m.compose(center, basis.q, new THREE.Vector3((to - from) * px * 0.96, px * 0.9, depth));
+    mesh.append(box, m, color);
   }
-  return cols * px;
-}
-
-/**
- * "PUBLIC MARKET CENTER" in red neon on a black truss with the clock at its left,
- * standing on the Market roof at the foot of Pike Street and facing up Pike (`facing`).
- */
-function pikePlaceSign(mesh: MeshData, x: number, z: number, ground: number, facing: THREE.Vector3) {
-  const n = facing.clone().setY(0).normalize();
-  const up = new THREE.Vector3(0, 1, 0);
-  const right = new THREE.Vector3(n.z, 0, -n.x); // screen-right for a viewer looking at the sign
-  const q = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(right, up, n));
-  const basis = { right, up, q };
-  const base = ground + 12.5;
-
-  const bigPx = 0.5;
-  const smallPx = 0.28;
-  const bigW = ('PUBLIC MARKET'.length * 4 - 1) * bigPx;
-  const centerW = ('CENTER'.length * 4 - 1) * smallPx;
-  const clockR = 2.0;
-  const total = clockR * 2 + 0.8 + bigW + 0.6 + centerW;
-  const left = new THREE.Vector3(x, base, z).addScaledVector(right, -total / 2);
-
-  // Truss: two chords, posts every ~2.4 m, legs down into the roof.
-  const chordY = [base + 0.25, base + 3.2];
-  for (const y of chordY) {
-    const c = new THREE.Vector3(x, y, z).addScaledVector(n, -0.25);
-    box(mesh, c, new THREE.Vector3(total + 0.4, 0.14, 0.14), Math.atan2(right.x, right.z) - Math.PI / 2, INK);
-  }
-  for (let t = 0; t <= total + 0.01; t += total / Math.round(total / 2.4)) {
-    const p = left.clone().addScaledVector(right, t).addScaledVector(n, -0.25);
-    rod(mesh, new THREE.Vector3(p.x, base - 6, p.z), new THREE.Vector3(p.x, base + 3.35, p.z), 0.07, INK, 4);
-  }
-
-  // Clock: red ring, white face, black hands.
-  const clockC = left.clone().addScaledVector(right, clockR).add(new THREE.Vector3(0, 1.75, 0));
-  const disc = (r: number, d: number, color: THREE.Color, offset: number) =>
-    mesh.append(
-      new THREE.CylinderGeometry(r, r, d, 28).rotateX(Math.PI / 2),
-      new THREE.Matrix4().compose(clockC.clone().addScaledVector(n, offset), q, new THREE.Vector3(1, 1, 1)),
-      color,
-    );
-  disc(clockR, 0.3, NEON, 0);
-  disc(clockR * 0.84, 0.32, WHITE, 0.02);
-  for (const [ang, len] of [[-1.05, 1.25], [0.6, 0.9]] as const) {
-    const a = clockC.clone().addScaledVector(n, 0.2);
-    const b = a.clone().addScaledVector(right, Math.sin(ang) * len).addScaledVector(up, Math.cos(ang) * len);
-    rod(mesh, a, b, 0.06, INK, 4);
-  }
-
-  // Letters.
-  const bigOrigin = left.clone().addScaledVector(right, clockR * 2 + 0.8).add(new THREE.Vector3(0, 0.5, 0));
-  blockText(mesh, 'PUBLIC MARKET', bigOrigin, basis, bigPx, 0.22, NEON);
-  const centerOrigin = bigOrigin.clone().addScaledVector(right, bigW + 0.6);
-  blockText(mesh, 'CENTER', centerOrigin, basis, smallPx, 0.22, NEON);
-
-  // "FARMERS MARKET" panel hung below on the facade.
-  const fmPx = 0.24;
-  const fmW = ('FARMERS MARKET'.length * 4 - 1) * fmPx;
-  const panelC = new THREE.Vector3(x, base - 1.6, z).addScaledVector(n, 0.05);
-  box(mesh, panelC, new THREE.Vector3(fmW + 0.8, 5 * fmPx + 0.5, 0.12), Math.atan2(right.x, right.z) - Math.PI / 2, WHITE);
-  blockText(mesh, 'FARMERS MARKET', panelC.clone().addScaledVector(right, -fmW / 2).add(new THREE.Vector3(0, -2.5 * fmPx, 0)).addScaledVector(n, 0.1), basis, fmPx, 0.08, NEON);
+  return (text.length * 4 - 1) * px;
 }
 
 // ---------- Seattle Great Wheel ----------
@@ -844,6 +792,8 @@ export interface Massing {
   replacesParts: boolean;
   /** Walls drawn as glass behind a diamond steel net instead of the building's usual facade. */
   diagrid?: boolean;
+  /** Lidar roof elevation (NAVD88 m, the game's y): the sections are scaled to meet it. */
+  roof?: number;
   /**
    * Horizontal sections, bottom to top: meters above the building's ground and a box as fractions
    * [u0, u1, v0, v1] of the footprint's oriented box (outside 0–1 overhangs it).
@@ -870,13 +820,17 @@ export const MASSINGS: Massing[] = [
     // OMA's stacked, shifted platforms (lobby, living room, meeting floors, book spiral, reading
     // room) wrapped in one faceted glass skin, 11 storeys and 56.9 m tall. u runs from 4th Ave to
     // 5th Ave (bearing 58°), v from Madison St to Spring St. OSM traces the roof-view outline, so
-    // the widest platforms reach the footprint's edges and the lower ones sit inside it.
+    // the widest platforms reach the footprint's edges and the lower ones sit inside it. The
+    // 56.9 m counts from the low Fourth Avenue corner; the USGS 3DEP 2021 lidar puts the reading
+    // room's roof at 99.0 m NAVD88 (51 m over Fourth Avenue), so the platforms are scaled to it
+    // rather than stacked 56.9 m over the sloping block's mean ground.
     name: 'Seattle Central Library',
     source: 'https://en.wikipedia.org/wiki/Seattle_Central_Library, https://www.oma.com/projects/seattle-central-library',
     way: 37056442,
     bearing: 58,
     replacesParts: true,
     diagrid: true,
+    roof: 99,
     sections: [
       { y: 0, box: [0.1, 0.92, 0.06, 0.94] },
       { y: 8, box: [0.04, 0.96, 0.02, 0.98] },
@@ -2632,7 +2586,6 @@ function campusSign(mesh: MeshData, terrain: Float32Array, f: VenueFront, text: 
 export function buildLandmarks(
   terrain: Float32Array,
   rings: { ring: Ring; tags: Tags }[],
-  pike: PikeCorner,
   monorailLines: [number, number][][],
   canStand: (x: number, z: number) => boolean,
   pioneer: { pergola: Ring | null; totems: [number, number][] },
@@ -2650,12 +2603,6 @@ export function buildLandmarks(
   const [wx, wz] = at(-122.342549, 47.606213);
   greatWheel(mesh, wx, wz);
   names.push('Seattle Great Wheel');
-
-  // The sign stands on the Market roof just across Pike Place from the foot of Pike Street.
-  const sx2 = pike.x - pike.dx * 9;
-  const sz2 = pike.z - pike.dz * 9;
-  pikePlaceSign(mesh, sx2, sz2, sampleGrid(terrain, pike.x, pike.z), new THREE.Vector3(pike.dx, 0, pike.dz));
-  names.push('Pike Place Market sign');
 
   const tracks = monorail(mesh, monorailLines, terrain, canStand);
   names.push('Seattle Center Monorail');

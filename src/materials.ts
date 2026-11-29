@@ -61,6 +61,7 @@ const FACADE_GLSL = /* glsl */ `
   vec3 darkGlass = vec3(0.13, 0.17, 0.21);
   float vTop = wallH;
   float glow = 0.0; // lit window share at night
+  float neon = 0.0; // lit signage and lanterns: their own colour, brighter at night
 
   if (kind > 0.5 && kind < 3.5) {
     // ---- windowed walls: punched (1), curtain (2), storefront (3) ----
@@ -87,6 +88,9 @@ const FACADE_GLSL = /* glsl */ `
       float pale = smoothstep(0.45, 0.7, dot(base, vec3(0.299, 0.587, 0.114)));
       vec3 tower = mix(vec3(0.22, 0.32, 0.42), skyGlass, smoothstep(0.0, wallH, v) * 0.75 + 0.15 * h21(vec2(floor(u / 9.0), seed)));
       tower = mix(tower, base * mix(0.85, 1.0, smoothstep(0.0, wallH, v)), pale * 0.6);
+      // Near-black tagged glass (Columbia Center's) stays black, with only a faint sky sheen.
+      float dark = 1.0 - smoothstep(0.02, 0.06, dot(base, vec3(0.299, 0.587, 0.114)));
+      tower = mix(tower, base * 1.3 + skyGlass * 0.08 * smoothstep(0.0, wallH, v), dark * 0.8);
       float mullion = box1(f.x, 0.05, 0.95, aa.x);
       float spandrel = box1(f.y, 0.24, 1.0, aa.y);
       float glassMask = mullion * spandrel;
@@ -123,6 +127,9 @@ const FACADE_GLSL = /* glsl */ `
   } else if (kind > 3.5 && kind < 4.5) {
     // ---- parapet: plain, with a light coping on top ----
     diffuseColor.rgb = mix(base, base * 1.25, smoothstep(wallH - 0.2, wallH - 0.15, v));
+  } else if (kind > 9.5) {
+    // ---- neon: sign letters, clock rings and lanterns glow in their own colour ----
+    neon = 1.0;
   } else if (kind > 8.5 && kind < 9.5) {
     // ---- house: painted lap siding, punched sash windows and a front door ----
     // 21 cm boards with a lit lower edge; below a pixel the laps average into the paint.
@@ -217,6 +224,8 @@ const FACADE_GLSL = /* glsl */ `
     vec3 glass = mix(vec3(0.24, 0.36, 0.40), vec3(0.52, 0.66, 0.70), clamp(v / max(wallH, 1.0), 0.0, 1.0));
     glass *= mix(0.9, 1.08, h21(floor(d * 2.0) + seed));
     diffuseColor.rgb = mix(glass, vec3(0.78, 0.8, 0.8), net);
+    // At night the reading rooms light the whole skin evenly behind the net.
+    glow = 0.35 * (1.0 - net);
   } else if (kind > 5.5) {
     // ---- parking garage: open decks between slabs ----
     vec2 g = vec2(u / 8.0, v / 3.0);
@@ -232,6 +241,7 @@ const FACADE_GLSL = /* glsl */ `
   // cool white, so a night skyline reads as lit rooms instead of one orange texture.
   vec3 lampTint = mix(vec3(1.0, 0.74, 0.4), vec3(0.72, 0.86, 1.0), step(0.82, h21(vec2(seed, 7.3))));
   totalEmissiveRadiance += lampTint * glow * night * WINDOW_GLOW;
+  totalEmissiveRadiance += base * neon * mix(0.35, 1.6, night);
 `;
 
 const FACADE_HELPERS = /* glsl */ `
@@ -256,7 +266,7 @@ export function buildingMaterial(gradient: THREE.Texture) {
     shader.fragmentShader = `${FACADE_HELPERS}\n${shader.fragmentShader}`.replace('#include <color_fragment>', `#include <color_fragment>\n${FACADE_GLSL}`);
   };
   // Cache key changes whenever FACADE_GLSL does; the shader is patched in, so three.js can't tell.
-  material.customProgramCacheKey = () => 'seataxi-facade-v6';
+  material.customProgramCacheKey = () => 'seataxi-facade-v7';
   return material;
 }
 

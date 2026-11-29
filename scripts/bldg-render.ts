@@ -1,20 +1,30 @@
 /**
- * Review images of the built map, headless (analysis only): the buildings and ground of the
- * stream tiles over a lon/lat box, software-rendered from above and obliquely from the south-west
- * (vertex colours, one sun, z-buffer), side by side in one PNG.
+ * Review images of the built map, headless (analysis only): the buildings, hand-built landmarks and
+ * ground of the stream tiles over a lon/lat box, software-rendered (vertex colours, one sun,
+ * z-buffer), the views side by side in one PNG.
  *
- * Run: pnpm -s exec tsx scripts/bldg-render.ts <name> <west,south,east,north> [map dir, default public/map]
+ * Run: pnpm -s exec tsx scripts/bldg-render.ts <name> <west,south,east,north> [map dir, default public/map] [views]
  *   → /tmp/bldg-built-<name>.png
+ *
+ * Views (comma-separated, default `top,ob225`):
+ *   top                       straight down, north up
+ *   ob<az>[e<el>]             orthographic from compass bearing az (looking the other way), el° down (35)
+ *   eye<lon>/<lat>/<h>/<tlon>/<tlat>/<th>[/<fov>]
+ *                             perspective from h m above the ground at lon/lat toward th m above the
+ *                             ground at tlon/tlat (fov in degrees, default 50): a driver's or a walker's view
  */
 import { readFileSync, writeFileSync } from 'node:fs';
 import { deflateSync } from 'node:zlib';
 import { project } from './lib/mapdata.ts';
 
-const [name, boxArg, dirArg] = process.argv.slice(2);
+const [name, boxArg, dirArg, viewsArg] = process.argv.slice(2);
 const [west, south, east, north] = boxArg.split(',').map(Number);
-const dir = dirArg ?? new URL('../public/map/', import.meta.url).pathname;
+const dir = dirArg || new URL('../public/map/', import.meta.url).pathname;
 const [x0, z0] = project(west, north);
 const [x1, z1] = project(east, south);
+/** Ground heights by 4 m cell, from the tiles' own height grids, for placing eye views. */
+const groundAt = new Map<string, number>();
+const groundKey = (x: number, z: number) => `${Math.floor(x / 4)},${Math.floor(z / 4)}`;
 
 // ---------- tiles (the stream tile format, as src/streamtiles.ts reads it) ----------
 interface View { offset: number; length: number; type: string; packed?: { width: 2 | 4; count: number; signed: boolean }; cols?: number; rows?: number; x0?: number; z0?: number }
@@ -60,8 +70,8 @@ for (const t of meta.tiles.list) {
   const hl = new DataView(buf).getUint32(0, true);
   const header = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 4, hl))) as { layers: Record<string, Layer>; heights?: View };
   const base = (4 + hl + 3) & ~3;
-  const layer = header.layers.buildings;
-  if (layer) {
+  for (const layer of [header.layers.buildings, header.layers.landmarks]) {
+    if (!layer) continue;
     const q = section(buf, base, layer.pos);
     const n = q.length / 3;
     const col = section(buf, base, layer.col);
@@ -87,6 +97,7 @@ for (const t of meta.tiles.list) {
         const gx = hv.x0! + c * cell;
         const gz = hv.z0! + r * cell;
         if (!inBox(gx, gz)) continue;
+        groundAt.set(groundKey(gx, gz), y(r, c));
         const g: [number, number, number] = [0.25, 0.27, 0.22];
         tris.push({ p: [gx, y(r, c), gz, gx + cell, y(r, c + 1), gz, gx, y(r + 1, c), gz + cell], c: g });
         tris.push({ p: [gx + cell, y(r, c + 1), gz, gx + cell, y(r + 1, c + 1), gz + cell, gx, y(r + 1, c), gz + cell], c: g });
@@ -126,20 +137,26 @@ const sun = (() => {
 })();
 const toSrgb = (v: number) => Math.round(255 * (v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055));
 
-/** Orthographic view: camera looks along `dir`; returns an RGB image. */
-function render(view: (x: number, y: number, z: number) => [number, number, number]): Uint8Array {
+/**
+ * Renders with `view` mapping a point to [u, v, depth] (smaller depth is nearer). Orthographic
+ * views are fitted to the box's ground corners; a perspective view returns pixels itself (`fit`
+ * false) and NaN depth for points behind the camera, whose triangles are skipped.
+ */
+function render(view: (x: number, y: number, z: number) => [number, number, number], fit = true): Uint8Array {
   const img = new Uint8Array(W * H * 3).fill(235);
   const depth = new Float32Array(W * H).fill(Infinity);
-  // Fit the box's ground corners in the frame.
-  const cy = tris.length ? tris[0].p[1] : 0;
-  const corners = [[x0, cy, z0], [x1, cy, z0], [x0, cy, z1], [x1, cy, z1]].map(([x, y, z]) => view(x, y, z));
-  const minU = Math.min(...corners.map((c) => c[0]));
-  const maxU = Math.max(...corners.map((c) => c[0]));
-  const minV = Math.min(...corners.map((c) => c[1]));
-  const maxV = Math.max(...corners.map((c) => c[1]));
-  const s = Math.min((W - 20) / (maxU - minU), (H - 20) / (maxV - minV));
-  const ou = (W - s * (maxU - minU)) / 2 - s * minU;
-  const ov = (H - s * (maxV - minV)) / 2 - s * minV;
+  let s = 1, ou = 0, ov = 0;
+  if (fit) {
+    const cy = tris.length ? tris[0].p[1] : 0;
+    const corners = [[x0, cy, z0], [x1, cy, z0], [x0, cy, z1], [x1, cy, z1]].map(([x, y, z]) => view(x, y, z));
+    const minU = Math.min(...corners.map((c) => c[0]));
+    const maxU = Math.max(...corners.map((c) => c[0]));
+    const minV = Math.min(...corners.map((c) => c[1]));
+    const maxV = Math.max(...corners.map((c) => c[1]));
+    s = Math.min((W - 20) / (maxU - minU), (H - 20) / (maxV - minV));
+    ou = (W - s * (maxU - minU)) / 2 - s * minU;
+    ov = (H - s * (maxV - minV)) / 2 - s * minV;
+  }
   for (const t of tris) {
     const [ax, ay, az, bx, by, bz, cx, cy2, cz] = t.p;
     const ux = bx - ax, uy = by - ay, uz = bz - az;
@@ -151,6 +168,7 @@ function render(view: (x: number, y: number, z: number) => [number, number, numb
     const lit = 0.42 + 0.58 * Math.abs(nx * sun[0] + ny * sun[1] + nz * sun[2]);
     const rgb = t.c.map((c) => toSrgb(Math.min(1, c * lit)));
     const P = [view(ax, ay, az), view(bx, by, bz), view(cx, cy2, cz)].map(([u, v, d]) => [u * s + ou, v * s + ov, d]);
+    if (P.some((p) => Number.isNaN(p[2]))) continue;
     const minX = Math.max(0, Math.floor(Math.min(P[0][0], P[1][0], P[2][0])));
     const maxX = Math.min(W - 1, Math.ceil(Math.max(P[0][0], P[1][0], P[2][0])));
     const minY = Math.max(0, Math.floor(Math.min(P[0][1], P[1][1], P[2][1])));
@@ -174,23 +192,48 @@ function render(view: (x: number, y: number, z: number) => [number, number, numb
   return img;
 }
 
-// Top-down: u east, v south, depth -y. Oblique: from the south-west, 35° down.
-const top = render((x, y, z) => [x, z, -y]);
-const az = (225 * Math.PI) / 180;
-const el = (35 * Math.PI) / 180;
-const fx = -Math.sin(az), fz = Math.cos(az); // horizontal look direction (toward north-east)
-const oblique = render((x, y, z) => {
-  const right = x * -fz + z * fx;
-  const along = x * fx + z * fz;
-  return [right, -(y * Math.cos(el) + along * Math.sin(el)), -y * Math.sin(el) + along * Math.cos(el)];
+const deg = Math.PI / 180;
+const ground = (x: number, z: number) => groundAt.get(groundKey(x, z)) ?? 0;
+const views = (viewsArg || 'top,ob225').split(',').map((spec) => {
+  if (spec === 'top') return render((x, y, z) => [x, z, -y]);
+  const ob = /^ob(\d+)(?:e(\d+))?$/.exec(spec);
+  if (ob) {
+    // Standing at bearing az from the box, looking back across it, el below the horizon.
+    const az = Number(ob[1]) * deg;
+    const el = Number(ob[2] ?? 35) * deg;
+    const fx = -Math.sin(az), fz = Math.cos(az); // horizontal look direction
+    return render((x, y, z) => {
+      const right = x * -fz + z * fx;
+      const along = x * fx + z * fz;
+      return [right, -(y * Math.cos(el) + along * Math.sin(el)), -y * Math.sin(el) + along * Math.cos(el)];
+    });
+  }
+  const eye = /^eye(.+)$/.exec(spec);
+  if (!eye) throw new Error(`unknown view ${spec}`);
+  const [lon, lat, h, tlon, tlat, th, fov = 50] = eye[1].split('/').map(Number);
+  const [ex, ez] = project(lon, lat);
+  const [tx, tz] = project(tlon, tlat);
+  const e = [ex, ground(ex, ez) + h, ez];
+  const f = [tx - ex, ground(tx, tz) + th - e[1], tz - ez];
+  const fl = Math.hypot(...f);
+  const fw = f.map((c) => c / fl);
+  const rl = Math.hypot(fw[2], fw[0]);
+  const rt = [-fw[2] / rl, 0, fw[0] / rl];
+  const up = [rt[1] * fw[2] - rt[2] * fw[1], rt[2] * fw[0] - rt[0] * fw[2], rt[0] * fw[1] - rt[1] * fw[0]];
+  const focal = W / 2 / Math.tan((fov * deg) / 2);
+  return render((x, y, z) => {
+    const d = [x - e[0], y - e[1], z - e[2]];
+    const zc = d[0] * fw[0] + d[1] * fw[1] + d[2] * fw[2];
+    if (zc < 0.5) return [0, 0, NaN];
+    // -1/zc interpolates linearly across the screen, so the z-buffer stays exact.
+    return [W / 2 + ((d[0] * rt[0] + d[1] * rt[1] + d[2] * rt[2]) / zc) * focal, H / 2 - ((d[0] * up[0] + d[1] * up[1] + d[2] * up[2]) / zc) * focal, -1 / zc];
+  }, false);
 });
 
 // ---------- PNG ----------
-const sheet = new Uint8Array(W * 2 * H * 3);
-for (let r = 0; r < H; r++) {
-  sheet.set(top.subarray(r * W * 3, (r + 1) * W * 3), r * W * 6);
-  sheet.set(oblique.subarray(r * W * 3, (r + 1) * W * 3), r * W * 6 + W * 3);
-}
+const N = views.length;
+const sheet = new Uint8Array(W * N * H * 3);
+for (let r = 0; r < H; r++) views.forEach((v, i) => sheet.set(v.subarray(r * W * 3, (r + 1) * W * 3), (r * N + i) * W * 3));
 const crcTable = Array.from({ length: 256 }, (_, n) => {
   let c = n;
   for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
@@ -210,12 +253,12 @@ const chunk = (type: string, data: Buffer) => {
   return Buffer.concat([len, td, c]);
 };
 const ihdr = Buffer.alloc(13);
-ihdr.writeUInt32BE(W * 2, 0);
+ihdr.writeUInt32BE(W * N, 0);
 ihdr.writeUInt32BE(H, 4);
 ihdr[8] = 8;
 ihdr[9] = 2;
-const raw = Buffer.alloc((W * 2 * 3 + 1) * H);
-for (let r = 0; r < H; r++) Buffer.from(sheet.buffer, r * W * 6, W * 6).copy(raw, r * (W * 6 + 1) + 1);
+const raw = Buffer.alloc((W * N * 3 + 1) * H);
+for (let r = 0; r < H; r++) Buffer.from(sheet.buffer, r * W * N * 3, W * N * 3).copy(raw, r * (W * N * 3 + 1) + 1);
 const png = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
 const out = `/tmp/bldg-built-${name}.png`;
 writeFileSync(out, png);

@@ -825,7 +825,7 @@ async function main() {
   for (const [name, ring] of Object.entries(park)) {
     if (!ring) console.log(`landmarks: no OSM outline for ${name}, the hand-built version is skipped`);
   }
-  const landmarks = buildLandmarks(terrain, piers, pike, monorailLines, canStand, pioneer, poolRings, park, northSites(osm, roads));
+  const landmarks = buildLandmarks(terrain, piers, monorailLines, canStand, pioneer, poolRings, park, northSites(osm, roads));
   console.log(`landmarks: ${landmarks.names.join(', ')}`);
 
   // The park pass: footpaths, plazas, courts, playgrounds, furniture and the hand-built park sites.

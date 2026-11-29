@@ -15,6 +15,7 @@ import {
   type OsmData, type OsmRelation, type OsmWay, type Ring, type Tags,
 } from './mapdata.ts';
 import { ARENA, blockText, LANDMARK_CLEARINGS, LANDMARK_WAYS, MASSINGS, SPHERES, type Massing } from './landmarks.ts';
+import { downtownStructures, TOWER_WAYS, type Piece, type PieceFacade } from './downtown.ts';
 import { poiSigns } from './routes.ts';
 import { speciesOf } from './species.ts';
 import type { Road } from './streets.ts';
@@ -701,6 +702,7 @@ export const enum Facade {
   Diagrid = 7, // glass skin behind a diamond steel net (Central Library)
   Tiled = 8, // fine mosaic cladding (Sutton Place's lavender tile) under a ribbon window grid
   House = 9, // painted lap siding, punched sash windows and a door (Seattle's house blocks)
+  Neon = 10, // lit signage and lanterns: the colour itself glows (Public Market sign, tower lanterns)
 }
 
 /**
@@ -743,6 +745,22 @@ const BUILDING_LOOKS: Record<number, BuildingLook> = {
     wall: '#7f949e',
     facade: Facade.Curtain,
     source: 'https://en.wikipedia.org/wiki/Bullitt_Center',
+  },
+  // Smith Tower's 22-storey base (506 Second Ave): "clad in granite at the base, and the rest in
+  // gleaming white terra cotta", the same terracotta as the hand-built tower above it
+  // (downtown.ts). OSM's #d2cfd2 read as grey concrete next to it.
+  52781661: {
+    wall: '#e6e2d6',
+    facade: Facade.Punched,
+    source: 'https://en.wikipedia.org/wiki/Smith_Tower',
+  },
+  // Rainier Tower (Minoru Yamasaki, 1977), the tower over the tapered pedestal (MASSINGS):
+  // "aluminum mullions and recessed, dark-colored spandrels"; it reads silver-white from the
+  // street (NAIP's roof is near-white too), not the district's blue glass.
+  686348090: {
+    wall: '#c9cdcd',
+    facade: Facade.Curtain,
+    source: 'https://en.wikipedia.org/wiki/Rainier_Tower',
   },
 };
 
@@ -1082,7 +1100,7 @@ export function planSolids(
     // An outline drawn under its parts is a plain slab: the parts carry the building's heights.
     const h = buildingHeight(f, area, district, roofFrame(f.outer, f.tags), house, f.data && !underParts ? { data: f.data, ref } : null);
     const massing = MASSING.get(f.id);
-    if (massing) h.top = massing.sections[massing.sections.length - 1].y;
+    if (massing) h.top = massing.roof !== undefined ? massing.roof - ref : massing.sections[massing.sections.length - 1].y;
     if (h.top < 2.2) return null;
     const streets = streetPoints.under(f.outer);
     const ceiling = streets ? Math.max(...streets.flatMap((r) => r.pts.map((p) => p.h))) + PASSAGE_CLEARANCE : -Infinity;
@@ -1102,8 +1120,9 @@ export function planSolids(
   const partDrafts = new Map<Footprint, Draft>();
   for (const p of parts) {
     const parent = parentOf.get(p);
-    // A hand-built landmark or massing stands for the whole building, parts included.
-    if (parent && (excluded(parent) || MASSING.get(parent.id)?.replacesParts)) continue;
+    // A hand-built landmark or massing stands for the whole building, parts included; a
+    // hand-built tower (downtown.ts) stands for just the parts it names.
+    if (excluded(p) || (parent && (excluded(parent) || MASSING.get(parent.id)?.replacesParts))) continue;
     const d = draft(p, false);
     if (d) partDrafts.set(p, d);
   }
@@ -1198,8 +1217,8 @@ export function buildBuildings(
   signs: StorefrontSign[] = [],
 ): { mesh: MeshData; total: number; estimated: number; lifted: number; houses: number; storefronts: number; sources: Record<HeightSource, number>; audit: BuildingAudit[] } {
   const mesh = new MeshData('building');
-  // Hand-built landmarks stand in for their OSM outlines (and so all their parts).
-  const solids = planSolids(outlines, parts, terrain, streetPoints, (f) => excluded(f) || LANDMARK_WAYS.has(f.id), land);
+  // Hand-built landmarks stand in for their OSM outlines (and so all their parts), the towers for their parts.
+  const solids = planSolids(outlines, parts, terrain, streetPoints, (f) => excluded(f) || LANDMARK_WAYS.has(f.id) || TOWER_WAYS.has(f.id), land);
   // Attach each sign to the smallest footprint that contains its door, preferring the outline
   // over a building:part (a part may cover only the ground floor the shop sits in). A big host
   // (the Market arcade, a Broadway block) may carry two boards, never more: the second sign
@@ -1252,6 +1271,7 @@ export function buildBuildings(
   }
   amazonSpheres(mesh, parts, terrain);
   climatePledgeArena(mesh, parts, terrain);
+  downtownLandmarks(mesh, outlines, parts, terrain);
   return {
     mesh,
     total: solids.length,
@@ -1666,7 +1686,9 @@ function extrudeMassing(mesh: MeshData, s: Solid, m: Massing, style: Style, terr
     const b = (fv * 2 - 1) * fr.B;
     return [fr.cx + fr.rx * a + fr.nx * b, fr.cz + fr.rz * a + fr.nz * b];
   };
-  let sections = m.sections.map(({ y, box: [u0, u1, v0, v1] }) => ({ y: s.ref + y, ring: [at(u0, v0), at(u1, v0), at(u1, v1), at(u0, v1)] as Ring }));
+  // Scaled so the top section meets the massing's lidar roof, where it has one (s.height, see planSolids).
+  const scale = s.height / m.sections[m.sections.length - 1].y;
+  let sections = m.sections.map(({ y, box: [u0, u1, v0, v1] }) => ({ y: s.ref + y * scale, ring: [at(u0, v0), at(u1, v0), at(u1, v1), at(u0, v1)] as Ring }));
   // Wound like every other wall (negative area), the first section carried down to the ground.
   if (signedArea(sections[0].ring) > 0) sections = sections.map(({ y, ring }) => ({ y, ring: ring.slice().reverse() }));
   sections.unshift({ y: s.bottom, ring: sections[0].ring });
@@ -1819,6 +1841,59 @@ function climatePledgeArena(mesh: MeshData, parts: Footprint[], terrain: Float32
     );
     along += len;
   }
+}
+
+// ---------- hand-built downtown structures ----------
+const PIECE_FACADE: Record<PieceFacade, Facade> = {
+  punched: Facade.Punched, curtain: Facade.Curtain, plain: Facade.Plain, diagrid: Facade.Diagrid, neon: Facade.Neon,
+};
+
+/** The hand-built downtown structures (downtown.ts), each piece lofted with its facade; floors count from the structure's street. */
+function downtownLandmarks(mesh: MeshData, outlines: Footprint[], parts: Footprint[], terrain: Float32Array) {
+  const rings = new Map<number, Ring>([...outlines, ...parts].map((f) => [f.id, f.outer]));
+  for (const t of downtownStructures((id) => rings.get(id) ?? null, (x, z) => sampleGrid(terrain, x, z))) {
+    const street = Math.min(...t.base.map(([x, z]) => sampleGrid(terrain, x, z)));
+    for (const p of t.pieces) loftPiece(mesh, p, street, hash01(t.way), terrain);
+  }
+}
+
+function loftPiece(mesh: MeshData, p: Piece, street: number, seed: number, terrain: Float32Array) {
+  const sections = p.sections.slice();
+  if (p.grounded) {
+    const ring = sections[0].ring;
+    sections[0] = { y: Math.min(...ring.map(([x, z]) => sampleGrid(terrain, x, z))) - GROUND_SINK, ring };
+  }
+  const top = sections[sections.length - 1].y;
+  const w = facadeW(PIECE_FACADE[p.facade], Math.max(0, top - street));
+  const wall = new THREE.Color(p.wall);
+  // u: meters along the first section's perimeter, so mullions run on round every face.
+  const first = sections[0].ring;
+  const along = [0];
+  for (let i = 0; i < first.length; i++) {
+    const [ax, az] = first[i];
+    const [bx, bz] = first[(i + 1) % first.length];
+    along.push(along[i] + Math.hypot(bx - ax, bz - az));
+  }
+  for (let k = 1; k < sections.length; k++) {
+    const lo = sections[k - 1];
+    const hi = sections[k];
+    for (let i = 0; i < first.length; i++) {
+      const j = (i + 1) % first.length;
+      mesh.quad(
+        mesh.vert(lo.ring[i][0], lo.y, lo.ring[i][1], wall, along[i], lo.y - street, seed, w),
+        mesh.vert(lo.ring[j][0], lo.y, lo.ring[j][1], wall, along[i + 1], lo.y - street, seed, w),
+        mesh.vert(hi.ring[j][0], hi.y, hi.ring[j][1], wall, along[i + 1], hi.y - street, seed, w),
+        mesh.vert(hi.ring[i][0], hi.y, hi.ring[i][1], wall, along[i], hi.y - street, seed, w),
+      );
+    }
+  }
+  if (!p.roof) return;
+  // Sections that pinch a corner shut repeat a point; the cap's triangulator wants each once.
+  const roof = sections[sections.length - 1].ring.filter(([x, z], i, r) => {
+    const [px, pz] = r[(i + r.length - 1) % r.length];
+    return Math.hypot(x - px, z - pz) > 1e-3;
+  });
+  cap(mesh, roof, [], top, new THREE.Color(p.roof), seed, Facade.Roof);
 }
 
 const AWNING_HEIGHT = 3.4;
