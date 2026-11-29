@@ -130,6 +130,19 @@ export interface RideReceipt {
   cleaning: number;
 }
 
+/** How a seeded shift (the daily) is dealt; see `FareGame.start`. */
+export interface ShiftOptions {
+  slot?: Slot;
+  /** Draws dispatch makes: who waits where, where they go, their patience, names and faces. */
+  dispatch?: () => number;
+  /** Draws for what gets said: rider lines, cancellations, crash notices. */
+  chatter?: () => number;
+  /** Rider weight multiplier (the theme of the day). */
+  boost?: (scenario: Scenario) => number;
+  /** Bounty dollars per logged dollar; default: what SeaTaxi's autonomy memos left you. */
+  bountyRate?: number;
+}
+
 /** Pure shift state; only the caller advances time, so map/background pauses are exact. */
 export class FareGame {
   phase: Phase = 'idle';
@@ -214,10 +227,17 @@ export class FareGame {
   private readonly resolved = new Map<readonly string[], { place: Place; weight: number }[]>();
   /** Names of the places this shift's latest rides started and ended at, newest last. */
   private recent: string[] = [];
+  /** This shift's random streams: dispatch (who waits where, going where) and chatter (what anyone says). */
+  private rng: () => number;
+  private chatter: () => number;
+  /** Rider weight multiplier for this shift (the daily theme); 1 for everyone otherwise. */
+  private boost: ((scenario: Scenario) => number) | null = null;
 
+  /** `random` drives shifts started without their own streams (free shifts). */
   constructor(private readonly router: Router, private readonly places: Place[], private readonly random = Math.random) {
     this.byName = new Map(places.map((p) => [p.name, p]));
     this.homes = places.filter((p) => isHome(p.name));
+    this.rng = this.chatter = random;
   }
 
   /**
@@ -251,7 +271,7 @@ export class FareGame {
   private draw<T extends { weight: number }>(list: T[]): T | null {
     const total = list.reduce((s, c) => s + c.weight, 0);
     if (!(total > 0)) return null;
-    let roll = this.random() * total;
+    let roll = this.rng() * total;
     return list.find((c) => (roll -= c.weight) < 0) ?? list[list.length - 1];
   }
 
@@ -287,15 +307,22 @@ export class FareGame {
     return `${this.slot.day} ${((h + 11) % 12) + 1}:${String(m).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`;
   }
 
-  /** Start a shift in `slot` (a random different one if omitted). */
-  start(x: number, z: number, slot?: Slot) {
-    this.slot = slot ?? this.pick(SLOTS.filter((s) => s !== this.slot));
+  /**
+   * Start a shift. Without options: a random slot different from the last, the game's random
+   * source, and the bounty rate SeaTaxi's autonomy memos left you. A seeded shift (the daily)
+   * passes its slot, streams, rider mix and a fixed bounty rate so a replay deals the same riders.
+   */
+  start(x: number, z: number, options: ShiftOptions = {}) {
+    this.rng = options.dispatch ?? this.random;
+    this.chatter = options.chatter ?? this.random;
+    this.boost = options.boost ?? null;
+    this.slot = options.slot ?? this.pick(SLOTS.filter((s) => s !== this.slot));
     this.timeLeft = SHIFT_SECONDS; this.elapsed = 0; this.earnings = this.completed = 0; this.comfort = 100;
     this.fares = this.tips = this.trainingData = this.kept = this.clips = this.incidents = this.incidentData = this.crashes = 0; this.bestStreak = 1; this.ratings = [];
     this.odometer = this.boostSeconds = this.fines = this.cleaning = this.damage = 0; this.lastX = this.lastZ = NaN;
     this.autonomy = null; this.lastRide = null; this.lastPlace = null; this.warned = false; this.chatCooldown = 0;
-    this.offers = []; this.focused = null; this.manualFocus = false; this.recent = [];
-    this.bountyRate = bountyRate(loadAutonomy());
+    this.offers = []; this.focused = null; this.manualFocus = false; this.recent = []; this.rider = '';
+    this.bountyRate = options.bountyRate ?? bountyRate(loadAutonomy());
     this.dispatch(x, z);
     if (this.phase !== 'ended') this.onEvent?.('start');
   }
@@ -327,12 +354,12 @@ export class FareGame {
     return this.rideBase * COMFORT_TIP * (this.comfort / 100) * this.scenario.temperament.comfortTip;
   }
 
-  private pick<T>(list: T[]): T {
-    return list[Math.floor(this.random() * list.length) % list.length];
+  private pick<T>(list: T[], random = this.rng): T {
+    return list[Math.floor(random() * list.length) % list.length];
   }
 
   private say(lines: string[]) {
-    this.speak(this.pick(lines).replace('{place}', this.target?.name ?? 'there'));
+    this.speak(this.pick(lines, this.chatter).replace('{place}', this.target?.name ?? 'there'));
   }
 
   private speak(text: string) {
@@ -393,7 +420,7 @@ export class FareGame {
     const damage = Math.round(impact * DRIVER_COSTS.DAMAGE_PER_IMPACT);
     this.crashes++;
     this.damage += damage;
-    const before = (0.2 + this.random() * 0.5).toFixed(1);
+    const before = (0.2 + this.chatter() * 0.5).toFixed(1);
     this.notify(`Autopilot disengaged ${before} s before impact. This one's yours. Damage: $${damage}, billed at the end of your shift.`, 'alert');
     if (this.phase === 'dropoff' && lostStreak > 1 && this.scenario.temperament.stuntComfort > 0) this.speak(`Booo. You had a ×${lostStreak} going.`);
     this.chatCooldown = 4;
@@ -413,7 +440,7 @@ export class FareGame {
     const aim = this.draw(TIER_MIX.map(([tier, weight]) => ({ tier, weight })))?.tier ?? 'medium';
     if (aim === 'short') return ['short', 'medium', 'long'];
     if (aim === 'long') return ['long', 'medium', 'short'];
-    return this.random() < 0.5 ? ['medium', 'short', 'long'] : ['medium', 'long', 'short'];
+    return this.rng() < 0.5 ? ['medium', 'short', 'long'] : ['medium', 'long', 'short'];
   }
 
   /** Draw from `list` by weight until one routes longer than MIN_RIDE (a few tries); null if none does. */
@@ -475,7 +502,7 @@ export class FareGame {
       for (const c of list) {
         if (c.place === this.lastPlace) continue;
         const [x, z] = this.at(c.place);
-        const share = (scenario.weight * c.weight) / total;
+        const share = (scenario.weight * (this.boost?.(scenario) ?? 1) * c.weight) / total;
         candidates.push({ scenario, place: c.place, crow: Math.hypot(x - hx, z - hz), weight: share * (recent.has(c.place.name) ? RECENT_WEIGHT : 1) });
       }
     }
@@ -518,14 +545,14 @@ export class FareGame {
       if (!ride) { pool = pool.filter((c) => c !== pick); continue; }
       const names = new Set([this.rider, ...this.offers.map((o) => o.rider)]);
       const [youngest, oldest] = scenario.profile.age;
-      const patience = OFFER_PATIENCE[0] + this.random() * (OFFER_PATIENCE[1] - OFFER_PATIENCE[0]);
+      const patience = OFFER_PATIENCE[0] + this.rng() * (OFFER_PATIENCE[1] - OFFER_PATIENCE[0]);
       this.offers.push({
         id: this.nextOfferId++, place: at, dest: ride.place, rideDistance: ride.distance,
         fare: FLAG_DROP + ride.distance * PER_METER,
         tier: ride.distance < SHORT_RIDE ? 'short' : ride.distance < LONG_RIDE ? 'medium' : 'long',
         scenario, rider: this.pick(RIDERS.filter((n) => !names.has(n))),
-        age: youngest + Math.floor(this.random() * (oldest - youngest + 1)),
-        bio: this.pick(scenario.profile.bios), seed: Math.floor(this.random() * 2 ** 31),
+        age: youngest + Math.floor(this.rng() * (oldest - youngest + 1)),
+        bio: this.pick(scenario.profile.bios), seed: Math.floor(this.rng() * 2 ** 31),
         patience, maxPatience: patience,
       });
     }
@@ -631,7 +658,7 @@ export class FareGame {
       this.offers.splice(i, 1);
       track('fare_skip', { place: o.place.name, waited: o.maxPatience });
       if (o === this.focused) { this.focused = null; this.manualFocus = false; this.routeTimer = 0; }
-      if (!this.chatCooldown) this.notify(`${o.rider} cancelled: ${this.pick(CANCEL_LINES)}`);
+      if (!this.chatCooldown) this.notify(`${o.rider} cancelled: ${this.pick(CANCEL_LINES, this.chatter)}`);
       this.fillOffers(this.from >= 0 ? this.from : this.router.nearest(x, z));
     }
     this.routeTimer -= dt;
