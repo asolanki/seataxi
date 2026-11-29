@@ -739,6 +739,8 @@ export function carveRoads(terrain: Float32Array, roads: Road[], locked?: Uint8A
   if (tunnels?.length) blendTunnelMouths(terrain, roads, street, tunnels);
   openUnderpasses(roads, terrain, locked);
   landOnStreets(roads, terrain, street);
+  const alongside = alignAlongside(roads, terrain, street);
+  console.log(`freeway decks alongside: ${alongside.decks} decks laid on their neighbours' asphalt where the ribbons overlap, largest move ${alongside.moved.toFixed(2)} m${alongside.at ? ` @ ${alongside.at}` : ''}`);
   // Last, once every deck height is final: lay crossing decks on one plane per junction.
   const junctions = fitDeckJunctions(roads);
   if (junctions.touched.length) cutUnderDecks(junctions.touched, terrain, street);
@@ -963,11 +965,48 @@ function publishedDeck(label: string): number | null {
  */
 const inheritedFloor = new Map<Road, number>();
 
-/** The deck top a run must keep over water: its published height, or the generic floor. */
-function deckOverWater(road: Road): number {
+/** The deck top a documented crossing keeps over water (published, continued from a published span, or a high deck's), or null. */
+function documentedFloor(road: Road): number | null {
   const label = `${road.way.tags['bridge:name'] ?? ''} ${road.name}`.trim();
-  const floor = inheritedFloor.get(road) ?? publishedDeck(label) ?? LAKE_LEVEL + (isHighDeck(road) ? HIGH_DECK_CLEARANCE : WATER_DECK_CLEARANCE);
+  return inheritedFloor.get(road) ?? publishedDeck(label) ?? (isHighDeck(road) ? LAKE_LEVEL + HIGH_DECK_CLEARANCE : null);
+}
+
+/** The deck top a run must keep over water: its documented height, or the generic floor. */
+function deckOverWater(road: Road): number {
+  const floor = documentedFloor(road) ?? LAKE_LEVEL + WATER_DECK_CLEARANCE;
   return isShipCanalLower(road) ? floor - SHIP_CANAL_STACK : floor;
+}
+
+/**
+ * Lake and sea beds read at least this far below the lake surface: the lakes and cuts are dropped
+ * to SEABED and Elliott Bay lies near sea level. Ground a little under LAKE_LEVEL is not water on
+ * its own: SoDo's filled tideflats stand at 4.7-6.2 m, as low as a cut's hydro-flattened edge.
+ */
+const WATER_BED = LAKE_LEVEL - 3;
+/**
+ * Ground below the lake surface this close (m) to a water bed is its shore or a cut's flattened
+ * edge (OSM splits a span at the shoreline, where the DEM is a few metres above the lake).
+ */
+const WATER_REACH = 60;
+
+/**
+ * Is the point water (or its low shore) for this deck: ground under the lake surface that is a
+ * documented crossing's (the Montlake Cut is hydro-flattened at 5 m with no bed dropped under
+ * it) or has a water bed near it?
+ */
+function overWater(terrain: Float32Array, road: Road, x: number, z: number): boolean {
+  if (sampleGrid(terrain, x, z) >= LAKE_LEVEL - 0.5) return false;
+  return documentedFloor(road) !== null || nearWaterBed(terrain, x, z);
+}
+
+function nearWaterBed(terrain: Float32Array, x: number, z: number): boolean {
+  if (sampleGrid(terrain, x, z) < WATER_BED) return true;
+  for (let d = 10; d <= WATER_REACH; d += 10) {
+    for (let a = 0; a < 12; a++) {
+      if (sampleGrid(terrain, x + Math.cos((a * Math.PI) / 6) * d, z + Math.sin((a * Math.PI) / 6) * d) < WATER_BED) return true;
+    }
+  }
+  return false;
 }
 
 /** Hand each published span's height to the unnamed ways that continue it over the water. */
@@ -1127,7 +1166,7 @@ function deckBounds(index: SegmentIndex, terrain: Float32Array, pts: [number, nu
   // A bound that stopped dead at the shoreline made the relaxed deck kink there (1.4 m second
   // difference on the Ship Canal Bridge).
   const wet = new Int8Array(n);
-  for (let i = 0; i < n; i++) if (sampleGrid(terrain, pts[i][0], pts[i][1]) < LAKE_LEVEL - 0.5) wet[i] = 1;
+  for (let i = 0; i < n; i++) if (overWater(terrain, roadAt[i], pts[i][0], pts[i][1])) wet[i] = 1;
   const reach = new Float64Array(n).fill(Infinity);
   const nearest = new Int32Array(n).fill(-1);
   for (const [from, to, step] of [[0, n, 1], [n - 1, -1, -1]] as const) {
@@ -1909,6 +1948,201 @@ function landOnStreets(roads: Road[], terrain: Float32Array, street: Uint8Array)
   if (moved.size) cutUnderDecks([...moved], terrain, street);
 }
 
+// ---------- freeway decks alongside ----------
+/**
+ * OSM draws a freeway's side-by-side structures closer together than their lanes are wide: west of
+ * the stadiums I-90's westbound collector, the reversible express ramp and the eastbound mainline
+ * run 4 m apart with 9.6 m and 6.3 m ribbons. Each deck's own profile stood one ribbon's edge up
+ * to 1.3 m over its neighbour's lanes, a wall the car hit. Where two freeway decks run alongside
+ * with their asphalt overlapping at one level (within OVERLAP_OPEN_LEVEL, as city decks are), every
+ * deck of the group follows their common height while they overlap and eases back to its own
+ * profile past the overlap. Further apart, one ramp is climbing past the other to a storey of its own.
+ */
+/** Ribbons sharing less asphalt across than this (m) only touch at their edges. */
+const ALONGSIDE_SHARE = 0.5;
+/** The hand-back to a deck's own profile climbs no steeper than this (m per m)… */
+const ALONGSIDE_GRADE = 0.025;
+/** …and takes at least this long (m). */
+const ALONGSIDE_BLEND = 20;
+/** Averaging passes: enough for a group of three ribbons to settle on one height. */
+const ALONGSIDE_PASSES = 80;
+
+const isFreewayDeck = (r: Road) =>
+  r.bridge && r.heights.length === r.pts.length && r.pts.length >= 2 && /^(motorway|trunk)/.test(r.way.tags.highway ?? '');
+
+interface AlongsidePartner {
+  road: Road;
+  /** The partner's segment (stations i-1 to i) and the fraction along it. */
+  i: number;
+  t: number;
+}
+
+function alignAlongside(roads: Road[], terrain: Float32Array, street: Uint8Array): { decks: number; moved: number; at: string } {
+  const decks = roads.filter(isFreewayDeck);
+  const cellOf = (x: number, z: number) => (Math.floor(x / 16) + 4096) * 8192 + Math.floor(z / 16) + 4096;
+  const cells = new Map<number, { road: Road; i: number }[]>();
+  let widest = 0;
+  for (const road of decks) widest = Math.max(widest, road.width);
+  for (const road of decks) {
+    const reach = (road.width + widest) / 2;
+    for (let i = 1; i < road.pts.length; i++) {
+      const [ax, az] = road.pts[i - 1];
+      const [bx, bz] = road.pts[i];
+      for (let cx = Math.floor((Math.min(ax, bx) - reach) / 16); cx <= Math.floor((Math.max(ax, bx) + reach) / 16); cx++) {
+        for (let cz = Math.floor((Math.min(az, bz) - reach) / 16); cz <= Math.floor((Math.max(az, bz) + reach) / 16); cz++) {
+          const k = (cx + 4096) * 8192 + cz + 4096;
+          const list = cells.get(k);
+          if (list) list.push({ road, i });
+          else cells.set(k, [{ road, i }]);
+        }
+      }
+    }
+  }
+  // Every station's partners: the other decks whose ribbons overlap it alongside, at its level.
+  const partners = new Map<Road, AlongsidePartner[][]>();
+  for (const a of decks) {
+    const dirs = directions(a.pts);
+    let any = false;
+    const list = a.pts.map(([x, z], i) => {
+      const best = new Map<Road, AlongsidePartner & { d: number }>();
+      for (const { road: b, i: j } of cells.get(cellOf(x, z)) ?? []) {
+        // The Ship Canal Bridge's express deck is drawn beside the mainline it runs under (stackWant).
+        if (b === a || b.way.id === a.way.id || a.name.includes('Ship Canal Bridge') || b.name.includes('Ship Canal Bridge')) continue;
+        const [bx, bz] = b.pts[j - 1];
+        const vx = b.pts[j][0] - bx;
+        const vz = b.pts[j][1] - bz;
+        const len2 = vx * vx + vz * vz || 1;
+        const t = ((x - bx) * vx + (z - bz) * vz) / len2;
+        if (t < 0 || t > 1) continue;
+        if (Math.abs(dirs[i][0] * vx + dirs[i][1] * vz) / Math.sqrt(len2) < ALONGSIDE) continue;
+        const d = Math.hypot(x - bx - vx * t, z - bz - vz * t);
+        if (d > (a.width + b.width) / 2 - ALONGSIDE_SHARE) continue;
+        const h = b.heights[j - 1] + (b.heights[j] - b.heights[j - 1]) * t;
+        if (Math.abs(h - a.heights[i]) > OVERLAP_OPEN_LEVEL) continue;
+        const seen = best.get(b);
+        if (!seen || d < seen.d) best.set(b, { road: b, i: j, t, d });
+      }
+      if (best.size) any = true;
+      return [...best.values()];
+    });
+    if (any) partners.set(a, list);
+  }
+  if (!partners.size) return { decks: 0, moved: 0, at: '' };
+
+  // Each overlapping station takes the mean of its own and its partners' heights, repeated until
+  // a group of ribbons agrees on one surface.
+  let cur = new Map<Road, Float64Array>(decks.map((r) => [r, Float64Array.from(r.heights)]));
+  const at = (h: Float64Array, p: AlongsidePartner) => h[p.i - 1] + (h[p.i] - h[p.i - 1]) * p.t;
+  for (let pass = 0; pass < ALONGSIDE_PASSES; pass++) {
+    const next = new Map(cur);
+    for (const [a, list] of partners) {
+      const h = cur.get(a)!;
+      const out = Float64Array.from(h);
+      list.forEach((ps, i) => {
+        if (!ps.length) return;
+        let sum = h[i];
+        for (const p of ps) sum += at(cur.get(p.road)!, p);
+        out[i] = sum / (ps.length + 1);
+      });
+      next.set(a, out);
+    }
+    cur = next;
+  }
+
+  // Past the overlap the change eases out over the deck. An abutment (an end no other deck
+  // shares: it lands on a street or another deck's side) keeps its height, and so does a station
+  // where a street or ramp joins the deck's side.
+  const shared = new Map<string, number>();
+  for (const r of roads) {
+    if (!r.bridge) continue;
+    for (const atStart of [true, false]) shared.set(deckKey(r, atStart), (shared.get(deckKey(r, atStart)) ?? 0) + 1);
+  }
+  const joins = deckJoins(roads, (r, atStart) => r.heights[atStart ? 0 : r.heights.length - 1]);
+  const held = new Map<Road, number[]>();
+  for (const j of [...joins.streets, ...joins.decks]) held.set(j.host, [...(held.get(j.host) ?? []), j.i]);
+  const moved = new Set<Road>();
+  let worst = 0;
+  let where = '';
+  for (const [a, list] of partners) {
+    const n = a.pts.length;
+    const s = cumulativeLengths(a.pts);
+    const solved = cur.get(a)!;
+    const inside = list.map((ps) => ps.length > 0);
+    const off = Float64Array.from(solved, (h, i) => (inside[i] ? h - a.heights[i] : 0));
+    const blendOf = (o: number) => Math.max(ALONGSIDE_BLEND, Math.abs(o) / ALONGSIDE_GRADE);
+    const left = new Int32Array(n).fill(-1);
+    const right = new Int32Array(n).fill(-1);
+    for (let i = 0, last = -1; i < n; i++) {
+      if (inside[i]) last = i;
+      left[i] = last;
+    }
+    for (let i = n - 1, last = -1; i >= 0; i--) {
+      if (inside[i]) last = i;
+      right[i] = last;
+    }
+    const result = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+      if (inside[i]) {
+        result[i] = off[i];
+        continue;
+      }
+      const l = left[i];
+      const r = right[i];
+      const wl = l >= 0 ? 1 - smoothstep(0, blendOf(off[l]), s[i] - s[l]) : 0;
+      const wr = r >= 0 ? 1 - smoothstep(0, blendOf(off[r]), s[r] - s[i]) : 0;
+      result[i] = ((l >= 0 ? wl * off[l] : 0) + (r >= 0 ? wr * off[r] : 0)) / Math.max(1, wl + wr);
+    }
+    const fixed = [...(held.get(a) ?? [])];
+    for (const [e, i] of [[true, 0], [false, n - 1]] as const) if ((shared.get(deckKey(a, e)) ?? 0) <= 1) fixed.push(i);
+    for (const i of fixed) for (let k = 0; k < n; k++) result[k] *= smoothstep(0, ALONGSIDE_BLEND, Math.abs(s[k] - s[i]));
+    let change = 0;
+    for (let i = 0; i < n; i++) {
+      a.heights[i] += result[i];
+      if (Math.abs(result[i]) > change) change = Math.abs(result[i]);
+    }
+    if (change < 0.01) continue;
+    moved.add(a);
+    if (change > worst) {
+      worst = change;
+      const k = result.findIndex((v) => Math.abs(v) === change);
+      where = `${Math.round(a.pts[k][0])},${Math.round(a.pts[k][1])} (${a.name || a.way.tags.highway} ${a.way.id})`;
+    }
+  }
+
+  // Decks that share a node must still meet there: each joint takes its unmoved runs' height (or
+  // the mean of the moved ones), spread over JOIN_BLEND of each run that missed it.
+  const joints = new Map<string, { road: Road; i: number }[]>();
+  for (const r of roads) {
+    if (!r.bridge || r.heights.length !== r.pts.length) continue;
+    for (const i of [0, r.pts.length - 1]) {
+      const k = endKey(r.pts[i][0], r.pts[i][1]);
+      const list = joints.get(k);
+      if (list) list.push({ road: r, i });
+      else joints.set(k, [{ road: r, i }]);
+    }
+  }
+  for (const list of joints.values()) {
+    if (list.length < 2 || !list.some((e) => moved.has(e.road))) continue;
+    const still = list.filter((e) => !moved.has(e.road));
+    const from = still.length ? still : list;
+    const target = from.reduce((sum, e) => sum + e.road.heights[e.i], 0) / from.length;
+    for (const { road, i } of list) {
+      const delta = target - road.heights[i];
+      if (Math.abs(delta) < 1e-3) continue;
+      const along = cumulativeLengths(road.pts);
+      const reach = Math.min(JOIN_BLEND, along[along.length - 1] / 2);
+      for (let k = 0; k < road.pts.length; k++) {
+        const d = Math.abs(along[k] - along[i]);
+        if (d < reach) road.heights[k] += delta * 0.5 * (1 + Math.cos((Math.PI * d) / reach));
+      }
+      road.heights[i] = target;
+      moved.add(road);
+    }
+  }
+  if (moved.size) cutUnderDecks([...moved], terrain, street);
+  return { decks: moved.size, moved: worst, at: where };
+}
+
 // ---------- deck junctions ----------
 /**
  * Where two city decks meet at one level (Pine St crossing Boren Ave on their I-5 bridges, a ramp
@@ -2284,11 +2518,18 @@ function layDecks(roads: Road[], terrain: Float32Array, landed: Map<string, numb
     const here = sampleGrid(terrain, x, z);
     if (here >= SHORE) continue;
     let floor = -Infinity;
-    for (const e of list) floor = Math.max(floor, deckOverWater(e.road));
+    let documented = false;
+    for (const e of list) {
+      floor = Math.max(floor, deckOverWater(e.road));
+      if (documentedFloor(e.road) !== null) documented = true;
+    }
     // A low generic floor 1 m over dry shore is a ledge the car must climb (NE 45th's east end
     // stood 1 m over the street it lands on): dry ground within a few metres of the floor is
     // the landing, not water. Published high decks (floor far above the shore) still pin.
     if (here >= LAKE_LEVEL + 0.5 && floor - here <= SHORE_LEDGE) continue;
+    // Low ground with no water near is dry land, however low: the generic floor pinned every
+    // joint of the I-90 collector decks over SoDo's tideflats to 8.5 m, dropping them 4-7 m.
+    if (!documented && !nearWaterBed(terrain, x, z)) continue;
     ground.set(k, floor);
   }
   // A deck that ends at a tunnel mouth with no street there took the ground's height. 8th Avenue
@@ -2781,7 +3022,7 @@ export function auditBridges(roads: Road[], terrain: Float32Array): BridgeAudit 
       }
       for (let i = 0; i < n; i++) {
         const [x, z] = road.pts[i];
-        if (sampleGrid(terrain, x, z) < LAKE_LEVEL - 0.5) waterHeights.push(road.heights[i] - LAKE_LEVEL);
+        if (overWater(terrain, road, x, z)) waterHeights.push(road.heights[i] - LAKE_LEVEL);
       }
       // Junction steps: a street that ends at the deck's side, or another deck's ramp that
       // starts there. Each must meet the deck flush, as deckOpenings' own opening assumes.

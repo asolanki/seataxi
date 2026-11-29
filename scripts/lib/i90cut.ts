@@ -25,8 +25,12 @@ const SEAT = 0.15;
 const DECK_UNDER = 1.7;
 /** Ground over a bore lower than this above its roadway is a mouth: car and chase camera need it. */
 const BORE_CLEAR = 7;
-/** Extra width (m) either side of the ribbon that is seated or cut. */
-const RIBBON_MARGIN = 1;
+/**
+ * Extra width (m) either side of the ribbon that is seated or cut. Wider than the 2 m grid's
+ * half-diagonal: at 1 m the first shoulder vertex beside the west EB mouth, where the approach's
+ * grading meets the portal face, stood 0.13 m over the bore's edge.
+ */
+const RIBBON_MARGIN = 1.5;
 /** Beside the ribbon the lowered ground eases back to natural ground at this slope. */
 const SHOULDER_SLOPE = 1;
 const SHOULDER = 6;
@@ -131,6 +135,7 @@ function mouthLines(terrain: Float32Array, roads: RegionRoad[], holes: Uint8Arra
       if (!portal) continue;
       let cut = 0;
       let worst = -Infinity;
+      let worstAt = '';
       for (const road of roads) {
         const half = road.width / 2;
         for (let p = 0; p < road.pts.length; p++) {
@@ -150,7 +155,10 @@ function mouthLines(terrain: Float32Array, roads: RegionRoad[], holes: Uint8Arra
             if (holes[k] && holes[k - 1] && holes[k - COLS] && holes[k - COLS - 1]) continue;
             const above = terrain[k] - road.heights[p];
             if (above >= BORE_CLEAR) continue;
-            worst = Math.max(worst, above);
+            if (above > worst) {
+              worst = above;
+              worstAt = ` @ ${Math.round(X0 + c * CELL)},${Math.round(Z0 + r * CELL)} (way ${road.way.id}${road.tunnel ? ' bore' : road.bridge ? ' deck' : ''}, ${(Math.abs(o) - half).toFixed(1)} m from its edge)`;
+            }
           }
         }
       }
@@ -161,7 +169,7 @@ function mouthLines(terrain: Float32Array, roads: RegionRoad[], holes: Uint8Arra
       for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) cut += holes[r * COLS + c];
       lines.push(
         `I-90 cut: mouth ${bore.label || bore.name} way ${bore.way.id} at ${Math.round(mx)},${Math.round(mz)}: ${cut} cells cut, `
-        + `highest ground under the deck ${worst === -Infinity ? 'none' : `${worst.toFixed(2)} m`} relative to its surface`,
+        + `highest ground under the deck ${worst === -Infinity ? 'none' : `${worst.toFixed(2)} m`} relative to its surface${worst > 0 ? worstAt : ''}`,
       );
     }
   }
