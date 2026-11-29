@@ -45,15 +45,17 @@ const ROAD_WIDTH: Record<string, number> = {
 const ROAD_RANK: Record<string, number> = {
   motorway: 7, trunk: 6, primary: 5, secondary: 4, tertiary: 3, residential: 2, unclassified: 2, living_street: 1, pedestrian: 1, service: 0,
 };
-/**
- * City streets usually carry a parking lane each side that OSM `lanes` doesn't count; freeways and
- * their ramps carry shoulders. A one-lane ramp read as 4.3 m between its barriers (narrower than
- * an untagged ramp's 7 m), and the taxi scraped both walls of the I-5 to SR 520 ramps at 40 mph.
- */
+/** City streets usually carry a parking lane each side that OSM `lanes` doesn't count; freeways their shoulders. */
 const CURBSIDE: Record<string, number> = {
-  motorway: 3, trunk: 3, motorway_link: 3, trunk_link: 3,
+  motorway: 3, trunk: 3,
   primary: 4.8, secondary: 4.8, tertiary: 4.8, unclassified: 4.8, residential: 4.8, living_street: 2.4,
 };
+/**
+ * Ramps carry shoulders too, past the 1 m every lane-tagged road gets. A one-lane ramp read as
+ * 4.3 m between its barriers (narrower than an untagged ramp's 7 m), and the taxi scraped both
+ * walls of the I-5 to SR 520 ramps at 40 mph.
+ */
+const RAMP_SHOULDERS: Record<string, number> = { motorway_link: 2, trunk_link: 2 };
 /** Sidewalk width per side. Alleys, pedestrian streets and freeways have none. */
 const SIDEWALK: Record<string, number> = {
   motorway: 0, motorway_link: 0, trunk: 0, primary: 3.6, secondary: 3.4, tertiary: 3.2, unclassified: 2.8, residential: 2.8,
@@ -107,11 +109,13 @@ export interface Road {
   overCover?: boolean;
 }
 
-export function roadWidth(tags: Tags): number {
+/** A road's width from its tags; `shoulders: false` leaves out a ramp's shoulders (its carriageway). */
+export function roadWidth(tags: Tags, shoulders = true): number {
   const tagged = parseFloat(tags.width ?? '');
   if (Number.isFinite(tagged)) return THREE.MathUtils.clamp(tagged, 3.5, 24);
   const lanes = parseInt(tags.lanes ?? '', 10);
-  if (Number.isFinite(lanes)) return THREE.MathUtils.clamp(lanes * 3.3 + (CURBSIDE[tags.highway] ?? 1), 4, 24);
+  const extra = (CURBSIDE[tags.highway] ?? 1) + (shoulders ? RAMP_SHOULDERS[tags.highway] ?? 0 : 0);
+  if (Number.isFinite(lanes)) return THREE.MathUtils.clamp(lanes * 3.3 + extra, 4, 24);
   return ROAD_WIDTH[tags.highway] ?? 8;
 }
 
@@ -1269,6 +1273,9 @@ function openUnderpasses(roads: Road[], terrain: Float32Array, locked?: Uint8Arr
     if (road.bridge || !UNDERPASS_CLASS.test(road.way.tags.highway) || road.pts.length < 3) continue;
     const n = road.pts.length;
     const half = road.width / 2;
+    // Coverage is sampled across the carriageway: a ramp's shoulders running out from under a
+    // deck that spans its lanes (SR 520 westbound under Delmar Dr E) must not make it a junction.
+    const carriage = roadWidth(road.way.tags, false);
     const s = cumulativeLengths(road.pts);
     const need = new Float64Array(n);
     let any = false;
@@ -1286,7 +1293,7 @@ function openUnderpasses(roads: Road[], terrain: Float32Array, locked?: Uint8Arr
       let low = Infinity;
       let covered = 0;
       for (let k = 0; k <= 4; k++) {
-        const o = -half + (k * road.width) / 4;
+        const o = -carriage / 2 + (k * carriage) / 4;
         const h = lowest(x + nx * o, z + nz * o, 0.8);
         if (!Number.isFinite(h)) continue;
         covered++;
