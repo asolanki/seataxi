@@ -30,7 +30,7 @@ import {
   buildTerrain, CELL, COLS, DEPTH, LAKE_LEVEL, lakeLevelRings, MeshData, pointInRing, rawDem, ringMask, ROWS, sampleGrid, SEABED, waterHoles, WIDTH, wayRing, X0, Z0, loadOsm,
   type Ring,
 } from './lib/mapdata.ts';
-import { buildCoreFreewayBarriers, buildEdgeBarricades, buildRoads, buildStreetMesh, carveRoads, exportStreets, freewayRoads, groundBridges, parkRings, placeFurniture, roadRoughness, SegmentIndex, type Road } from './lib/streets.ts';
+import { buildCoreFreewayBarriers, buildEdgeBarricades, buildRoads, buildStreetMesh, carveRoads, exportStreets, freewayRoads, groundBridges, parkRings, placeFurniture, roadRoughness, SegmentIndex, sinkCoveredFreeway, spanCovers, type Road } from './lib/streets.ts';
 import { buildPassages, buildPiers, buildPortals, buildTrusses, buildTubes, raiseLids } from './lib/structures.ts';
 import { buildBuildings, collectFootprints, footprintRaster, NEIGHBORHOODS, placeTrees, residentialLand, SHOPFRONT_AREA, StreetPoints, type ResidentialLand } from './lib/city.ts';
 import { buildLandmarks, LANDMARK_BUILDING_NAMES, northSites, PARK_LANDMARK_WAYS, RESERVOIR_WAY, type ParkLandmarks, type PikeCorner, type PoolRing } from './lib/landmarks.ts';
@@ -666,11 +666,14 @@ async function main() {
   const roads = buildRoads(osm.ways, osm.nodes).filter((r) => !underground.has(r.way));
   const lids = raiseLids(terrain, tubes, roads);
   console.log(`tunnels: ${lids.tubes.length} tubes (${lids.tubes.filter((t) => t.lid).length} lidded), ${lids.cells} lid cells, raised up to ${lids.maxRaise.toFixed(1)} m, ${lids.portals.length} mouths`);
+  const sunk = sinkCoveredFreeway(roads, terrain);
+  console.log(`covered freeway: ${sunk.chains} chains profiled from their open ends, ${sunk.cells} cells cut, up to ${sunk.maxCut.toFixed(1)} m @ ${sunk.at}`);
+  const coverSpans = spanCovers(roads, sunk.cut);
   const grounded = groundBridges(roads, terrain);
   const rough = roadRoughness(roads, terrain);
   const streetField = carveRoads(terrain, roads, lids.locked, lids.tubes);
   console.log(`street surface roughness: natural ${rough} → carved ${roadRoughness(roads, terrain)}`);
-  console.log(`roads: ${roads.length} ways (${roads.filter((r) => r.bridge).length} bridges, ${grounded} OSM bridges on the ground), ${parks.length} parks`);
+  console.log(`roads: ${roads.length} ways (${roads.filter((r) => r.bridge).length} bridges, ${grounded} OSM bridges on the ground, ${coverSpans} street spans over covered freeway), ${parks.length} parks`);
 
   const marks = new MeshData();
   const decks = new MeshData();

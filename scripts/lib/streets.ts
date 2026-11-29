@@ -93,6 +93,8 @@ export interface Road {
    * it with a crossfall instead of leaving a ledge where its ribbon overlaps the other's.
    */
   bank?: number[];
+  /** A street's span over a covered freeway (spanCovers): a deck even when it barely clears the trench. */
+  overCover?: boolean;
 }
 
 export function roadWidth(tags: Tags): number {
@@ -242,6 +244,259 @@ function trimMergeTapers(roads: Road[]): number {
     else road.pts = road.pts.slice(a, b + 1);
   }
   return trimmed;
+}
+
+/** Beyond a covered run's open end, the ground the freeway rides is sampled this far out (m). */
+const COVER_END_PROBE = [0, 10, 20];
+/** The covered freeway's ground is cut this far (m) past each edge of its ribbon. */
+const COVER_CUT_SHOULDER = 1.5;
+
+/** North limit (game z, m) of the covered I-5 that sinkCoveredFreeway lowers: just north of Denny Way. */
+const DOWNTOWN_COVER_NORTH_Z = -900;
+
+/**
+ * A covered freeway's grade comes from its open ends, not from the DEM over it. Under a lid the
+ * lidar has stripped (Freeway Park) the bare earth is the trench; under a building it never saw
+ * through (the Convention Center over I-5 at Pike St) it is the street level around the building,
+ * so I-5 climbed 9 m out of its trench to meet Pike St at grade. Each chain of covered motorway
+ * ways is profiled between the open freeway at its ends (path-distance weighted), and the ground
+ * along its ribbon is cut down to that profile, never raised. Streets over the cut become decks
+ * (spanCovers). Run on the final terrain, before spanCovers.
+ */
+export function sinkCoveredFreeway(roads: Road[], terrain: Float32Array): { chains: number; cells: number; maxCut: number; at: string; cut: Float32Array } {
+  // Downtown I-5 only (Freeway Park, the Convention Center, the 6th Ave and James St ramps, all
+  // south of Denny): SR 520's Montlake lid already reads right, and the Eastlake express ramps
+  // drove clean before this; decking their crossings stood ground and ledges into live lanes.
+  const isI5 = (r: Road) => r.pts.every(([, z]) => z > DOWNTOWN_COVER_NORTH_Z) && (/^I ?5\b/.test(r.way.tags.ref ?? '') || /^I ?5\b/.test(r.way.tags['destination:ref'] ?? '') || (r.way.tags.highway === 'motorway_link' && !/520|90/.test(`${r.way.tags.ref ?? ''} ${r.way.tags['destination:ref'] ?? ''}`)));
+  const covers = roads.filter((r) => isTunnel(r.way.tags) && isDrivableCover(r.way.tags) && r.pts.length >= 2 && isI5(r));
+  const stats = { chains: 0, cells: 0, maxCut: 0, at: '', cut: new Float32Array(terrain.length) };
+  if (!covers.length) return stats;
+  const keyOf = (p: [number, number]) => endKey(p[0], p[1]);
+  const lengths = covers.map((r) => r.pts.slice(1).reduce((s, p, i) => s + Math.hypot(p[0] - r.pts[i][0], p[1] - r.pts[i][1]), 0));
+  const ends = new Map<string, number[]>(); // node -> cover indices touching it
+  covers.forEach((r, i) => {
+    for (const p of [r.pts[0], r.pts[r.pts.length - 1]]) {
+      const k = keyOf(p);
+      const list = ends.get(k);
+      if (list) list.push(i);
+      else ends.set(k, [i]);
+    }
+  });
+  // Outer ends: a node only one covered way touches is where the freeway comes out into the open.
+  const outer = new Map<string, number>();
+  for (const [k, list] of ends) {
+    if (list.length !== 1) continue;
+    const r = covers[list[0]];
+    const atStart = keyOf(r.pts[0]) === k;
+    const [x, z] = atStart ? r.pts[0] : r.pts[r.pts.length - 1];
+    const [ix, iz] = atStart ? r.pts[1] : r.pts[r.pts.length - 2];
+    const len = Math.hypot(x - ix, z - iz) || 1;
+    const ox = (x - ix) / len;
+    const oz = (z - iz) / len;
+    outer.set(k, Math.min(...COVER_END_PROBE.map((d) => sampleGrid(terrain, x + ox * d, z + oz * d))));
+  }
+  // Path distance from every outer end to every node (Dijkstra over the few covered ways).
+  const dist = new Map<string, Map<string, number>>();
+  for (const src of outer.keys()) {
+    const d = new Map<string, number>([[src, 0]]);
+    const queue = [src];
+    while (queue.length) {
+      queue.sort((a, b) => d.get(a)! - d.get(b)!);
+      const u = queue.shift()!;
+      for (const i of ends.get(u) ?? []) {
+        const r = covers[i];
+        const a = keyOf(r.pts[0]);
+        const b = keyOf(r.pts[r.pts.length - 1]);
+        const v = u === a ? b : a;
+        const nd = d.get(u)! + lengths[i];
+        if (nd < (d.get(v) ?? Infinity)) {
+          d.set(v, nd);
+          queue.push(v);
+        }
+      }
+    }
+    dist.set(src, d);
+  }
+  const chains = new Set<string>();
+  covers.forEach((r, i) => {
+    const a = keyOf(r.pts[0]);
+    const b = keyOf(r.pts[r.pts.length - 1]);
+    // The two nearest open ends by path, either through this way's start or its end.
+    const profile = (s: number): number | null => {
+      const found: { d: number; h: number }[] = [];
+      for (const [src, h] of outer) {
+        const d = dist.get(src)!;
+        const via = Math.min((d.get(a) ?? Infinity) + s, (d.get(b) ?? Infinity) + lengths[i] - s);
+        if (Number.isFinite(via)) found.push({ d: via, h });
+      }
+      if (found.length < 2) return null;
+      found.sort((p, q) => p.d - q.d);
+      const [p, q] = found;
+      return (p.h * q.d + q.h * p.d) / (p.d + q.d || 1);
+    };
+    if (profile(0) === null) return;
+    chains.add([...outer.keys()].filter((k) => Number.isFinite(dist.get(k)!.get(a) ?? Infinity)).sort().join('|'));
+    const half = r.width / 2 + COVER_CUT_SHOULDER;
+    let along = 0;
+    for (let j = 1; j < r.pts.length; j++) {
+      const [ax, az] = r.pts[j - 1];
+      const [bx, bz] = r.pts[j];
+      const dx = bx - ax;
+      const dz = bz - az;
+      const seg = Math.hypot(dx, dz) || 1;
+      const h0 = profile(along)!;
+      const h1 = profile(along + seg)!;
+      const c0 = Math.max(0, Math.floor((Math.min(ax, bx) - half - X0) / CELL));
+      const c1 = Math.min(COLS - 1, Math.ceil((Math.max(ax, bx) + half - X0) / CELL));
+      const r0 = Math.max(0, Math.floor((Math.min(az, bz) - half - Z0) / CELL));
+      const r1 = Math.min(ROWS - 1, Math.ceil((Math.max(az, bz) + half - Z0) / CELL));
+      for (let row = r0; row <= r1; row++) {
+        for (let col = c0; col <= c1; col++) {
+          const x = X0 + col * CELL;
+          const z = Z0 + row * CELL;
+          const t = THREE.MathUtils.clamp(((x - ax) * dx + (z - az) * dz) / (seg * seg), 0, 1);
+          if (Math.hypot(x - (ax + dx * t), z - (az + dz * t)) > half) continue;
+          const target = h0 + (h1 - h0) * t;
+          const k = row * COLS + col;
+          if (terrain[k] <= target) continue;
+          if (terrain[k] - target > stats.maxCut) stats.at = `${Math.round(x)},${Math.round(z)} (${r.name || r.way.tags.ref || r.way.tags.highway} ${r.way.id})`;
+          stats.maxCut = Math.max(stats.maxCut, terrain[k] - target);
+          stats.cut[k] += terrain[k] - target;
+          terrain[k] = target;
+          stats.cells++;
+        }
+      }
+      along += seg;
+    }
+  });
+  stats.chains = chains.size;
+  return stats;
+}
+
+/** Deck margin (m) past a covered freeway's edge on each side of a street's crossing. */
+const COVER_SPAN_MARGIN = 4;
+/** A ground stub shorter than this (m) at a street's end, or between two spans, joins the span. */
+const COVER_SPAN_MIN_STUB = 8;
+/**
+ * Ground removed by sinkCoveredFreeway (m) anywhere under a street's ribbon that makes that
+ * stretch a deck. Over a real tunnel nothing is removed and the street stays a street.
+ */
+const COVER_SPAN_CUT = 1;
+
+/**
+ * Streets over a covered freeway are decks. OSM tags I-5 under the Convention Center and Freeway
+ * Park as tunnel=yes, layer -1, and the streets above as plain ground ways. sinkCoveredFreeway
+ * cuts the freeway's ribbon down to the grade of its open ends, so a street carved into it would
+ * meet the freeway at freeway level. Each stretch of a street whose ribbon lies over ground that
+ * cut removed (`cut`, m per terrain cell), plus a margin, is split off as a bridge run; the deck
+ * solve then carries it over the trench at street level. Run after sinkCoveredFreeway, before
+ * groundBridges and carving. Returns the spans made.
+ */
+export function spanCovers(roads: Road[], cut: Float32Array): number {
+  const covers = roads.filter((r) => isTunnel(r.way.tags) && isDrivableCover(r.way.tags));
+  if (!covers.length) return 0;
+  const box = (pts: [number, number][], pad: number) => {
+    let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
+    for (const [x, z] of pts) {
+      x0 = Math.min(x0, x); z0 = Math.min(z0, z); x1 = Math.max(x1, x); z1 = Math.max(z1, z);
+    }
+    return [x0 - pad, z0 - pad, x1 + pad, z1 + pad];
+  };
+  const coverBoxes = covers.map((c) => box(c.pts, c.width));
+  let split = 0;
+  for (let k = roads.length - 1; k >= 0; k--) {
+    const road = roads[k];
+    const tags = road.way.tags;
+    if (road.bridge || road.layer < 0 || isTunnel(tags) || /^(motorway|trunk)/.test(tags.highway ?? '')) continue;
+    const rb = box(road.pts, 0);
+    const along = [0];
+    for (let i = 1; i < road.pts.length; i++) {
+      along.push(along[i - 1] + Math.hypot(road.pts[i][0] - road.pts[i - 1][0], road.pts[i][1] - road.pts[i - 1][1]));
+    }
+    const total = along[along.length - 1];
+    const spans: [number, number][] = [];
+    // Every stretch of the street whose own ribbon overlaps a covered freeway's cut (its ribbon
+    // plus the cut shoulder), not just where the two centerlines cross: a junction on the cut's
+    // edge (Pike at Hubbell and Terry) must not dip into the trench either.
+    covers.forEach((c, ci) => {
+      const cb = coverBoxes[ci];
+      if (cb[0] > rb[2] + road.width || cb[2] < rb[0] - road.width || cb[1] > rb[3] + road.width || cb[3] < rb[1] - road.width) return;
+      const reach = c.width / 2 + COVER_CUT_SHOULDER + road.width / 2;
+      for (let i = 1; i < road.pts.length; i++) {
+        const [ax, az] = road.pts[i - 1];
+        const [bx, bz] = road.pts[i];
+        const steps = Math.max(1, Math.ceil((along[i] - along[i - 1]) / 2));
+        for (let q = 0; q <= steps; q++) {
+          const f = q / steps;
+          const x = ax + (bx - ax) * f;
+          const z = az + (bz - az) * f;
+          let near = Infinity;
+          for (let j = 1; j < c.pts.length && near > reach; j++) {
+            const [cx, cz] = c.pts[j - 1];
+            const sx = c.pts[j][0] - cx, sz = c.pts[j][1] - cz;
+            const t = THREE.MathUtils.clamp(((x - cx) * sx + (z - cz) * sz) / (sx * sx + sz * sz || 1), 0, 1);
+            near = Math.min(near, Math.hypot(x - (cx + sx * t), z - (cz + sz * t)));
+          }
+          if (near > reach) continue;
+          const s = along[i - 1] + f * (along[i] - along[i - 1]);
+          spans.push([Math.max(0, s - COVER_SPAN_MARGIN), Math.min(total, s + COVER_SPAN_MARGIN)]);
+        }
+      }
+    });
+    if (!spans.length) continue;
+    const merged = mergeGaps(spans);
+    for (const m of merged) {
+      if (m[0] < COVER_SPAN_MIN_STUB) m[0] = 0;
+      if (total - m[1] < COVER_SPAN_MIN_STUB) m[1] = total;
+    }
+    for (let i = merged.length - 1; i > 0; i--) {
+      if (merged[i][0] - merged[i - 1][1] >= COVER_SPAN_MIN_STUB) continue;
+      merged[i - 1][1] = Math.max(merged[i - 1][1], merged[i][1]);
+      merged.splice(i, 1);
+    }
+    // Cut the centerline at every span boundary, inserting the boundary point both pieces share.
+    const at = (s: number): [number, number] => {
+      let i = 1;
+      while (i < along.length - 1 && along[i] < s) i++;
+      const f = (s - along[i - 1]) / (along[i] - along[i - 1] || 1);
+      const [ax, az] = road.pts[i - 1];
+      const [bx, bz] = road.pts[i];
+      return [ax + (bx - ax) * f, az + (bz - az) * f];
+    };
+    const piece = (s0: number, s1: number): [number, number][] => {
+      const pts: [number, number][] = [at(s0)];
+      for (let i = 0; i < road.pts.length; i++) if (along[i] > s0 + 0.5 && along[i] < s1 - 0.5) pts.push(road.pts[i]);
+      pts.push(at(s1));
+      return pts;
+    };
+    // Only stretches over ground the sink removed are decks.
+    const runs = mergeGaps(merged).filter(([s0, s1]) => {
+      for (let s = s0; s <= s1; s += 1) {
+        const [x, z] = at(s);
+        const [x2, z2] = at(Math.min(s1, s + 0.5));
+        const [x1, z1] = at(Math.max(s0, s - 0.5));
+        const len = Math.hypot(x2 - x1, z2 - z1) || 1;
+        const nx = -(z2 - z1) / len;
+        const nz = (x2 - x1) / len;
+        for (const o of [-road.width / 2, -road.width / 4, 0, road.width / 4, road.width / 2]) {
+          if (sampleGrid(cut, x + nx * o, z + nz * o) >= COVER_SPAN_CUT) return true;
+        }
+      }
+      return false;
+    });
+    if (!runs.length) continue;
+    const pieces: Road[] = [];
+    let from = 0;
+    for (const [s0, s1] of runs) {
+      if (s0 - from > 0.5) pieces.push({ ...road, pts: piece(from, s0), heights: [] });
+      pieces.push({ ...road, pts: piece(s0, s1), heights: [], bridge: true, overCover: true });
+      from = s1;
+    }
+    if (total - from > 0.5) pieces.push({ ...road, pts: piece(from, total), heights: [] });
+    roads.splice(k, 1, ...pieces);
+    split++;
+  }
+  return split;
 }
 
 const SHOULDER = 5;
@@ -503,6 +758,7 @@ export function groundBridges(roads: Road[], terrain: Float32Array): number {
   const ends = solveEnds(bridges, terrain, (k) => ground.get(k));
   let n = 0;
   for (const br of bridges) {
+    if (br.overCover) continue;
     const [h0, h1] = ends.get(br)!;
     const last = br.pts.length - 1;
     let lift = 0;
@@ -1479,10 +1735,21 @@ const JUNCTION_BLEND = 16;
 const JUNCTION_END_FADE = 8;
 /** Ribbons that overlap this far (m) from the node are merging along a road, not crossing it: one plane cannot hold them. */
 const JUNCTION_MAX_ZONE = 24;
+/**
+ * Where every arm is a span over a covered freeway, the junction sits on one lid: streets that
+ * meet there at a shallow angle (Pike, Hubbell and Terry over I-5; Eastlake, Lakeview and Roy)
+ * are laid on one plane this far out, not refused as a merge.
+ */
+const JUNCTION_MAX_ZONE_COVER = 50;
 /** The plane is fitted to each arm's profile out to the zone plus this much (m). */
 const JUNCTION_FIT_MARGIN = 4;
 /** A plane further than this (m) from a deck station inside the zone is not that road's surface: the junction is left alone. */
 const JUNCTION_RESIDUAL = 0.8;
+/**
+ * On a lid junction (every arm over a covered freeway) the decks were solved one by one over the
+ * same ground and disagree by up to ~1.5 m where they overlap; the plane is the fix, not a misfit.
+ */
+const JUNCTION_RESIDUAL_COVER = 1.6;
 /** No street climbs more than this (m per m); a steeper plane is a bad fit. */
 const JUNCTION_GRADE = 0.3;
 
@@ -1630,7 +1897,7 @@ export function fitDeckJunctions(roads: Road[]): { junctions: DeckJunction[]; to
     const zone = reach + JUNCTION_MARGIN;
     junctions.push({
       x, z, h, arms: level, zone, gx: 0, gz: 0, moved: 0, crossfall: 0,
-      skipped: zone > JUNCTION_MAX_ZONE ? `ribbons overlap ${zone.toFixed(0)} m out: a merge, not a crossing` : null,
+      skipped: zone > (level.every((a) => a.road.overCover) ? JUNCTION_MAX_ZONE_COVER : JUNCTION_MAX_ZONE) ? `ribbons overlap ${zone.toFixed(0)} m out: a merge, not a crossing` : null,
     });
     for (const a of level) {
       if (a.road.pts[a.i] && (a.i === 0 || a.i === a.road.pts.length - 1)) {
@@ -1714,7 +1981,7 @@ export function fitDeckJunctions(roads: Road[]): { junctions: DeckJunction[]; to
         if (s <= j.zone) off = Math.max(off, Math.abs(planeAt(road.pts[i][0], road.pts[i][1]) - road.heights[i]));
       }
     }
-    if (off > JUNCTION_RESIDUAL) {
+    if (off > (j.arms.every((a) => a.road.overCover) ? JUNCTION_RESIDUAL_COVER : JUNCTION_RESIDUAL)) {
       j.skipped = `plane ${off.toFixed(2)} m off a deck`;
       continue;
     }
