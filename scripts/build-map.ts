@@ -35,6 +35,8 @@ import { buildPassages, buildPiers, buildPortals, buildTrusses, buildTubes, rais
 import { buildBuildings, collectFootprints, footprintRaster, NEIGHBORHOODS, placeTrees, residentialLand, SHOPFRONT_AREA, StreetPoints, type ResidentialLand } from './lib/city.ts';
 import { buildLandmarks, LANDMARK_BUILDING_NAMES, northSites, PARK_LANDMARK_WAYS, RESERVOIR_WAY, type ParkLandmarks, type PikeCorner, type PoolRing } from './lib/landmarks.ts';
 import { buildRoutes, poiSigns } from './lib/routes.ts';
+import { buildParks } from './lib/parks.ts';
+import { Prop } from './lib/parktypes.ts';
 import { buildHouseboats, buildSeawall, isFloatingStructure, PROMENADE } from './lib/waterfront.ts';
 import { buildFarField, FAR_CACHE_FILES, type FarBlock, type FarLayer } from './lib/farfield.ts';
 import { buildRegion, type RegionBuild } from './lib/highways.ts';
@@ -804,6 +806,12 @@ async function main() {
   const landmarks = buildLandmarks(terrain, piers, pike, monorailLines, canStand, pioneer, poolRings, park, northSites(osm, roads));
   console.log(`landmarks: ${landmarks.names.join(', ')}`);
 
+  // The park pass: footpaths, plazas, courts, playgrounds, furniture and the hand-built park sites.
+  // Decals go to the street marks, solids to the landmarks layer; props and canopy ride in map.json.
+  const footprintCells = footprintRaster(outlines, false);
+  const parkPass = buildParks({ osm, byId, terrain, roads, streetIndex, footprints: footprintCells, poolAt, marks, solids: landmarks.mesh });
+  for (const line of parkPass.log) console.log(`parks: ${line}`);
+
   const ground = classifyGround(parks, terrain, lids.mask, land, streetField.field);
   {
     const counts = [0, 0, 0, 0];
@@ -822,8 +830,17 @@ async function main() {
   console.log(far ? far.summary : 'far field: SKIPPED, its data is not fetched (MAP_FETCH=far pnpm map:fetch)');
   const occupied = footprintRaster([...outlines, ...parts], true);
   for (const { ring } of poolRings) blockRing(occupied, ring);
-  const trees = placeTrees(osm, byId, roads, ground, occupied, streetIndex, terrain, land);
+  const trees = placeTrees(osm, byId, roads, ground, occupied, streetIndex, terrain, land, parkPass.blocked);
+  trees.push(...parkPass.trees);
   const { signs, signals, lamps, hydrants, bins } = placeFurniture(roads, osm.nodes, osm.nodeTags, terrain, streetIndex, freeways);
+  bins.push(...parkPass.bins);
+  // A park lamp within a few metres of a street light is the same light.
+  const parkProps: number[] = [];
+  for (let i = 0; i < parkPass.props.length; i += 6) {
+    const [kind, x, , z] = parkPass.props.slice(i, i + 6);
+    if (kind === Prop.Globe && lamps.some((l) => Math.hypot(l.x - x, l.z - z) < 4)) continue;
+    parkProps.push(...parkPass.props.slice(i, i + 6));
+  }
   // Tree grates: a dark square of soil and iron under each street tree, aligned to the street.
   const GRATE = new THREE.Color('#3f3a33');
   for (const t of trees) {
@@ -884,7 +901,7 @@ async function main() {
   }
   core.add('shore', shore);
   // Undilated building footprints, for the minimap: one bit per cell.
-  core.add('footprints', packBits(footprintRaster(outlines, false), 1));
+  core.add('footprints', packBits(footprintCells, 1));
   // ---------- deferred far field: own file, fetched after the first frame ----------
   const farBin = new BinWriter();
   const farLayers: Record<string, unknown>[] = [];
@@ -1011,6 +1028,7 @@ async function main() {
     lamps,
     hydrants,
     bins,
+    parkProps,
     streets: region ? mergeStreets(exportStreets(roads), region.streets) : exportStreets(roads),
     neighborhoods: NEIGHBORHOODS,
     monorail: landmarks.monorail,

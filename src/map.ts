@@ -2,6 +2,7 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { NIGHT, flatMaterial } from './materials';
+import { parkPropParts, parkPropScale } from './parkprops';
 import { buildSigns, type SignData } from './signs';
 import type { Neighborhood, StreetNetwork } from './streets';
 import { createWater, type Water } from './water';
@@ -44,11 +45,14 @@ export interface MapMeta {
   region: RegionMeta | null;
   spawn: { x: number; z: number; yaw: number };
   signs: SignData[];
-  trees: { x: number; y: number; z: number; s: number; t: number; r: number }[];
+  /** t: 0 broadleaf, 1 conifer, 2 shrub. c: colour class (LEAF_COLORS / NEEDLE_COLORS); absent = default. */
+  trees: { x: number; y: number; z: number; s: number; t: number; r: number; c?: number }[];
   signals: { x: number; y: number; z: number; r: number }[];
   lamps: { x: number; y: number; z: number; r: number }[];
   hydrants: { x: number; y: number; z: number; r: number }[];
   bins: { x: number; y: number; z: number; r: number }[];
+  /** Park furniture and play equipment, flat `[kind, x, y, z, yaw, size]` tuples (PARK_PROPS). */
+  parkProps: number[];
   streets: StreetNetwork;
   neighborhoods: Neighborhood[];
   graph: RouteGraph;
@@ -683,25 +687,43 @@ function scenery(meta: MapMeta, gradient: THREE.Texture): { group: THREE.Group; 
 
   // November in Seattle: evergreens stay dark, a share of the street maples have turned.
   const AUTUMN = ['#c98a2e', '#d6a23a', '#b5532f'].map((c) => new THREE.Color(c));
+  // Colour classes the build gives mapped and curated trees (scripts/lib/species.ts: Leaf and Needle):
+  // maples, oaks, planes and ginkgos have turned; magnolia and the conifers have not. Class 0 is the
+  // default mix; shrubs without a class are glossy evergreens.
+  const LEAF_COLORS = ['', '#cf7a25', '#a8402f', '#d9b23a', '#9a6232', '#2e5a3a', '#b4743a', '#b79a58', '#4e8040'].map((c) => (c ? new THREE.Color(c) : null));
+  const NEEDLE_COLORS = ['', '#3d6560', '#477a3c', '#b4742f'].map((c) => (c ? new THREE.Color(c) : null));
   for (const t of meta.trees) {
     const tile = bucketAt(t.x, t.z);
-    if (t.t === 1) {
+    const shade = 0.9 + ((t.r * 977) % 1) * 0.2;
+    if (t.t === 2) {
+      // A shrub: no trunk, a squat bush standing on the ground.
+      const crown = 2 * t.s;
+      tile.leafy.push({
+        x: t.x, z: t.z,
+        matrix: at(t.x, t.y - 0.02, t.z, t.r, new THREE.Vector3(crown, crown * 0.8, crown)),
+        color: (LEAF_COLORS[t.c ?? 5] ?? LEAF_COLORS[5]!).clone().multiplyScalar(shade),
+      });
+    } else if (t.t === 1) {
       const h = 7 + t.s * 7;
+      const needle = t.c ? NEEDLE_COLORS[t.c] : null;
       tile.trunks.push({ x: t.x, z: t.z, matrix: at(t.x, t.y - 0.2, t.z, t.r, new THREE.Vector3(0.9, 1.6 * t.s, 0.9)) });
       tile.firs.push({
         x: t.x, z: t.z,
         matrix: at(t.x, t.y + 1.2, t.z, t.r, new THREE.Vector3(1.9 * t.s, h / 2.4, 1.9 * t.s)),
-        color: new THREE.Color().setHSL(0.36 + (t.r % 0.3) * 0.1, 0.32, 0.17 + (t.s - 0.75) * 0.06),
+        color: needle ? needle.clone().multiplyScalar(shade) : new THREE.Color().setHSL(0.36 + (t.r % 0.3) * 0.1, 0.32, 0.17 + (t.s - 0.75) * 0.06),
       });
     } else {
       const trunkH = 2.2 * t.s;
       const crown = 3.6 * t.s;
       const pick = (t.r * 1000) % 1;
+      const leaf = t.c ? LEAF_COLORS[t.c] : null;
       tile.trunks.push({ x: t.x, z: t.z, matrix: at(t.x, t.y - 0.2, t.z, t.r, new THREE.Vector3(t.s, trunkH, t.s)) });
       tile.leafy.push({
         x: t.x, z: t.z,
         matrix: at(t.x, t.y + trunkH - 0.4, t.z, t.r, new THREE.Vector3(crown, crown * 0.95, crown)),
-        color: pick < 0.16 ? AUTUMN[Math.floor(pick * 18.75) % AUTUMN.length] : new THREE.Color().setHSL(0.24 + pick * 0.05, 0.42, 0.27 + (t.s - 0.75) * 0.08),
+        color: leaf
+          ? leaf.clone().multiplyScalar(shade)
+          : pick < 0.16 ? AUTUMN[Math.floor(pick * 18.75) % AUTUMN.length] : new THREE.Color().setHSL(0.24 + pick * 0.05, 0.42, 0.27 + (t.s - 0.75) * 0.08),
       });
     }
   }
@@ -718,6 +740,16 @@ function scenery(meta: MapMeta, gradient: THREE.Texture): { group: THREE.Group; 
   furniture(meta.lamps, luminaireGeo, POLE_COLOR, true);
   furniture(meta.hydrants, hydrantGeo, HYDRANT_COLOR, false);
   furniture(meta.bins, binGeo, BIN_COLOR, false);
+  // Park furniture and play equipment: kits scaled by the build's size, baked with the lamps and bins.
+  const parkProps = meta.parkProps ?? [];
+  for (let i = 0; i + 5 < parkProps.length; i += 6) {
+    const [kind, x, y, z, r, size] = parkProps.slice(i, i + 6);
+    const parts = parkPropParts(kind, size);
+    if (!parts) continue;
+    const tile = bucketAt(x, z);
+    const scale = parkPropScale(kind, size);
+    for (const part of parts) (part.glow ? tile.soft : tile.cast).push({ geo: part.geo, color: part.color, matrix: at(x, y, z, r, scale), glow: part.glow });
+  }
 
   const trunkFine = trunkGeo(5);
   const trunkCoarse = trunkGeo(4);

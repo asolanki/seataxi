@@ -14,6 +14,7 @@ import {
 } from './mapdata.ts';
 import { ARENA, blockText, LANDMARK_CLEARINGS, LANDMARK_WAYS, MASSINGS, SPHERES, type Massing } from './landmarks.ts';
 import { poiSigns } from './routes.ts';
+import { speciesOf } from './species.ts';
 import type { Road } from './streets.ts';
 
 /** Hand-built massings by the OSM way they stand in for. */
@@ -1903,8 +1904,12 @@ export function footprintRaster(footprints: Footprint[], dilate: boolean): Uint8
 }
 
 // ---------- trees ----------
-/** t: 1 = conifer. g: street trees stand in a sidewalk grate, aligned to this heading. */
-export interface Tree { x: number; y: number; z: number; s: number; t: number; r: number; g?: number }
+/**
+ * t: 0 = broadleaf, 1 = conifer, 2 = shrub (no trunk, a bush at the ground). c: the colour class the
+ * runtime paints (Leaf or Needle in species.ts); omitted for the default look. g: street trees stand
+ * in a sidewalk grate, aligned to this heading.
+ */
+export interface Tree { x: number; y: number; z: number; s: number; t: number; r: number; g?: number; c?: number }
 
 /** Ground classes in map.bin, 2 bits per cell. Keep in sync with `Ground` in build-map.ts. */
 const GROUND_PARK = 1;
@@ -1984,12 +1989,17 @@ const DENSE_PARK = /Volunteer Park|Lake View Cemetery|Cal Anderson Park|Washingt
  * with open lawns and a 9 m candidate grid, Cal Anderson is mostly lawn, and Madrona/Leschi
  * are evergreen ravines. `scale` multiplies the lawn/wood cover dice.
  */
-const CANOPY_STYLE = (name: string): { step: number; conifer: number; scale: number } => {
-  if (name === 'Cal Anderson Park') return { step: 7, conifer: 0.2, scale: 1 };
-  if (name === 'Washington Park Arboretum') return { step: 7, conifer: 0.34, scale: 1 };
-  if (name === 'Japanese Garden') return { step: 8, conifer: 0.4, scale: 0.6 };
-  if (name === 'Madrona Park' || name === 'Leschi Park') return { step: 7, conifer: 0.55, scale: 1 };
-  return { step: 7, conifer: 0.48, scale: 1 };
+/** Colour classes (species.ts Leaf and Needle) a park's scattered canopy is drawn from. */
+interface CanopyStyle { step: number; conifer: number; scale: number; leaf?: number[]; needle?: number[] }
+const CANOPY_STYLE = (name: string): CanopyStyle => {
+  // Cal Anderson: a hedge-maple arc and plane-lined edges, yellow-brown in November, few conifers.
+  if (name === 'Cal Anderson Park') return { step: 7, conifer: 0.2, scale: 1, leaf: [1, 3, 3, 7, 0], needle: [0, 0, 2] };
+  if (name === 'Washington Park Arboretum') return { step: 7, conifer: 0.34, scale: 1, leaf: [1, 2, 3, 4, 6, 0, 5], needle: [0, 1, 2, 3] };
+  if (name === 'Japanese Garden') return { step: 8, conifer: 0.4, scale: 0.6, leaf: [2, 1, 6, 0], needle: [0, 2] };
+  if (name === 'Madrona Park' || name === 'Leschi Park') return { step: 7, conifer: 0.55, scale: 1, leaf: [1, 3, 8, 0], needle: [0, 0, 2] };
+  // Volunteer Park and Lake View: Olmsted conifers (spruce, cedar, sequoia) among copper beech, oak, plane and maple.
+  if (name === 'Volunteer Park') return { step: 7, conifer: 0.48, scale: 1, leaf: [1, 1, 4, 4, 7, 3, 0, 0], needle: [0, 0, 0, 1, 2] };
+  return { step: 7, conifer: 0.48, scale: 1, leaf: [1, 3, 4, 0], needle: [0, 0, 1, 2] };
 };
 
 /** Bucket size (m) for the bridge-deck probe. */
@@ -2058,6 +2068,8 @@ export function placeTrees(
   streets: StreetProbe,
   terrain: Float32Array,
   land: ResidentialLand,
+  /** Cells the park pass drew on (paths, plazas, beds, furniture): scattered canopy stays off them. */
+  parkBlocked: Uint8Array,
 ): Tree[] {
   const { nodes, nodeTags } = osm;
   const trees: Tree[] = [];
@@ -2065,7 +2077,8 @@ export function placeTrees(
   // A street tree in front of a shop board hides the shop's name (Madrona Arms' board sat
   // behind a maple). Keep the 4 m in front of every sign clear; the boards are the retail read.
   const signPoints = poiSigns(osm);
-  const blocked = (x: number, z: number) => {
+  // Mapped trees and rows ignore the park pass's cells: a surveyed tree stands where it stands.
+  const blocked = (x: number, z: number, surveyed = false) => {
     if (signPoints.some((s) => Math.hypot(s.x - x, s.z - z) < 4)) return true;
     const c = Math.round((x - X0) / CELL);
     const r = Math.round((z - Z0) / CELL);
@@ -2074,11 +2087,16 @@ export function placeTrees(
     // Piers and houseboats are not planting beds, and a lake-edge park polygon can reach past
     // the shore: never stand a tree on the seabed, where it would grow out of the water.
     if (sampleGrid(terrain, x, z) <= SEABED + 0.5) return true;
+    if (!surveyed && parkBlocked[r * COLS + c] === 1) return true;
     return occupied[r * COLS + c] === 1 || streets.clearance(x, z, -1) < 0.8;
   };
   const underDeck = deckOverhead(roads);
-  const push = (x: number, z: number, seed: number, coniferBias: number, grate?: number, size = 1, out: Tree[] = trees) => {
-    if (blocked(x, z)) return;
+  /** `style`: a colour class, or per-kind class lists to draw from. `surveyed`: an OSM tree or row. */
+  const push = (
+    x: number, z: number, seed: number, coniferBias: number, grate?: number, size = 1, out: Tree[] = trees,
+    style: number | { leaf?: number[]; needle?: number[] } = 0, surveyed = false,
+  ) => {
+    if (blocked(x, z, surveyed)) return;
     const h = hash01(seed);
     const y = sampleGrid(terrain, x, z);
     const s = (0.75 + hash01(seed + 3) * 0.6) * size;
@@ -2088,9 +2106,16 @@ export function placeTrees(
     const top = t === 1 ? 8.2 + 7 * s : 6.9 * s - 0.4;
     const reach = (t === 1 ? 1.9 * s : 3.3 * s) + 0.5;
     if (underDeck(x, z, y, top, reach)) return;
-    out.push({ x, y, z, s, t, r: hash01(seed + 7) * Math.PI * 2, g: grate });
+    const list = typeof style === 'number' ? null : t === 1 ? style.needle : style.leaf;
+    const c = typeof style === 'number' ? style : list?.length ? list[Math.floor(hash01(seed + 11) * list.length)] : 0;
+    out.push({ x, y, z, s, t, r: hash01(seed + 7) * Math.PI * 2, g: grate, ...(c ? { c } : {}) });
   };
   const coniferBias = (tags: Tags) => (CONIFER.test(`${tags.genus ?? ''} ${tags.species ?? ''} ${tags.taxon ?? ''}`) ? 0.95 : 0.1);
+  /** A surveyed tree: its tags decide conifer or broadleaf, its size and its November colour. */
+  const pushMapped = (x: number, z: number, seed: number, tags: Tags) => {
+    const sp = speciesOf(tags);
+    push(x, z, seed, sp ? (sp.conifer ? 1 : 0) : coniferBias(tags), undefined, sp?.size ?? 1, trees, sp?.style ?? 0, true);
+  };
 
   // Mapped trees, and a coarse grid of where they stand (for the lawn scatter).
   const MAP_CELL = MAPPED_TREE_CLEARANCE;
@@ -2110,7 +2135,7 @@ export function placeTrees(
   for (const [id, [x, z]] of nodes) {
     const tags = nodeTags.get(id);
     if (tags?.natural !== 'tree') continue;
-    push(x, z, id, coniferBias(tags));
+    pushMapped(x, z, id, tags);
     markMapped(x, z);
   }
   // Tree rows: one tree every ~8 m along the way.
@@ -2124,7 +2149,7 @@ export function placeTrees(
       for (let k = i === 1 ? 0 : 1; k <= n; k++) {
         const x = ax + ((bx - ax) * k) / n;
         const z = az + ((bz - az) * k) / n;
-        push(x, z, w.id * 17 + i * 101 + k, coniferBias(w.tags));
+        pushMapped(x, z, w.id * 17 + i * 101 + k, w.tags);
         markMapped(x, z);
       }
     }
@@ -2191,7 +2216,7 @@ export function placeTrees(
         const k = r * COLS + c;
         const keep = (cover[k] === Cover.Paved ? 0 : cover[k] === Cover.Wooded ? 0.55 : cover[k] === Cover.Lawn ? 0.22 : 0.35) * style.scale;
         if (rnd() > keep || nearMapped(x, z)) continue;
-        push(x, z, Math.round(x * 11 + z * 7 + 3), style.conifer, undefined, 1.15, canopy);
+        push(x, z, Math.round(x * 11 + z * 7 + 3), style.conifer, undefined, 1.15, canopy, style);
       }
     }
   }

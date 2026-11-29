@@ -100,6 +100,46 @@ async function fetchOsm(): Promise<void> {
 }
 
 /**
+ * Park details the core query above never asked for: picnic tables, playground equipment,
+ * fitness stations, fire pits and boulders, and natural=tree_row (placeTrees has always read
+ * tree rows, but nothing fetched them). A few hundred KB, so it lives in the repo next to the
+ * code that reads it (scripts/data/osm-parks.json, merged by loadOsm) rather than in the pinned
+ * data snapshot; fold it into osm.json whenever the snapshot is next republished.
+ */
+function parkDetailQuery(bbox: string): string {
+  return `[out:json][timeout:300];
+(
+  node["leisure"~"^(picnic_table|fitness_station|firepit)$"](${bbox});
+  node["playground"](${bbox});
+  way["playground"](${bbox});
+  way["leisure"~"^(fitness_station|dog_park)$"](${bbox});
+  node["natural"~"^(rock|stone)$"](${bbox});
+  way["natural"="tree_row"](${bbox});
+);
+out body;
+>;
+out skel qt;`;
+}
+
+async function fetchParkDetails(): Promise<void> {
+  const out = new URL('./data/osm-parks.json', import.meta.url);
+  const elements = await fetchTiles('osm-parks', AREA, CORE_OSM_TILES, parkDetailQuery);
+  if (!elements) {
+    console.log('osm-parks: cached in data/cache; scripts/data/osm-parks.json is the committed copy');
+    return;
+  }
+  await mkdir(new URL('./data/', import.meta.url), { recursive: true });
+  await writeFile(out, JSON.stringify({ elements }));
+  const count = (pred: (el: OsmElement) => boolean) => elements.filter(pred).length;
+  console.log(
+    `scripts/data/osm-parks.json: ${(statSync(out).size / 1e3).toFixed(0)} KB, ` +
+    `${count((el) => el.tags?.leisure === 'picnic_table')} picnic tables, ` +
+    `${count((el) => !!el.tags?.playground)} playground pieces, ` +
+    `${count((el) => el.tags?.natural === 'tree_row')} tree rows`,
+  );
+}
+
+/**
  * Whether a cached core DEM file is the tile we are about to ask for. The 3DEP box is grown in
  * latitude by adjustAspectRatio, so a tile only has to cover its box; the pixel count must match
  * exactly, or loadDem's fixed resolution would stitch it in at the wrong place.
@@ -611,6 +651,7 @@ const which = process.env.MAP_FETCH;
 // Overpass work (osm, then far, horizon, then region) runs serially; 3DEP downloads run alongside.
 const overpassJobs = async () => {
   if (!which || which === 'osm') await withRetry('overpass', fetchOsm);
+  if (!which || which === 'parks') await withRetry('overpass parks', fetchParkDetails);
   if (!which || which === 'far') await fetchFar();
   if (which === 'horizon') await fetchHorizon();
   if (!which || which === 'region') await fetchRegionOsm();
