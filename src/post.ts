@@ -47,6 +47,9 @@ const DEPTH_HELPERS = /* glsl */ `
     return v.xyz / v.w;
   }`;
 
+/** Samples in the contact-shading kernel below. */
+const AO_KERNEL_SIZE = 12;
+
 /**
  * A hemisphere of 12 cosine-ish samples in tangent space. Varied lengths (0.35–1× radius)
  * give soft contact shading instead of a hard ring.
@@ -88,6 +91,8 @@ export class PostFX {
 
   private width = 1;
   private height = 1;
+  /** Bloom blur rounds per frame: 2 is the full glow, 1 drops the wide halo (phones). */
+  private bloomRounds = 2;
 
   constructor(private readonly renderer: THREE.WebGLRenderer) {
     const size = renderer.getDrawingBufferSize(new THREE.Vector2());
@@ -206,6 +211,7 @@ export class PostFX {
         radius: { value: AO_RADIUS },
         fadeNear: { value: AO_FADE_NEAR },
         fadeFar: { value: AO_FADE_FAR },
+        aoTaps: { value: AO_KERNEL_SIZE },
       },
       vertexShader: SCREEN_VERT,
       fragmentShader: /* glsl */ `
@@ -213,6 +219,7 @@ export class PostFX {
         uniform vec2 texel;
         uniform mat4 proj;
         uniform float radius, fadeNear, fadeFar;
+        uniform int aoTaps;
         varying vec2 vUv;
         ${DEPTH_HELPERS}
         ${AO_KERNEL}
@@ -247,7 +254,8 @@ export class PostFX {
           vec3 b2 = -t * sa + b * ca;
 
           float occ = 0.0;
-          for (int i = 0; i < 12; i++) {
+          for (int i = 0; i < ${AO_KERNEL_SIZE}; i++) {
+            if (i >= aoTaps) break;
             vec3 dir = t2 * AO_KERNEL[i].x + b2 * AO_KERNEL[i].y + n * AO_KERNEL[i].z;
             vec4 clip = proj * vec4(pC + dir * radius, 1.0);
             if (clip.w <= 0.001) continue;
@@ -261,7 +269,8 @@ export class PostFX {
             float ndv = dot(n, v) * inversesqrt(vv);
             occ += max(ndv - 0.04, 0.0) * (1.0 - vv / (radius * radius));
           }
-          float ao = 1.0 - clamp(occ * 0.52, 0.0, 0.8);
+          // Fewer taps see proportionally less occlusion: scale it back up so the shading keeps its weight.
+          float ao = 1.0 - clamp(occ * 0.52 * (${AO_KERNEL_SIZE}.0 / float(aoTaps)), 0.0, 0.8);
           ao = mix(ao, 1.0, smoothstep(fadeNear, fadeFar, z));
           gl_FragColor = vec4(vec3(ao), 1.0);
         }`,
@@ -344,6 +353,17 @@ export class PostFX {
     this.resize(size.x, size.y);
   }
 
+  /** Contact-shading samples per pixel (up to the kernel's 12), MSAA samples and bloom rounds: the phone tier trims all three. */
+  setLook(aoTaps: number, samples: number, bloomRounds: number) {
+    this.aoMat.uniforms.aoTaps.value = Math.max(1, Math.min(AO_KERNEL_SIZE, aoTaps));
+    this.bloomRounds = bloomRounds;
+    if (samples !== this.target.samples) {
+      // The render target is rebuilt on its next use with the new sample count.
+      this.target.samples = samples;
+      this.target.dispose();
+    }
+  }
+
   setSize(width: number, height: number) {
     const dpr = this.renderer.getPixelRatio();
     this.resize(width * dpr, height * dpr);
@@ -413,14 +433,16 @@ export class PostFX {
       this.blurMat.uniforms.dir.value.set(0, 1);
       this.pass(this.blurMat, this.bloomA);
 
-      this.blurMat.uniforms.tInput.value = this.bloomA.texture;
-      this.blurMat.uniforms.dir.value.set(1, 0);
-      this.blurMat.uniforms.texel.value.multiplyScalar(BLOOM_WIDE);
-      this.pass(this.blurMat, this.bloomB);
-      this.blurMat.uniforms.tInput.value = this.bloomB.texture;
-      this.blurMat.uniforms.dir.value.set(0, 1);
-      this.pass(this.blurMat, this.bloomA);
-      this.blurMat.uniforms.texel.value.set(1 / Math.max(1, Math.floor(this.width / 4)), 1 / Math.max(1, Math.floor(this.height / 4)));
+      if (this.bloomRounds > 1) {
+        this.blurMat.uniforms.tInput.value = this.bloomA.texture;
+        this.blurMat.uniforms.dir.value.set(1, 0);
+        this.blurMat.uniforms.texel.value.multiplyScalar(BLOOM_WIDE);
+        this.pass(this.blurMat, this.bloomB);
+        this.blurMat.uniforms.tInput.value = this.bloomB.texture;
+        this.blurMat.uniforms.dir.value.set(0, 1);
+        this.pass(this.blurMat, this.bloomA);
+        this.blurMat.uniforms.texel.value.set(1 / Math.max(1, Math.floor(this.width / 4)), 1 / Math.max(1, Math.floor(this.height / 4)));
+      }
     }
 
     this.pass(this.finalMat, null);

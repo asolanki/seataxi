@@ -784,6 +784,10 @@ export class StreamWorld implements HeightSampler {
   private readonly slowSteps: { label: string; ms: number }[] = [];
   private nearMarked = false;
   private firstFrameMarked = false;
+  /** Rings and per-frame decode time: the constants above, or smaller ones on a phone (setBudget). */
+  private loadRadius = LOAD_RADIUS;
+  private unloadRadius = UNLOAD_RADIUS;
+  private decodeMs = DECODE_BUDGET_MS;
 
   constructor(
     private readonly scene: THREE.Scene,
@@ -1095,10 +1099,10 @@ export class StreamWorld implements HeightSampler {
     for (const meta of this.map.tiles.list) {
       const dist = tileDistance(meta, size, this.focus.x, this.focus.y);
       const wasPending = this.pending.has(meta.id);
-      if (dist <= LOAD_RADIUS) {
+      if (dist <= this.loadRadius) {
         if (!wasPending && !this.loaded.has(meta.id) && !this.inflight.has(meta.id)) this.pending.set(meta.id, dist);
         else if (wasPending) this.pending.set(meta.id, dist);
-      } else if (wasPending && dist > LOAD_RADIUS * QUEUE_SLACK) {
+      } else if (wasPending && dist > this.loadRadius * QUEUE_SLACK) {
         this.pending.delete(meta.id);
       }
     }
@@ -1137,7 +1141,7 @@ export class StreamWorld implements HeightSampler {
    * keeps every frame under the budget while a 6 MB ring comes in.
    */
   private decodeBudgeted() {
-    const until = performance.now() + DECODE_BUDGET_MS;
+    const until = performance.now() + this.decodeMs;
     while (performance.now() < until) {
       if (this.jobs.length > 0) {
         const job = this.jobs.shift()!;
@@ -1160,7 +1164,7 @@ export class StreamWorld implements HeightSampler {
       const item = this.ready.shift()!;
       if (this.loaded.has(item.meta.id) || this.staged.has(item.meta.id)) continue;
       const size = this.map.tiles.size;
-      if (tileDistance(item.meta, size, this.focus.x, this.focus.y) > UNLOAD_RADIUS) continue;
+      if (tileDistance(item.meta, size, this.focus.x, this.focus.y) > this.unloadRadius) continue;
       this.enqueueTile(openStreamTile(item.buffer, item.meta));
     }
   }
@@ -1270,7 +1274,7 @@ export class StreamWorld implements HeightSampler {
   private release() {
     const size = this.map.tiles.size;
     for (const [id, tile] of this.loaded) {
-      if (tileDistance(tile.meta, size, this.focus.x, this.focus.y) <= UNLOAD_RADIUS) continue;
+      if (tileDistance(tile.meta, size, this.focus.x, this.focus.y) <= this.unloadRadius) continue;
       for (const mesh of tile.meshes) {
         this.scene.remove(mesh);
         mesh.geometry.dispose();
@@ -1297,7 +1301,7 @@ export class StreamWorld implements HeightSampler {
   private caughtUp(): boolean {
     const size = this.map.tiles.size;
     for (const meta of this.map.tiles.list) {
-      if (tileDistance(meta, size, this.focus.x, this.focus.y) <= LOAD_RADIUS && !this.loaded.has(meta.id)) return false;
+      if (tileDistance(meta, size, this.focus.x, this.focus.y) <= this.loadRadius && !this.loaded.has(meta.id)) return false;
     }
     return true;
   }
@@ -1581,8 +1585,15 @@ export class StreamWorld implements HeightSampler {
     );
   }
 
+  /** Smaller rings and a shorter decode slice for a phone (see RenderTier): fewer tiles resident, less main-thread work per frame. */
+  setBudget(loadRadius: number, unloadRadius: number, decodeMs: number) {
+    this.loadRadius = loadRadius;
+    this.unloadRadius = unloadRadius;
+    this.decodeMs = decodeMs;
+  }
+
   /** Resolve once every tile within `radius` of (x, z) is resident (dev checks and the far-field gate). */
-  async waitForArea(x: number, z: number, radius = LOAD_RADIUS): Promise<void> {
+  async waitForArea(x: number, z: number, radius = this.loadRadius): Promise<void> {
     const size = this.map.tiles.size;
     for (;;) {
       // Drive the stream from the wait's own point when the main loop is paused or behind.

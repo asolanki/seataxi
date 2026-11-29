@@ -29,7 +29,7 @@ import { FREE_DRIVE_WEATHER, SHIFT_WEATHER, Weather } from './weather';
 import { StreetLife } from './streetlife';
 import { Traffic } from './traffic';
 import { Encampments } from './encampments';
-import { AdaptiveResolution, Profiler } from './perf';
+import { AdaptiveResolution, COARSE_POINTER, DESKTOP_TIER, PHONE_TIER, Profiler, type RenderTier } from './perf';
 import { Menu, type Quality, type Settings } from './menu';
 import { Wallet } from './wallet';
 import { applyUiScale } from './ui';
@@ -46,10 +46,11 @@ const loading = showLoading();
 const [, map] = await Promise.all([RAPIER.init(), loadMap(loading.progress)]);
 
 const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
-// Post-processing is per-pixel; 1.5x keeps Retina crisp without quadrupling the fill cost.
-// `resolution.scale` (perf.ts) lowers it further whenever the GPU can't hold 120 fps.
-const MAX_PIXEL_RATIO = 1.5;
-renderer.setPixelRatio(Math.min(devicePixelRatio, MAX_PIXEL_RATIO));
+// Post-processing is per-pixel: the tier (perf.ts) caps the pixel ratio (1.5 on desktop keeps Retina crisp
+// without quadrupling the fill cost; phones get less). `resolution.scale` lowers it further whenever the
+// GPU can't hold the frame rate.
+let maxPixelRatio = DESKTOP_TIER.maxPixelRatio;
+renderer.setPixelRatio(Math.min(devicePixelRatio, maxPixelRatio));
 renderer.setSize(innerWidth, innerHeight);
 applyUiScale(innerWidth, innerHeight);
 renderer.shadowMap.enabled = true;
@@ -75,13 +76,13 @@ scene.add(sun, sun.target);
 const SUN_DISTANCE = 400;
 // Shadow-map texel grid in light space. The shadow frustum follows the car; snapping its
 // center to whole texels stops shadow edges from crawling across walls as you drive.
-const SHADOW_TEXEL = (sun.shadow.camera.right - sun.shadow.camera.left) / sun.shadow.mapSize.x;
+let shadowTexel = (sun.shadow.camera.right - sun.shadow.camera.left) / sun.shadow.mapSize.x;
 const LIGHT_RIGHT = new THREE.Vector3().crossVectors(SUN_DIR, new THREE.Vector3(0, 1, 0)).normalize();
 const LIGHT_UP = new THREE.Vector3().crossVectors(LIGHT_RIGHT, SUN_DIR).normalize();
 const shadowFocus = new THREE.Vector3();
 const snapToTexel = (axis: THREE.Vector3) => {
   const d = shadowFocus.dot(axis);
-  shadowFocus.addScaledVector(axis, Math.round(d / SHADOW_TEXEL) * SHADOW_TEXEL - d);
+  shadowFocus.addScaledVector(axis, Math.round(d / shadowTexel) * shadowTexel - d);
 };
 
 const gradient = toonGradient();
@@ -95,9 +96,25 @@ const world = buildMap(scene, physics, gradient, renderer, map, SUN_DIR, HORIZON
 physics.step();
 const { spawn } = map.meta;
 const car = new Car(physics, scene, gradient, { position: new THREE.Vector3(spawn.x, 1000, spawn.z), yaw: spawn.yaw });
+/** The taxi's shadow casters and their size (m across): a phone keeps only the big ones (see RenderTier.shadowMinPart). */
+const carParts: { mesh: THREE.Mesh; size: number }[] = [];
+{
+  const scale = new THREE.Vector3();
+  car.mesh.updateWorldMatrix(true, true);
+  car.mesh.traverse((o) => {
+    if (!(o instanceof THREE.Mesh) || !o.castShadow) return;
+    o.geometry.computeBoundingSphere();
+    o.getWorldScale(scale);
+    carParts.push({ mesh: o, size: o.geometry.boundingSphere!.radius * 2 * Math.max(scale.x, scale.y, scale.z) });
+  });
+}
 /** Boost ignition shockwave, light trails, screen-edge heat. */
 const boostFX = new BoostFX(scene, car);
 let wasBoosting = false;
+/** Rolling backwards faster than this (m/s) lights the R cue; it drops once the taxi is back near a stop. */
+const REVERSE_ON = -1;
+const REVERSE_OFF = -0.3;
+let reversing = false;
 document.getElementById('attribution-data')!.textContent = map.meta.attribution;
 // Headlights: one spot ahead of the bumper, off by day (see setTimeOfDay).
 const HEADLIGHT_INTENSITY = 260;
@@ -343,14 +360,17 @@ function updateFareHud(dt: number) {
     : game.phase === 'ended' ? 'Dispatch has logged off.' : 'Free drive. Go online to take rides.';
   appIntro.hidden = active;
   startButton.hidden = active || challenges.racing;
-  startButton.textContent = game.phase === 'ended' ? 'Go online again · Enter' : 'Go online · Enter';
+  // Keyboard hints (the Enter on the start button, Tab in the dispatch notice) are for keyboards.
+  const touch = document.body.classList.contains('touch');
+  const enter = touch ? '' : ' · Enter';
+  startButton.textContent = game.phase === 'ended' ? `Go online again${enter}` : `Go online${enter}`;
   const rating = game.rating;
   appRating.textContent = rating ? `★ ${rating.toFixed(2)}` : '';
   clockOut.hidden = menuClockOut.hidden = !active;
   // SeaTaxi's notices land on the windshield, big, long enough to read; alerts in red.
   if (game.noticeSeq !== shownNotice) {
     shownNotice = game.noticeSeq;
-    toastText.textContent = game.message;
+    toastText.textContent = touch ? game.message.replace('Tab picks which one', 'Tap a rider to pick which one') : game.message;
     toast.classList.toggle('alert', game.messageTone === 'alert');
     toast.hidden = false;
     restart(toast);
@@ -434,6 +454,10 @@ function updateOffers() {
     offersKey = key;
     offersEl.replaceChildren(...game.offers.map((o) => {
       const li = document.createElement('li');
+      // Tap a rider to lead the route to them (Tab does the same, one rider at a time).
+      li.addEventListener('click', () => {
+        for (let n = game.offers.length; n > 0 && game.focused !== o; n--) game.cycleFocus();
+      });
       li.style.setProperty('--tier', TIER_COLORS[o.tier]);
       if (!seenOffers.has(o.id)) { seenOffers.add(o.id); li.classList.add('fresh'); }
       const face = document.createElement('canvas');
@@ -632,7 +656,7 @@ function resize() {
   const width = Math.max(1, innerWidth), height = Math.max(1, innerHeight);
   camera.aspect = width / height;
   camera.updateProjectionMatrix();
-  renderer.setPixelRatio(Math.min(devicePixelRatio, MAX_PIXEL_RATIO) * resolution.scale);
+  renderer.setPixelRatio(Math.min(devicePixelRatio, maxPixelRatio) * resolution.scale);
   renderer.setSize(width, height);
   post.setSize(width, height);
   applyUiScale(width, height);
@@ -654,9 +678,39 @@ let accumulator = 0;
 /** The first frame has been drawn: the loading screen is gone and the far field streams in. */
 let started = false;
 let effectTime = 0;
+let minimapFrame = 0;
 
-/** Pixel-ratio scale per graphics preset; Auto lets AdaptiveResolution decide. */
-const QUALITY_SCALE: Record<Quality, number | null> = { auto: null, high: 1, balanced: 0.8, low: 0.6 };
+/**
+ * The graphics presets: a render tier (pixels, passes, shadows, far detail, streaming: see RenderTier
+ * in perf.ts) and a fixed resolution scale (null: the governor decides). Auto picks the tier from the
+ * device, so a phone gets Phone and a desktop gets the original look; High, Balanced and Low are the
+ * desktop tier at fixed scales; Phone can be picked anywhere.
+ */
+const PRESETS: Record<Quality, { tier: RenderTier; scale: number | null }> = {
+  auto: { tier: COARSE_POINTER ? PHONE_TIER : DESKTOP_TIER, scale: null },
+  high: { tier: DESKTOP_TIER, scale: 1 },
+  balanced: { tier: DESKTOP_TIER, scale: 0.8 },
+  low: { tier: DESKTOP_TIER, scale: 0.6 },
+  phone: { tier: PHONE_TIER, scale: null },
+};
+let tier = DESKTOP_TIER;
+/** Switch the render tier: the canvas size, MSAA, shadow map and box, post passes, far-field reach and tile streaming. */
+function applyTier(next: RenderTier) {
+  tier = next;
+  maxPixelRatio = next.maxPixelRatio;
+  resize();
+  post.setLook(next.aoTaps, next.msaa, next.bloomRounds);
+  // The shadow map is rebuilt at its new size on the next render.
+  sun.shadow.map?.dispose();
+  sun.shadow.map = null;
+  sun.shadow.mapSize.set(next.shadowMap, next.shadowMap);
+  Object.assign(sun.shadow.camera, { left: -next.shadowHalf, right: next.shadowHalf, top: next.shadowHalf, bottom: -next.shadowHalf });
+  sun.shadow.camera.updateProjectionMatrix();
+  shadowTexel = (2 * next.shadowHalf) / next.shadowMap;
+  for (const part of carParts) part.mesh.castShadow = part.size >= next.shadowMinPart;
+  world.setBudget(next);
+  resolution.setTuning(next.governor);
+}
 /** A timed run clears the buses and most of the queueing traffic; free drive gets the weekday back. */
 const FREE_TRAFFIC_MIX = { sedan: 40, delivery: 10, wayfare: 6, subaru: 8, shuttle: 3, bus: 3, gig: 8 };
 const CHALLENGE_TRAFFIC_MIX = { sedan: 22, delivery: 5, wayfare: 3, subaru: 4, shuttle: 0, bus: 0, gig: 4 };
@@ -671,7 +725,9 @@ const challenges = new Challenges(scene, router, map.meta.places, game, car, {
 const menu = new Menu(() => minimap.expanded || challenges.modal);
 menu.onPanel = (panel) => { if (panel === 'challenges') challenges.refreshMenu(); };
 const applySettings = (s: Settings) => {
-  resolution.setFixed(QUALITY_SCALE[s.quality]);
+  const preset = PRESETS[s.quality];
+  if (preset.tier !== tier) applyTier(preset.tier);
+  resolution.setFixed(preset.scale);
   audio.setVolume(s.volume);
 };
 menu.onChange = applySettings;
@@ -762,6 +818,9 @@ renderer.setAnimationLoop((now) => {
   car.setBoost(t.boosting);
   if (t.boosting && !wasBoosting) juice.kick(0.25); // ignition shove
   wasBoosting = t.boosting;
+  // Rolling backwards lights the R cue (on the touch stick and the speed readout); the Boost button fills with the meter.
+  reversing = reversing ? t.forwardSpeed < REVERSE_OFF : t.forwardSpeed < REVERSE_ON;
+  input.setCues({ reversing, charge: override.charge, boosting: t.boosting });
   audio.update(dt, sound);
   if (!paused && (jolts.impact > 1 || jolts.landing > 4)) audio.impact(Math.max(jolts.impact, jolts.landing * 0.4) / 15);
   if (!paused && (jolts.impact > 1 || jolts.landing > 4)) {
@@ -840,7 +899,7 @@ renderer.setAnimationLoop((now) => {
   profiler.section('navigation');
   navigation.update(car.mesh.position, camera.position, game, map.meta.graph, effectTime, dt);
   profiler.section('minimap');
-  if (!flying) minimap.draw(car.mesh.position.x, car.mesh.position.z, heading.x, heading.z, car.speed);
+  if (!flying && ++minimapFrame % tier.minimapEvery === 0) minimap.draw(car.mesh.position.x, car.mesh.position.z, heading.x, heading.z, car.speed);
   profiler.section('render');
   profiler.gpuBegin();
   post.render(scene, camera);
@@ -853,4 +912,4 @@ renderer.setAnimationLoop((now) => {
   }
 });
 
-if (import.meta.env.DEV) Object.assign(window, { __game: { car, physics, scene, camera, renderer, post, sun, game, router, minimap, audio, stunts, override, streets, surroundings, world, map, gradient, streetLife, traffic, weather, encampments, profiler, resolution, challenges, fly, setFreeCam } });
+if (import.meta.env.DEV) Object.assign(window, { __game: { car, physics, scene, camera, renderer, post, sun, game, router, minimap, audio, stunts, override, streets, surroundings, world, map, gradient, streetLife, traffic, weather, encampments, profiler, resolution, challenges, fly, input, setFreeCam, applyTier, DESKTOP_TIER, PHONE_TIER } });
