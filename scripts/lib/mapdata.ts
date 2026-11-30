@@ -7,6 +7,8 @@ import { readFile } from 'node:fs/promises';
 import { fromArrayBuffer } from 'geotiff';
 import * as THREE from 'three';
 import { AREA, CACHE_DIR } from '../area.ts';
+import { metroDem } from './metrodem.ts';
+import { CELL_OSM_FILTER, loadOsmPbf } from './osmpbf.ts';
 
 export const CELL = 2;
 export const WATER_DEM = 0.2; // DEM at or below this is Elliott Bay
@@ -37,10 +39,27 @@ export const DEPTH = (AREA.north - AREA.south) * M_PER_DEG_LAT;
 // where it was, and the grown area is covered without moving the projection.
 const [westX, northZ] = project(AREA.west, AREA.north);
 const [eastX, southZ] = project(AREA.east, AREA.south);
-export const X0 = Math.floor(westX / CELL) * CELL;
-export const X1 = Math.ceil(eastX / CELL) * CELL;
-export const Z0 = Math.floor(northZ / CELL) * CELL;
-export const Z1 = Math.ceil(southZ / CELL) * CELL;
+/**
+ * A metro cell build gives the grid exactly, in game metres: MAP_GRID="x0,z0,x1,z1" (with MAP_AREA,
+ * scripts/area.ts, the same rectangle in degrees). Rounding AREA's degrees back to metres could land
+ * a cell's grid one 2 m step off its neighbour's; metres given verbatim cannot. scripts/metro-build.ts
+ * puts every cell's grid on today's 8 m coarse lattice, so cell tiles crop exactly where the core's do.
+ */
+const GRID = (() => {
+  const v = process.env.MAP_GRID?.split(',').map(Number);
+  if (!v) return null;
+  if (v.length !== 4 || v.some((n) => !Number.isInteger(n) || n % CELL) || v[0] >= v[2] || v[1] >= v[3]) {
+    throw new Error(`MAP_GRID must be x0,z0,x1,z1 in whole ${CELL} m steps (got "${process.env.MAP_GRID}")`);
+  }
+  if (Math.abs(v[0] - westX) > CELL || Math.abs(v[1] - northZ) > CELL || Math.abs(v[2] - eastX) > CELL || Math.abs(v[3] - southZ) > CELL) {
+    throw new Error(`MAP_GRID ${v.join(',')} is not MAP_AREA's rectangle (${[westX, northZ, eastX, southZ].map((n) => n.toFixed(1)).join(',')})`);
+  }
+  return v;
+})();
+export const X0 = GRID ? GRID[0] : Math.floor(westX / CELL) * CELL;
+export const X1 = GRID ? GRID[2] : Math.ceil(eastX / CELL) * CELL;
+export const Z0 = GRID ? GRID[1] : Math.floor(northZ / CELL) * CELL;
+export const Z1 = GRID ? GRID[3] : Math.ceil(southZ / CELL) * CELL;
 export const COLS = Math.round((X1 - X0) / CELL) + 1;
 export const ROWS = Math.round((Z1 - Z0) / CELL) + 1;
 
@@ -66,8 +85,18 @@ export const hash01 = (n: number) => {
 // ---------- terrain ----------
 interface DemTile { west: number; south: number; east: number; north: number; w: number; h: number; data: Float32Array }
 
-/** Read the 2x2 tile grid fetch-data.ts wrote and stitch it into one lon/lat raster. */
-async function loadDem() {
+/**
+ * Read the 2x2 tile grid fetch-data.ts wrote and stitch it into one lon/lat raster. MAP_DEM=metro
+ * (metro cell builds) reads the 2 m metro tiles under data/cache/metro instead, the ones that meet
+ * the grid.
+ */
+async function loadDem(): Promise<(lon: number, lat: number) => number> {
+  if (process.env.MAP_DEM === 'metro') {
+    const [west, north] = unproject(X0 - CELL, Z0 - CELL);
+    const [east, south] = unproject(X1 + CELL, Z1 + CELL);
+    return metroDem(west, south, east, north);
+  }
+  if (process.env.MAP_DEM) throw new Error(`MAP_DEM must be "metro" or unset (got "${process.env.MAP_DEM}")`);
   const { tiles } = JSON.parse(await readFile(new URL('dem.json', CACHE_DIR), 'utf8')) as {
     tiles: { file: string; bbox: [number, number, number, number] }[];
   };
@@ -178,6 +207,10 @@ export interface OsmData {
 const PARK_DETAILS = new URL('../data/osm-parks.json', import.meta.url);
 
 export async function loadOsm(): Promise<OsmData> {
+  // A metro cell build reads its own `osmium extract` of the metro PBF (scripts/metro-cells.ts):
+  // the same classes as the two Overpass queries below, parked details included.
+  const pbf = process.env.MAP_OSM_PBF;
+  if (pbf) return loadOsmPbf(pbf, CELL_OSM_FILTER);
   // Our own Overpass download (fetch-data.ts); its shape is fixed by the query, so no runtime schema.
   const osm = JSON.parse(await readFile(new URL('osm.json', CACHE_DIR), 'utf8')) as { elements: OsmElement[] };
   // The park details come after the core download, so a way both files carry keeps its tagged copy.

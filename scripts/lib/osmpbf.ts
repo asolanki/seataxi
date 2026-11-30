@@ -134,6 +134,24 @@ export const CORE_OSM_FILTER: OsmFilter = {
     || t.natural === 'water',
 };
 
+/**
+ * What a cell build reads: the core classes plus the park details the core gets from its second
+ * Overpass query (fetch-data.ts `parkDetailQuery`, committed as scripts/data/osm-parks.json).
+ */
+export const CELL_OSM_FILTER: OsmFilter = {
+  node: (t) =>
+    CORE_OSM_FILTER.node(t)
+    || oneOf(t, 'leisure', ['picnic_table', 'fitness_station', 'firepit'])
+    || has(t, 'playground')
+    || oneOf(t, 'natural', ['rock', 'stone']),
+  way: (t) =>
+    CORE_OSM_FILTER.way(t)
+    || has(t, 'playground')
+    || oneOf(t, 'leisure', ['fitness_station', 'dog_park'])
+    || t.natural === 'tree_row',
+  relation: CORE_OSM_FILTER.relation,
+};
+
 /** Element counts and growth: typed arrays grow by doubling; only used nodes become Maps. */
 const NODE_SEED = 1 << 20;
 
