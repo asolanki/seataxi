@@ -31,14 +31,25 @@ export function readRect(cell: Cell, haloM = HALO_M) {
 export interface Rect { x0: number; z0: number; x1: number; z1: number }
 
 /**
- * The terrain grid a cell build runs on: the read rect grown out to the coarse lattice the core
- * map's grid already sits on (build-map.ts crops every tile's 2 m terrain on an 8 m lattice
- * counted from the grid origin). `anchor` is today's grid origin, so every cell grid, and the core,
- * crop a given 500 m tile at exactly the same 2 m samples; the halo grows by at most 6 m.
+ * The lattice a cell grid's origin sits on, counted from today's grid origin. Several rasters are
+ * binned from the grid origin rather than from world 0: build-map.ts crops tiles on the 8 m coarse
+ * lattice, city.ts bins the residential-land statistics in 24 m cells (LAND_CELL) and the
+ * mapped-tree clearance in 14 m cells (MAPPED_TREE_CLEARANCE). A cell whose origin is off any of
+ * them bins differently from its neighbour and from the core (measured: 12k ground cells flipped
+ * lawn/urban in cell 3,2 with an 8 m-only lattice), so the origin sits on lcm(8, 24, 14) = 168 m.
+ * Anchoring those rasters at world 0 instead would let the halo shrink back to HALO_M.
  */
-export function cellGrid(rect: Rect, anchor: { x: number; z: number }, haloM = HALO_M, lattice = 8): Rect {
-  const down = (v: number, a: number) => a + Math.floor((v - a) / lattice) * lattice;
-  const up = (v: number, a: number) => a + Math.ceil((v - a) / lattice) * lattice;
+export const GRID_LATTICE = 168;
+
+/**
+ * The terrain grid a cell build runs on: the read rect grown out so its origin lands on
+ * GRID_LATTICE counted from `anchor` (today's grid origin), and its far edges on the 8 m coarse
+ * lattice. Every cell grid, and the core, then bins and crops a given point identically; the
+ * halo is HALO_M on the far sides and up to HALO_M + 166 m on the near ones.
+ */
+export function cellGrid(rect: Rect, anchor: { x: number; z: number }, haloM = HALO_M): Rect {
+  const down = (v: number, a: number) => a + Math.floor((v - a) / GRID_LATTICE) * GRID_LATTICE;
+  const up = (v: number, a: number) => a + Math.ceil((v - a) / 8) * 8;
   return { x0: down(rect.x0 - haloM, anchor.x), z0: down(rect.z0 - haloM, anchor.z), x1: up(rect.x1 + haloM, anchor.x), z1: up(rect.z1 + haloM, anchor.z) };
 }
 
