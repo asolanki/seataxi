@@ -198,6 +198,8 @@ export class FareGame {
   inZone = false;
   private dwell = 0;
   private routeTimer = 0;
+  /** Router version the current route was planned on: a district arriving refines it (jumps become streets). */
+  private routeVersion = -1;
   private from = -1;
   private rideTime = 0;
   private rideDistance = 0;
@@ -263,7 +265,7 @@ export class FareGame {
 
   /** Plan position of a place's street node. */
   private at(place: Place): [number, number] {
-    const p = this.router.graph.nodes[place.node];
+    const p = this.router.node(place.node)!;
     return [p[0], p[2]];
   }
 
@@ -443,15 +445,18 @@ export class FareGame {
     return this.rng() < 0.5 ? ['medium', 'short', 'long'] : ['medium', 'long', 'short'];
   }
 
-  /** Draw from `list` by weight until one routes longer than MIN_RIDE (a few tries); null if none does. */
+  /**
+   * Draw from `list` by weight until one routes longer than MIN_RIDE (a few tries); null if none
+   * does. Ride lengths come from the router's first-drive graph only (Router.ride), so an offer
+   * never depends on which districts happen to be streamed in.
+   */
   private routeOne(from: Place, list: { place: Place; weight: number }[], tries: number) {
     const left = [...list];
     while (left.length && tries-- > 0) {
       const c = this.draw(left);
       if (!c) return null;
       left.splice(left.indexOf(c), 1);
-      const path = this.router.route(from.node, c.place.node);
-      const distance = path.length ? this.router.distance(path) : Infinity;
+      const { distance } = this.router.ride(from.node, c.place.node);
       if (Number.isFinite(distance) && distance > MIN_RIDE) return { place: c.place, distance };
     }
     return null;
@@ -492,7 +497,9 @@ export class FareGame {
    */
   private fillOffers(from: number) {
     if (this.offers.length >= OFFER_COUNT) return;
-    const [hx, , hz] = this.router.graph.nodes[from];
+    const home = this.router.node(from);
+    if (!home) return;
+    const [hx, , hz] = home;
     const recent = new Set(this.recent);
     const candidates: { scenario: Scenario; place: Place; crow: number; weight: number }[] = [];
     for (const scenario of SCENARIOS) {
@@ -675,13 +682,14 @@ export class FareGame {
           if (this.offers.length) this.notify(`Dispatch: ${this.offers.length} riders waiting. Stop in any ring. Tab picks which one the route leads to.`);
         }
         this.refocus();
-      } else if (moved && this.target) this.route = this.router.route(from, this.target.node);
+      } else if ((moved || this.router.version !== this.routeVersion) && this.target) this.route = this.router.route(from, this.target.node);
+      this.routeVersion = this.router.version;
     }
     if (this.phase === 'pickup') {
       // Any waiting rider can be picked up, not just the one the route leads to.
       let at: Offer | null = null;
       for (const o of this.offers) {
-        const p = this.router.graph.nodes[o.place.node];
+        const p = this.router.node(o.place.node)!;
         if (Math.hypot(x - p[0], z - p[2]) <= STOP_RADIUS && Math.abs(y - p[1]) < 3) { at = o; break; }
       }
       this.inZone = at !== null;
@@ -691,7 +699,7 @@ export class FareGame {
       return;
     }
     if (!this.target || !this.route.length) { this.dwell = 0; this.inZone = false; return; }
-    const p = this.router.graph.nodes[this.target.node];
+    const p = this.router.node(this.target.node)!;
     this.inZone = Math.hypot(x - p[0], z - p[2]) <= STOP_RADIUS && Math.abs(y - p[1]) < 3;
     const arrived = this.inZone && t.speed < STOP_SPEED && t.grounded >= 2;
     this.dwell = arrived ? this.dwell + dt : 0;

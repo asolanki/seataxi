@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type { Car } from './car';
 import type { FareGame } from './fares';
 import type { MapPlace } from './minimap';
-import type { Place, Router } from './routing';
+import type { NodePos, Place, Router } from './routing';
 import { track } from './telemetry';
 
 /**
@@ -121,6 +121,11 @@ export interface ChallengeHooks {
   readyAt?: (x: number, z: number) => boolean;
   /** True for a timed run: the city sheds its buses and most of its queueing traffic. */
   setTraffic?: (racing: boolean) => void;
+  /**
+   * Load and keep the districts under these route nodes and points (the course and its stops), so
+   * the course is planned on real streets; resolves when they are in. Empty lists release them.
+   */
+  holdCourse?: (nodes: readonly number[], points: readonly { x: number; z: number }[]) => Promise<void>;
 }
 
 const RAW_I90_TUNNEL: Stop = { x: 2341, z: 2531 };
@@ -322,6 +327,10 @@ export class Challenges {
   crashes = 0;
   private readonly bests = loadBests();
   private readonly byName = new Map<string, Place>();
+  /** Positions of the course's nodes, copied when it is built (its districts are held while it runs). */
+  private readonly held = new Map<number, NodePos>();
+  /** Bumps per stage() call, so a slow load for an abandoned pick never stages it. */
+  private staging = 0;
   private route: number[] = [];
   private routeS: number[] = [];
   private gates: GateSpec[] = [];
@@ -499,12 +508,35 @@ export class Challenges {
     return this.game.phase === 'idle' || this.game.phase === 'ended';
   }
 
-  stage(id: string): boolean {
+  /**
+   * Stage a run: load the districts under its stops and along its route (a route across an
+   * unloaded district jumps it; once that district is in, the route is planned again on its
+   * streets), then build the course. False if the run cannot be built here.
+   */
+  async stage(id: string): Promise<boolean> {
     const def = CHALLENGES.find((c) => c.id === id);
     if (!def || !this.canRace() || this.racing) return false;
-    const built = this.build(def);
+    const ticket = ++this.staging;
+    const stops = [def.start, ...def.via.map((v) => v.stop), def.finish];
+    const points = stops.flatMap((s) => ('place' in s ? [] : [s]));
+    let built: Built | null = null;
+    if (this.hooks.holdCourse) {
+      const places = stops.flatMap((s) => ('place' in s && this.byName.has(s.place) ? [this.byName.get(s.place)!.node] : []));
+      await this.hooks.holdCourse(places, points);
+      for (let pass = 0; pass < 3; pass++) {
+        built = this.build(def);
+        if (!built) break;
+        const before = this.router.version;
+        await this.hooks.holdCourse(built.route, points);
+        if (this.router.version === before) break;
+      }
+    } else {
+      built = this.build(def);
+    }
+    if (ticket !== this.staging || !this.canRace() || this.racing) return false;
     if (!built) return false;
     this.cancel();
+    void this.hooks.holdCourse?.(built.route, points);
     this.active = def;
     this.route = built.route;
     this.routeS = built.routeS;
@@ -518,8 +550,10 @@ export class Challenges {
     this.progress = 0;
     this.wrong = false;
     this.wrongFor = 0;
-    const start = this.router.graph.nodes[built.startNode];
-    const finish = this.router.graph.nodes[built.finishNode];
+    this.held.clear();
+    for (const node of built.route) this.held.set(node, this.router.node(node)!);
+    const start = this.at(built.startNode);
+    const finish = this.at(built.finishNode);
     this.startPin = { name: def.startLabel, x: start[0], z: start[2] };
     this.finishPin = { name: def.finishLabel, x: finish[0], z: finish[2] };
     this.buildMarkers(def, built);
@@ -538,6 +572,8 @@ export class Challenges {
   /** Leave a staged or running challenge. A run in progress is not recorded. */
   cancel() {
     this.hooks.setTraffic?.(false);
+    this.staging++;
+    void this.hooks.holdCourse?.([], []);
     this.overlay.hidden = true;
     this.card.classList.remove('fresh');
     this.clearMarkers();
@@ -637,8 +673,8 @@ export class Challenges {
 
     const routeS: number[] = [0];
     for (let i = 1; i < route.length; i++) {
-      const a = this.router.graph.nodes[route[i - 1]];
-      const b = this.router.graph.nodes[route[i]];
+      const a = this.router.node(route[i - 1])!;
+      const b = this.router.node(route[i])!;
       routeS.push(routeS[i - 1] + Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]));
     }
     const total = routeS[routeS.length - 1];
@@ -664,6 +700,11 @@ export class Challenges {
     return { route, routeS, gates, startNode, finishNode };
   }
 
+  /** A course node's position (held since the course was built, so a district leaving cannot lose it). */
+  private at(node: number): NodePos {
+    return this.held.get(node) ?? this.router.node(node)!;
+  }
+
   private nodeOf(stop: Stop) {
     if ('place' in stop) {
       const place = this.byName.get(stop.place);
@@ -687,7 +728,7 @@ export class Challenges {
       this.stageTimer = STAGE_NAV_STEP;
       this.refreshStageRoute();
     }
-    const p = this.router.graph.nodes[this.route[0]];
+    const p = this.at(this.route[0]);
     const car = this.car.mesh.position;
     const d = Math.hypot(car.x - p[0], car.z - p[2]);
     const speed = this.car.speed;
@@ -737,9 +778,8 @@ export class Challenges {
 
   private trackWrongWay(dt: number) {
     if (!this.projOk || this.projSeg < 1) { this.wrongFor = 0; return; }
-    const nodes = this.router.graph.nodes;
-    const a = nodes[this.route[this.projSeg - 1]];
-    const b = nodes[this.route[this.projSeg]];
+    const a = this.at(this.route[this.projSeg - 1]);
+    const b = this.at(this.route[this.projSeg]);
     const v = this.car.body.linvel();
     const dot = v.x * (b[0] - a[0]) + v.z * (b[2] - a[2]);
     const speed = Math.hypot(v.x, v.z);
@@ -749,13 +789,12 @@ export class Challenges {
 
   private project() {
     const p = this.car.mesh.position;
-    const nodes = this.router.graph.nodes;
     let best = Infinity;
     let seg = 1;
     let t = 0;
     for (let i = 1; i < this.route.length; i++) {
-      const a = nodes[this.route[i - 1]];
-      const b = nodes[this.route[i]];
+      const a = this.at(this.route[i - 1]);
+      const b = this.at(this.route[i]);
       const ex = b[0] - a[0], ez = b[2] - a[2];
       const len2 = ex * ex + ez * ez || 1;
       const k = THREE.MathUtils.clamp(((p.x - a[0]) * ex + (p.z - a[2]) * ez) / len2, 0, 1);
@@ -770,8 +809,8 @@ export class Challenges {
     this.projT = t;
     this.projOk = Number.isFinite(best);
     this.projDist = Math.sqrt(best);
-    const a = nodes[this.route[seg - 1]];
-    const b = nodes[this.route[seg]];
+    const a = this.at(this.route[seg - 1]);
+    const b = this.at(this.route[seg]);
     this.progress = this.routeS[seg - 1] + Math.hypot(b[0] - a[0], b[2] - a[2]) * t;
   }
 
@@ -780,7 +819,7 @@ export class Challenges {
     if (!def) return;
     const gate = this.gates[this.nextGate];
     if (!gate) return;
-    const p = this.router.graph.nodes[gate.node];
+    const p = this.at(gate.node);
     const car = this.car.mesh.position;
     const radius = (def.wide ? WIDE_GATE_RADIUS : CITY_GATE_RADIUS) +
       (gate.kind === 'finish' ? FINISH_EXTRA_RADIUS : 0);
@@ -865,10 +904,10 @@ export class Challenges {
     if (!this.active || !this.route.length) return;
     this.overlay.hidden = true;
     this.card.classList.remove('fresh');
-    const p = this.router.graph.nodes[this.route[0]];
-    let q = this.router.graph.nodes[this.route[1]] ?? p;
+    const p = this.at(this.route[0]);
+    let q = this.route.length > 1 ? this.at(this.route[1]) : p;
     // A route that begins with a duplicate node still has to point somewhere; find the first leg.
-    for (let i = 2; i < this.route.length && q === p; i++) q = this.router.graph.nodes[this.route[i]];
+    for (let i = 2; i < this.route.length && q[0] === p[0] && q[2] === p[2]; i++) q = this.at(this.route[i]);
     const yaw = Math.atan2(q[0] - p[0], q[2] - p[2]);
     const quat = new THREE.Quaternion().setFromAxisAngle(this.up, yaw);
     this.car.body.setTranslation({ x: p[0], y: p[1] + 1.2, z: p[2] }, true);
@@ -895,7 +934,7 @@ export class Challenges {
   }
 
   private createMarker(gate: GateSpec, top: string, main: string, tint: string): GateVisual {
-    const p = this.router.graph.nodes[gate.node];
+    const p = this.at(gate.node);
     const group = new THREE.Group();
     group.position.set(p[0], p[1], p[2]);
     const start = gate.kind === 'start';
@@ -986,9 +1025,8 @@ export class Challenges {
       return;
     }
     this.chevronPaint.uniforms.uTime.value = time;
-    const nodes = this.router.graph.nodes;
-    const a = nodes[this.route[this.projSeg - 1]];
-    const b = nodes[this.route[this.projSeg]];
+    const a = this.at(this.route[this.projSeg - 1]);
+    const b = this.at(this.route[this.projSeg]);
     let cx = a[0] + (b[0] - a[0]) * this.projT;
     let cy = a[1] + (b[1] - a[1]) * this.projT;
     let cz = a[2] + (b[2] - a[2]) * this.projT;
@@ -1000,7 +1038,7 @@ export class Challenges {
       const want = CHEVRON_FIRST + k * CHEVRON_SPACING;
       let placed = false;
       while (seg < this.route.length) {
-        const q = nodes[this.route[seg]];
+        const q = this.at(this.route[seg]);
         const ex = q[0] - cx, ey = q[1] - cy, ez = q[2] - cz;
         const len = Math.hypot(ex, ez);
         if (len < 1e-3) { seg++; continue; }
@@ -1035,7 +1073,7 @@ export class Challenges {
     let gate = '';
     let note = '';
     if (this.phase === 'staged') {
-      const p = this.router.graph.nodes[this.route[0]];
+      const p = this.at(this.route[0]);
       const car = this.car.mesh.position;
       const d = Math.hypot(car.x - p[0], car.z - p[2]);
       clock = d >= 1000 ? `${(d / 1000).toFixed(1)} km` : `${Math.round(d)} m`;
