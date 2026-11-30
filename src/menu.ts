@@ -1,6 +1,6 @@
 import { DRIVER_COSTS } from './lore';
 import { COARSE_POINTER } from './perf';
-import { BOUNTIES, MAX_MULTIPLIER, STREAK_WINDOW } from './stunts';
+import { BOUNTIES, MAX_MULTIPLIER, STREAK_WINDOW, type BountyRule } from './stunts';
 
 /**
  * Pause menu, like a game's: a short list (Resume, Today's shift, Settings, What pays, What it
@@ -181,7 +181,10 @@ export class Menu {
   /** What pays and what it costs, written out from the same tables the game prices with. */
   private renderPriceLists() {
     const row = (name: string, what: string, amount: string) => `<tr><td><b>${name}</b><span>${what}</span></td><td>${amount}</td></tr>`;
-    const pays = Object.values(BOUNTIES).map((r) => row(r.label, r.what, `$${r.rate.toFixed(r.rate < 0.1 ? 3 : 2)}${r.unit ?? (r.continuous ? '/s' : '')}`)).join('');
+    const price = (r: BountyRule) => `$${r.rate.toFixed(r.rate < 0.1 ? 3 : 2)}${r.unit ?? (r.continuous ? '/s' : '')}`;
+    const pays = Object.values(BOUNTIES).map((r) => row(r.label, r.what, price(r)) + (r === BOUNTIES.graze
+      ? row(`${r.label} · person`, 'Within a meter of a cyclist, scooter or someone crossing who would have been missed, with the taxi on the road (a sidewalk or plaza pass pays nothing). If they have to jump, SeaTaxi sells that clip too; you get nothing for it.', price(r))
+      : '')).join('');
     this.root.querySelector('#rules')!.innerHTML =
       `<p>SeaTaxi buys every risky clip as training data, at the rate below × your speed² (quoted at 45 mph; nothing under 18 mph). ` +
       `Sell the next within ${STREAK_WINDOW} s for ×2 … ×${MAX_MULTIPLIER}. The money feed lists every dollar as it lands: ` +
@@ -189,7 +192,10 @@ export class Menu {
     const c = DRIVER_COSTS;
     const costs = [
       row('Crash damage', 'The autopilot always disengages first, so every crash is yours.', `$${c.DAMAGE_PER_IMPACT} per m/s`),
-      row('Near miss with a person', 'They jump clear. SeaTaxi gets the training data; you get fined.', `$${c.INCIDENT_FINE} fine`),
+      row('Licence strike', 'Someone jumps clear of a taxi that would have hit them in a crosswalk or on a sidewalk or plaza (a rider in the roadway or someone stepping out mid-block is not on you). ' +
+        `Ends your streak, costs the ride a star; a sidewalk strike also voids the sidewalk clip and any shortcut under way. From strike ${c.RETRAINING_STRIKE} on, dispatch pauses ${c.RETRAINING_SECONDS} s ` +
+        'for a mandatory retraining module. Strikes reset every shift.',
+        c.STRIKE_FINES.map((f) => `$${f}`).join(' → ')),
       row('Cleaning fee', `A rider who ends below ${c.CLEANING_COMFORT}% comfort.`, `$${c.CLEANING_FEE}`),
       row('Vehicle lease', 'Billed per hour on the shift clock.', `$${c.LEASE_PER_HOUR}/h`),
       row('Insurance', 'Commercial rideshare policy.', `$${c.INSURANCE_PER_HOUR.toFixed(2)}/h`),

@@ -117,6 +117,35 @@ check(JSON.stringify(scriptedShift(days[2], 6)) !== JSON.stringify(a), 'the next
 check(stringifyFirst(day) === stringifyFirst(day), 'offers from a fixed spot are stable across calls');
 function stringifyFirst(d: DailyShift) { return firstOffers(d, fixed, 5).join('\n'); }
 
+// 2b. Licence strikes: escalating fines, and the retraining pause delays the dealt riders without changing them.
+/** Offers from a fixed spot (riders waiting out their patience) and the second each appeared; `strikes` land at the start. */
+function offerTimeline(d: DailyShift, at: Place, n: number, strikes: number) {
+  const [x, y, z] = node(at.node);
+  const game = dailyGame(d, x, z);
+  const fines = Array.from({ length: strikes }, () => game.incident('pedestrian', 'crosswalk', 1));
+  const seen = new Map<number, { line: string; t: number }>();
+  let pausedDeals = 0;
+  for (let t = 0; seen.size < n && t < 600; t++) {
+    for (const o of game.offers) {
+      if (seen.has(o.id)) continue;
+      seen.set(o.id, { line: offerLine(o), t });
+      if (game.retraining > 0) pausedDeals++;
+    }
+    game.update(1, x, y, z, airborne, still, false);
+  }
+  return { game, fines, pausedDeals, offers: [...seen.values()].slice(0, n) };
+}
+const calm = offerTimeline(day, fixed, 8, 0);
+const struck = offerTimeline(day, fixed, 8, 4);
+console.log(`\nFour strikes at the start of ${day.date}: fines ${struck.fines.join(', ')}; first offers at ${calm.offers.map((o) => o.t).join(', ')} s unpaused, ${struck.offers.map((o) => o.t).join(', ')} s after the strikes`);
+check(struck.fines.join() === '25,50,100,100', 'licence strike fines escalate $25, $50, $100 and stay at $100');
+check(struck.game.retrainings === 2 && struck.game.strikeFines.length === 4, 'the third and fourth strikes each start a retraining module');
+check(struck.pausedDeals === 3, 'no riders are dealt during the retraining module (only the three already waiting)');
+check(JSON.stringify(struck.offers.map((o) => o.line)) === JSON.stringify(calm.offers.map((o) => o.line)), 'the retraining pause deals the same riders as an unpaused shift of the same day');
+check(struck.offers.slice(3).every((o, i) => o.t - calm.offers[i + 3].t === 20), 'every later rider is dealt exactly the 20 s pause later');
+struck.game.start(0, 0, { slot: day.slot, dispatch: day.dispatch(), chatter: day.chatter(), bountyRate: 1 });
+check(struck.game.strikeFines.length === 0 && struck.game.retraining === 0, 'strikes reset with the next shift');
+
 // 3. Every start place on the map deals riders, and every theme names real riders.
 for (const s of DAILY_STARTS) {
   const place = places.find((p) => p.name === s.place);
