@@ -1,8 +1,8 @@
 /**
  * The owner's dashboard: GET /dash (dash.html) and GET /api/dash/<section>?days=<1..90>, where a
- * section is perf, quality, game or users. Each section runs its queries against the Analytics
- * Engine SQL API (ANALYTICS_TOKEN: Account Analytics Read) and D1, and returns
- * `{ section, days, dataset, queries: { [name]: { title, rows } | { title, error } } }`.
+ * section is summary (the headline numbers), perf, quality, game or users. Each section runs its
+ * queries against the Analytics Engine SQL API (ANALYTICS_TOKEN: Account Analytics Read) and D1, and
+ * returns `{ section, days, dataset, queries: { [name]: { title, rows } | { title, error } } }`.
  *
  * Cloudflare Access guards both paths on the production hostname; the Worker checks the Access JWT
  * as well (access.ts), so neither is open if Access is misconfigured or the request came in on a
@@ -60,8 +60,18 @@ const d1 = (title: string, query: string): Query => ({ title, run: async (c) => 
 const HOTSPOTS = ['crash', 'incident', 'stuck', 'reset'];
 /** Hotspots snap to a 50 m grid so nearby events count together. */
 const GRID = 50;
+/** Events counted in the headline numbers. */
+const HEADLINE = ['session_start', 'shift_start', 'shift_end', 'ride', 'crash'];
 
 const SECTIONS: Record<string, Record<string, Query>> = {
+  summary: {
+    totals: ae('Headline counts', (c) => `SELECT blob1 AS event, ${N}, ${SESSIONS} ${of(c, ...HEADLINE)} GROUP BY event`),
+    daily: ae('Headline counts per day', (c) => `SELECT ${DAY}, blob1 AS event, ${N}, ${SESSIONS} ${of(c, ...HEADLINE)} GROUP BY day, event ORDER BY day`),
+    fps: ae('Median fps', (c) => `SELECT ${N}, ${q(0.5, col('perf', 'fps'), 'fps_p50')} ${of(c, 'perf')}`),
+    fpsDaily: ae('Median fps per day', (c) => `SELECT ${DAY}, ${N}, ${q(0.5, col('perf', 'fps'), 'fps_p50')} ${of(c, 'perf')} GROUP BY day ORDER BY day`),
+    load: ae('Median load time', (c) => `SELECT ${N}, ${q(0.5, col('load', 'ms'), 'ms_p50')} ${of(c, 'load')}`),
+    loadDaily: ae('Median load time per day', (c) => `SELECT ${DAY}, ${N}, ${q(0.5, col('load', 'ms'), 'ms_p50')} ${of(c, 'load')} GROUP BY day ORDER BY day`),
+  },
   perf: {
     byTier: ae('Frame rate and CPU by tier and quality setting', (c) =>
       `SELECT blob4 AS tier, ${col('perf', 'quality')} AS quality, ${N}, ${SESSIONS}, ${q(0.1, col('perf', 'fps'), 'fps_p10')}, ${q(0.5, col('perf', 'fps'), 'fps_p50')}, ${q(0.9, col('perf', 'fps'), 'fps_p90')}, ${q(0.5, col('perf', 'cpu'), 'cpu_p50')}, ${q(0.95, col('perf', 'cpu'), 'cpu_p95')}, ${q(0.5, col('perf', 'calls'), 'calls_p50')} ${of(c, 'perf')} GROUP BY tier, quality ORDER BY n DESC LIMIT 20`),
@@ -82,7 +92,7 @@ const SECTIONS: Record<string, Record<string, Query>> = {
   game: {
     daily: ae('Shifts, rides, fare skips and challenge runs per day', (c) =>
       `SELECT ${DAY}, blob1 AS event, ${N} ${of(c, 'shift_start', 'shift_end', 'ride', 'fare_skip', 'challenge')} GROUP BY day, event ORDER BY day`),
-    shifts: ae('Finished shifts (daily = 1 for the daily shift)', (c) =>
+    shifts: ae('Finished shifts by kind', (c) =>
       `SELECT ${col('shift_end', 'daily')} AS daily, ${N}, ${q(0.1, col('shift_end', 'earnings'), 'earnings_p10')}, ${q(0.5, col('shift_end', 'earnings'), 'earnings_p50')}, ${q(0.9, col('shift_end', 'earnings'), 'earnings_p90')}, ${q(0.5, col('shift_end', 'rides'), 'rides_p50')}, ${q(0.5, col('shift_end', 'clips'), 'clips_p50')}, ${q(0.5, col('shift_end', 'crashes'), 'crashes_p50')}, ${q(0.5, col('shift_end', 'seconds'), 'seconds_p50')} ${of(c, 'shift_end')} GROUP BY daily`),
     slots: ae('Shifts started by slot', (c) => `SELECT ${col('shift_start', 'slot')} AS slot, ${N} ${of(c, 'shift_start')} GROUP BY slot ORDER BY n DESC`),
     rides: ae('Rides', (c) =>
@@ -106,7 +116,7 @@ const SECTIONS: Record<string, Record<string, Query>> = {
     screens: ae('Viewports', (c) =>
       `SELECT blob4 AS tier, ${col('session_start', 'w')} AS w, ${col('session_start', 'h')} AS h, ${col('session_start', 'dpr')} AS dpr, ${N} ${of(c, 'session_start')} GROUP BY tier, w, h, dpr ORDER BY n DESC LIMIT 15`),
     referrers: ae('Referrers', (c) => `SELECT ${col('session_start', 'ref')} AS referrer, ${N} ${of(c, 'session_start')} GROUP BY referrer ORDER BY n DESC LIMIT 15`),
-    privacy: ae('Do Not Track (dnt = 1: only perf, load and errors are recorded)', (c) =>
+    privacy: ae('Do Not Track (on: only session start, perf, load and errors are recorded)', (c) =>
       `SELECT ${col('session_start', 'dnt')} AS dnt, ${N} ${of(c, 'session_start')} GROUP BY dnt`),
     builds: ae('Builds in use', (c) => `SELECT blob3 AS build, ${N}, min(timestamp) AS first_seen ${of(c, 'session_start')} GROUP BY build ORDER BY first_seen DESC LIMIT 10`),
   },
@@ -135,7 +145,7 @@ export async function handleDash(request: Request, env: Env, url: URL): Promise<
   if (url.pathname === '/dash' || url.pathname === '/dash/') return new Response(page, { headers: PAGE_HEADERS });
   const name = url.pathname.slice('/api/dash/'.length);
   const section = Object.hasOwn(SECTIONS, name) ? SECTIONS[name] : null;
-  if (!section) return error(404, 'Sections: perf, quality, game, users');
+  if (!section) return error(404, 'Sections: summary, perf, quality, game, users');
   const days = Math.min(90, Math.max(1, Math.floor(Number(url.searchParams.get('days') ?? 7)) || 7));
   const target = targetFor(url, env);
   const context: QueryContext = { env, target, days, since: Date.now() - days * 86_400_000 };

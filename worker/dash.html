@@ -6,104 +6,522 @@
 <meta name="robots" content="noindex" />
 <title>SeaTaxi · dashboard</title>
 <style>
-  :root { color-scheme: dark; --ink: #eceae4; --dim: #8f9a9c; --line: #2c2c30; --amber: #ffb000; --bg: #0e0e11; }
-  body { margin: 0; padding: 20px 24px 60px; background: var(--bg); color: var(--ink); font: 13px/1.45 ui-monospace, 'IBM Plex Mono', Menlo, monospace; }
-  header { display: flex; align-items: baseline; gap: 18px; flex-wrap: wrap; margin-bottom: 8px; }
-  h1 { margin: 0; font-size: 20px; color: var(--amber); }
-  h2 { margin: 34px 0 6px; padding-bottom: 4px; border-bottom: 2px solid var(--amber); font-size: 17px; }
-  h3 { margin: 18px 0 6px; font-size: 13px; color: var(--dim); font-weight: 600; }
-  nav a { color: var(--ink); margin-right: 10px; }
-  select { font: inherit; background: #1b1b20; color: var(--ink); border: 1px solid var(--line); padding: 2px 6px; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(460px, 1fr)); gap: 8px 28px; }
-  .wide { grid-column: 1 / -1; }
-  table { border-collapse: collapse; width: 100%; }
-  th, td { padding: 3px 8px; border-bottom: 1px solid var(--line); text-align: left; white-space: nowrap; }
-  th { color: var(--dim); font-weight: 600; }
-  td.num { text-align: right; font-variant-numeric: tabular-nums; }
-  .err { color: #ff7a6e; white-space: pre-wrap; }
-  .empty, .meta { color: var(--dim); }
-  svg { display: block; width: 100%; height: 190px; }
-  svg text { fill: var(--dim); font-size: 10px; }
-  .legend span { margin-right: 12px; }
-  .legend i { display: inline-block; width: 10px; height: 10px; margin-right: 4px; vertical-align: -1px; }
+  :root {
+    color-scheme: dark;
+    --bg: #0b0c0f; --card: #13151a; --raise: #1b1e24; --line: #252930; --ink: #e9e6de; --dim: #949ca1; --faint: #646c73;
+    --amber: #ffb000; --teal: #1fb5a8; --red: #ff6a58;
+    --mono: ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, monospace;
+    --sans: system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-padding-top: 72px; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 var(--sans); }
+  .top { position: sticky; top: 0; z-index: 10; display: flex; align-items: center; flex-wrap: wrap; gap: 8px 20px; padding: 10px 24px; background: rgba(11, 12, 15, 0.92); backdrop-filter: blur(8px); border-bottom: 1px solid var(--line); }
+  h1 { margin: 0; font: 700 17px/1 var(--mono); letter-spacing: 0.14em; color: var(--amber); text-shadow: 0 0 12px rgba(255, 176, 0, 0.45); }
+  h1 span { margin-left: 8px; font: 400 12px var(--sans); letter-spacing: 0.04em; color: var(--dim); text-shadow: none; }
+  nav { display: flex; gap: 2px; }
+  nav a { padding: 4px 10px; border-radius: 6px; color: var(--dim); text-decoration: none; }
+  nav a:hover { color: var(--ink); background: var(--raise); }
+  .window { display: flex; align-items: center; gap: 8px; margin-left: auto; color: var(--dim); }
+  select { font: inherit; color: var(--ink); background: var(--raise); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; }
+  .meta { color: var(--faint); font-size: 12px; }
+  main { max-width: 1880px; margin: 0 auto; padding: 20px 24px 64px; }
+
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(168px, 1fr)); gap: 12px; }
+  .kpi { min-width: 0; padding: 12px 14px 10px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
+  .kpi .label { color: var(--dim); font-size: 11px; letter-spacing: 0.1em; text-transform: uppercase; }
+  .kpi .value { margin-top: 4px; font: 600 28px/1.15 var(--mono); font-variant-numeric: tabular-nums; color: var(--amber); text-shadow: 0 0 14px rgba(255, 176, 0, 0.3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .kpi .value small { margin-left: 5px; font: 400 13px var(--sans); color: var(--dim); text-shadow: none; }
+  .kpi .value.none { color: var(--faint); text-shadow: none; }
+  .kpi .sub { min-height: 18px; color: var(--faint); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .kpi .chart { height: 32px; margin-top: 4px; }
+
+  section { margin-top: 34px; }
+  h2 { display: flex; align-items: center; gap: 10px; margin: 0 0 12px; font-size: 12px; font-weight: 600; letter-spacing: 0.16em; text-transform: uppercase; }
+  h2::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--amber); box-shadow: 0 0 8px var(--amber); }
+  h2::after { content: ''; flex: 1; height: 1px; background: var(--line); }
+  .grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-items: start; }
+  @media (min-width: 960px) { .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .full { grid-column: 1 / -1; } }
+  @media (min-width: 1560px) { .grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } .span2 { grid-column: span 2; } }
+  .card { min-width: 0; padding: 14px 16px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
+  .head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 10px; }
+  h3 { flex: 1; margin: 0; font-size: 14px; font-weight: 600; }
+  h3 small { margin-left: 6px; color: var(--faint); font-size: 12px; font-weight: 400; }
+  .toggle { font: 12px var(--sans); color: var(--dim); background: none; border: 1px solid var(--line); border-radius: 6px; padding: 2px 9px; cursor: pointer; }
+  .toggle:hover, .toggle[aria-pressed='true'] { color: var(--ink); background: var(--raise); }
+  .empty { margin: 0; color: var(--faint); font-size: 13px; }
+  .err { margin: 0; color: var(--red); font: 12px/1.4 var(--mono); white-space: pre-wrap; }
+  .alt { margin-top: 12px; }
+
+  .tw { max-height: 372px; overflow: auto; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { padding: 5px 10px; text-align: left; white-space: nowrap; border-bottom: 1px solid var(--line); }
+  th:first-child, td:first-child { padding-left: 0; }
+  th:last-child, td:last-child { padding-right: 0; }
+  th { position: sticky; top: 0; background: var(--card); color: var(--dim); font-size: 12px; font-weight: 500; }
+  td.grow { width: 100%; }
+  td.wrap { min-width: 14em; white-space: normal; overflow-wrap: anywhere; }
+  .num { text-align: right; }
+  td.num, .mono { font-family: var(--mono); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+  td.na { color: var(--faint); }
+  tbody tr:hover td { background: var(--raise); }
+
+  .bars { display: grid; grid-template-columns: minmax(5em, max-content) minmax(40px, 1fr) auto auto; gap: 7px 12px; align-items: center; font-size: 13px; }
+  .bars .l { min-width: 0; max-width: 18em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bars .meter { height: 8px; border-radius: 2px; background: var(--raise); overflow: hidden; }
+  .bars .meter i { display: block; height: 100%; min-width: 2px; background: repeating-linear-gradient(90deg, var(--c, var(--amber)) 0 5px, transparent 5px 7px); filter: drop-shadow(0 0 3px var(--c, var(--amber))); }
+  .bars .v { font-family: var(--mono); font-variant-numeric: tabular-nums; text-align: right; }
+  .bars .p { min-width: 3.5em; color: var(--faint); font-family: var(--mono); font-size: 12px; text-align: right; }
+
+  .stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 14px 12px; }
+  .stat b { display: block; font: 600 20px/1.2 var(--mono); font-variant-numeric: tabular-nums; }
+  .stat span { color: var(--dim); font-size: 12px; }
+
+  .chart { position: relative; height: 200px; }
+  .chart svg { position: absolute; inset: 0; display: block; }
+  .chart text { fill: var(--faint); font: 11px var(--mono); }
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 8px; color: var(--dim); font-size: 12px; }
+  .legend i { display: inline-block; width: 10px; height: 10px; margin-right: 6px; border-radius: 2px; vertical-align: -1px; }
+  .legend b { margin-left: 6px; color: var(--ink); font: 500 12px var(--mono); }
+  .tip { position: absolute; z-index: 5; display: none; padding: 6px 9px; background: #0b0c0f; border: 1px solid #343a43; border-radius: 6px; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.55); font-size: 12px; white-space: nowrap; pointer-events: none; }
+  .tip div { display: flex; align-items: center; gap: 6px; }
+  .tip div:first-child { margin-bottom: 2px; color: var(--dim); }
+  .tip i { width: 8px; height: 8px; border-radius: 2px; }
+  .tip b { margin-left: auto; padding-left: 14px; font: 500 12px var(--mono); }
+
+  @media (max-width: 600px) {
+    .top { position: static; padding: 10px 14px; }
+    main { padding: 16px 14px 48px; }
+    .window { margin-left: 0; }
+    .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    .kpi .value { font-size: 23px; }
+  }
 </style>
 </head>
 <body>
-<header>
-  <h1>SeaTaxi</h1>
+<div class="top">
+  <h1>SEATAXI<span>dashboard</span></h1>
   <nav><a href="#perf">Perf</a><a href="#quality">Quality</a><a href="#game">Game</a><a href="#users">Users</a></nav>
-  <label>Window <select id="days"><option value="1">24 h</option><option value="7" selected>7 days</option><option value="30">30 days</option><option value="90">90 days</option></select></label>
+  <label class="window">Window <select id="days"><option value="1">24 h</option><option value="7" selected>7 days</option><option value="30">30 days</option><option value="90">90 days</option></select></label>
   <span class="meta" id="meta"></span>
-</header>
-<section id="perf"><h2>Perf</h2><div class="grid"></div></section>
-<section id="quality"><h2>Quality</h2><div class="grid"></div></section>
-<section id="game"><h2>Game</h2><div class="grid"></div></section>
-<section id="users"><h2>Users</h2><div class="grid"></div></section>
+</div>
+<main>
+  <div class="kpis" id="kpis"></div>
+  <section id="perf"><h2>Perf</h2><div class="grid"></div></section>
+  <section id="quality"><h2>Quality</h2><div class="grid"></div></section>
+  <section id="game"><h2>Game</h2><div class="grid"></div></section>
+  <section id="users"><h2>Users</h2><div class="grid"></div></section>
+</main>
 <script>
-  // Charts drawn above a query's table: [x column, y column, series column (optional)].
-  const CHARTS = {
-    'perf.daily': ['day', 'fps_p50', 'tier'],
-    'quality.daily': ['day', 'n', 'event'],
-    'game.daily': ['day', 'n', 'event'],
-    'game.rideLengths': ['km', 'n', null],
-    'users.daily': ['day', 'n', 'tier'],
-  };
-  const COLORS = ['#ffb000', '#43ff7a', '#4ab8ff', '#ff5a4a', '#c77dff', '#eceae4', '#1fb5a8'];
+  // ---- Formatting --------------------------------------------------------------------------------
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-  const fmt = (v) => typeof v === 'number' ? (Number.isInteger(v) ? v.toLocaleString() : v.toLocaleString(undefined, { maximumFractionDigits: 2 })) : String(v ?? '');
-  const short = (v) => String(v).slice(0, 10);
+  const fixed = (d) => (v) => v.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
+  const F = {
+    int: (v) => Math.round(v).toLocaleString('en-US'),
+    dec1: fixed(1),
+    dec2: fixed(2),
+    usd: (v) => '$' + fixed(2)(v),
+    usd0: (v) => '$' + Math.round(v).toLocaleString('en-US'),
+    dpr: (v) => `${+v.toFixed(2)}×`,
+    /** Seconds as m:ss (h:mm:ss past an hour). */
+    dur: (v) => {
+      const s = Math.round(v), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), ss = String(s % 60).padStart(2, '0');
+      return h ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;
+    },
+  };
+  const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  /** '2026-11-30…' as 'Nov 30'. */
+  const dayLabel = (d) => `${MONTHS[Number(d.slice(5, 7)) - 1]} ${Number(d.slice(8, 10))}`;
+  const stamp = (v) => (v ? `${dayLabel(String(v))} ${String(v).slice(11, 16)}` : '');
+  let regions = null;
+  try { regions = new Intl.DisplayNames(['en'], { type: 'region' }); } catch {}
+  const region = (code) => { try { return regions?.of(code) ?? code; } catch { return code; } };
+
+  const EVENTS = {
+    session_start: 'sessions', shift_start: 'shifts started', shift_end: 'shifts finished', ride: 'rides',
+    fare_skip: 'fare skips', challenge: 'challenge runs', crash: 'crashes', incident: 'near misses', stuck: 'stuck', reset: 'resets',
+  };
+  /** Human text for raw codes, by column. */
+  const LABELS = {
+    event: (v) => EVENTS[v] ?? v,
+    dnt: (v) => ({ 1: 'on', 0: 'off', '-1': 'unknown' }[v] ?? String(v)),
+    daily: (v) => ({ 1: 'daily shift', 0: 'regular shift', '-1': 'unknown' }[v] ?? String(v)),
+    referrer: (v) => (v ? String(v).replace(/^https?:\/\//, '').replace(/\/$/, '') : 'direct'),
+    country: (v) => (v ? region(String(v)) : 'unknown'),
+    hood: (v) => v || 'unknown',
+    medal: (v) => v || 'none',
+  };
+  const label = (key, v) => (LABELS[key] ? LABELS[key](v) : v === '' || v == null ? '—' : String(v));
+
+  const PALETTE = ['#ffb000', '#1fb5a8', '#4ab8ff', '#ff6a58', '#c77dff', '#9be15d', '#e9e6de'];
+  const COLORS = {
+    desktop: '#ffb000', phone: '#1fb5a8',
+    session_start: '#ffb000', shift_start: '#1fb5a8', shift_end: '#ffb000', ride: '#4ab8ff', fare_skip: '#ff6a58', challenge: '#c77dff',
+    crash: '#ff6a58', incident: '#ffb000', stuck: '#4ab8ff', reset: '#c77dff',
+  };
+  const colorOf = (name, i) => COLORS[name] ?? PALETTE[i % PALETTE.length];
+
+  // Columns: header label, then either a number format (`num`) or an optional text format. Missing
+  // measurements arrive as -1 or null and show as a dash; `neg` keeps negative numbers (coordinates).
+  const num = (head, f, extra) => ({ head, f, num: true, ...extra });
+  const text = (head, extra) => ({ head, ...extra });
+  const COLS = {
+    tier: text('tier'), quality: text('quality'), renderer: text('renderer', { wrap: true }), event: text('event'), hood: text('area'),
+    message: text('message', { wrap: true }), source: text('source', { mono: true }), latest_build: text('latest build', { mono: true }),
+    build: text('build', { mono: true }), first_seen: text('first seen', { f: stamp }), daily: text('shift'), slot: text('slot'),
+    place: text('pickup'), challenge: text('challenge'), medal: text('medal'), board: text('board'), country: text('country'),
+    referrer: text('referrer'), dnt: text('do not track'), day: text('day', { f: (v) => dayLabel(String(v)) }),
+    n: num('count', F.int), sessions: num('sessions', F.int), players: num('players', F.int), handles: num('handles', F.int),
+    submissions: num('submissions', F.int), new_bests: num('new bests', F.int), top_score: num('top', F.int), low_score: num('lowest', F.int),
+    fps_p10: num('fps p10', F.dec1), fps_p50: num('fps p50', F.dec1), fps_p90: num('fps p90', F.dec1),
+    cpu_p50: num('cpu ms p50', F.dec1), cpu_p95: num('cpu ms p95', F.dec1), gpu_p50: num('gpu ms p50', F.dec1), gpu_p95: num('gpu ms p95', F.dec1),
+    calls_p50: num('draw calls', F.int), x: num('x m', F.int, { neg: true }), z: num('z m', F.int, { neg: true }),
+    earnings_p10: num('earnings p10', F.usd0), earnings_p50: num('earnings p50', F.usd0), earnings_p90: num('earnings p90', F.usd0),
+    rides_p50: num('rides p50', F.dec1), clips_p50: num('clips p50', F.dec1), crashes_p50: num('crashes p50', F.dec1),
+    seconds_p50: num('time p50', F.dur), best: num('best', F.dur), km: num('km', F.int),
+    km_p50: num('km p50', F.dec1), km_p90: num('km p90', F.dec1), fare_avg: num('avg fare', F.usd), tip_avg: num('avg tip', F.usd),
+    stars_avg: num('avg stars', F.dec2), ms_p50: num('ms p50', F.int), ms_p90: num('ms p90', F.int), mb_p50: num('MB p50', F.dec1),
+    w: num('width px', F.int), h: num('height px', F.int), dpr: num('dpr', F.dpr),
+  };
+  const colOf = (key, sample) => COLS[key] ?? (typeof sample === 'number' ? num(key, (v) => v.toLocaleString('en-US', { maximumFractionDigits: 2 })) : text(key));
+  /** A cell's text, or null for a missing value. */
+  function cell(key, spec, v) {
+    if (v == null) return null;
+    if (spec.num) return typeof v === 'number' && Number.isFinite(v) && (v >= 0 || spec.neg) ? spec.f(v) : null;
+    return spec.f ? spec.f(v) : label(key, v);
+  }
+
+  // ---- Cards -------------------------------------------------------------------------------------
+  // How each query is shown, in display order. chart: [x, y, series, fill for missing days (0 for
+  // counts, null for measurements), y format, unit]; bars: label column of a share-of-total list;
+  // stats: a single-row summary. Queries not listed render as a table at the end.
+  const CARDS = {
+    perf: {
+      daily: { span: 'span2', chart: { x: 'day', y: ['fps_p50', 'fps_p10'], series: 'tier', fill: null, f: F.dec1 } },
+      gpu: {},
+      byTier: { span: 'full' },
+      byDevice: { span: 'full' },
+    },
+    quality: {
+      daily: { span: 'span2', chart: { x: 'day', y: 'n', series: 'event', fill: 0, f: F.int } },
+      hotspots: {},
+      errors: { span: 'full' },
+    },
+    game: {
+      daily: { span: 'span2', chart: { x: 'day', y: 'n', series: 'event', fill: 0, f: F.int } },
+      slots: { bars: 'slot' },
+      shifts: { span: 'full' },
+      rides: { stats: true },
+      rideLengths: { chart: { x: 'km', y: 'n', fill: 0, f: F.int, bars: true, unit: 'rides' } },
+      skips: { bars: 'place' },
+      challenges: {},
+      submissions: { chart: { x: 'day', y: 'submissions', fill: 0, f: F.int, unit: 'submissions' } },
+      boards: {},
+    },
+    users: {
+      daily: { span: 'span2', chart: { x: 'day', y: 'n', series: 'tier', fill: 0, f: F.int } },
+      tiers: { bars: 'tier' },
+      load: {},
+      countries: { bars: 'country' },
+      referrers: { bars: 'referrer' },
+      screens: {},
+      privacy: { bars: 'dnt' },
+      builds: {},
+    },
+  };
+
+  /** Rows worth showing: aggregates over nothing (n = 0) are dropped. */
+  const live = (rows) => rows.filter((r) => !('n' in r) || Number(r.n) > 0);
 
   function table(rows) {
-    if (!rows.length) return '<p class="empty">No data in this window.</p>';
-    const cols = Object.keys(rows[0]);
-    const head = cols.map((c) => `<th>${esc(c)}</th>`).join('');
-    const body = rows.map((r) => `<tr>${cols.map((c) => `<td class="${typeof r[c] === 'number' ? 'num' : ''}">${esc(fmt(r[c]))}</td>`).join('')}</tr>`).join('');
-    return `<table><tr>${head}</tr>${body}</table>`;
+    const keys = Object.keys(rows[0]);
+    const specs = keys.map((k) => colOf(k, rows.find((r) => r[k] != null)?.[k]));
+    // The column that takes spare width: a wrapping one if any, else the last text column.
+    const wrap = specs.findIndex((s) => s.wrap);
+    const grow = wrap >= 0 ? wrap : specs.map((s) => !s.num).lastIndexOf(true);
+    const cls = (s, i) => [s.num ? 'num' : '', s.wrap ? 'wrap' : '', s.mono ? 'mono' : '', i === grow ? 'grow' : ''].filter(Boolean).join(' ');
+    const head = specs.map((s) => `<th class="${s.num ? 'num' : ''}">${esc(s.head)}</th>`).join('');
+    const body = rows.map((r) => `<tr>${keys.map((k, i) => {
+      const t = cell(k, specs[i], r[k]);
+      const title = specs[i].wrap && t ? ` title="${esc(t)}"` : '';
+      return `<td class="${cls(specs[i], i)}${t == null ? ' na' : ''}"${title}>${esc(t ?? '—')}</td>`;
+    }).join('')}</tr>`).join('');
+    return `<div class="tw"><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
   }
 
-  /** A line chart (one line per series) over a categorical x axis. */
-  function chart(rows, [xKey, yKey, seriesKey]) {
-    if (!rows.length) return '';
-    const xs = [...new Set(rows.map((r) => String(r[xKey])))].sort((a, b) => (isNaN(a) || isNaN(b) ? a.localeCompare(b) : a - b));
-    const names = [...new Set(rows.map((r) => (seriesKey ? String(r[seriesKey]) : yKey)))];
-    const max = Math.max(1, ...rows.map((r) => Number(r[yKey]) || 0));
-    const W = 600, H = 170, L = 40, B = 18;
-    const px = (i) => L + (xs.length === 1 ? (W - L) / 2 : (i * (W - L - 10)) / (xs.length - 1));
-    const py = (v) => H - B - (v / max) * (H - B - 8);
-    let svg = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">`;
-    for (const f of [0, 0.5, 1]) svg += `<line x1="${L}" x2="${W}" y1="${py(max * f)}" y2="${py(max * f)}" stroke="#2c2c30"/><text x="2" y="${py(max * f) + 3}">${fmt(Math.round(max * f * 10) / 10)}</text>`;
-    const step = Math.ceil(xs.length / 8);
-    xs.forEach((x, i) => { if (i % step === 0) svg += `<text x="${px(i) - 14}" y="${H - 4}">${esc(short(x).slice(xKey === 'day' ? 5 : 0))}</text>`; });
-    names.forEach((name, s) => {
-      const pts = xs.map((x, i) => {
-        const r = rows.find((r) => String(r[xKey]) === x && (seriesKey ? String(r[seriesKey]) === name : true));
-        return r ? `${px(i)},${py(Number(r[yKey]) || 0)}` : null;
-      }).filter(Boolean);
-      svg += `<polyline fill="none" stroke="${COLORS[s % COLORS.length]}" stroke-width="2" points="${pts.join(' ')}"/>`;
-      for (const p of pts) svg += `<circle cx="${p.split(',')[0]}" cy="${p.split(',')[1]}" r="2.5" fill="${COLORS[s % COLORS.length]}"/>`;
+  function bars(rows, key) {
+    const total = rows.reduce((s, r) => s + Number(r.n), 0);
+    const max = Math.max(...rows.map((r) => Number(r.n)));
+    return `<div class="bars">${rows.map((r) => {
+      const l = label(key, r[key]);
+      return `<span class="l" title="${esc(l)}">${esc(l)}</span><span class="meter"><i style="width:${(100 * r.n) / max}%;--c:${COLORS[r[key]] ?? 'var(--amber)'}"></i></span>` +
+        `<span class="v">${F.int(r.n)}</span><span class="p">${((100 * r.n) / total).toFixed(total >= 1000 ? 1 : 0)}%</span>`;
+    }).join('')}</div>`;
+  }
+
+  function stats(row) {
+    return `<div class="stats">${Object.entries(row).map(([k, v]) => {
+      const t = cell(k, colOf(k, v), v);
+      return `<div class="stat"><b>${esc(t ?? '—')}</b><span>${esc(colOf(k, v).head)}</span></div>`;
+    }).join('')}</div>`;
+  }
+
+  // ---- Charts ------------------------------------------------------------------------------------
+  // SVGs are drawn at the container's measured pixel size (viewBox = width × height) so text stays
+  // crisp; a ResizeObserver redraws them when the width changes.
+  const UTC_DAY = 86_400_000;
+  /** Every UTC day in the window, oldest first, as 'YYYY-MM-DD'. */
+  function dayRange(days) {
+    const today = Math.floor(Date.now() / UTC_DAY) * UTC_DAY;
+    const out = [];
+    for (let t = Math.floor((Date.now() - days * UTC_DAY) / UTC_DAY) * UTC_DAY; t <= today; t += UTC_DAY) out.push(new Date(t).toISOString().slice(0, 10));
+    return out;
+  }
+
+  /** Chart model: x keys and labels, one value array per series. */
+  function model(rows, spec, days) {
+    const keyOf = (r) => (spec.x === 'day' ? String(r.day).slice(0, 10) : String(Number(r[spec.x])));
+    let xs;
+    if (spec.x === 'day') xs = dayRange(days);
+    else {
+      const v = rows.map((r) => Number(r[spec.x]));
+      xs = [];
+      for (let x = Math.min(...v); x <= Math.max(...v); x++) xs.push(String(x));
+    }
+    for (const k of rows.map(keyOf)) if (!xs.includes(k)) xs.push(k);
+    if (spec.x === 'day') xs.sort();
+    // Several y columns plot as one solid line (the first) and dashed companions per series.
+    const ys = [spec.y].flat();
+    const nameOf = (r) => (spec.series ? String(r[spec.series]) : ys[0]);
+    const totals = new Map();
+    for (const r of rows) totals.set(nameOf(r), (totals.get(nameOf(r)) ?? 0) + (Number(r[ys[0]]) || 0));
+    const names = [...totals.keys()].sort((a, b) => totals.get(b) - totals.get(a));
+    const series = names.flatMap((name, i) => ys.map((y, j) => {
+      const at = new Map(rows.filter((r) => nameOf(r) === name).map((r) => [keyOf(r), Number(r[y])]));
+      const base = spec.series ? label(spec.series, name) : spec.unit ?? y;
+      return {
+        name, color: spec.color ?? colorOf(name, i), total: totals.get(name), dash: j > 0,
+        label: ys.length > 1 ? `${base} ${y.replace(/^.*_/, '')}` : base,
+        values: xs.map((x) => (at.has(x) && Number.isFinite(at.get(x)) && at.get(x) >= 0 ? at.get(x) : spec.fill)),
+      };
+    }));
+    const xLabel = spec.x === 'day' ? dayLabel : spec.x === 'km' ? (x) => `${x}–${Number(x) + 1} km` : (x) => x;
+    const tick = spec.x === 'day' ? dayLabel : (x) => x;
+    const kind = spec.kind ?? (spec.bars || xs.length <= 3 ? 'bars' : 'line');
+    return { xs, series, kind, f: spec.f, xLabel, tick, unit: spec.unit };
+  }
+
+  /** Round axis top and step: about four gridlines at 1, 2, 2.5 or 5 × 10^k. */
+  function axis(max) {
+    if (!(max > 0)) return { top: 1, step: 0.5 };
+    const raw = max / 4, mag = 10 ** Math.floor(Math.log10(raw));
+    const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((s) => s >= raw);
+    return { top: Math.ceil(max / step - 1e-9) * step, step };
+  }
+
+  function draw(el) {
+    const m = el._model, W = el.clientWidth, H = el.clientHeight;
+    if (!m || !W) return;
+    const spark = m.kind === 'spark';
+    const all = m.series.flatMap((s) => s.values).filter((v) => v != null);
+    // Sparklines span their own min..max so small changes show; charts start at zero.
+    const lo = spark && all.length ? Math.min(...all) : 0;
+    const { top, step } = spark ? { top: all.length ? Math.max(...all) : 1 } : axis(all.length ? Math.max(...all) : 0);
+    const ticks = [];
+    if (!spark) for (let t = 0; t <= top + 1e-9; t += step) ticks.push(t);
+    const tickText = ticks.map((t) => (Number.isInteger(step) ? F.int(t) : m.f(t)));
+    const L = spark ? 3 : Math.max(...tickText.map((s) => s.length)) * 6.7 + 12, R = spark ? 3 : 6, T = spark ? 4 : 8, B = spark ? 3 : 22;
+    const pw = W - L - R, ph = H - T - B, n = m.xs.length, slot = pw / n;
+    const X = (i) => L + slot * (i + 0.5);
+    const Y = (v) => (top > lo ? T + ph - ((v - lo) / (top - lo)) * ph : T + ph / 2);
+    let s = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">`;
+    ticks.forEach((t, i) => {
+      s += `<line x1="${L}" x2="${W - R}" y1="${Y(t)}" y2="${Y(t)}" stroke="${t ? '#20242a' : '#2f343c'}"/>`;
+      s += `<text x="${L - 8}" y="${Y(t) + 4}" text-anchor="end">${esc(tickText[i])}</text>`;
     });
-    svg += '</svg>';
-    const legend = names.map((n, s) => `<span><i style="background:${COLORS[s % COLORS.length]}"></i>${esc(n)}</span>`).join('');
-    return `${svg}<div class="legend">${legend} <span class="meta">${esc(yKey)}</span></div>`;
+    if (!spark) {
+      const every = Math.max(1, Math.ceil(54 / slot));
+      m.xs.forEach((x, i) => {
+        if ((n - 1 - i) % every) return;
+        const t = m.tick(x), half = t.length * 3.4;
+        s += `<text x="${Math.min(W - R - half, Math.max(L + half, X(i)))}" y="${H - 6}" text-anchor="middle">${esc(t)}</text>`;
+      });
+    }
+    s += `<rect class="band" x="0" y="${T}" width="${slot}" height="${ph}" fill="#ffffff" opacity="0" />`;
+    if (m.kind === 'bars') {
+      const ns = m.series.length, gw = Math.min(slot * 0.72, 22 * ns + 4 * (ns - 1)), bw = (gw - 3 * (ns - 1)) / ns;
+      m.series.forEach((se, k) => se.values.forEach((v, i) => {
+        if (!v) return;
+        const x = X(i) - gw / 2 + k * (bw + 3), h = Math.max(1.5, (v / top) * ph);
+        s += `<rect x="${x}" y="${T + ph - h}" width="${bw}" height="${h}" rx="2" fill="${se.color}"/>`;
+      }));
+    } else {
+      const dots = n <= (spark ? 31 : 45);
+      m.series.forEach((se) => {
+        let d = '';
+        se.values.forEach((v, i) => { if (v != null) d += `${d && se.values[i - 1] != null ? 'L' : 'M'}${X(i).toFixed(1)},${Y(v).toFixed(1)}`; });
+        if (spark && d) {
+          const runs = d.split('M').filter(Boolean);
+          for (const run of runs) {
+            const pts = run.split('L').map((p) => p.split(','));
+            if (pts.length > 1) s += `<path d="M${run}L${pts.at(-1)[0]},${T + ph}L${pts[0][0]},${T + ph}Z" fill="${se.color}" opacity="0.14"/>`;
+          }
+        }
+        s += `<path d="${d}" fill="none" stroke="${se.color}" stroke-width="${spark ? 1.5 : 2}" stroke-linejoin="round" stroke-linecap="round"${se.dash ? ' stroke-dasharray="5 4" opacity="0.6"' : ''}/>`;
+        se.values.forEach((v, i) => {
+          const alone = se.values[i - 1] == null && se.values[i + 1] == null;
+          if (v != null && ((dots && !se.dash) || alone)) s += `<circle cx="${X(i)}" cy="${Y(v)}" r="${spark ? 2 : 2.6}" fill="${se.color}"/>`;
+        });
+      });
+      s += '<g class="hover"></g>';
+    }
+    el.innerHTML = s + '</svg><div class="tip"></div>';
+    el._geo = { L, T, ph, slot, X, Y, W };
   }
 
-  async function load(section, days) {
+  function hover(el, e) {
+    const m = el._model, g = el._geo;
+    if (!m || !g) return;
+    const rect = el.getBoundingClientRect();
+    const i = Math.max(0, Math.min(m.xs.length - 1, Math.floor((e.clientX - rect.left - g.L) / g.slot)));
+    const band = el.querySelector('.band');
+    band.setAttribute('x', g.X(i) - g.slot / 2);
+    band.setAttribute('opacity', '0.05');
+    const marks = el.querySelector('.hover');
+    if (marks) marks.innerHTML = m.series.map((se) => (se.values[i] == null ? '' : `<circle cx="${g.X(i)}" cy="${g.Y(se.values[i])}" r="4" fill="${se.color}" stroke="#0b0c0f" stroke-width="2"/>`)).join('');
+    const tip = el.querySelector('.tip');
+    tip.innerHTML = `<div>${esc(m.xLabel(m.xs[i]))}</div>` + m.series.map((se) =>
+      `<div><i style="background:${se.color}"></i>${esc(se.label)}<b>${se.values[i] == null ? '—' : esc(m.f(se.values[i]))}</b></div>`).join('');
+    tip.style.display = 'block';
+    const left = g.X(i) + 12 + tip.offsetWidth > g.W ? g.X(i) - 12 - tip.offsetWidth : g.X(i) + 12;
+    tip.style.left = `${Math.max(0, left)}px`;
+    tip.style.top = m.kind === 'spark' ? '100%' : `${g.T}px`;
+  }
+
+  function unhover(el) {
+    el.querySelector('.tip')?.style.setProperty('display', 'none');
+    el.querySelector('.band')?.setAttribute('opacity', '0');
+    const marks = el.querySelector('.hover');
+    if (marks) marks.innerHTML = '';
+  }
+
+  const resized = new ResizeObserver((entries) => {
+    for (const { target, contentRect } of entries) {
+      if (!target.isConnected) resized.unobserve(target);
+      else if (target._w !== contentRect.width) { target._w = contentRect.width; draw(target); }
+    }
+  });
+  /** Attaches models to every `.chart[data-chart]` rendered under `root`. */
+  function mount(root, models) {
+    for (const el of root.querySelectorAll('.chart[data-chart]')) {
+      el._model = models[el.dataset.chart];
+      el.addEventListener('pointermove', (e) => hover(el, e));
+      el.addEventListener('pointerleave', () => unhover(el));
+      resized.observe(el);
+    }
+  }
+
+  function chartCard(rows, spec, days, id, models) {
+    const m = model(rows, spec, days);
+    models[id] = m;
+    const legend = m.series.length > 1 || spec.unit
+      ? `<div class="legend">${m.series.map((se) => `<span><i style="background:${se.color}${se.dash ? ';opacity:.45' : ''}"></i>${esc(se.label)}${spec.fill === 0 ? `<b>${esc(m.f(se.total))}</b>` : ''}</span>`).join('')}</div>`
+      : '';
+    return `<div class="chart" data-chart="${id}"></div>${legend}`;
+  }
+
+  // ---- Sections ----------------------------------------------------------------------------------
+  function card(section, key, q, opts, days, models) {
+    const [, main, note] = /^(.*?)(?: \((.*)\))?$/.exec(q.title);
+    let body, toggle = '';
+    const rows = q.rows ? live(q.rows) : [];
+    if (q.error) body = `<p class="err">${esc(q.error)}</p>`;
+    else if (!rows.length) body = '<p class="empty">No data in this window.</p>';
+    else if (opts.chart) {
+      body = chartCard(rows, opts.chart, days, `${section}.${key}`, models) + `<div class="alt" hidden>${table(rows)}</div>`;
+      toggle = '<button class="toggle" aria-pressed="false" type="button">table</button>';
+    } else if (opts.bars) body = bars(rows, opts.bars);
+    else if (opts.stats && rows.length === 1) body = stats(rows[0]);
+    else body = table(rows);
+    return `<div class="card ${opts.span ?? ''}"><div class="head"><h3>${esc(main)}${note ? `<small>${esc(note)}</small>` : ''}</h3>${toggle}</div>${body}</div>`;
+  }
+
+  function renderSection(section, data) {
     const grid = document.querySelector(`#${section} .grid`);
-    grid.innerHTML = '<p class="meta">Loading…</p>';
-    const res = await fetch(`/api/dash/${section}?days=${days}`);
-    if (!res.ok) { grid.innerHTML = `<p class="err">${esc(res.status)} ${esc(await res.text())}</p>`; return; }
-    const data = await res.json();
-    document.getElementById('meta').textContent = `dataset ${data.dataset} · days are UTC`;
-    grid.innerHTML = Object.entries(data.queries).map(([key, q]) => {
-      const spec = CHARTS[`${section}.${key}`];
-      const body = q.error ? `<p class="err">${esc(q.error)}</p>` : (spec ? chart(q.rows, spec) + `<details><summary class="meta">table</summary>${table(q.rows)}</details>` : table(q.rows));
-      return `<div class="${spec || (q.rows && q.rows[0] && Object.keys(q.rows[0]).length > 6) ? 'wide' : ''}"><h3>${esc(q.title)}</h3>${body}</div>`;
-    }).join('');
+    const conf = CARDS[section] ?? {};
+    const keys = [...Object.keys(conf).filter((k) => k in data.queries), ...Object.keys(data.queries).filter((k) => !(k in conf))];
+    const models = {};
+    grid.innerHTML = keys.map((k) => card(section, k, data.queries[k], conf[k] ?? {}, data.days, models)).join('');
+    mount(grid, models);
   }
 
-  const daysEl = document.getElementById('days');
-  const refresh = () => { for (const s of ['perf', 'quality', 'game', 'users']) load(s, daysEl.value); };
-  daysEl.addEventListener('change', refresh);
+  // ---- Headline numbers --------------------------------------------------------------------------
+  function renderKpis(data) {
+    const Q = data?.queries ?? {}, days = data?.days ?? 7;
+    const rows = (k) => (Q[k]?.rows ? live(Q[k].rows) : []);
+    const fail = (...ks) => ks.map((k) => Q[k]?.error).find(Boolean);
+    const totals = Object.fromEntries(rows('totals').map((r) => [r.event, r]));
+    const daily = rows('daily');
+    const count = (event, unit, y = 'n') => model(daily.filter((r) => r.event === event), { x: 'day', y, fill: 0, f: F.int, kind: 'spark', color: '#ffb000', unit }, days);
+    const median = (k, y, unit) => model(rows(k), { x: 'day', y, fill: null, f: (v) => `${F.int(v)} ${unit}`, kind: 'spark', color: '#1fb5a8', unit: 'median' }, days);
+    const t = (event, y = 'n') => totals[event]?.[y];
+    const ratio = (a, b, d, what) => (a != null && b ? `${(a / b).toFixed(d)} ${what}` : '');
+    const fps = rows('fps')[0]?.fps_p50, load = rows('load')[0]?.ms_p50;
+    const tiles = [
+      { label: 'Sessions', v: t('session_start'), sub: 'game loads', spark: count('session_start', 'sessions'), err: fail('totals', 'daily') },
+      { label: 'Players', v: t('shift_start', 'sessions'), sub: 'sessions with a shift', spark: count('shift_start', 'players', 'sessions'), err: fail('totals', 'daily') },
+      { label: 'Shifts finished', v: t('shift_end'), sub: t('shift_start') ? `${Math.round((100 * (t('shift_end') ?? 0)) / t('shift_start'))}% of shifts started` : '', spark: count('shift_end', 'finished'), err: fail('totals', 'daily') },
+      { label: 'Rides', v: t('ride'), sub: ratio(t('ride'), t('shift_end'), 1, 'per finished shift'), spark: count('ride', 'rides'), err: fail('totals', 'daily') },
+      { label: 'Crashes', v: t('crash'), sub: ratio(t('crash'), t('ride'), 2, 'per ride'), spark: count('crash', 'crashes'), err: fail('totals', 'daily') },
+      { label: 'Median fps', v: fps, f: F.dec1, unit: 'fps', sub: 'all devices', spark: median('fpsDaily', 'fps_p50', 'fps'), err: fail('fps', 'fpsDaily') },
+      { label: 'Median load', v: load, unit: 'ms', sub: 'to first frame', spark: median('loadDaily', 'ms_p50', 'ms'), err: fail('load', 'loadDaily') },
+    ];
+    const models = {};
+    const el = document.getElementById('kpis');
+    el.innerHTML = tiles.map((k, i) => {
+      const has = k.v != null && Number.isFinite(k.v);
+      const shown = k.spark.series.some((s) => s.values.some((v) => v));
+      if (shown) models[`kpi${i}`] = k.spark;
+      const value = data ? (has ? `${esc((k.f ?? F.int)(k.v))}${k.unit ? `<small>${k.unit}</small>` : ''}` : '—') : '…';
+      const sub = k.err ? `<div class="sub" style="color:var(--red)" title="${esc(k.err)}">query failed</div>` : `<div class="sub">${esc(has ? k.sub : 'none in this window')}</div>`;
+      return `<div class="kpi"><div class="label">${k.label}</div><div class="value${has ? '' : ' none'}">${value}</div>${sub}<div class="chart"${shown ? ` data-chart="kpi${i}"` : ''}></div></div>`;
+    }).join('');
+    mount(el, models);
+  }
+
+  // ---- Loading -----------------------------------------------------------------------------------
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('.toggle');
+    if (!b) return;
+    const on = b.getAttribute('aria-pressed') !== 'true';
+    b.setAttribute('aria-pressed', String(on));
+    b.closest('.card').querySelector('.alt').hidden = !on;
+  });
+
+  let generation = 0;
+  async function get(section, days) {
+    const res = await fetch(`/api/dash/${section}?days=${days}`);
+    if (!res.ok) throw new Error(`${res.status} ${await res.text()}`);
+    return res.json();
+  }
+
+  function refresh() {
+    const days = Number(document.getElementById('days').value), gen = ++generation;
+    renderKpis(null);
+    get('summary', days).then(
+      (data) => { if (gen === generation) { renderKpis(data); document.getElementById('meta').textContent = `${data.dataset} · days are UTC · ${new Date().toTimeString().slice(0, 5)}`; } },
+      (e) => { if (gen === generation) renderKpis({ days, queries: { totals: { error: String(e.message) }, fps: { error: String(e.message) }, load: { error: String(e.message) } } }); },
+    );
+    for (const section of ['perf', 'quality', 'game', 'users']) {
+      const grid = document.querySelector(`#${section} .grid`);
+      grid.innerHTML = '<p class="empty">Loading…</p>';
+      get(section, days).then(
+        (data) => { if (gen === generation) renderSection(section, data); },
+        (e) => { if (gen === generation) grid.innerHTML = `<div class="card full"><p class="err">${esc(e.message)}</p></div>`; },
+      );
+    }
+  }
+  document.getElementById('days').addEventListener('change', refresh);
   refresh();
 </script>
 </body>
