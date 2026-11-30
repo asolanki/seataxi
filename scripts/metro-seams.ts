@@ -25,6 +25,7 @@
 import { existsSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { gunzipSync } from 'node:zlib';
+import { HALO_M } from './lib/metro.ts';
 import type { Rect } from './lib/tiling.ts';
 
 const REPO = new URL('../', import.meta.url);
@@ -45,7 +46,7 @@ interface TileHeader {
   ground?: Section & { cols: number; rows: number; x0: number; z0: number };
 }
 interface Meta {
-  terrain: { y0: number; yScale: number };
+  terrain: { y0: number; yScale: number; x0: number; z0: number; cols: number; rows: number; cell: number };
   tiles: { list: { id: string; x: number; z: number }[] };
   streets: { roads: { p: number[]; b: number }[] };
   parkProps: number[];
@@ -131,20 +132,28 @@ async function tileOf(b: Build, id: string): Promise<Tile | null> {
 
 // ---------- statistics ----------
 /** max/p95 over every sample; `over` counts samples past the tolerance, `deepest` their depth in the cell. */
-interface DiffSummary { samples: number; over: number; max: number; p95: number; p95over: number; deepest: number; depth: Record<string, number> }
+interface DiffSummary { samples: number; over: number; max: number; p95: number; p95over: number; deepest: number; depth: Record<string, number>; hot: string[] }
 
-/** Differences with their depth inside the cell that produced them. */
+/** Differences with their depth inside the cell that produced them, and where they cluster. */
 class Diffs {
   readonly abs: number[] = [];
   samples = 0;
   deepest = 0;
   readonly depthBins = [0, 0, 0];
-  add(d: number, depth: number, tol: number) {
+  /** 100 m blocks: count and largest |d| of the samples over tolerance. */
+  readonly hot = new Map<string, { n: number; max: number }>();
+  add(d: number, depth: number, tol: number, x = NaN, z = NaN) {
     this.samples++;
     this.abs.push(Math.abs(d));
     if (Math.abs(d) <= tol) return;
     this.deepest = Math.max(this.deepest, depth);
     this.depthBins[depth <= 50 ? 0 : depth <= 300 ? 1 : 2]++;
+    if (Number.isNaN(x)) return;
+    const k = `${Math.floor(x / 100) * 100},${Math.floor(z / 100) * 100}`;
+    const h = this.hot.get(k) ?? { n: 0, max: 0 };
+    h.n++;
+    h.max = Math.max(h.max, Math.abs(d));
+    this.hot.set(k, h);
   }
   summary(tol: number): DiffSummary {
     const sorted = Float64Array.from(this.abs).sort();
@@ -154,6 +163,7 @@ class Diffs {
       samples: this.samples, over: over.length, max: sorted.length ? sorted[sorted.length - 1] : 0,
       p95: pct(sorted, 0.95), p95over: pct(over, 0.95), deepest: this.deepest,
       depth: { '<=50m': this.depthBins[0], '50-300m': this.depthBins[1], '>300m': this.depthBins[2] },
+      hot: [...this.hot].sort((a, b) => b[1].n - a[1].n).slice(0, 6).map(([k, h]) => `${k}:${h.n}x≤${h.max.toFixed(2)}`),
     };
   }
 }
@@ -268,8 +278,10 @@ function compareMeshes(cellTris: Float64Array[], refTris: Float64Array[]): TriAu
   return { cell: cellTris.length, ref: refTris.length, exact, near, missing: missing.length, extra: extra.length, maxVertexDelta, clusters };
 }
 
+const within = (r: Rect, x: number, z: number) => x >= r.x0 && x <= r.x1 && z >= r.z0 && z <= r.z1;
+
 /** Raster samples of one tile against the reference's same tile, located by world position. */
-function compareRasters(cell: Tile, ref: Tile, owner: Rect | null, out: Record<string, Diffs>) {
+function compareRasters(cell: Tile, ref: Tile, owner: Rect | null, region: Rect, out: Record<string, Diffs>) {
   if (cell.h && ref.h) {
     const a = cell.h;
     const b = ref.h;
@@ -279,8 +291,8 @@ function compareRasters(cell: Tile, ref: Tile, owner: Rect | null, out: Record<s
         const z = a.z0 + r * 2;
         const rc = (x - b.x0) / 2;
         const rr = (z - b.z0) / 2;
-        if (rc < 0 || rr < 0 || rc >= b.cols || rr >= b.rows) continue;
-        out.heights.add(a.v[r * a.cols + c] - b.v[rr * b.cols + rc], depthIn(owner, x, z), HEIGHT_TOL);
+        if (rc < 0 || rr < 0 || rc >= b.cols || rr >= b.rows || !within(region, x, z)) continue;
+        out.heights.add(a.v[r * a.cols + c] - b.v[rr * b.cols + rc], depthIn(owner, x, z), HEIGHT_TOL, x, z);
       }
     }
   }
@@ -293,20 +305,20 @@ function compareRasters(cell: Tile, ref: Tile, owner: Rect | null, out: Record<s
         const z = a.z0 + r * 2;
         const rc = (x - b.x0) / 2;
         const rr = (z - b.z0) / 2;
-        if (rc < 0 || rr < 0 || rc >= b.cols || rr >= b.rows) continue;
+        if (rc < 0 || rr < 0 || rc >= b.cols || rr >= b.rows || !within(region, x, z)) continue;
         const ai = r * a.cols + c;
         const bi = rr * b.cols + rc;
         const depth = depthIn(owner, x, z);
-        out.ground.add(a.v[ai] === b.v[bi] ? 0 : 1, depth, 0);
+        out.ground.add(a.v[ai] === b.v[bi] ? 0 : 1, depth, 0, x, z);
         if (cell.field && ref.field) {
           let d = 0;
           for (let k = 0; k < 4; k++) d = Math.max(d, Math.abs(cell.field[ai * 4 + k] - ref.field[bi * 4 + k]));
-          out.field.add(d, depth, 0);
+          out.field.add(d, depth, 0, x, z);
         }
         if (cell.kind && ref.kind) {
           let same = true;
           for (let k = 0; k < 4; k++) same &&= cell.kind[ai * 4 + k] === ref.kind[bi * 4 + k];
-          out.kind.add(same ? 0 : 1, depth, 0);
+          out.kind.add(same ? 0 : 1, depth, 0, x, z);
         }
       }
     }
@@ -330,7 +342,7 @@ function compareProps(cellPts: Point[], refPts: Point[], owners: Rect[]) {
   const depth = (p: Point) => Math.max(...owners.map((r) => depthIn(r, p.x, p.z)));
   for (const list of [...PROPS, 'parkProps']) {
     const ref = refPts.filter((p) => p.list === list && inside(p));
-    const cells = cellPts.filter((p) => p.list === list);
+    const cells = cellPts.filter((p) => p.list === list && inside(p));
     const grid = new Map<string, number[]>();
     ref.forEach((p, i) => {
       const k = `${Math.floor(p.x)},${Math.floor(p.z)}`;
@@ -496,10 +508,25 @@ if (!refName || !cellNames.length) {
 const ref = await loadBuild(refName);
 const cells = await Promise.all(cellNames.map(loadBuild));
 const report: Record<string, unknown> = { reference: refName, cells: cellNames };
+/**
+ * Where a comparison means something: the reference's own rectangle, or for today's map (no
+ * owner) its grid less HALO_M at every edge, where today's map itself lacks context past its edge.
+ */
+const grid = ref.meta.terrain;
+const refInterior: Rect = ref.owner ?? {
+  x0: grid.x0 + HALO_M, z0: grid.z0 + HALO_M, x1: grid.x0 + (grid.cols - 1) * grid.cell - HALO_M, z1: grid.z0 + (grid.rows - 1) * grid.cell - HALO_M,
+};
+const regionOf = (c: Build): Rect => {
+  const o = c.owner ?? refInterior;
+  return { x0: Math.max(o.x0, refInterior.x0), z0: Math.max(o.z0, refInterior.z0), x1: Math.min(o.x1, refInterior.x1), z1: Math.min(o.z1, refInterior.z1) };
+};
+const centroidIn = (r: Rect) => (tri: Float64Array) => within(r, (tri[0] + tri[3] + tri[6]) / 3, (tri[2] + tri[5] + tri[8]) / 3);
 const fmt = (s: DiffSummary, unit = '') =>
-  `max ${s.max.toFixed(3)}${unit} p95 ${s.p95.toFixed(3)}${unit}, ${s.over}/${s.samples} over tol (p95 of those ${s.p95over.toFixed(3)}), deepest ${s.deepest.toFixed(0)} m [${Object.entries(s.depth).map(([k, v]) => `${k}:${v}`).join(' ')}]`;
+  `max ${s.max.toFixed(3)}${unit} p95 ${s.p95.toFixed(3)}${unit}, ${s.over}/${s.samples} over tol (p95 of those ${s.p95over.toFixed(3)}), deepest ${s.deepest.toFixed(0)} m [${Object.entries(s.depth).map(([k, v]) => `${k}:${v}`).join(' ')}]` +
+  (s.hot.length ? `\n           at ${s.hot.join(' ')}` : '');
 
 for (const cell of cells) {
+  const region = regionOf(cell);
   const raster: Record<string, Diffs> = { heights: new Diffs(), ground: new Diffs(), field: new Diffs(), kind: new Diffs() };
   const meshes: Record<string, Float64Array[][]> = Object.fromEntries(LAYERS.map((l) => [l, [[], []]]));
   let compared = 0;
@@ -508,15 +535,15 @@ for (const cell of cells) {
     const b = await tileOf(ref, id);
     if (!a || !b) continue;
     compared++;
-    compareRasters(a, b, cell.owner, raster);
+    compareRasters(a, b, cell.owner, region, raster);
     for (const l of LAYERS) {
-      meshes[l][0].push(...triangles(a.layers[l]));
-      meshes[l][1].push(...triangles(b.layers[l]));
+      meshes[l][0].push(...triangles(a.layers[l]).filter(centroidIn(region)));
+      meshes[l][1].push(...triangles(b.layers[l]).filter(centroidIn(region)));
     }
   }
   const tris = Object.fromEntries(LAYERS.map((l) => [l, compareMeshes(meshes[l][0], meshes[l][1])]));
   report[cell.name] = { tiles: compared, raster: Object.fromEntries(Object.entries(raster).map(([k, d]) => [k, d.summary(k === 'heights' ? HEIGHT_TOL : 0)])), tris };
-  console.log(`\n${cell.name} vs ${ref.name}: ${compared} tiles`);
+  console.log(`\n${cell.name} vs ${ref.name}: ${compared} tiles, compared over x ${region.x0}..${region.x1}, z ${region.z0}..${region.z1}`);
   for (const [k, d] of Object.entries(raster)) console.log(`  ${k.padEnd(8)} ${fmt(d.summary(k === 'heights' ? HEIGHT_TOL : 0), k === 'heights' ? ' m' : '')}`);
   for (const [l, t] of Object.entries(tris)) {
     console.log(`  ${l.padEnd(9)} tris cell ${t.cell} ref ${t.ref}: exact ${t.exact}, within ${VERTEX_TOL} m ${t.near} (max ${t.maxVertexDelta.toFixed(3)} m), missing ${t.missing}, extra ${t.extra}` +
@@ -524,19 +551,46 @@ for (const cell of cells) {
   }
 }
 
-// Props: the cells together against the reference over the cells' owned area (or the tiles
-// compared, for a reference without an owner such as today's map).
-const owners = cells.map((c) => c.owner).filter((r): r is Rect => !!r);
-const props = compareProps(cells.flatMap((c, i) => points(c.meta, i)), points(ref.meta, -1), owners);
+// Props: the cells together against the reference over the compared area.
+const regions = cells.map(regionOf);
+const cellPts = cells.flatMap((c, i) => points(c.meta, i));
+const refPts = points(ref.meta, -1);
+const props = compareProps(cellPts, refPts, regions);
 report.props = props;
-console.log('\nprops (cells together vs reference, over the cells\' owned area):');
-for (const [list, p] of Object.entries(props)) {
-  console.log(`  ${list.padEnd(9)} ref ${p.ref} cells ${p.cells}: missing ${p.missing}, extra ${p.extra}, same object in two cells ${p.dupAcrossCells}, max Δy ${p.maxDy.toFixed(3)} m, deepest mismatch ${p.deepest.toFixed(0)} m${p.samples.length ? ` (${p.samples.join(' ')})` : ''}`);
+const propLine = (list: string, p: (typeof props)[string]) =>
+  `  ${list.padEnd(9)} ref ${p.ref} cells ${p.cells}: missing ${p.missing}, extra ${p.extra}, same object in two cells ${p.dupAcrossCells}, max Δy ${p.maxDy.toFixed(3)} m, deepest mismatch ${p.deepest.toFixed(0)} m${p.samples.length ? ` (${p.samples.join(' ')})` : ''}`;
+console.log('\nprops (cells together vs reference, over the compared area):');
+for (const [list, p] of Object.entries(props)) console.log(propLine(list, p));
+// Tree density per 500 m tile: the measure for a reference that plants trees from another random
+// stream (today's map), where identity cannot match by design.
+const density: string[] = [];
+let worst = 0;
+for (const r of regions) {
+  for (let tz = Math.floor(r.z0 / 500) * 500; tz < r.z1; tz += 500) {
+    for (let tx = Math.floor(r.x0 / 500) * 500; tx < r.x1; tx += 500) {
+      const box = { x0: Math.max(tx, r.x0), z0: Math.max(tz, r.z0), x1: Math.min(tx + 500, r.x1), z1: Math.min(tz + 500, r.z1) };
+      const n = (pts: Point[]) => pts.filter((p) => p.list === 'trees' && p.x >= box.x0 && p.x < box.x1 && p.z >= box.z0 && p.z < box.z1).length;
+      const a = n(cellPts);
+      const b = n(refPts);
+      if (b) worst = Math.max(worst, Math.abs(a - b) / b);
+      density.push(`x${tx / 500}z${tz / 500} ${a}/${b}`);
+    }
+  }
 }
+report.treeDensity = { worstRelative: worst, tiles: density };
+console.log(`  tree density per tile (cells/ref), worst ${(worst * 100).toFixed(1)}%: ${density.join(' ')}`);
 
 const lines = sharedLines(cells);
 const seamReport = [];
-for (const line of lines) seamReport.push(await auditLine(line, ref.meta.streets.roads));
+for (const line of lines) {
+  // Every prop within 20 m of the line on either side, by identity: both cells' copies against the reference.
+  const strip: Rect = line.axis === 'x'
+    ? { x0: line.at - 20, x1: line.at + 20, z0: line.from, z1: line.to }
+    : { x0: line.from, x1: line.to, z0: line.at - 20, z1: line.at + 20 };
+  const two = [cells.indexOf(line.a), cells.indexOf(line.b)];
+  const near = compareProps(cellPts.filter((p) => two.includes(p.from)), refPts, [strip]);
+  seamReport.push({ ...(await auditLine(line, ref.meta.streets.roads)), propsWithin20m: near });
+}
 report.lines = seamReport;
 for (const s of seamReport) {
   console.log(`\nowner line ${s.line}`);
@@ -545,6 +599,8 @@ for (const s of seamReport) {
   console.log(`  street field            ${fmt(s.field)}`);
   console.log(`  street crossings        ${fmt(s.streetCrossings, ' m')}`);
   for (const n of s.crossingNotes) console.log(`    ${n}`);
+  console.log('  props within 20 m of the line, both sides:');
+  for (const [list, p] of Object.entries(s.propsWithin20m)) console.log(`  ${propLine(list, p)}`);
 }
 const file = new URL(`seams-${cellNames.join('+').replace(/\//g, '_')}.json`, OUT);
 await writeFile(file, JSON.stringify(report, null, 1));
