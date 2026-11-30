@@ -1,5 +1,6 @@
 import type { Mesh, Scene } from 'three';
 import type { MapMeta } from './map';
+import { isHome } from './lore';
 import type { StreetNetwork } from './streets';
 import { uiScale } from './ui';
 
@@ -376,22 +377,26 @@ export class Minimap {
     ctx.font = `600 ${12 * dpr}px system-ui`;
     ctx.textBaseline = 'middle';
     const boxes: { x: number; y: number; w: number }[] = [];
-    for (const p of this.places) {
+    // The destination goes first so its label never loses a collision. Home addresses are only
+    // somewhere a rider goes: 96 of them as labels is noise, so one shows only as the destination.
+    const label = (p: MapPlace) => {
       const px = w / 2 + (p.x - cx) * pxPerMeter;
       const py = h / 2 + (p.z - cz) * pxPerMeter;
       const tw = ctx.measureText(p.name).width + 12 * dpr;
-      if (px < -tw || px > w + tw || py < 0 || py > h) continue;
+      if (px < -tw || px > w + tw || py < 0 || py > h) return;
       const tx = Math.max(0, Math.min(w - tw, px + 6 * dpr));
       ctx.fillStyle = '#26333c';
       ctx.beginPath(); ctx.arc(px, py, 3 * dpr, 0, Math.PI * 2); ctx.fill();
       // Only labels that do not collide are kept, so a zoomed-out view stays readable.
       const half = 9 * dpr;
-      if (boxes.some((b) => Math.abs(b.y - py) < half * 2 && tx < b.x + b.w && tx + tw > b.x)) continue;
+      if (boxes.some((b) => Math.abs(b.y - py) < half * 2 && tx < b.x + b.w && tx + tw > b.x)) return;
       boxes.push({ x: tx, y: py, w: tw });
       ctx.fillStyle = 'rgba(255,255,255,0.9)';
       ctx.fillRect(tx, py - half, tw, half * 2);
       ctx.fillStyle = '#26333c'; ctx.fillText(p.name, tx + 6 * dpr, py);
-    }
+    };
+    if (this.target) label(this.target);
+    for (const p of this.places) if (p !== this.target && !isHome(p.name)) label(p);
     ctx.save();
     ctx.translate(w / 2 + (x - cx) * pxPerMeter, h / 2 + (z - cz) * pxPerMeter);
     ctx.rotate(Math.atan2(dz, dx) + Math.PI / 2);
