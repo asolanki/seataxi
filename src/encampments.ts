@@ -1,7 +1,8 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
+import type { Districts, Road } from './districts';
 import type { HeightSampler } from './streamtiles';
-import type { StreetNetwork } from './streets';
+import { streetBudget } from './streets';
 
 /**
  * Where people live outside: tents and tarps on the sidewalks under I-5, by City Hall Park and on
@@ -13,7 +14,9 @@ import type { StreetNetwork } from './streets';
  * The sweep is announced on dispatch; the housing never is.
  *
  * Sites are real places where encampments have stood (game meters, projected from lon/lat);
- * each one lays its tents along the sidewalk of the nearest city street.
+ * each one lays its tents along the sidewalk of the nearest city street. A camp is laid out only
+ * while every district and stream tile around it is in (its streets complete, the 2 m building
+ * footprints known) and is taken down when they leave.
  */
 
 interface Site {
@@ -49,6 +52,36 @@ const TENT_SPACING = 3.6;
 const RV_SPACING = 9;
 /** The taxi counts as passing a camp within this distance of its center. */
 const NEAR = 26;
+/**
+ * Everything a site's layout reads lies within this of it (m): a sweep block, the street search,
+ * the spread of tents and RVs along the curb, and the widest camp street's half width.
+ */
+const REACH = 300;
+/** Frames between rechecks of one site's districts and tiles (round robin): tiles come and go too. */
+const CHECK_FRAMES = 8;
+/** A layout (~1 ms) starts only with this much of the frame's street budget left (see streetBudget). */
+const LAYOUT_MS = 1.5;
+/** Where each site, then the naloxone machine, looks for its street. */
+const ANCHORS = [...SITES.map((s) => ({ x: s.x, z: s.z })), NALOXONE];
+const MACHINE = SITES.length;
+/** The anchors' bounds: a segment whose REACH box misses them misses every anchor. */
+const AREA = {
+  x0: Math.min(...ANCHORS.map((a) => a.x)),
+  x1: Math.max(...ANCHORS.map((a) => a.x)),
+  z0: Math.min(...ANCHORS.map((a) => a.z)),
+  z1: Math.max(...ANCHORS.map((a) => a.z)),
+};
+
+/** A street segment a camp can line: its road (id), its index along the road and the road's width. */
+interface Seg { x1: number; z1: number; x2: number; z2: number; road: number; i: number; w: number }
+
+/** The streamed ground camps stand on (MapRuntime fits). */
+export interface CampGround {
+  /** Heights, and the 2 m building footprints where a tile is resident. */
+  terrain: HeightSampler;
+  /** True when every stream tile overlapping (x, z) is resident. */
+  readyAt(x: number, z: number): boolean;
+}
 
 const TENT_COLORS = ['#3b6fb6', '#3f7a4a', '#7d8288', '#c9702c', '#8f463c', '#b9a67a', '#4a4f8c', '#2f6f6a'].map((c) => new THREE.Color(c));
 const TARP = new THREE.Color('#2f6db5');
@@ -101,7 +134,17 @@ export class Encampments {
   /** Blocks each site has been swept down its street (0 = where it started). */
   private readonly moved = SITES.map(() => 0);
   private readonly centers = SITES.map(() => new THREE.Vector3());
-  private readonly segs: { x1: number; z1: number; x2: number; z2: number; road: number }[] = [];
+  /** Sites laid out now; near() reports only these. */
+  private readonly placed = SITES.map(() => false);
+  /** Per anchor: every district and tile around it was in at the last check. */
+  private readonly ready = ANCHORS.map(() => false);
+  /** Segments of loaded camp streets near any anchor, in road id order. */
+  private segs: Seg[] = [];
+  /** The layout is stale: a street near the anchors or an anchor's readiness changed. */
+  private dirty = false;
+  /** Districts came or went: recheck every anchor at the next update. */
+  private recheck = false;
+  private frame = 0;
   private readonly random = mulberry32(1792);
   private readonly dummy = new THREE.Object3D();
   private vanSite = 0;
@@ -109,14 +152,14 @@ export class Encampments {
   constructor(
     scene: THREE.Scene,
     private readonly physics: RAPIER.World,
-    private readonly streets: StreetNetwork,
-    private readonly terrain: HeightSampler,
-    private readonly footprints: Uint8Array,
+    private readonly districts: Districts,
+    private readonly ground: CampGround,
     gradient: THREE.Texture,
   ) {
-    streets.roads.forEach((road, r) => {
-      if (road.k < MIN_RANK || road.k > MAX_RANK || road.b) return;
-      for (let i = 2; i < road.p.length; i += 2) this.segs.push({ x1: road.p[i - 2], z1: road.p[i - 1], x2: road.p[i], z2: road.p[i + 1], road: r });
+    this.takeRoads(districts.roads.values(), []);
+    districts.onRoads((added, removed) => {
+      if (this.takeRoads(added, removed)) this.dirty = true;
+      this.recheck = true;
     });
     const capacity: Record<Kind, number> = { tent: 0, tarp: 0, cart: 0, rv: 0, van: 1, machine: 1 };
     for (const s of SITES) { capacity.tent += s.tents; capacity.tarp += s.tarps; capacity.cart += Math.ceil(s.tents / 4); capacity.rv += s.rvs; }
@@ -131,7 +174,27 @@ export class Encampments {
       scene.add(mesh);
     }
     this.body = physics.createRigidBody(RAPIER.RigidBodyDesc.fixed());
+    for (let k = 0; k < ANCHORS.length; k++) this.ready[k] = this.areaReady(ANCHORS[k].x, ANCHORS[k].z);
     this.layout();
+  }
+
+  /**
+   * Per frame: lay the camps out again once their streets or tiles have come or gone, in a turn of
+   * the shared street budget. Every anchor is rechecked after a district change, else one every
+   * CHECK_FRAMES frames (for the tiles).
+   */
+  update() {
+    const ms = streetBudget.take(this, LAYOUT_MS);
+    if (!ms) return;
+    const t0 = performance.now();
+    if (this.recheck) {
+      this.recheck = false;
+      for (let k = 0; k < ANCHORS.length; k++) this.refresh(k);
+    } else if (++this.frame % CHECK_FRAMES === 0) {
+      this.refresh((this.frame / CHECK_FRAMES) % ANCHORS.length);
+    }
+    if (this.dirty && ms >= LAYOUT_MS) this.layout();
+    streetBudget.spend(performance.now() - t0);
   }
 
   /**
@@ -149,6 +212,7 @@ export class Encampments {
   /** Index of the camp the taxi is passing (within NEAR of its center), or -1. */
   near(x: number, z: number): number {
     for (let i = 0; i < this.centers.length; i++) {
+      if (!this.placed[i]) continue;
       const c = this.centers[i];
       if ((c.x - x) ** 2 + (c.z - z) ** 2 < NEAR * NEAR) return i;
     }
@@ -159,12 +223,67 @@ export class Encampments {
     return SITES[i].name;
   }
 
+  /** Keep the camp-street segments near the anchors as roads come and go; true if they changed. */
+  private takeRoads(added: Iterable<Road>, removed: Road[]): boolean {
+    const before = this.segs.length;
+    if (removed.length) {
+      const gone = new Set(removed.map((road) => road.id));
+      this.segs = this.segs.filter((s) => !gone.has(s.road));
+    }
+    let changed = this.segs.length !== before;
+    for (const road of added) {
+      if (road.k < MIN_RANK || road.k > MAX_RANK || road.b) continue;
+      const p = road.p;
+      for (let i = 2; i < p.length; i += 2) {
+        const x1 = p[i - 2], z1 = p[i - 1], x2 = p[i], z2 = p[i + 1];
+        const minX = Math.min(x1, x2) - REACH, maxX = Math.max(x1, x2) + REACH;
+        const minZ = Math.min(z1, z2) - REACH, maxZ = Math.max(z1, z2) + REACH;
+        if (maxX < AREA.x0 || minX > AREA.x1 || maxZ < AREA.z0 || minZ > AREA.z1) continue;
+        if (!ANCHORS.some((a) => a.x >= minX && a.x <= maxX && a.z >= minZ && a.z <= maxZ)) continue;
+        this.segs.push({ x1, z1, x2, z2, road: road.id, i: i / 2 - 1, w: road.w });
+        changed = true;
+      }
+    }
+    // Whole-map order (road id, then along the road): nearestSegment keeps the first of equals.
+    if (changed) this.segs.sort((a, b) => a.road - b.road || a.i - b.i);
+    return changed;
+  }
+
+  /**
+   * Every district and stream tile within REACH of (x, z) is in, so the streets there are complete
+   * and the 2 m footprints known. The probes stand REACH apart, closer than a tile is wide, so
+   * each tile (and district) overlapping the box holds at least one.
+   */
+  private areaReady(x: number, z: number): boolean {
+    for (let a = -1; a <= 1; a++) {
+      for (let b = -1; b <= 1; b++) {
+        const px = x + a * REACH;
+        const pz = z + b * REACH;
+        if (!this.districts.loadedAt(px, pz) || !this.ground.readyAt(px, pz)) return false;
+      }
+    }
+    return true;
+  }
+
+  private refresh(k: number) {
+    const ready = this.areaReady(ANCHORS[k].x, ANCHORS[k].z);
+    if (ready === this.ready[k]) return;
+    this.ready[k] = ready;
+    this.dirty = true;
+  }
+
+  /** Camps, the van and the machine where their areas are in; everything else is taken down. */
   private layout() {
+    this.dirty = false;
     const items: Item[] = [];
-    SITES.forEach((site, i) => this.placeSite(site, i, items));
-    const van = this.centers[this.vanSite];
-    items.push(...this.alongCurb(van.x, van.z, 1, 0, 'van', () => new THREE.Color('#f2f2ee')));
-    const machine = this.sidewalkSpot(NALOXONE.x, NALOXONE.z);
+    SITES.forEach((site, i) => {
+      this.placed[i] = this.ready[i] && this.placeSite(site, i, items);
+    });
+    if (this.placed[this.vanSite]) {
+      const van = this.centers[this.vanSite];
+      items.push(...this.alongCurb(van.x, van.z, 1, 0, 'van', () => new THREE.Color('#f2f2ee')));
+    }
+    const machine = this.ready[MACHINE] ? this.sidewalkSpot(NALOXONE.x, NALOXONE.z) : null;
     if (machine) items.push({ kind: 'machine', ...machine, color: new THREE.Color('#2d5fa8'), scale: 1 });
 
     // Instances.
@@ -203,10 +322,10 @@ export class Encampments {
     });
   }
 
-  private placeSite(site: Site, i: number, items: Item[]) {
+  private placeSite(site: Site, i: number, items: Item[]): boolean {
     const rnd = mulberry32(i * 7919 + 13);
     const seg = this.nearestSegment(site.x, site.z);
-    if (!seg) return;
+    if (!seg) return false;
     // Slide the anchor along the street by the blocks this site has been swept.
     const dx = seg.x2 - seg.x1, dz = seg.z2 - seg.z1;
     const len = Math.hypot(dx, dz) || 1;
@@ -224,6 +343,7 @@ export class Encampments {
       placed++;
     }
     if (site.rvs) items.push(...this.alongCurb(ax, az, site.rvs, RV_SPACING, 'rv', () => RV_COLORS[Math.floor(rnd() * RV_COLORS.length)]));
+    return true;
   }
 
   /** Spots on the sidewalk beside the street nearest (x, z), spreading both ways from it. */
@@ -231,7 +351,6 @@ export class Encampments {
     const out: { x: number; y: number; z: number; yaw: number }[] = [];
     const seg = this.nearestSegment(x, z);
     if (!seg) return out;
-    const road = this.streets.roads[seg.road];
     const dx = seg.x2 - seg.x1, dz = seg.z2 - seg.z1;
     const len = Math.hypot(dx, dz) || 1;
     const ux = dx / len, uz = dz / len;
@@ -239,13 +358,13 @@ export class Encampments {
     const cx = seg.x1 + ux * t, cz = seg.z1 + uz * t;
     // The side of the street the site is on (or the left, if it sits on the centerline).
     const side = (x - cx) * -uz + (z - cz) * ux >= 0 ? 1 : -1;
-    const off = road.w / 2 + SIDEWALK_OFFSET;
+    const off = seg.w / 2 + SIDEWALK_OFFSET;
     for (let k = 0, tries = 0; out.length < n && tries < n * 3; tries++, k++) {
       const along = (k % 2 === 0 ? 1 : -1) * Math.ceil(k / 2) * spacing + (rnd() - 0.5) * 0.8;
       const px = cx + ux * along + -uz * off * side;
       const pz = cz + uz * along + ux * off * side;
-      if (this.isBuilding(px, pz) || this.inRoadway(px, pz, seg.road)) continue;
-      out.push({ x: px, y: this.terrain.heightAt(px, pz), z: pz, yaw: Math.atan2(ux, uz) + (rnd() - 0.5) * 0.4 });
+      if (this.ground.terrain.footprintAt(px, pz) || this.inRoadway(px, pz, seg.road)) continue;
+      out.push({ x: px, y: this.ground.terrain.heightAt(px, pz), z: pz, yaw: Math.atan2(ux, uz) + (rnd() - 0.5) * 0.4 });
     }
     return out;
   }
@@ -254,19 +373,18 @@ export class Encampments {
   private alongCurb(x: number, z: number, n: number, spacing: number, kind: 'rv' | 'van', color: () => THREE.Color): Item[] {
     const seg = this.nearestSegment(x, z);
     if (!seg) return [];
-    const road = this.streets.roads[seg.road];
     const dx = seg.x2 - seg.x1, dz = seg.z2 - seg.z1;
     const len = Math.hypot(dx, dz) || 1;
     const ux = dx / len, uz = dz / len;
     const t = THREE.MathUtils.clamp((x - seg.x1) * ux + (z - seg.z1) * uz, 0, len);
-    const off = road.w / 2 - CURB_INSET;
+    const off = seg.w / 2 - CURB_INSET;
     const out: Item[] = [];
     for (let k = 0, tries = 0; out.length < n && tries < n * 4; tries++, k++) {
       const along = t + (k % 2 === 0 ? 1 : -1) * Math.ceil(k / 2) * spacing;
       const px = seg.x1 + ux * along + -uz * off;
       const pz = seg.z1 + uz * along + ux * off;
       if (this.inRoadway(px, pz, seg.road)) continue; // never parked across a junction
-      out.push({ kind, x: px, y: this.terrain.heightAt(px, pz), z: pz, yaw: Math.atan2(ux, uz), color: color(), scale: 1 });
+      out.push({ kind, x: px, y: this.ground.terrain.heightAt(px, pz), z: pz, yaw: Math.atan2(ux, uz), color: color(), scale: 1 });
     }
     return out;
   }
@@ -278,7 +396,7 @@ export class Encampments {
       const dx = s.x2 - s.x1, dz = s.z2 - s.z1;
       const l2 = dx * dx + dz * dz || 1;
       const t = THREE.MathUtils.clamp(((x - s.x1) * dx + (z - s.z1) * dz) / l2, 0, 1);
-      const half = this.streets.roads[s.road].w / 2 + 1.5;
+      const half = s.w / 2 + 1.5;
       if ((x - s.x1 - dx * t) ** 2 + (z - s.z1 - dz * t) ** 2 < half * half) return true;
     }
     return false;
@@ -289,7 +407,7 @@ export class Encampments {
   }
 
   private nearestSegment(x: number, z: number) {
-    let best: (typeof this.segs)[number] | null = null;
+    let best: Seg | null = null;
     let bestD = SEARCH * SEARCH;
     for (const s of this.segs) {
       const dx = s.x2 - s.x1, dz = s.z2 - s.z1;
@@ -299,16 +417,5 @@ export class Encampments {
       if (d < bestD) { bestD = d; best = s; }
     }
     return best;
-  }
-
-  private cellOf(x: number, z: number) {
-    const { cols, rows, cell, x0, z0 } = this.terrain.grid;
-    const c = THREE.MathUtils.clamp(Math.round((x - x0) / cell), 0, cols - 1);
-    const r = THREE.MathUtils.clamp(Math.round((z - z0) / cell), 0, rows - 1);
-    return r * cols + c;
-  }
-
-  private isBuilding(x: number, z: number) {
-    return this.footprints[this.cellOf(x, z)] > 0;
   }
 }
