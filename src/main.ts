@@ -138,7 +138,7 @@ const input = new Input(window);
 const post = new PostFX(renderer);
 const speedEl = document.getElementById('speed')!.firstChild as Text;
 const streets = new StreetLookup(world.districts, map.meta.neighborhoods);
-const minimap = new Minimap(document.getElementById('minimap') as HTMLCanvasElement, map.meta, world.shore, world.ground, world.footprints, scene);
+const minimap = new Minimap(document.getElementById('minimap') as HTMLCanvasElement, map.meta, map.data, world.stream, world.districts, scene);
 const streetName = document.getElementById('street-name')!;
 const streetSub = document.getElementById('street-sub')!;
 const streetNext = document.getElementById('street-next')!;
@@ -258,7 +258,7 @@ results.onSign = (raw) => {
 };
 const stunts = new StuntTracker();
 const override = new Override();
-const surroundings = new Surroundings(map.meta, physics, streets);
+const surroundings = new Surroundings(physics, streets, world.stream);
 /** Every dollar (and second) in or out, one line each: see ledger.ts. */
 const moneyFeed = new LedgerFeed(document.getElementById('ledger')!);
 /** Route optimizations sold this shift, for the statement. */
@@ -1080,7 +1080,7 @@ renderer.setAnimationLoop((now) => {
   sun.position.copy(shadowFocus).addScaledVector(SUN_DIR, SUN_DISTANCE);
   profiler.section('world');
   sky.update(camera, now / 1000);
-  world.water.update(now / 1000);
+  world.water.update(now / 1000, camera.position.x, camera.position.z);
   monorailTrains.update(dt);
   ferries.update(dt);
   world.updateProps(camera.position);

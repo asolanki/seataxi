@@ -1,19 +1,27 @@
 import type { Mesh, Scene } from 'three';
-import type { MapMeta } from './map';
-import type { StreetNetwork } from './streets';
+import type { Districts, Road } from './districts';
+import type { RegionLayerMeta } from './highways';
+import type { MapData, MapMeta } from './map';
+import type { HeightCrop, StreamTileMeta, StreamWorld, TileRasters, TileTerrainMeta } from './streamtiles';
 import { uiScale } from './ui';
 
 /**
- * Heading-up circular minimap. Two bases are painted at load: the core city at MPP, and a coarser
- * one for the highway region around it — the region is ~10 km across, so giving it the core's
- * detail would cost an order of magnitude more memory for a window at most a few hundred metres
- * wide. The region's sea is completed once, from its deferred ground mesh, when that arrives.
- * Each frame just draws a rotated, zoomed window of the bases.
+ * Heading-up circular minimap. What it paints stays the same size however large the map grows:
+ * - the core city's overview, painted once at load from map.bin's coarse rasters (16 m shore and
+ *   ground class, 8 m footprints) and the major roads;
+ * - a base for the highway region around the core: the lake rings and the overview's roads, its
+ *   sea completed once from the region's deferred ground mesh when that arrives;
+ * - 500 m detail tiles near the taxi, from the resident stream tiles' 2 m rasters and the loaded
+ *   districts' streets, painted a slice per draw and dropped once the taxi has left them behind.
+ * Each frame just draws a rotated, zoomed window of these.
  */
 
-const MPP = 1.5; // metres per core base-canvas pixel
-const REGION_MPP = 5; // metres per region base pixel: ~4 MP, fine enough for 12 m freeway lanes
-const REGION_PAD = 400; // metres of margin kept around the region roads, so the HUD never runs off the base
+const MPP = 1.5; // metres per detail-tile pixel
+const OVERVIEW_MPP = 4; // finest overview pixel: the rasters under it are 8 and 16 m
+const OVERVIEW_MAX_PIXELS = 4 << 20; // a bigger map gets coarser overview pixels, never a bigger canvas (16 MB)
+const REGION_MPP = 5; // metres per region base pixel: fine enough for 12 m freeway lanes
+const REGION_MAX_PIXELS = 8 << 20; // today's ~15 x 13 km region fits at REGION_MPP; 32 MB at most
+const REGION_PAD = 400; // metres of margin kept around the region, so the HUD never runs off the base
 const MAP_OPACITY = 0.62; // full-map base layer over the live game view
 const WATER_LEVEL = 0.8;
 /** Floats per region tile in map.json: index start and count, bounds min xyz, bounds max xyz, range. */
@@ -22,6 +30,29 @@ const REGION_TILE_STRIDE = 9;
 const SEABED_TINT = 0.47;
 /** Region-base pixels of smooth OSM shoreline the coarse ground mesh may not overwrite (islands only). */
 const SHORE_BUFFER = 16;
+/** Stream tiles this close to the taxi get a detail canvas, nearest first... */
+const DETAIL_RADIUS = 1200;
+/** ... which is dropped once the taxi is this far from it. */
+const DETAIL_KEEP = 1600;
+/** Detail canvases kept at most (under 0.5 MB each); a nearer tile evicts the farthest. */
+const MAX_DETAIL = 48;
+/** Metres a detail tile reaches past its crop, so rotated neighbours overlap instead of leaving a seam. */
+const DETAIL_MARGIN = 3;
+/**
+ * Detail painting per draw (ms). A step is a fraction of it, and the water's shore window takes at
+ * most ~1 ms of its own, so a frame never spends more than ~4 ms on streamed map views.
+ */
+const PAINT_MS = 1.5;
+/** Pixels classified per detail step. */
+const STEP_PIXELS = 16384;
+/** Roads stroked per detail step. */
+const STEP_ROADS = 64;
+/** The taxi moving this far rescans which tiles want detail. */
+const SCAN_STEP = 100;
+/** How far a segment's stroke may reach into a tile: half the widest road and casing, plus the crop overhang and margin. */
+const ROAD_REACH = 32;
+/** Detail tiles this close to the spawn are painted before the first frame: the HUD's radius at speed. */
+const PRIME_RADIUS = 330;
 /** Metres across the shorter side of the full map when it opens: a few streets and the route. */
 const MAP_SPAN = 2800;
 /** Closest full-map zoom, metres across the shorter side. */
@@ -39,6 +70,8 @@ const COLORS = {
   park: [176, 212, 156],
   building: [214, 206, 192],
 };
+const WATER_FILL = `rgb(${COLORS.water.join(',')})`;
+const LAND_FILL = `rgb(${COLORS.land.join(',')})`;
 
 const STREET_STYLE: { test: (h: string, k: number) => boolean; fill: string; casing: string; min: number }[] = [
   { test: (h) => h.startsWith('motorway'), fill: '#f2a65a', casing: '#c27a36', min: 6 },
@@ -55,6 +88,11 @@ interface Grid {
   z0: number;
 }
 
+/** A raster the painter samples: one value per grid point, the first at (x0, z0). */
+interface Layer extends Grid {
+  data: ArrayLike<number>;
+}
+
 /** A painted base: world rectangle plus its metres-per-pixel. */
 interface Frame {
   x0: number;
@@ -66,21 +104,103 @@ interface Frame {
 
 interface Rect { x0: number; z0: number; x1: number; z1: number }
 
+/** What the painter needs of a road: rank, carriageway width (m), OSM highway class, x, z pairs. */
+interface StreetLine { k: number; w: number; h: string; p: number[] }
+
 export interface MapPlace { name: string; x: number; z: number }
 
+/** The resident stream tiles' rasters (the StreamWorld). */
+type RasterSource = Pick<StreamWorld, 'residentRasters' | 'onRasters'>;
+/** The loaded districts' streets (the Districts store). */
+type StreetSource = Pick<Districts, 'roads' | 'onRoads' | 'loadedAt' | 'version'>;
+
+/** A loaded road and the detail-tile buckets it is filed under. */
+interface IndexedRoad { road: Road; keys: number[] }
+
+/** A finished detail tile. */
+interface Detail {
+  key: number;
+  frame: Frame;
+  canvas: HTMLCanvasElement;
+  /** Region-base generation copied under it where it reaches past the core; -1 when it does not. */
+  epoch: number;
+}
+
+/** A stream tile that wants detail, and its distance from the taxi. */
+interface Candidate { key: number; i: number; j: number; dist: number }
+
+type Stage = 'shore' | 'ground' | 'put' | 'collect' | 'casing' | 'fill';
+
+/** A detail tile being painted, one step at a time, into a canvas nothing draws yet. */
+interface Paint {
+  key: number;
+  i: number;
+  j: number;
+  frame: Frame;
+  canvas: HTMLCanvasElement;
+  ctx: CanvasRenderingContext2D;
+  epoch: number;
+  /** The tile's 2 m crops, held until its pixels are in the canvas. */
+  heights: HeightCrop | null;
+  shore: Layer | null;
+  footprints: Layer | null;
+  ground: Layer | null;
+  /** Pixels inside the core, painted from the crops: columns [px0, px1), rows [py0, py1). */
+  px0: number;
+  py0: number;
+  px1: number;
+  py1: number;
+  stage: Stage;
+  row: number;
+  /** The tile's streets, rank-ordered, and the next one to stroke. */
+  roads: Road[];
+  index: number;
+}
+
 export class Minimap {
-  private readonly base: HTMLCanvasElement;
-  private readonly core: Frame;
+  private readonly overview: HTMLCanvasElement;
+  private readonly overviewFrame: Frame;
+  /** The streamed core's rectangle (the 2 m grid's bounds). */
+  private readonly core: Rect;
   private readonly regionBase: HTMLCanvasElement | null;
   private readonly region: Frame | null;
-  /** The region roads' bounds: the widest zoom and F fit exactly this, without the HUD margin. */
-  private readonly mapFrame: Frame | null;
+  /** The region's bounds: the widest zoom and F fit exactly this, without the HUD margin. */
+  private readonly mapFrame: Rect | null;
   private readonly ctx: CanvasRenderingContext2D;
-  private readonly regionMeta: MapMeta['region'];
-  private readonly regionRoads: StreetNetwork['roads'];
+  private readonly regionLayers: readonly RegionLayerMeta[] | null;
+  /** The overview's roads outside the core: the region base's streets. */
+  private readonly regionRoads: readonly StreetLine[];
   private readonly lakes: MapMeta['lakes'];
   private regionMeshPainted = false;
+  /** Bumps when the region base is repainted, so detail tiles that copied it repaint too. */
+  private regionEpoch = 0;
   private ticks = 0;
+  private readonly tileSize: number;
+  /** The tiles' crops: 2 m cell and height quantisation, and the shore byte encoding. */
+  private readonly terrain: MapMeta['terrain'];
+  private readonly shoreSpec: MapMeta['shore'];
+  /** Shore bytes below this are water. */
+  private readonly waterBelow: number;
+  /** Every stream tile, by tile key: its terrain crop's rect, when it has one. */
+  private readonly tileMeta = new Map<number, StreamTileMeta>();
+  /** Resident tiles' rasters, by tile key. */
+  private readonly rasters = new Map<number, TileRasters>();
+  /** Loaded roads, filed under every tile their strokes may reach. */
+  private readonly indexed = new Map<number, IndexedRoad>();
+  private readonly buckets = new Map<number, IndexedRoad[]>();
+  private readonly details = new Map<number, Detail>();
+  /** The same tiles as a list, so drawing iterates without allocating. */
+  private readonly detailList: Detail[] = [];
+  /** Tiles that want detail, nearest first, as of the last scan. */
+  private readonly queue: Candidate[] = [];
+  private job: Paint | null = null;
+  private dirty = true;
+  private scanX = 0;
+  private scanZ = 0;
+  private streetsVersion = -1;
+  /** One detail tile's pixels and its shore bytes; reused by every tile. */
+  private scratch: ImageData | null = null;
+  private shoreBytes = new Uint8Array(0);
   /** Full-map zoom, metres across its shorter side; persists for the session. */
   private span = MAP_SPAN;
   private fitAll = false;
@@ -107,47 +227,89 @@ export class Minimap {
   constructor(
     private readonly view: HTMLCanvasElement,
     meta: MapMeta,
-    shore: Uint8Array,
-    ground: Uint8Array,
-    footprints: Uint8Array,
+    rasters: Pick<MapData, 'ground' | 'shore' | 'footprints'>,
+    tiles: RasterSource,
+    private readonly streets: StreetSource,
     private readonly scene: Scene,
   ) {
-    this.regionMeta = meta.region;
+    this.regionLayers = meta.region?.layers ?? null;
     this.lakes = meta.lakes;
+    this.terrain = meta.terrain;
+    this.shoreSpec = meta.shore;
+    this.waterBelow = (WATER_LEVEL - meta.shore.base) / meta.shore.step;
+    this.tileSize = meta.tiles.size;
     const grid = meta.terrain;
-    const core: Frame = {
+    const core: Rect = {
       x0: grid.x0,
       z0: grid.z0,
       x1: grid.x0 + (grid.cols - 1) * grid.cell,
       z1: grid.z0 + (grid.rows - 1) * grid.cell,
-      mpp: MPP,
     };
     this.core = core;
-    this.base = document.createElement('canvas');
-    this.base.width = Math.ceil((core.x1 - core.x0) / MPP);
-    this.base.height = Math.ceil((core.z1 - core.z0) / MPP);
-    paintGround(this.base, grid, meta.ground, meta.shore, shore, ground, footprints);
-    paintStreets(this.base, core, meta.streets.roads);
 
-    // Region roads are merged into the city's list, so a road crossing the seam is painted on
-    // both bases; the core base is drawn on top, so its finer line wins inside the city.
-    const outside = meta.region ? meta.streets.roads.filter((r) => roadOutside(r.p, core)) : [];
+    // The overview covers the core once; a core too big for OVERVIEW_MAX_PIXELS at OVERVIEW_MPP
+    // gets coarser pixels rather than a bigger canvas.
+    const mpp = Math.max(OVERVIEW_MPP, Math.sqrt(((core.x1 - core.x0) * (core.z1 - core.z0)) / OVERVIEW_MAX_PIXELS));
+    this.overview = document.createElement('canvas');
+    this.overview.width = Math.ceil((core.x1 - core.x0) / mpp);
+    this.overview.height = Math.ceil((core.z1 - core.z0) / mpp);
+    this.overviewFrame = { x0: core.x0, z0: core.z0, x1: core.x0 + this.overview.width * mpp, z1: core.z0 + this.overview.height * mpp, mpp };
+    const overviewCtx = this.overview.getContext('2d')!;
+    const image = overviewCtx.createImageData(this.overview.width, this.overview.height);
+    paintRows(
+      image, this.overviewFrame, 0, image.width, 0, image.height,
+      { ...meta.shoreGrid, data: rasters.shore }, this.waterBelow,
+      { ...meta.footprintGrid, data: rasters.footprints }, { ...meta.ground, data: rasters.ground },
+    );
+    overviewCtx.putImageData(image, 0, 0);
+    paintStreets(this.overview, this.overviewFrame, meta.overview.roads);
+
+    // An overview road crossing the seam is painted on both bases; the core's layers are drawn on
+    // top, so the finer one wins inside the city.
+    const outside = meta.region ? meta.overview.roads.filter((r) => roadOutside(r.p, core)) : [];
     this.regionRoads = outside;
-    if (outside.length) {
-      const bounds = regionBounds(outside, core, REGION_PAD);
-      const region: Frame = { ...bounds, mpp: REGION_MPP };
+    if (meta.region) {
+      const bounds = regionBounds(meta.region.layers, outside, core);
+      const x0 = bounds.x0 - REGION_PAD;
+      const z0 = bounds.z0 - REGION_PAD;
+      const x1 = bounds.x1 + REGION_PAD;
+      const z1 = bounds.z1 + REGION_PAD;
+      const region: Frame = { x0, z0, x1, z1, mpp: Math.max(REGION_MPP, Math.sqrt(((x1 - x0) * (z1 - z0)) / REGION_MAX_PIXELS)) };
       const canvas = document.createElement('canvas');
-      canvas.width = Math.ceil((region.x1 - region.x0) / REGION_MPP);
-      canvas.height = Math.ceil((region.z1 - region.z0) / REGION_MPP);
+      canvas.width = Math.ceil((x1 - x0) / region.mpp);
+      canvas.height = Math.ceil((z1 - z0) / region.mpp);
       paintRegion(canvas, region, meta.lakes, outside);
       this.region = region;
-      this.mapFrame = { ...regionBounds(outside, core, 0), mpp: REGION_MPP };
+      this.mapFrame = bounds;
       this.regionBase = canvas;
     } else {
       this.region = null;
       this.mapFrame = null;
       this.regionBase = null;
     }
+
+    // Detail sources: the stream tiles' crops and the districts' streets, as they come and go.
+    for (const tile of meta.tiles.list) {
+      this.tileMeta.set(tileKey(Math.round(tile.x / this.tileSize), Math.round(tile.z / this.tileSize)), tile);
+    }
+    for (const r of tiles.residentRasters()) this.rasters.set(tileKey(r.i, r.j), r);
+    tiles.onRasters((added, removed) => {
+      for (const id of removed) {
+        for (const [key, r] of this.rasters) {
+          if (r.id !== id) continue;
+          this.rasters.delete(key);
+          break;
+        }
+      }
+      for (const r of added) this.rasters.set(tileKey(r.i, r.j), r);
+      this.dirty = true;
+    });
+    for (const road of streets.roads.values()) this.indexRoad(road);
+    streets.onRoads((added, removed) => {
+      for (const road of removed) this.unindexRoad(road);
+      for (const road of added) this.indexRoad(road);
+      this.dirty = true;
+    });
 
     this.ctx = view.getContext('2d')!;
     this.button.addEventListener('click', () => this.toggle());
@@ -214,6 +376,8 @@ export class Minimap {
     };
     this.full.addEventListener('pointerup', release);
     this.full.addEventListener('pointercancel', release);
+
+    this.prime(meta.spawn.x, meta.spawn.z);
   }
 
   get expanded() { return !this.overlay.hidden; }
@@ -312,6 +476,17 @@ export class Minimap {
     }
   }
 
+  /** The core's overview, then every detail tile reaching the world rect [x0, x1] x [z0, z1]. */
+  private drawBases(ctx: CanvasRenderingContext2D, x0: number, z0: number, x1: number, z1: number) {
+    drawFrame(ctx, this.overview, this.overviewFrame);
+    for (let n = 0; n < this.detailList.length; n++) {
+      const detail = this.detailList[n];
+      const f = detail.frame;
+      if (f.x1 < x0 || f.x0 > x1 || f.z1 < z0 || f.z0 > z1) continue;
+      drawFrame(ctx, detail.canvas, f);
+    }
+  }
+
   private drawFull(x: number, z: number, dx: number, dz: number) {
     const dpr = Math.min(devicePixelRatio, 2);
     const w = Math.max(1, Math.round(this.full.clientWidth * dpr));
@@ -332,46 +507,48 @@ export class Minimap {
     this.viewSpan = span;
     this.taxiX = x;
     this.taxiZ = z;
+    const left = cx - (w / 2) / pxPerMeter;
+    const right = cx + (w / 2) / pxPerMeter;
+    const top = cz - (h / 2) / pxPerMeter;
+    const bottom = cz + (h / 2) / pxPerMeter;
     ctx.clearRect(0, 0, w, h);
-    // Map paper, so the view never shows the live game through a gap at the data's edge.
-    ctx.globalAlpha = MAP_OPACITY;
-    ctx.fillStyle = `rgb(${COLORS.land.join(',')})`;
-    ctx.fillRect(0, 0, w, h);
+    // The bases are stacked opaque, as on the HUD (region, overview, detail tiles), then faded to
+    // MAP_OPACITY with the map paper laid behind them: the same pixels as paper plus one see-through
+    // layer, so the city keeps driving underneath and overlapping bases never darken.
     ctx.save();
     ctx.translate(w / 2, h / 2);
     ctx.scale(pxPerMeter, pxPerMeter);
     ctx.translate(-cx, -cz);
     ctx.imageSmoothingQuality = 'high';
     if (this.regionBase && this.region) {
-      // Paint the region around the core, not under it: two translucent layers would make the
-      // city darker than the land beside it.
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(this.region.x0, this.region.z0, this.region.x1 - this.region.x0, this.region.z1 - this.region.z0);
-      ctx.rect(this.core.x0, this.core.z0, this.core.x1 - this.core.x0, this.core.z1 - this.core.z0);
-      ctx.clip('evenodd');
-      ctx.drawImage(this.regionBase, this.region.x0, this.region.z0, this.region.x1 - this.region.x0, this.region.z1 - this.region.z0);
-      ctx.restore();
+      drawFrame(ctx, this.regionBase, this.region);
       // Continue the region's land and water past the base's margin, so a view that is centred
       // on a taxi near the region edge still shows map rather than invented void.
       if (this.edges && this.meshBounds) {
         const mb = this.meshBounds;
-        const left = cx - (w / 2) / pxPerMeter;
-        const right = cx + (w / 2) / pxPerMeter;
-        const top = cz - (h / 2) / pxPerMeter;
-        const bottom = cz + (h / 2) / pxPerMeter;
         if (left < mb.x0) ctx.drawImage(this.edges.left, left, mb.z0, mb.x0 - left, mb.z1 - mb.z0);
         if (right > mb.x1) ctx.drawImage(this.edges.right, mb.x1, mb.z0, right - mb.x1, mb.z1 - mb.z0);
         if (top < mb.z0) ctx.drawImage(this.edges.top, left, top, right - left, mb.z0 - top);
         if (bottom > mb.z1) ctx.drawImage(this.edges.bottom, left, mb.z1, right - left, bottom - mb.z1);
       }
     }
-    // See-through: the city keeps driving underneath; route, labels and the taxi stay solid.
-    ctx.drawImage(this.base, this.core.x0, this.core.z0, this.core.x1 - this.core.x0, this.core.z1 - this.core.z0);
+    this.drawBases(ctx, left, top, right, bottom);
+    ctx.restore();
+    ctx.globalAlpha = MAP_OPACITY;
+    ctx.fillStyle = LAND_FILL;
+    ctx.globalCompositeOperation = 'destination-in';
+    ctx.fillRect(0, 0, w, h);
+    // Map paper, so the view never shows the live game through a gap at the data's edge.
+    ctx.globalCompositeOperation = 'destination-over';
+    ctx.fillRect(0, 0, w, h);
+    ctx.globalCompositeOperation = 'source-over';
     ctx.globalAlpha = 1;
+    ctx.save();
+    ctx.translate(w / 2, h / 2);
+    ctx.scale(pxPerMeter, pxPerMeter);
+    ctx.translate(-cx, -cz);
     this.navigation(ctx, pxPerMeter);
     ctx.restore();
-    ctx.globalAlpha = 1;
     ctx.textAlign = 'start';
     ctx.font = `600 ${12 * dpr}px system-ui`;
     ctx.textBaseline = 'middle';
@@ -451,15 +628,15 @@ export class Minimap {
    */
   private paintRegionMesh() {
     const region = this.region;
-    const meta = this.regionMeta;
-    if (!region || !meta || !this.regionBase) return;
+    const layers = this.regionLayers;
+    if (!region || !layers || !this.regionBase) return;
     const group = this.scene.getObjectByName('region');
     if (!group) return;
-    const layer = meta.layers.findIndex((l) => l.name === 'ground');
+    const layer = layers.findIndex((l) => l.name === 'ground');
     if (layer < 0) { this.regionMeshPainted = true; return; }
     let first = 0;
-    for (let i = 0; i < layer; i++) first += meta.layers[i].tiles.length / REGION_TILE_STRIDE;
-    const tiles = meta.layers[layer].tiles.length / REGION_TILE_STRIDE;
+    for (let i = 0; i < layer; i++) first += layers[i].tiles.length / REGION_TILE_STRIDE;
+    const tiles = layers[layer].tiles.length / REGION_TILE_STRIDE;
     if (group.children.length < first + tiles) return;
     const source = (group.children[first] as Mesh).geometry;
     const pos = source.getAttribute('position');
@@ -604,6 +781,327 @@ export class Minimap {
       z1: region.z0 + sy1 * region.mpp,
     };
     this.regionMeshPainted = true;
+    // Detail tiles reaching past the core copied the old base under their streets.
+    this.regionEpoch++;
+    this.dirty = true;
+  }
+
+  /** File a loaded road under every tile its strokes may reach (a segment's box plus ROAD_REACH). */
+  private indexRoad(road: Road) {
+    if (this.indexed.has(road.id)) return;
+    const entry: IndexedRoad = { road, keys: [] };
+    this.indexed.set(road.id, entry);
+    const size = this.tileSize;
+    const p = road.p;
+    // Every segment's box (a lone point's, for a one-point road).
+    for (let n = 0; n === 0 || n + 3 < p.length; n += 2) {
+      const ax = p[n];
+      const az = p[n + 1];
+      const bx = n + 3 < p.length ? p[n + 2] : ax;
+      const bz = n + 3 < p.length ? p[n + 3] : az;
+      const i1 = Math.floor((Math.max(ax, bx) + ROAD_REACH) / size);
+      const j1 = Math.floor((Math.max(az, bz) + ROAD_REACH) / size);
+      for (let j = Math.floor((Math.min(az, bz) - ROAD_REACH) / size); j <= j1; j++) {
+        for (let i = Math.floor((Math.min(ax, bx) - ROAD_REACH) / size); i <= i1; i++) {
+          const key = tileKey(i, j);
+          if (entry.keys.includes(key)) continue;
+          entry.keys.push(key);
+          const bucket = this.buckets.get(key);
+          if (bucket) bucket.push(entry);
+          else this.buckets.set(key, [entry]);
+        }
+      }
+    }
+  }
+
+  private unindexRoad(road: Road) {
+    const entry = this.indexed.get(road.id);
+    if (!entry) return;
+    this.indexed.delete(road.id);
+    for (const key of entry.keys) {
+      const bucket = this.buckets.get(key);
+      if (!bucket) continue;
+      const at = bucket.indexOf(entry);
+      if (at >= 0) {
+        bucket[at] = bucket[bucket.length - 1];
+        bucket.pop();
+      }
+      if (!bucket.length) this.buckets.delete(key);
+    }
+  }
+
+  /**
+   * A tile can be painted once its district's streets are in (a loaded district carries every
+   * road within 60 m of it, so the tile's streets are complete) and, where it has terrain, its
+   * crops are resident. A tile without terrain only adds streets over the bases.
+   */
+  private ready(i: number, j: number, key: number): boolean {
+    const size = this.tileSize;
+    if (!this.streets.loadedAt((i + 0.5) * size, (j + 0.5) * size)) return false;
+    return this.tileMeta.get(key)?.terrain ? this.rasters.has(key) : this.buckets.has(key);
+  }
+
+  /** Drop the detail the taxi has left behind and list the tiles that want it, nearest first. */
+  private scan(x: number, z: number) {
+    this.dirty = false;
+    this.scanX = x;
+    this.scanZ = z;
+    for (let n = this.detailList.length - 1; n >= 0; n--) {
+      const detail = this.detailList[n];
+      if (rectDistance(detail.frame, x, z) > DETAIL_KEEP) this.release(detail);
+    }
+    this.queue.length = 0;
+    const size = this.tileSize;
+    const i1 = Math.floor((x + DETAIL_RADIUS) / size);
+    const j1 = Math.floor((z + DETAIL_RADIUS) / size);
+    for (let j = Math.floor((z - DETAIL_RADIUS) / size); j <= j1; j++) {
+      for (let i = Math.floor((x - DETAIL_RADIUS) / size); i <= i1; i++) {
+        const dist = Math.hypot(Math.max(i * size - x, 0, x - (i + 1) * size), Math.max(j * size - z, 0, z - (j + 1) * size));
+        if (dist > DETAIL_RADIUS) continue;
+        const key = tileKey(i, j);
+        const done = this.details.get(key);
+        if (done && (done.epoch < 0 || done.epoch === this.regionEpoch)) continue;
+        if (this.job?.key === key || !this.ready(i, j, key)) continue;
+        this.queue.push({ key, i, j, dist });
+      }
+    }
+    this.queue.sort((a, b) => a.dist - b.dist);
+  }
+
+  /** Start painting the nearest tile still ready, making room by evicting a farther one. */
+  private start(x: number, z: number): boolean {
+    for (let next = this.queue.shift(); next; next = this.queue.shift()) {
+      if (!this.ready(next.i, next.j, next.key)) continue;
+      if (!this.details.has(next.key) && this.detailList.length >= MAX_DETAIL) {
+        let far: Detail | null = null;
+        let farDist = next.dist;
+        for (const detail of this.detailList) {
+          const dist = rectDistance(detail.frame, x, z);
+          if (dist > farDist) {
+            far = detail;
+            farDist = dist;
+          }
+        }
+        // Every kept tile is nearer than this one: nothing further down the queue fits either.
+        if (!far) {
+          this.queue.length = 0;
+          return false;
+        }
+        this.release(far);
+      }
+      this.job = this.begin(next);
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * A detail tile's world rect: its terrain crop (neighbouring crops share their edges), reaching
+   * on to the tile's own edge where the crop stops at the core's boundary, plus the margin.
+   */
+  private detailFrame(i: number, j: number, terrain: TileTerrainMeta | undefined): Frame {
+    const size = this.tileSize;
+    let x0 = i * size;
+    let z0 = j * size;
+    let x1 = x0 + size;
+    let z1 = z0 + size;
+    if (terrain) {
+      const core = this.core;
+      const tx1 = terrain.x + (terrain.cols - 1) * this.terrain.cell;
+      const tz1 = terrain.z + (terrain.rows - 1) * this.terrain.cell;
+      x0 = terrain.x > core.x0 ? terrain.x : Math.min(terrain.x, x0);
+      z0 = terrain.z > core.z0 ? terrain.z : Math.min(terrain.z, z0);
+      x1 = tx1 < core.x1 ? tx1 : Math.max(tx1, x1);
+      z1 = tz1 < core.z1 ? tz1 : Math.max(tz1, z1);
+    }
+    x0 -= DETAIL_MARGIN;
+    z0 -= DETAIL_MARGIN;
+    const w = Math.ceil((x1 + DETAIL_MARGIN - x0) / MPP);
+    const h = Math.ceil((z1 + DETAIL_MARGIN - z0) / MPP);
+    return { x0, z0, x1: x0 + w * MPP, z1: z0 + h * MPP, mpp: MPP };
+  }
+
+  private begin({ key, i, j }: Candidate): Paint {
+    const tile = this.tileMeta.get(key);
+    const rasters = tile?.terrain ? this.rasters.get(key) ?? null : null;
+    const frame = this.detailFrame(i, j, tile?.terrain);
+    const canvas = document.createElement('canvas');
+    const w = (canvas.width = Math.round((frame.x1 - frame.x0) / MPP));
+    const h = (canvas.height = Math.round((frame.z1 - frame.z0) / MPP));
+    const ctx = canvas.getContext('2d')!;
+    // Pixels whose centre lies inside the core come from the crops; the rest show the bases.
+    let px0 = 0;
+    let py0 = 0;
+    let px1 = 0;
+    let py1 = 0;
+    if (rasters) {
+      const core = this.core;
+      px0 = clampInt(Math.ceil((core.x0 - frame.x0) / MPP - 0.5), 0, w);
+      py0 = clampInt(Math.ceil((core.z0 - frame.z0) / MPP - 0.5), 0, h);
+      px1 = clampInt(Math.floor((core.x1 - frame.x0) / MPP - 0.5) + 1, px0, w);
+      py1 = clampInt(Math.floor((core.z1 - frame.z0) / MPP - 0.5) + 1, py0, h);
+    }
+    const outside = px0 > 0 || py0 > 0 || px1 < w || py1 < h;
+    if (outside) this.background(ctx, frame, w, h);
+    const cell = this.terrain.cell;
+    return {
+      key,
+      i,
+      j,
+      frame,
+      canvas,
+      ctx,
+      epoch: outside ? this.regionEpoch : -1,
+      heights: rasters?.heights ?? null,
+      shore: null,
+      footprints: rasters?.footprints ? { ...rasters.footprints, cell } : null,
+      ground: rasters?.ground ? { ...rasters.ground, cell } : null,
+      px0,
+      py0,
+      px1,
+      py1,
+      stage: rasters && px1 > px0 && py1 > py0 ? 'shore' : 'collect',
+      row: py0,
+      roads: [],
+      index: 0,
+    };
+  }
+
+  /** What the HUD shows under a tile that reaches past the core: water, the region base, the overview. */
+  private background(ctx: CanvasRenderingContext2D, frame: Frame, w: number, h: number) {
+    ctx.fillStyle = WATER_FILL;
+    ctx.fillRect(0, 0, w, h);
+    ctx.save();
+    ctx.scale(1 / frame.mpp, 1 / frame.mpp);
+    ctx.translate(-frame.x0, -frame.z0);
+    ctx.imageSmoothingQuality = 'high';
+    if (this.regionBase && this.region) drawFrame(ctx, this.regionBase, this.region);
+    drawFrame(ctx, this.overview, this.overviewFrame);
+    ctx.restore();
+  }
+
+  /** One slice of the current paint: a few hundred microseconds whatever the stage. */
+  private step() {
+    const job = this.job!;
+    switch (job.stage) {
+      case 'shore': {
+        // The crop's heights as shore bytes, exactly as the build encoded the old whole-map raster.
+        const crop = job.heights!;
+        const n = crop.cols * crop.rows;
+        if (this.shoreBytes.length < n) this.shoreBytes = new Uint8Array(n);
+        const bytes = this.shoreBytes;
+        const { y0, yScale } = this.terrain;
+        const { base, step } = this.shoreSpec;
+        const a = yScale / step;
+        const b = (y0 - base) / step;
+        const q = crop.q;
+        for (let k = 0; k < n; k++) {
+          const v = Math.round(q[k] * a + b);
+          bytes[k] = v < 0 ? 0 : v > 255 ? 255 : v;
+        }
+        job.shore = { data: bytes, cols: crop.cols, rows: crop.rows, cell: this.terrain.cell, x0: crop.x0, z0: crop.z0 };
+        job.stage = 'ground';
+        return;
+      }
+      case 'ground': {
+        const image = this.scratchFor(job.canvas.width, job.canvas.height);
+        const end = Math.min(job.py1, job.row + Math.max(1, Math.floor(STEP_PIXELS / (job.px1 - job.px0))));
+        paintRows(image, job.frame, job.px0, job.px1, job.row, end, job.shore!, this.waterBelow, job.footprints, job.ground);
+        job.row = end;
+        if (end >= job.py1) job.stage = 'put';
+        return;
+      }
+      case 'put': {
+        job.ctx.putImageData(this.scratch!, 0, 0, job.px0, job.py0, job.px1 - job.px0, job.py1 - job.py0);
+        // The tile's arrays may go as soon as the stream releases them.
+        job.heights = job.shore = job.footprints = job.ground = null;
+        job.stage = 'collect';
+        return;
+      }
+      case 'collect': {
+        const size = this.tileSize;
+        if (!this.streets.loadedAt((job.i + 0.5) * size, (job.j + 0.5) * size)) {
+          // Its district left mid-paint, so its streets may be incomplete: wait for it to return.
+          job.canvas.width = job.canvas.height = 0;
+          this.job = null;
+          this.dirty = true;
+          return;
+        }
+        const bucket = this.buckets.get(job.key);
+        job.roads = bucket ? bucket.map((entry) => entry.road).sort((a, b) => a.k - b.k || a.id - b.id) : [];
+        job.ctx.lineCap = 'round';
+        job.ctx.lineJoin = 'round';
+        job.stage = 'casing';
+        return;
+      }
+      case 'casing':
+      case 'fill': {
+        const end = Math.min(job.roads.length, job.index + STEP_ROADS);
+        strokeStreets(job.ctx, job.frame, job.roads, job.stage === 'casing', job.index, end);
+        job.index = end;
+        if (end < job.roads.length) return;
+        if (job.stage === 'casing') {
+          job.stage = 'fill';
+          job.index = 0;
+          return;
+        }
+        this.finish(job);
+      }
+    }
+  }
+
+  /** Hand a finished paint to the draw list, in place of the tile's older canvas if it had one. */
+  private finish(job: Paint) {
+    this.job = null;
+    const detail: Detail = { key: job.key, frame: job.frame, canvas: job.canvas, epoch: job.epoch };
+    const old = this.details.get(job.key);
+    if (old) {
+      old.canvas.width = old.canvas.height = 0;
+      this.detailList[this.detailList.indexOf(old)] = detail;
+    } else {
+      this.detailList.push(detail);
+    }
+    this.details.set(job.key, detail);
+  }
+
+  /** Free a detail canvas (a zero-sized canvas gives its pixels back at once). */
+  private release(detail: Detail) {
+    detail.canvas.width = detail.canvas.height = 0;
+    this.details.delete(detail.key);
+    const at = this.detailList.indexOf(detail);
+    const last = this.detailList.pop()!;
+    if (at < this.detailList.length) this.detailList[at] = last;
+  }
+
+  /** The scratch pixels, grown to fit a tile of w x h (they never shrink: one tile's worth). */
+  private scratchFor(w: number, h: number): ImageData {
+    const scratch = this.scratch;
+    if (scratch && scratch.width >= w && scratch.height >= h) return scratch;
+    this.scratch = new ImageData(Math.max(w, scratch?.width ?? 0), Math.max(h, scratch?.height ?? 0));
+    return this.scratch;
+  }
+
+  /** Detail work for this draw: rescan when something moved or changed, then paint for PAINT_MS. */
+  private pump(x: number, z: number) {
+    if (this.streets.version !== this.streetsVersion) {
+      this.streetsVersion = this.streets.version;
+      this.dirty = true;
+    }
+    if (this.dirty || Math.abs(x - this.scanX) > SCAN_STEP || Math.abs(z - this.scanZ) > SCAN_STEP) this.scan(x, z);
+    if (!this.job && !this.queue.length) return;
+    const t0 = performance.now();
+    do {
+      if (!this.job && !this.start(x, z)) return;
+      this.step();
+    } while (performance.now() - t0 < PAINT_MS);
+  }
+
+  /** The detail the HUD shows at the spawn, painted while loading rather than in the first frames. */
+  private prime(x: number, z: number) {
+    this.scan(x, z);
+    while (this.queue.length && this.queue[0].dist <= PRIME_RADIUS && this.start(x, z)) {
+      while (this.job) this.step();
+    }
   }
 
   /** Draw the window around (x, z), rotated so the car's heading (dx, dz) points up. */
@@ -615,6 +1113,7 @@ export class Minimap {
     // A hidden HUD (fly mode, display: none) measures 0: drawing would ask arc() for a negative
     // radius, and the throw would abort the whole frame before it renders.
     if (size < 8) return;
+    this.pump(x, z);
     if (this.view.width !== size) this.view.width = this.view.height = size;
     const ctx = this.ctx;
     const c = size / 2;
@@ -623,7 +1122,7 @@ export class Minimap {
     const radiusMeters = 170 + Math.min(1, speed / 50) * 160;
     const pxPerMeter = r / radiusMeters;
     const theta = -Math.PI / 2 - Math.atan2(dz, dx);
-    // The region base is underneath the core base; skip it when the circle is entirely inside
+    // The region base is underneath the core's layers; skip it when the circle is entirely inside
     // the core, which is most of the time.
     const coreOnly = x - radiusMeters > this.core.x0 && x + radiusMeters < this.core.x1 &&
       z - radiusMeters > this.core.z0 && z + radiusMeters < this.core.z1;
@@ -633,17 +1132,15 @@ export class Minimap {
     ctx.beginPath();
     ctx.arc(c, c, r, 0, Math.PI * 2);
     ctx.clip();
-    ctx.fillStyle = `rgb(${COLORS.water.join(',')})`;
+    ctx.fillStyle = WATER_FILL;
     ctx.fillRect(0, 0, size, size);
     ctx.translate(c, c);
     ctx.rotate(theta);
     ctx.scale(pxPerMeter, pxPerMeter);
     ctx.translate(-x, -z);
     ctx.imageSmoothingQuality = 'high';
-    if (this.regionBase && this.region && !coreOnly) {
-      ctx.drawImage(this.regionBase, this.region.x0, this.region.z0, this.region.x1 - this.region.x0, this.region.z1 - this.region.z0);
-    }
-    ctx.drawImage(this.base, this.core.x0, this.core.z0, this.core.x1 - this.core.x0, this.core.z1 - this.core.z0);
+    if (this.regionBase && this.region && !coreOnly) drawFrame(ctx, this.regionBase, this.region);
+    this.drawBases(ctx, x - radiusMeters, z - radiusMeters, x + radiusMeters, z + radiusMeters);
     this.navigation(ctx, pxPerMeter);
     ctx.restore();
 
@@ -680,17 +1177,71 @@ export class Minimap {
   }
 }
 
-/** Bilinear sample of a terrain raster, in grid-cell coordinates. */
-function sampler(grid: Grid, arr: ArrayLike<number>) {
-  const { cols, rows } = grid;
-  return (fx: number, fz: number) => {
-    const c = Math.min(Math.max(Math.floor(fx), 0), cols - 2);
-    const r = Math.min(Math.max(Math.floor(fz), 0), rows - 2);
-    const tx = fx - c;
-    const tz = fz - r;
-    const k = r * cols + c;
-    return (arr[k] * (1 - tx) + arr[k + 1] * tx) * (1 - tz) + (arr[k + cols] * (1 - tx) + arr[k + cols + 1] * tx) * tz;
-  };
+/** Integer key of a 500 m tile, for the raster, bucket and detail maps (indices stay within ±1024). */
+const tileKey = (i: number, j: number) => (i + 1024) * 2048 + (j + 1024);
+
+const clampInt = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi : v);
+
+/** Distance from a point to a rectangle (0 inside). */
+function rectDistance(r: Rect, x: number, z: number) {
+  return Math.hypot(Math.max(r.x0 - x, 0, x - r.x1), Math.max(r.z0 - z, 0, z - r.z1));
+}
+
+/** Draw a painted base over its world rectangle (the context is in world metres). */
+function drawFrame(ctx: CanvasRenderingContext2D, canvas: HTMLCanvasElement, f: Rect) {
+  ctx.drawImage(canvas, f.x0, f.z0, f.x1 - f.x0, f.z1 - f.z0);
+}
+
+/** Bilinear sample of a raster at grid coordinates (fx, fz), clamped to its edge. */
+function bilinear(layer: Layer, fx: number, fz: number) {
+  const { cols, rows, data } = layer;
+  const x = fx < 0 ? 0 : fx > cols - 1 ? cols - 1 : fx;
+  const z = fz < 0 ? 0 : fz > rows - 1 ? rows - 1 : fz;
+  const c = Math.min(Math.floor(x), cols - 2);
+  const r = Math.min(Math.floor(z), rows - 2);
+  const tx = x - c;
+  const tz = z - r;
+  const k = r * cols + c;
+  return (data[k] * (1 - tx) + data[k + 1] * tx) * (1 - tz) + (data[k + cols] * (1 - tx) + data[k + cols + 1] * tx) * tz;
+}
+
+/**
+ * Land, water, parks and building footprints for pixel columns [px0, px1) of rows [py0, py1) of
+ * `frame`, into `image` (whose rows may be wider than the frame's). Shore heights decide the coast,
+ * footprints the buildings, the nearest ground class the parks; each raster is sampled at the
+ * pixel's centre on its own grid.
+ */
+function paintRows(
+  image: ImageData,
+  frame: Frame,
+  px0: number,
+  px1: number,
+  py0: number,
+  py1: number,
+  shore: Layer,
+  waterBelow: number,
+  footprints: Layer | null,
+  ground: Layer | null,
+) {
+  const data = image.data;
+  for (let py = py0; py < py1; py++) {
+    const z = frame.z0 + (py + 0.5) * frame.mpp;
+    const sz = (z - shore.z0) / shore.cell;
+    const fz = footprints ? (z - footprints.z0) / footprints.cell : 0;
+    const gRow = ground ? clampInt(Math.round((z - ground.z0) / ground.cell), 0, ground.rows - 1) * ground.cols : 0;
+    let o = (py * image.width + px0) * 4;
+    for (let px = px0; px < px1; px++, o += 4) {
+      const x = frame.x0 + (px + 0.5) * frame.mpp;
+      let color = COLORS.land;
+      if (bilinear(shore, (x - shore.x0) / shore.cell, sz) < waterBelow) color = COLORS.water;
+      else if (footprints && bilinear(footprints, (x - footprints.x0) / footprints.cell, fz) > 0.5) color = COLORS.building;
+      else if (ground && ground.data[gRow + clampInt(Math.round((x - ground.x0) / ground.cell), 0, ground.cols - 1)] === 1) color = COLORS.park;
+      data[o] = color[0];
+      data[o + 1] = color[1];
+      data[o + 2] = color[2];
+      data[o + 3] = 255;
+    }
+  }
 }
 
 /** True when any point of the road lies outside the core rectangle. */
@@ -701,9 +1252,19 @@ function roadOutside(p: number[], core: Rect) {
   return false;
 }
 
-/** Bounds of the region roads, never inside the core rectangle, plus the requested margin. */
-function regionBounds(roads: StreetNetwork['roads'], core: Rect, pad: number): Rect {
+/**
+ * The region's extent, never inside the core: its ground mesh (every region layer is quantised
+ * over its own bounding box, `(q + 32768) * scale + min`) and the overview roads outside the core.
+ */
+function regionBounds(layers: readonly RegionLayerMeta[], roads: readonly StreetLine[], core: Rect): Rect {
   let { x0, z0, x1, z1 } = core;
+  const ground = layers.find((l) => l.name === 'ground');
+  if (ground && Number.isFinite(ground.min[0]) && Number.isFinite(ground.min[2])) {
+    x0 = Math.min(x0, ground.min[0]);
+    z0 = Math.min(z0, ground.min[2]);
+    x1 = Math.max(x1, ground.min[0] + 65535 * ground.scale[0]);
+    z1 = Math.max(z1, ground.min[2] + 65535 * ground.scale[2]);
+  }
   for (const road of roads) {
     const p = road.p;
     for (let i = 0; i < p.length; i += 2) {
@@ -713,69 +1274,26 @@ function regionBounds(roads: StreetNetwork['roads'], core: Rect, pad: number): R
       if (z < z0) z0 = z; else if (z > z1) z1 = z;
     }
   }
-  return { x0: x0 - pad, z0: z0 - pad, x1: x1 + pad, z1: z1 + pad };
-}
-
-/**
- * Land, water, parks and building footprints, from the whole-map rasters in map.bin: 2 m shore
- * heights for the coast, 4 m ground class for parks, 2 m footprints for the buildings. The base
- * canvas starts at the detail grid's origin and every raster shares it, so each sample is just
- * the pixel's offset divided by that raster's own cell size.
- */
-function paintGround(
-  canvas: HTMLCanvasElement,
-  terrain: Grid,
-  groundGrid: Grid,
-  shoreSpec: { base: number; step: number },
-  shore: Uint8Array,
-  ground: Uint8Array,
-  footprints: Uint8Array,
-) {
-  const ctx = canvas.getContext('2d')!;
-  const img = ctx.createImageData(canvas.width, canvas.height);
-  const shoreAt = sampler(terrain, shore);
-  const footprintAt = sampler(terrain, footprints);
-  const { cols: gcols, rows: grows, cell: gcell } = groundGrid;
-  for (let j = 0; j < canvas.height; j++) {
-    // Rows/columns in the detail grid: the canvas covers exactly that grid's rectangle.
-    const fz = ((j + 0.5) * MPP) / terrain.cell;
-    for (let i = 0; i < canvas.width; i++) {
-      const fx = ((i + 0.5) * MPP) / terrain.cell;
-      let color = COLORS.land;
-      if (shoreAt(fx, fz) * shoreSpec.step + shoreSpec.base < WATER_LEVEL) color = COLORS.water;
-      else if (footprintAt(fx, fz) > 0.5) color = COLORS.building;
-      else {
-        const gc = Math.min(Math.max(Math.round((fx * terrain.cell) / gcell), 0), gcols - 1);
-        const gr = Math.min(Math.max(Math.round((fz * terrain.cell) / gcell), 0), grows - 1);
-        if (ground[gr * gcols + gc] === 1) color = COLORS.park;
-      }
-      const o = (j * canvas.width + i) * 4;
-      img.data[o] = color[0];
-      img.data[o + 1] = color[1];
-      img.data[o + 2] = color[2];
-      img.data[o + 3] = 255;
-    }
-  }
-  ctx.putImageData(img, 0, 0);
+  return { x0, z0, x1, z1 };
 }
 
 /**
  * The region outside the core before its ground mesh arrives: land, the lake rings and the
- * region's roads. The Sound is left as land on purpose — the region DEM is not resident yet, and
- * guessing it from the core's edge floods Queen Anne and Magnolia. `paintRegionMesh` fills the
- * real water in once the geometry is in the scene.
+ * overview's roads there. The Sound is left as land on purpose — the region DEM is not resident
+ * yet, and guessing it from the core's edge floods Queen Anne and Magnolia. `paintRegionMesh`
+ * fills the real water in once the geometry is in the scene.
  */
 function paintRegion(
   canvas: HTMLCanvasElement,
   frame: Frame,
   lakes: readonly [number, number][][],
-  roads: StreetNetwork['roads'],
+  roads: readonly StreetLine[],
 ) {
   const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = `rgb(${COLORS.land.join(',')})`;
+  ctx.fillStyle = LAND_FILL;
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   // The same rings the water shader extrudes, so the map and the world agree on every shore.
-  ctx.fillStyle = `rgb(${COLORS.water.join(',')})`;
+  ctx.fillStyle = WATER_FILL;
   for (const ring of lakes) {
     ctx.beginPath();
     for (let i = 0; i < ring.length; i++) {
@@ -790,30 +1308,33 @@ function paintRegion(
 }
 
 /** Streets as round-capped strokes: casings first, then fills, minor streets under major ones. */
-function paintStreets(canvas: HTMLCanvasElement, frame: Frame, roads: StreetNetwork['roads']) {
+function paintStreets(canvas: HTMLCanvasElement, frame: Frame, roads: readonly StreetLine[]) {
   const ctx = canvas.getContext('2d')!;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   const ordered = roads.slice().sort((a, b) => a.k - b.k);
-  // The casing is a real-world border, so it shrinks with the coarser region base.
-  const casing = 2.5 * (MPP / frame.mpp);
-  const path = (p: number[]) => {
+  strokeStreets(ctx, frame, ordered, true, 0, ordered.length);
+  strokeStreets(ctx, frame, ordered, false, 0, ordered.length);
+}
+
+/** The casings (or the fills) of roads [from, to) of a rank-ordered list. */
+function strokeStreets(ctx: CanvasRenderingContext2D, frame: Frame, roads: readonly StreetLine[], casing: boolean, from: number, to: number) {
+  // The casing is a real-world border, so it shrinks with a coarser base.
+  const border = 2.5 * (MPP / frame.mpp);
+  for (let n = from; n < to; n++) {
+    const road = roads[n];
+    const style = STREET_STYLE.find((s) => s.test(road.h, road.k))!;
+    const width = Math.max(road.w, style.min) / frame.mpp;
+    ctx.strokeStyle = casing ? style.casing : style.fill;
+    ctx.lineWidth = casing ? width + border : width;
     ctx.beginPath();
+    const p = road.p;
     for (let i = 0; i < p.length; i += 2) {
       const x = (p[i] - frame.x0) / frame.mpp;
       const y = (p[i + 1] - frame.z0) / frame.mpp;
       if (i === 0) ctx.moveTo(x, y);
       else ctx.lineTo(x, y);
     }
-  };
-  for (const pass of ['casing', 'fill'] as const) {
-    for (const road of ordered) {
-      const style = STREET_STYLE.find((s) => s.test(road.h, road.k))!;
-      const width = Math.max(road.w, style.min) / frame.mpp;
-      ctx.strokeStyle = pass === 'casing' ? style.casing : style.fill;
-      ctx.lineWidth = pass === 'casing' ? width + casing : width;
-      path(road.p);
-      ctx.stroke();
-    }
+    ctx.stroke();
   }
 }

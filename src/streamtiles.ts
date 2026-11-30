@@ -1,30 +1,26 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
+import { decodeDeltas, decodeInt32, openContainer, viewOf, type BufferView } from './binview';
 import { buildingMaterial, flatMaterial, GROUND_COLORS, terrainMaterial } from './materials';
+import { PropLayer, type PropBuild } from './props';
+import type { SignData } from './signs';
 
 /**
  * The core city streams in 500 m square tiles. Each tile is one small packed binary (see
  * scripts/build-map.ts) carrying its buildings, street markings, decks and landmarks, the
  * building/deck/landmark trimeshes that collide, the street-surface rasters the terrain shader
- * samples, and its own 2 m heights and ground class.
+ * samples, its own 2 m heights, ground class and building footprints, and the props standing in
+ * it: trees, street furniture, park kit and street-name signs (see props.ts).
  *
- * map.bin keeps only whole-map rasters: an 8 m coarse terrain (drawn wherever a tile is not
- * resident, and the fallback for the game's height lookups), a 4 m ground class and 2 m shore
- * heights for the minimap and water, and footprints. Each resident tile builds its own Rapier
- * heightfield collider and swaps its render chunk to 2 m; both go away when it unloads.
+ * map.bin keeps only whole-map overview rasters: a coarse terrain grid (drawn wherever a tile is
+ * not resident, and the fallback for the game's height lookups) and the overview ground class,
+ * shore and footprints. Each resident tile builds its own Rapier heightfield collider and swaps
+ * its render chunk to 2 m; both go away when it unloads. Beyond the resident ring the coarse
+ * terrain is drawn only out to a view radius: a chunk per tile near the ring, 2 km blocks past it.
  *
  * Tiles arrive before the taxi can reach them and are released behind it, so the resident set
  * stays bounded while the city can keep growing.
  */
-
-/** One typed-array slice inside a packed binary (map.bin, a stream tile, far.bin, region.bin). */
-export interface BufferView {
-  offset: number;
-  length: number;
-  type: 'Int16Array' | 'Uint16Array' | 'Uint8Array' | 'Uint32Array' | 'Float32Array';
-  /** The payload is byte planes of cumulative 16/32-bit deltas, not the typed array itself. */
-  packed?: { width: 2 | 4; count: number; signed: boolean };
-}
 
 /** The pieces of a terrain grid (map.bin's coarse grid or one tile's detail crop). */
 export interface TerrainGrid {
@@ -79,6 +75,33 @@ interface CropView extends RasterView {
   z0: number;
 }
 
+/** Planes of one kind of street furniture: x, z in cm from the tile's min corner, y in cm, yaw in mrad. */
+interface PostPlanes {
+  x: BufferView;
+  z: BufferView;
+  y: BufferView;
+  r: BufferView;
+}
+
+/** Tree planes: the post planes (r is the seed, r * 1000) plus size (s * 1000), type and colour class (255 = none). */
+interface TreePlanes extends PostPlanes {
+  s: BufferView;
+  t: BufferView;
+  c: BufferView;
+}
+
+/** The props standing in a tile (packProps in the build); a kind the tile has none of is omitted. */
+interface TilePropsView {
+  trees?: TreePlanes;
+  signals?: PostPlanes;
+  lamps?: PostPlanes;
+  hydrants?: PostPlanes;
+  bins?: PostPlanes;
+  /** Flat [kind, x, y, z, yaw, size] tuples (PARK_PROPS), Float32. */
+  parkProps?: BufferView;
+  signs?: SignData[];
+}
+
 /** The JSON header at the front of every stream tile binary. */
 interface TileHeader {
   id: string;
@@ -91,6 +114,10 @@ interface TileHeader {
   heights?: CropView;
   /** The tile's own ground class, one byte per 2 m cell over the crop. */
   ground?: CropView;
+  /** Undilated building footprints over the ground rect, one bit per 2 m cell (LSB first). */
+  footprints?: CropView;
+  /** Absent on tiles with no props at all. */
+  props?: TilePropsView;
 }
 
 /** Decoded geometry for one layer of one tile, ready for three.js and Rapier. */
@@ -127,13 +154,44 @@ export interface HeightCrop {
   z0: number;
 }
 
-/** A tile's own ground class raster over its geometry rect. */
+/** A tile's own raster over its geometry rect, one byte per 2 m cell: ground class, or 0/1 footprints. */
 export interface GroundCrop {
   data: Uint8Array;
   cols: number;
   rows: number;
   x0: number;
   z0: number;
+}
+
+/** One kind of street furniture standing in a tile: world metres and yaw (radians) per prop. */
+export interface PropPoints {
+  count: number;
+  x: Float64Array;
+  y: Float64Array;
+  z: Float64Array;
+  r: Float64Array;
+}
+
+/** A tile's trees: t is 0 broadleaf, 1 conifer, 2 shrub; c the colour class (255 = none); r also seeds the colour. */
+export interface TreePoints extends PropPoints {
+  s: Float64Array;
+  t: Uint8Array;
+  c: Uint8Array;
+}
+
+/** The decoded props of one stream tile (x, z: its min corner); a kind it has none of is absent. */
+export interface TileProps {
+  id: string;
+  x: number;
+  z: number;
+  trees?: TreePoints;
+  signals?: PropPoints;
+  lamps?: PropPoints;
+  hydrants?: PropPoints;
+  bins?: PropPoints;
+  /** Flat [kind, x, y, z, yaw, size] tuples. */
+  parkProps?: Float32Array;
+  signs?: SignData[];
 }
 
 /** One decoded stream tile. Field/kind arrive with the tile and dress its terrain chunk. */
@@ -146,6 +204,30 @@ export interface StreamTileData {
   kind?: RasterData;
   heights?: HeightCrop;
   ground?: GroundCrop;
+  footprints?: GroundCrop;
+  props?: TileProps;
+}
+
+/** A resident tile's 2 m rasters (i, j: its tile indices), for the minimap, water and camps near the taxi. */
+export interface TileRasters {
+  id: string;
+  i: number;
+  j: number;
+  heights: HeightCrop;
+  ground?: GroundCrop;
+  /** 0/1 per 2 m cell over the ground rect: undilated building footprints. */
+  footprints?: GroundCrop;
+}
+
+/** Told which tiles arrived (their data) and which were released (their ids), right as it happens. */
+export type TileListener<T> = (added: T[], removed: string[]) => void;
+
+/** The props of the resident tiles, for consumers that index them (Surroundings). */
+export interface TilePropsSource {
+  /** Every resident tile's props (a new array; call once, then follow `onProps`). */
+  residentProps(): TileProps[];
+  /** Props of tiles as they attach and the ids of tiles as they release; returns the unsubscribe. */
+  onProps(listener: TileListener<TileProps>): () => void;
 }
 
 /** Read-only terrain heights for the game's non-rendering consumers. */
@@ -153,19 +235,21 @@ export interface HeightSampler {
   /** The full-resolution grid: bounds for "inside the core city" checks. */
   readonly grid: TerrainGrid;
   /**
-   * Ground height at (x, z): the 2 m detail where that tile is resident, else the 8 m coarse
-   * grid bilinearly. Identical at a tile boundary whichever side is asked, because both crops
-   * start from the same heightfield.
+   * Ground height at (x, z): the 2 m detail where that tile is resident, else the coarse grid
+   * bilinearly. Identical at a tile boundary whichever side is asked, because both crops start
+   * from the same heightfield.
    */
   heightAt(x: number, z: number): number;
+  /** True on a building footprint (nearest 2 m cell) where that tile is resident; false elsewhere. */
+  footprintAt(x: number, z: number): boolean;
 }
 
 export interface StreamMapMeta {
   /** The full 2 m grid the core was built on (bounds plus height quantisation). */
   terrain: TerrainGrid & { y0: number; yScale: number };
-  /** The whole-map 8 m grid in map.bin: unloaded terrain chunks and the sampler's fallback. */
+  /** The whole-map coarse grid in map.bin (cell from the build): far terrain and the sampler's fallback. */
   coarse: TerrainGrid;
-  /** The whole-map 4 m ground class, for the coarse chunks' vertex colours. */
+  /** The whole-map ground class overview, for the coarse chunks' vertex colours. */
   ground: TerrainGrid;
   tiles: { size: number; list: StreamTileMeta[] };
 }
@@ -177,6 +261,12 @@ export const RESIDENT_RADIUS = 800;
 export const LOAD_RADIUS = 2400;
 /** Meshes and colliders are released past this distance, well beyond the load radius. */
 export const UNLOAD_RADIUS = 3200;
+/**
+ * Coarse terrain reaches this far from the stream focus (to the tile's edge): the far field's
+ * block tier draws to the same distance and the haze has taken the hills by then. A phone passes
+ * a shorter reach (setBudget).
+ */
+export const TERRAIN_RADIUS = 8000;
 /** Seconds of travel the stream centre leads the camera so colliders land before the taxi. */
 const LOOKAHEAD = 1.6;
 /** The camera-derived velocity is clamped here (m/s): 150 mph is 67 m/s. */
@@ -201,43 +291,17 @@ const SOLID_TRI_SLICE = 6000;
 const SOLID_PASS_SLICE = 12288;
 /** Desired tiles dropping past this factor of the load radius leave the queue un-fetched. */
 const QUEUE_SLACK = 1.25;
+/** Releasing tiles (meshes, colliders, props, rasters) takes at most this long per frame. */
+const RELEASE_BUDGET_MS = 2;
 
 const LAYER_ORDER: CoreLayerName[] = ['buildings', 'marks', 'decks', 'landmarks'];
 /** Mirrors the build: only these layers get collision trimeshes. */
 const COLLIDES: Record<CoreLayerName, boolean> = { buildings: true, marks: false, decks: true, landmarks: true };
 const CASTS: Record<CoreLayerName, boolean> = { buildings: true, marks: false, decks: true, landmarks: true };
 
-/** Typed-array view of a section at `base` bytes into the buffer. */
-function viewOf<T extends Int16Array | Uint16Array | Uint8Array | Uint32Array | Float32Array>(bin: ArrayBuffer, base: number, b: BufferView): T {
-  const at = base + b.offset;
-  switch (b.type) {
-    case 'Int16Array': return new Int16Array(bin, at, b.length) as T;
-    case 'Uint16Array': return new Uint16Array(bin, at, b.length) as T;
-    case 'Uint32Array': return new Uint32Array(bin, at, b.length) as T;
-    case 'Float32Array': return new Float32Array(bin, at, b.length) as T;
-    default: return new Uint8Array(bin, at, b.length) as T;
-  }
-}
-
-/** Undo the build's byte planes of cumulative deltas. */
-function decodeDeltas(bin: ArrayBuffer, base: number, b: BufferView): Int16Array | Uint16Array | Uint32Array {
-  const { width, count, signed } = b.packed!;
-  const bytes = viewOf<Uint8Array>(bin, base, b);
-  const mask = width === 2 ? 0xffff : 0xffffffff;
-  const out = signed ? new Int16Array(count) : width === 2 ? new Uint16Array(count) : new Uint32Array(count);
-  let previous = 0;
-  for (let i = 0; i < count; i++) {
-    let delta = 0;
-    for (let k = 0; k < width; k++) delta |= bytes[k * count + i] << (8 * k);
-    previous = (previous + delta) & mask;
-    out[i] = previous;
-  }
-  return out as Int16Array | Uint16Array | Uint32Array;
-}
-
 /** Decode one layer of a tile (positions are planar x, then y, then z). */
 function decodeLayer(bin: ArrayBuffer, base: number, layer: TileLayerView): MeshTileData {
-  const q = layer.pos.packed ? (decodeDeltas(bin, base, layer.pos) as Int16Array) : viewOf<Int16Array>(bin, base, layer.pos);
+  const q = layer.pos.packed ? (decodeDeltas(bin, layer.pos, base) as Int16Array) : viewOf<Int16Array>(bin, layer.pos, base);
   const n = q.length / 3;
   const pos = new Float32Array(n * 3);
   const [mx, my, mz] = layer.min;
@@ -248,14 +312,14 @@ function decodeLayer(bin: ArrayBuffer, base: number, layer: TileLayerView): Mesh
     pos[i * 3 + 2] = (q[2 * n + i] + 32768) * sz + mz;
   }
   const idx = layer.idx.packed
-    ? (decodeDeltas(bin, base, layer.idx) as Uint16Array | Uint32Array)
+    ? (decodeDeltas(bin, layer.idx, base) as Uint16Array | Uint32Array)
     : layer.idx.type === 'Uint32Array'
-      ? viewOf<Uint32Array>(bin, base, layer.idx)
-      : viewOf<Uint16Array>(bin, base, layer.idx);
+      ? viewOf<Uint32Array>(bin, layer.idx, base)
+      : viewOf<Uint16Array>(bin, layer.idx, base);
   return {
     pos,
-    col: viewOf<Uint8Array>(bin, base, layer.col),
-    attr: layer.attr ? viewOf<Uint16Array>(bin, base, layer.attr) : undefined,
+    col: viewOf<Uint8Array>(bin, layer.col, base),
+    attr: layer.attr ? viewOf<Uint16Array>(bin, layer.attr, base) : undefined,
     idx,
     groups: layer.groups,
   };
@@ -267,10 +331,8 @@ function decodeLayer(bin: ArrayBuffer, base: number, layer: TileLayerView): Mesh
  * the loader spread dequantization, geometry and collider work across frames.
  */
 export function openStreamTile(buffer: ArrayBuffer, meta: StreamTileMeta): OpenedTile {
-  const bytes = new Uint8Array(buffer);
-  const headerLength = new DataView(buffer).getUint32(0, true);
-  const header = JSON.parse(new TextDecoder().decode(bytes.subarray(4, 4 + headerLength))) as TileHeader;
-  return { meta, buffer, header, base: (4 + headerLength + 3) & ~3 };
+  const { header, base } = openContainer<TileHeader>(buffer);
+  return { meta, buffer, header, base };
 }
 
 export function decodeTileLayer(opened: OpenedTile, name: CoreLayerName): MeshTileData | undefined {
@@ -278,9 +340,14 @@ export function decodeTileLayer(opened: OpenedTile, name: CoreLayerName): MeshTi
   return layer ? decodeLayer(opened.buffer, opened.base, layer) : undefined;
 }
 
+/**
+ * Rasters a resident tile keeps (street surface, heights, ground, footprints) are copies, not
+ * views: a view would pin the whole tile buffer, geometry sections and all, for as long as the
+ * tile is in the world.
+ */
 export function decodeTileRaster(opened: OpenedTile, name: 'field' | 'kind'): RasterData | undefined {
   const view = opened.header[name];
-  return view ? { data: viewOf<Uint8Array>(opened.buffer, opened.base, view), cols: view.cols, rows: view.rows } : undefined;
+  return view ? { data: viewOf<Uint8Array>(opened.buffer, view, opened.base).slice(), cols: view.cols, rows: view.rows } : undefined;
 }
 
 /** One tile's 2 m heights (still quantized) and its ground class. */
@@ -288,8 +355,8 @@ export function decodeTileHeights(opened: OpenedTile): HeightCrop | undefined {
   const view = opened.header.heights;
   if (!view) return undefined;
   const q = view.packed
-    ? (decodeDeltas(opened.buffer, opened.base, view) as Uint16Array)
-    : viewOf<Uint16Array>(opened.buffer, opened.base, view);
+    ? (decodeDeltas(opened.buffer, view, opened.base) as Uint16Array)
+    : viewOf<Uint16Array>(opened.buffer, view, opened.base).slice();
   if (q.length !== view.cols * view.rows) return undefined;
   return { q, cols: view.cols, rows: view.rows, x0: view.x0, z0: view.z0 };
 }
@@ -298,12 +365,84 @@ export function decodeTileGround(opened: OpenedTile): GroundCrop | undefined {
   const view = opened.header.ground;
   if (!view) return undefined;
   return {
-    data: viewOf<Uint8Array>(opened.buffer, opened.base, view),
+    data: viewOf<Uint8Array>(opened.buffer, view, opened.base).slice(),
     cols: view.cols,
     rows: view.rows,
     x0: view.x0,
     z0: view.z0,
   };
+}
+
+/** A tile's building footprints, one byte (0/1) per 2 m cell over its ground rect (bit k of byte k >> 3). */
+export function decodeTileFootprints(opened: OpenedTile): GroundCrop | undefined {
+  const view = opened.header.footprints;
+  if (!view) return undefined;
+  const bits = viewOf<Uint8Array>(opened.buffer, view, opened.base);
+  const n = view.cols * view.rows;
+  if (bits.length * 8 < n) return undefined;
+  const data = new Uint8Array(n);
+  for (let k = 0; k < n; k++) data[k] = (bits[k >> 3] >> (k & 7)) & 1;
+  return { data, cols: view.cols, rows: view.rows, x0: view.x0, z0: view.z0 };
+}
+
+/** One props plane as integers, raw or delta-packed (Int32 planes ride as their Uint32 bits). */
+function plane(opened: OpenedTile, b: BufferView): ArrayLike<number> {
+  if (b.packed) return b.packed.width === 4 ? decodeInt32(opened.buffer, b, opened.base) : decodeDeltas(opened.buffer, b, opened.base);
+  if ((b.type as string) === 'Int32Array') return new Int32Array(opened.buffer, opened.base + b.offset, b.length);
+  return viewOf(opened.buffer, b, opened.base);
+}
+
+/**
+ * Posts back in world metres and radians. Dividing the whole centimetres (and milliradians) gives
+ * the nearest doubles to the build's decimal values, so a tree's colour, seeded by its r, is exact.
+ */
+function decodePosts(opened: OpenedTile, p: PostPlanes): PropPoints {
+  const qx = plane(opened, p.x);
+  const qz = plane(opened, p.z);
+  const qy = plane(opened, p.y);
+  const qr = plane(opened, p.r);
+  const count = qx.length;
+  const x = new Float64Array(count);
+  const y = new Float64Array(count);
+  const z = new Float64Array(count);
+  const r = new Float64Array(count);
+  const cx = opened.meta.x * 100;
+  const cz = opened.meta.z * 100;
+  for (let i = 0; i < count; i++) {
+    x[i] = (cx + qx[i]) / 100;
+    z[i] = (cz + qz[i]) / 100;
+    y[i] = qy[i] / 100;
+    r[i] = qr[i] / 1000;
+  }
+  return { count, x, y, z, r };
+}
+
+/** The props standing in a tile, in world units; undefined when it has none. */
+export function decodeTileProps(opened: OpenedTile): TileProps | undefined {
+  const view = opened.header.props;
+  if (!view) return undefined;
+  const { meta } = opened;
+  const props: TileProps = { id: meta.id, x: meta.x, z: meta.z };
+  if (view.trees) {
+    const trees = view.trees;
+    const posts = decodePosts(opened, trees);
+    const qs = plane(opened, trees.s);
+    const s = new Float64Array(posts.count);
+    for (let i = 0; i < posts.count; i++) s[i] = qs[i] / 1000;
+    props.trees = {
+      ...posts,
+      s,
+      t: viewOf<Uint8Array>(opened.buffer, trees.t, opened.base).slice(),
+      c: viewOf<Uint8Array>(opened.buffer, trees.c, opened.base).slice(),
+    };
+  }
+  if (view.signals) props.signals = decodePosts(opened, view.signals);
+  if (view.lamps) props.lamps = decodePosts(opened, view.lamps);
+  if (view.hydrants) props.hydrants = decodePosts(opened, view.hydrants);
+  if (view.bins) props.bins = decodePosts(opened, view.bins);
+  if (view.parkProps) props.parkProps = viewOf<Float32Array>(opened.buffer, view.parkProps, opened.base).slice();
+  if (view.signs?.length) props.signs = view.signs;
+  return props;
 }
 
 /** Convenience for the spawn ring: decode every layer of a tile in one call. */
@@ -323,6 +462,8 @@ export function decodeStreamTile(buffer: ArrayBuffer, meta: StreamTileMeta): Str
     kind: decodeTileRaster(opened, 'kind'),
     heights: decodeTileHeights(opened),
     ground: decodeTileGround(opened),
+    footprints: decodeTileFootprints(opened),
+    props: decodeTileProps(opened),
   };
 }
 
@@ -379,8 +520,24 @@ interface SolidBuild {
  * resolution; past 1.1 km the 16 m grid is still finer than a pixel of hill silhouette.
  */
 const TERRAIN_LODS: [stride: number, distance: number][] = [[1, 0], [2, 260], [4, 600], [8, 1150]];
-/** Coarse chunks already start on 8 m cells; past ~1.4 km their 32 m level is a pixel of hill. */
-const COARSE_LODS: [stride: number, distance: number][] = [[1, 0], [2, 600], [4, 1400]];
+/**
+ * Coarse chunks by chunk-centre distance, as spacings in metres (the strides follow the build's
+ * coarse cell): the grid itself up close, 32 m past 1.4 km, 64 m past 2.8 km, where a quad spans
+ * no more of the screen than the 32 m level does at 1.4 km. Far blocks use the last spacing.
+ */
+const COARSE_SPACING: [metres: number, distance: number][] = [[0, 0], [32, 1400], [64, 2800]];
+/**
+ * Tiles this far past the unload radius keep a coarse chunk of their own, so a tile about to load
+ * swaps its own chunk to 2 m; past it their 2 km block draws them. NEAR_SLACK of hysteresis stops
+ * a tile on the line from flipping back and forth.
+ */
+const NEAR_MARGIN = 400;
+const NEAR_SLACK = 400;
+/** A far block is 4x4 tiles (2 km); it is dropped this far past the terrain radius. */
+const BLOCK_TILES = 4;
+const BLOCK_SLACK = 1000;
+/** The terrain coverage is planned again once the focus has moved this far. */
+const COVERAGE_STEP = 100;
 const SKIRT_DEPTH = 4;
 /** Vertices filled per loader step; a detail chunk (64k vertices) takes eight steps. */
 const TERRAIN_VERT_SLICE = 8192;
@@ -393,20 +550,23 @@ interface GroundGrid extends TerrainGrid {
 /**
  * Builds one terrain chunk (a whole stream tile) a slice at a time: each step fills a band of
  * positions, colours and normals or one LOD level's indices, and `lod()` hands the finished
- * chunk to the scene. Detail and coarse chunks share it; only their grids, levels and skirt
- * policy differ. Normals are central differences over the parent grid, so a detail crop's halo
- * gives the chunk edge exactly the normal the old whole-grid mesh had there.
+ * chunk to the scene. Detail, coarse and far-block chunks share it; only their grids, levels,
+ * skirt policy and vertex stride differ. Normals are central differences over the parent grid, so
+ * a detail crop's halo gives the chunk edge exactly the normal the old whole-grid mesh had there.
  */
 class TerrainBuild {
   private readonly nc: number;
   private readonly nr: number;
+  /** Parent-rect column/row of each vertex column/row: every vstride-th, and always the last. */
+  private readonly colAt: Int32Array;
+  private readonly rowAt: Int32Array;
   private readonly ring: number[];
   private readonly gridVerts: number;
   private readonly pos: Float32Array;
   private readonly col: Float32Array;
   private readonly normal: Float32Array;
   private readonly indexType: Uint16ArrayConstructor | Uint32ArrayConstructor;
-  /** Ground grid column/row per vertex; the ground grid is 4 m while coarse heights are 8 m. */
+  /** Ground grid column/row per vertex; the ground grid's cell need not match the heights'. */
   private readonly groundCol: Int32Array;
   private readonly groundRow: Int32Array;
   private readonly rowStep: number;
@@ -436,7 +596,21 @@ class TerrainBuild {
     private readonly lods: [stride: number, distance: number][],
     /** Skirt every level: a chunk whose neighbours may use another grid must seal its edge. */
     private readonly skirtAll: boolean,
+    /**
+     * Keep only every vstride-th vertex of the parent rect (plus its last row and column): a far
+     * block's chunk is exactly its full chunk's coarsest level, at a fraction of the vertices.
+     */
+    vstride = 1,
   ) {
+    const sample = (n: number) => {
+      const at = new Int32Array(Math.ceil((n - 1) / vstride) + 1);
+      for (let i = 0; i < at.length; i++) at[i] = Math.min(i * vstride, n - 1);
+      return at;
+    };
+    this.colAt = sample(nc);
+    this.rowAt = sample(nr);
+    nc = this.colAt.length;
+    nr = this.rowAt.length;
     this.nc = nc;
     this.nr = nr;
     const ring: number[] = [];
@@ -455,11 +629,11 @@ class TerrainBuild {
     this.groundCol = new Int32Array(nc);
     this.groundRow = new Int32Array(nr);
     for (let c = 0; c < nc; c++) {
-      const gc = Math.round((grid.x0 + (c0 + c) * grid.cell - ground.x0) / ground.cell);
+      const gc = Math.round((grid.x0 + (c0 + this.colAt[c]) * grid.cell - ground.x0) / ground.cell);
       this.groundCol[c] = Math.min(ground.cols - 1, Math.max(0, gc));
     }
     for (let r = 0; r < nr; r++) {
-      const gr = Math.round((grid.z0 + (r0 + r) * grid.cell - ground.z0) / ground.cell);
+      const gr = Math.round((grid.z0 + (r0 + this.rowAt[r]) * grid.cell - ground.z0) / ground.cell);
       this.groundRow[r] = Math.min(ground.rows - 1, Math.max(0, gr));
     }
   }
@@ -494,14 +668,14 @@ class TerrainBuild {
     const { nc, grid, c0, r0, heights, scale, base, ground, pos, col, normal } = this;
     const { cols, rows, cell, x0, z0 } = grid;
     for (let r = this.filled; r < end; r++) {
-      const rc = r0 + r;
+      const rc = r0 + this.rowAt[r];
       const z = z0 + rc * cell;
       const groundRow = this.groundRow[r] * ground.cols;
       const rUp = rc > 0 ? rc - 1 : 0;
       const rDown = rc < rows - 1 ? rc + 1 : rows - 1;
       const dz = (rDown - rUp) * cell;
       for (let c = 0; c < nc; c++) {
-        const cc = c0 + c;
+        const cc = c0 + this.colAt[c];
         const k = rc * cols + cc;
         const v = (r * nc + c) * 3;
         const y = heights[k] * scale + base;
@@ -592,15 +766,12 @@ class TerrainBuild {
 
   /** Hand the finished buffers to the scene as one LOD; all levels share the vertex buffers. */
   lod(material: THREE.Material): THREE.LOD {
-    const { nc, nr, grid, c0, r0, pos, col, normal } = this;
+    const { pos, col, normal } = this;
     const position = new THREE.BufferAttribute(pos, 3);
     const color = new THREE.BufferAttribute(col, 3);
     const normalAttr = new THREE.BufferAttribute(normal, 3);
     // All levels cover the same vertices: one box and one sphere serve them all.
-    const box = new THREE.Box3(
-      new THREE.Vector3(grid.x0 + c0 * grid.cell, this.yMin - SKIRT_DEPTH, grid.z0 + r0 * grid.cell),
-      new THREE.Vector3(grid.x0 + (c0 + nc - 1) * grid.cell, this.yMax, grid.z0 + (r0 + nr - 1) * grid.cell),
-    );
+    const box = this.box();
     const sphere = box.getBoundingSphere(new THREE.Sphere());
     const lod = new THREE.LOD();
     for (let i = 0; i < this.lods.length; i++) {
@@ -621,18 +792,152 @@ class TerrainBuild {
     for (const level of lod.levels) level.object.position.copy(center).negate();
     return lod;
   }
+
+  /** The finished buffers of a one-level chunk, for packing several into one draw (far blocks). */
+  output(): { pos: Float32Array; col: Float32Array; normal: Float32Array; index: Uint16Array | Uint32Array; box: THREE.Box3 } {
+    return { pos: this.pos, col: this.col, normal: this.normal, index: this.levels[0], box: this.box() };
+  }
+
+  /** CPU bytes of the vertex buffers and every level's indices (the GPU holds a copy). */
+  get bytes(): number {
+    let bytes = this.pos.byteLength + this.col.byteLength + this.normal.byteLength;
+    for (const level of this.levels) bytes += level.buffer.byteLength;
+    return bytes;
+  }
+
+  private box(): THREE.Box3 {
+    const { nc, nr, grid, c0, r0 } = this;
+    return new THREE.Box3(
+      new THREE.Vector3(grid.x0 + c0 * grid.cell, this.yMin - SKIRT_DEPTH, grid.z0 + r0 * grid.cell),
+      new THREE.Vector3(grid.x0 + (c0 + this.colAt[nc - 1]) * grid.cell, this.yMax, grid.z0 + (r0 + this.rowAt[nr - 1]) * grid.cell),
+    );
+  }
 }
 
-/** One terrain chunk and the detail crop it covers, for swapping in a streamed street surface. */
+/** One tile's chunk inside a far block: its triangles' range in the block's full index. */
+interface BlockTile {
+  id: string;
+  start: number;
+  count: number;
+}
+
+/**
+ * A 2 km square of far terrain (4x4 tiles): each tile's coarse chunk at the far spacing, packed
+ * into one draw. A tile with a chunk of its own (near the focus, or resident) is cut out of the
+ * block's index in the same step its own chunk appears, so the two never overlap and the ground
+ * never opens. Neighbouring tiles' chunks keep their skirts, which seal any spacing mismatch.
+ */
+class CoarseBlock {
+  readonly mesh: THREE.Mesh;
+  readonly bytes: number;
+  /** Tiles the block draws right now. */
+  shown = 0;
+  private readonly tiles: BlockTile[] = [];
+  private readonly all: Uint16Array | Uint32Array;
+  private readonly index: THREE.BufferAttribute;
+  private readonly hidden = new Set<string>();
+
+  constructor(chunks: { id: string; build: TerrainBuild }[], material: THREE.Material, hidden: (id: string) => boolean) {
+    const outs = chunks.map(({ id, build }) => ({ id, out: build.output() }));
+    let verts = 0;
+    let indices = 0;
+    for (const { out } of outs) {
+      verts += out.pos.length / 3;
+      indices += out.index.length;
+    }
+    const pos = new Float32Array(verts * 3);
+    const col = new Float32Array(verts * 3);
+    const normal = new Float32Array(verts * 3);
+    const IndexArray = verts <= 65535 ? Uint16Array : Uint32Array;
+    const all = new IndexArray(indices);
+    const box = new THREE.Box3();
+    let v = 0;
+    let i = 0;
+    for (const { id, out } of outs) {
+      pos.set(out.pos, v * 3);
+      col.set(out.col, v * 3);
+      normal.set(out.normal, v * 3);
+      for (let k = 0; k < out.index.length; k++) all[i + k] = out.index[k] + v;
+      this.tiles.push({ id, start: i, count: out.index.length });
+      if (hidden(id)) this.hidden.add(id);
+      box.union(out.box);
+      v += out.pos.length / 3;
+      i += out.index.length;
+    }
+    this.all = all;
+    this.index = new THREE.BufferAttribute(new IndexArray(indices), 1);
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(normal, 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    geo.setIndex(this.index);
+    geo.boundingBox = box;
+    geo.boundingSphere = box.getBoundingSphere(new THREE.Sphere());
+    this.mesh = new THREE.Mesh(geo, material);
+    this.mesh.receiveShadow = true;
+    this.mesh.matrixAutoUpdate = false;
+    this.bytes = pos.byteLength * 3 + all.byteLength * 2;
+    this.rebuild();
+  }
+
+  /** Cut a tile out of the block (it has its own chunk now) or put it back. */
+  setHidden(id: string, hidden: boolean) {
+    if (this.hidden.has(id) === hidden) return;
+    if (hidden) this.hidden.add(id);
+    else this.hidden.delete(id);
+    this.rebuild();
+  }
+
+  dispose() {
+    this.mesh.geometry.dispose();
+  }
+
+  /** The draw's index: the shown tiles' ranges back to back (a few thousand indices). */
+  private rebuild() {
+    const out = this.index.array as Uint16Array | Uint32Array;
+    let at = 0;
+    let shown = 0;
+    for (const tile of this.tiles) {
+      if (this.hidden.has(tile.id)) continue;
+      out.set(this.all.subarray(tile.start, tile.start + tile.count), at);
+      at += tile.count;
+      shown++;
+    }
+    this.mesh.geometry.setDrawRange(0, at);
+    this.index.needsUpdate = true;
+    this.mesh.visible = shown > 0;
+    this.shown = shown;
+  }
+}
+
+/** One tile's own terrain chunk: coarse near the focus, its 2 m crop while resident. */
 interface TerrainPart {
   lod: THREE.LOD;
-  /** The detail crop's rect (world origin and vertex counts); the street raster matches it. */
-  x0: number;
-  z0: number;
-  cols: number;
-  rows: number;
   /** True while the chunk is built from the tile's 2 m crop rather than the coarse grid. */
   detail: boolean;
+  bytes: number;
+}
+
+/**
+ * A street-surface material and its two raster textures. When a tile releases, its textures'
+ * pixels and GPU memory are freed but the slot is kept for the next tile: the material keeps its
+ * compiled program, so a teleport that drops every street surface never recompiles the shader.
+ */
+interface FieldSlot {
+  material: THREE.Material;
+  field: THREE.DataTexture;
+  kind: THREE.DataTexture;
+  grid: THREE.Vector4;
+  size: THREE.Vector2;
+}
+
+/** One step of keeping the terrain covered around the focus (see planCoverage). */
+interface CoverageItem {
+  /** near: give a tile its own coarse chunk; far: hand it back to its block; block / unblock: build or drop a block. */
+  kind: 'near' | 'far' | 'block' | 'unblock';
+  dist: number;
+  meta?: StreamTileMeta;
+  block?: number;
 }
 
 /** A stream tile that is in the world: its meshes (if any) and their colliders. */
@@ -656,6 +961,7 @@ interface StagedTile {
   data: Partial<Record<CoreLayerName, MeshTileData>>;
   meshes: THREE.Mesh[];
   colliders: RAPIER.Collider[];
+  props?: TileProps;
   remaining: number;
 }
 
@@ -691,6 +997,26 @@ export interface StreamStats {
   slowSteps: { label: string; ms: number }[];
   gate: boolean;
   center: [number, number];
+  /** Tiles drawing their own coarse chunk (near the resident ring; `detail` counts the 2 m ones). */
+  coarse: number;
+  /** Far 2 km terrain blocks built, and the tiles they draw. */
+  blocks: number;
+  blockTiles: number;
+  /** CPU bytes of terrain buffers: detail chunks, coarse chunks, far blocks (the GPU holds a copy). */
+  terrainBytes: number;
+  /** Street-surface slots waiting for a tile (their textures already freed). */
+  fieldPool: number;
+  /** Tiles with props in the scene, their draws, tree instances, baked furniture parts and CPU bytes. */
+  propTiles: number;
+  propDraws: number;
+  propInstances: number;
+  propParts: number;
+  propBytes: number;
+  /** Tiles whose street-name signs are built (near the camera only) and their atlas pixels in bytes. */
+  signTiles: number;
+  signBytes: number;
+  /** Resident tiles' decoded 2 m rasters (heights, ground, footprints), bytes. */
+  rasterBytes: number;
 }
 
 /** Minecraft-style floor division for tile indices that go negative west of the origin. */
@@ -703,8 +1029,8 @@ export function tileDistance(meta: StreamTileMeta, size: number, x: number, z: n
   return Math.hypot(dx, dz);
 }
 
-/** Integer key for a tile's crop and collider maps (tile indices stay within a few hundred). */
-const tileTerrainKey = (i: number, j: number) => (i + 128) * 256 + (j + 128);
+/** Integer key for a tile's crop, collider and lookup maps (tile indices within ±1000). */
+const tileTerrainKey = (i: number, j: number) => (i + 1024) * 2048 + (j + 1024);
 /** "No tile at this column/row" marker; tile indices are negative west and north of the origin. */
 const NO_TILE = 32767;
 
@@ -738,34 +1064,65 @@ function sampleCoarse(grid: TerrainGrid, heights: Float32Array, x: number, z: nu
     (heights[k + grid.cols] * (1 - tx) + heights[k + grid.cols + 1] * tx) * tz;
 }
 
+/** Key of a far block (4x4 tiles) by its block column/row. */
+const blockKey = (bi: number, bj: number) => (bi + 512) * 1024 + (bj + 512);
+
+/** An empty raster for a recycled street-surface texture (its pixels already freed). */
+const NO_RASTER = { data: null, width: 1, height: 1 };
+
 /**
- * Owns the streamed core: one terrain chunk per tile (coarse until the tile arrives, then its
- * own 2 m crop), the per-tile heightfield colliders, the resident building/deck/landmark tiles
- * and their colliders, and the street-surface rasters. `update` runs once per frame; it never
- * does more than a few milliseconds of work, so the download, decode and GPU upload of a growing
- * city never hitch a frame.
+ * Owns the streamed core: the terrain (each resident tile's own 2 m chunk, coarse chunks around
+ * the resident ring, far blocks out to the terrain radius), the per-tile heightfield colliders,
+ * the resident building/deck/landmark tiles and their colliders, the street-surface rasters, and
+ * the tiles' props (see PropLayer). `update` runs once per frame; it never does more than a few
+ * milliseconds of work, so the download, decode and GPU upload of a growing city never hitch a
+ * frame, and everything a tile brought is freed when it leaves.
  */
-export class StreamWorld implements HeightSampler {
+export class StreamWorld implements HeightSampler, TilePropsSource {
   /** The full-resolution grid, for consumers' "inside the core city" checks. */
   readonly grid: TerrainGrid;
+  /** Trees, street furniture, park kit and street-name signs of the resident tiles. */
+  readonly props: PropLayer;
+  /** Tiles' own terrain chunks: coarse near the focus, 2 m while resident. */
   private readonly parts = new Map<string, TerrainPart>();
+  /** Far terrain by block key (see blockKey). */
+  private readonly blocks = new Map<number, CoarseBlock>();
   private readonly loaded = new Map<string, LoadedTile>();
-  private readonly fields = new Set<string>();
-  private readonly textures: THREE.Texture[] = [];
-  /** Resident 2 m crops by tile key, and the colliders built from them. */
+  /** Street surfaces in use by tile, and freed slots waiting for the next tile (see FieldSlot). */
+  private readonly dressed = new Map<string, FieldSlot>();
+  private readonly fieldPool: FieldSlot[] = [];
+  /** Resident 2 m crops and footprints by tile key, and the colliders built from the crops. */
   private readonly crops = new Map<number, HeightCrop>();
+  private readonly footprints = new Map<number, GroundCrop>();
   private readonly groundColliders = new Map<number, RAPIER.Collider>();
-  /** Street-raster material per tile, kept when a chunk swaps between detail and coarse. */
-  private readonly fieldMaterials = new Map<string, THREE.Material>();
+  /** Resident tiles' rasters and props by tile id, and who hears when they come and go. */
+  private readonly rasters = new Map<string, TileRasters>();
+  private readonly tileProps = new Map<string, TileProps>();
+  private readonly rasterListeners = new Set<TileListener<TileRasters>>();
+  private readonly propListeners = new Set<TileListener<TileProps>>();
+  /** Every tile by tile key and by id: range queries touch only the tiles near a point. */
+  private readonly tileAt = new Map<number, StreamTileMeta>();
+  private readonly metaById = new Map<string, StreamTileMeta>();
+  /** tilesNear's result, reused by the next call. */
+  private readonly nearby: StreamTileMeta[] = [];
   /** Detail column/row -> tile index, so heightAt finds the resident crop without string keys. */
   private readonly colTile: Int16Array;
   private readonly rowTile: Int16Array;
   private readonly groundGrid: GroundGrid;
+  /** Coarse chunk levels as strides of the coarse grid; far blocks use the coarsest. */
+  private readonly coarseLods: [stride: number, distance: number][] = [];
+  private readonly farStride: number;
   private readonly pending = new Map<string, number>();
   private readonly inflight = new Set<string>();
   private readonly ready: FetchedTile[] = [];
+  private readonly readyIds = new Set<string>();
   private readonly staged = new Map<string, StagedTile>();
   private readonly jobs: LoadJob[] = [];
+  /** Terrain coverage work (near/far chunks, blocks), and the focus it was planned around. */
+  private coverage: CoverageItem[] = [];
+  private coverageNext = 0;
+  private readonly coverageAt = new THREE.Vector2(Infinity, Infinity);
+  private coverageDirty = true;
   /** Shared by every layer: the same material objects the eager build used. */
   private readonly materials: Record<CoreLayerName, THREE.Material>;
   private readonly fallback: THREE.Material;
@@ -784,9 +1141,10 @@ export class StreamWorld implements HeightSampler {
   private readonly slowSteps: { label: string; ms: number }[] = [];
   private nearMarked = false;
   private firstFrameMarked = false;
-  /** Rings and per-frame decode time: the constants above, or smaller ones on a phone (setBudget). */
+  /** Rings, terrain reach and per-frame decode time: the constants above, or smaller ones on a phone (setBudget). */
   private loadRadius = LOAD_RADIUS;
   private unloadRadius = UNLOAD_RADIUS;
+  private terrainRadius = TERRAIN_RADIUS;
   private decodeMs = DECODE_BUDGET_MS;
 
   constructor(
@@ -798,6 +1156,8 @@ export class StreamWorld implements HeightSampler {
     coarseGround: Uint8Array,
     private readonly fetchTile: (meta: StreamTileMeta) => Promise<ArrayBuffer>,
     spawn: { x: number; z: number },
+    /** The renderer's max anisotropy, for the street-name sign atlases. */
+    anisotropy: number,
   ) {
     this.grid = map.terrain;
     this.groundGrid = { ...map.ground, data: coarseGround };
@@ -809,6 +1169,14 @@ export class StreamWorld implements HeightSampler {
     };
     this.fallback = new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: gradient });
     this.staticBody = physics.createRigidBody(RAPIER.RigidBodyDesc.fixed());
+    this.props = new PropLayer(gradient, anisotropy);
+    scene.add(this.props.group);
+    for (const [metres, distance] of COARSE_SPACING) {
+      const stride = Math.max(1, Math.round(metres / map.coarse.cell));
+      const last = this.coarseLods[this.coarseLods.length - 1];
+      if (!last || stride > last[0]) this.coarseLods.push([stride, distance]);
+    }
+    this.farStride = this.coarseLods[this.coarseLods.length - 1][0];
     // Where each tile's crop lives, per detail column/row: the last column of a crop is shared
     // with the next tile and left to it (both carry the same heights there).
     this.colTile = new Int16Array(map.terrain.cols).fill(NO_TILE);
@@ -816,9 +1184,11 @@ export class StreamWorld implements HeightSampler {
     const { cell, x0, z0 } = map.terrain;
     const size = map.tiles.size;
     for (const tile of map.tiles.list) {
-      if (!tile.terrain) continue;
       const i = Math.round(tile.x / size);
       const j = Math.round(tile.z / size);
+      this.tileAt.set(tileTerrainKey(i, j), tile);
+      this.metaById.set(tile.id, tile);
+      if (!tile.terrain) continue;
       const c0 = Math.round((tile.terrain.x - x0) / cell);
       const r0 = Math.round((tile.terrain.z - z0) / cell);
       for (let c = c0; c < c0 + tile.terrain.cols - 1; c++) this.colTile[c] = i;
@@ -827,31 +1197,10 @@ export class StreamWorld implements HeightSampler {
     this.focus.set(spawn.x, spawn.z);
     this.lastCamera.set(spawn.x, spawn.z);
     this.lastUpdate = performance.now();
-    this.buildTerrain();
+    // The spawn's surroundings, behind the loading screen: every coverage step back to back.
+    this.planCoverage();
+    while (this.coverageStep()) { /* keep covering */ }
     performance.mark('seataxi-terrain-built');
-  }
-
-  /**
-   * One coarse 8 m chunk per stream tile at boot. It stands in for every tile until that tile's
-   * detail arrives, so the whole city keeps its silhouette at any distance and no holes open.
-   */
-  private buildTerrain() {
-    for (const tile of this.map.tiles.list) {
-      const t = tile.terrain;
-      if (!t) continue;
-      const lod = this.coarseChunk(t, this.fallback);
-      if (!lod) continue;
-      this.scene.add(lod);
-      this.parts.set(tile.id, {
-        lod,
-        x0: t.x,
-        z0: t.z,
-        cols: t.cols,
-        rows: t.rows,
-        detail: false,
-      });
-    }
-    performance.mark('seataxi-terrain-mesh');
   }
 
   /** Integer key of a tile's crop/collider, shared by every map keyed on it. */
@@ -860,7 +1209,176 @@ export class StreamWorld implements HeightSampler {
     return tileTerrainKey(Math.round(meta.x / size), Math.round(meta.z / size));
   }
 
-  /** The coarse-grid cell range matching a tile's detail crop (both edges sit on the 8 m lattice). */
+  /** Key of the far block holding a tile. */
+  private blockOf(meta: StreamTileMeta): number {
+    const size = this.map.tiles.size;
+    return blockKey(Math.floor(Math.round(meta.x / size) / BLOCK_TILES), Math.floor(Math.round(meta.z / size) / BLOCK_TILES));
+  }
+
+  /** Distance from (x, z) to a far block's rect (0 inside). */
+  private blockDistance(key: number, x: number, z: number): number {
+    const span = this.map.tiles.size * BLOCK_TILES;
+    const bx = (Math.floor(key / 1024) - 512) * span;
+    const bz = ((key % 1024) - 512) * span;
+    return Math.hypot(Math.max(bx - x, 0, x - (bx + span)), Math.max(bz - z, 0, z - (bz + span)));
+  }
+
+  /**
+   * The tiles within `radius` of (x, z) (to their rect), from the tile index rather than the
+   * whole list, so the per-frame queries cost the same whatever the map's size. The array is
+   * reused by the next call.
+   */
+  private tilesNear(x: number, z: number, radius: number): StreamTileMeta[] {
+    const size = this.map.tiles.size;
+    const out = this.nearby;
+    out.length = 0;
+    // A tile whose far edge lies exactly at x - radius still counts (its distance is the radius).
+    const i1 = Math.floor((x + radius) / size);
+    const j0 = Math.ceil((z - radius) / size) - 1;
+    const j1 = Math.floor((z + radius) / size);
+    for (let i = Math.ceil((x - radius) / size) - 1; i <= i1; i++) {
+      for (let j = j0; j <= j1; j++) {
+        const meta = this.tileAt.get(tileTerrainKey(i, j));
+        if (meta && tileDistance(meta, size, x, z) <= radius) out.push(meta);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * List what keeps the ground covered around the focus: tiles near the resident ring get a
+   * chunk of their own (so a tile about to load swaps its own chunk to 2 m), blocks out to the
+   * terrain radius draw the rest, and chunks and blocks that fell behind go. Blocks first (after
+   * a teleport a frame of them covers kilometres), then the tiles' own chunks, nearest first;
+   * drops come last, so a tile only returns to a block that already exists.
+   */
+  private planCoverage() {
+    const { x: fx, y: fz } = this.focus;
+    this.coverageAt.set(fx, fz);
+    this.coverageDirty = false;
+    const size = this.map.tiles.size;
+    const near = this.unloadRadius + NEAR_MARGIN;
+    const items: CoverageItem[] = [];
+    for (const meta of this.tilesNear(fx, fz, near)) {
+      if (meta.terrain && !this.parts.has(meta.id)) items.push({ kind: 'near', dist: tileDistance(meta, size, fx, fz), meta });
+    }
+    const span = size * BLOCK_TILES;
+    const reach = this.terrainRadius;
+    const bj0 = Math.floor((fz - reach) / span);
+    const bj1 = Math.floor((fz + reach) / span);
+    for (let bi = Math.floor((fx - reach) / span); bi <= Math.floor((fx + reach) / span); bi++) {
+      for (let bj = bj0; bj <= bj1; bj++) {
+        const key = blockKey(bi, bj);
+        if (this.blocks.has(key)) continue;
+        const dist = this.blockDistance(key, fx, fz);
+        if (dist <= reach && this.blockTiles(bi, bj).length) items.push({ kind: 'block', dist, block: key });
+      }
+    }
+    for (const [id, part] of this.parts) {
+      if (part.detail || this.loaded.has(id) || this.staged.has(id)) continue;
+      const meta = this.metaById.get(id)!;
+      const dist = tileDistance(meta, size, fx, fz);
+      if (dist > near + NEAR_SLACK) items.push({ kind: 'far', dist, meta });
+    }
+    for (const key of this.blocks.keys()) {
+      const dist = this.blockDistance(key, fx, fz);
+      if (dist > reach + BLOCK_SLACK) items.push({ kind: 'unblock', dist, block: key });
+    }
+    const rank = (item: CoverageItem) => (item.kind === 'block' ? 0 : item.kind === 'near' ? 1 : 2);
+    items.sort((a, b) => rank(a) - rank(b) || a.dist - b.dist);
+    this.coverage = items;
+    this.coverageNext = 0;
+  }
+
+  /** Apply the next coverage item that still holds; null once the list is done. */
+  private coverageStep(): CoverageItem | null {
+    while (this.coverageNext < this.coverage.length) {
+      const item = this.coverage[this.coverageNext++];
+      if (this.applyCoverage(item)) return item;
+    }
+    return null;
+  }
+
+  /** One coverage item, checked against the current focus (it may be frames old); true if it did work. */
+  private applyCoverage(item: CoverageItem): boolean {
+    const size = this.map.tiles.size;
+    const { x: fx, y: fz } = this.focus;
+    if (item.kind === 'near') {
+      const meta = item.meta!;
+      if (this.parts.has(meta.id)) return false;
+      const part = this.coarsePart(meta);
+      if (!part) return false;
+      this.addPart(meta, part);
+      return true;
+    }
+    if (item.kind === 'far') {
+      const meta = item.meta!;
+      const part = this.parts.get(meta.id);
+      if (!part || part.detail || this.loaded.has(meta.id) || this.staged.has(meta.id)) return false;
+      const dist = tileDistance(meta, size, fx, fz);
+      if (dist <= this.unloadRadius + NEAR_MARGIN + NEAR_SLACK) return false;
+      // Inside the terrain reach the tile may only go back to a block that is built.
+      if (dist <= this.terrainRadius && !this.blocks.has(this.blockOf(meta))) return false;
+      this.dropPart(meta, part);
+      return true;
+    }
+    const key = item.block!;
+    if (item.kind === 'block') {
+      if (this.blocks.has(key)) return false;
+      const bi = Math.floor(key / 1024) - 512;
+      const bj = (key % 1024) - 512;
+      const chunks: { id: string; build: TerrainBuild }[] = [];
+      for (const meta of this.blockTiles(bi, bj)) {
+        const [cc0, cr0, nc, nr] = this.coarseRange(meta.terrain!);
+        if (nc < 2 || nr < 2) continue;
+        const build = new TerrainBuild(this.map.coarse, cc0, cr0, nc, nr, this.coarseHeights, 0, 1, this.groundGrid, [[1, 0]], true, this.farStride);
+        while (build.step()) { /* a far chunk is ~100 vertices */ }
+        chunks.push({ id: meta.id, build });
+      }
+      if (!chunks.length) return false;
+      const block = new CoarseBlock(chunks, this.fallback, (id) => this.parts.has(id));
+      this.blocks.set(key, block);
+      this.scene.add(block.mesh);
+      // Chunks waiting for this block to exist can go back to it now.
+      this.coverageDirty = true;
+      return true;
+    }
+    const block = this.blocks.get(key);
+    if (!block || this.blockDistance(key, fx, fz) <= this.terrainRadius + BLOCK_SLACK) return false;
+    this.scene.remove(block.mesh);
+    block.dispose();
+    this.blocks.delete(key);
+    return true;
+  }
+
+  /** The tiles of a far block that have terrain. */
+  private blockTiles(bi: number, bj: number): StreamTileMeta[] {
+    const tiles: StreamTileMeta[] = [];
+    for (let i = bi * BLOCK_TILES; i < (bi + 1) * BLOCK_TILES; i++) {
+      for (let j = bj * BLOCK_TILES; j < (bj + 1) * BLOCK_TILES; j++) {
+        const meta = this.tileAt.get(tileTerrainKey(i, j));
+        if (meta?.terrain) tiles.push(meta);
+      }
+    }
+    return tiles;
+  }
+
+  /** Put a tile's own chunk in the world and cut the tile out of its block, in one step. */
+  private addPart(meta: StreamTileMeta, part: TerrainPart) {
+    this.parts.set(meta.id, part);
+    this.scene.add(part.lod);
+    this.blocks.get(this.blockOf(meta))?.setHidden(meta.id, true);
+  }
+
+  /** Hand a tile back to its block (if built) and free its own chunk, in one step. */
+  private dropPart(meta: StreamTileMeta, part: TerrainPart) {
+    this.blocks.get(this.blockOf(meta))?.setHidden(meta.id, false);
+    this.scene.remove(part.lod);
+    this.disposeLod(part.lod);
+    this.parts.delete(meta.id);
+  }
+
+  /** The coarse-grid cell range matching a tile's detail crop (both edges sit on the coarse lattice). */
   private coarseRange(t: TileTerrainMeta): [cc0: number, cr0: number, nc: number, nr: number] {
     const coarse = this.map.coarse;
     const cc0 = Math.round((t.x - coarse.x0) / coarse.cell);
@@ -870,13 +1388,14 @@ export class StreamWorld implements HeightSampler {
     return [cc0, cr0, cc1 - cc0 + 1, cr1 - cr0 + 1];
   }
 
-  /** One coarse 8 m chunk for a tile: small enough to build in a single frame-sized step. */
-  private coarseChunk(t: TileTerrainMeta, material: THREE.Material): THREE.LOD | null {
-    const [cc0, cr0, nc, nr] = this.coarseRange(t);
+  /** A tile's own coarse chunk: small enough to build in a single frame-sized step. */
+  private coarsePart(meta: StreamTileMeta): TerrainPart | null {
+    if (!meta.terrain) return null;
+    const [cc0, cr0, nc, nr] = this.coarseRange(meta.terrain);
     if (nc < 2 || nr < 2) return null;
-    const build = new TerrainBuild(this.map.coarse, cc0, cr0, nc, nr, this.coarseHeights, 0, 1, this.groundGrid, COARSE_LODS, true);
+    const build = new TerrainBuild(this.map.coarse, cc0, cr0, nc, nr, this.coarseHeights, 0, 1, this.groundGrid, this.coarseLods, true);
     while (build.step());
-    return build.lod(material);
+    return { lod: build.lod(this.dressed.get(meta.id)?.material ?? this.fallback), detail: false, bytes: build.bytes };
   }
 
   /**
@@ -914,16 +1433,20 @@ export class StreamWorld implements HeightSampler {
     return new TerrainBuild(grid, 1, 1, crop.cols - 2, crop.rows - 2, crop.q, y0, yScale, ground ? { ...ground, cell } : this.groundGrid, TERRAIN_LODS, false);
   }
 
-  /** Hand a finished detail chunk to the scene in place of the coarse one. */
+  /** Hand a finished detail chunk to the scene in place of the tile's coarse chunk (or its block). */
   private swapDetail(meta: StreamTileMeta, build: TerrainBuild) {
+    const lod = build.lod(this.dressed.get(meta.id)?.material ?? this.fallback);
     const part = this.parts.get(meta.id);
-    if (!part) return;
-    const lod = build.lod(this.fieldMaterials.get(meta.id) ?? this.fallback);
+    if (!part) {
+      this.addPart(meta, { lod, detail: true, bytes: build.bytes });
+      return;
+    }
     this.scene.remove(part.lod);
     this.disposeLod(part.lod);
     this.scene.add(lod);
     part.lod = lod;
     part.detail = true;
+    part.bytes = build.bytes;
   }
 
   /** One loader slice of a detail chunk; swaps it in when the buffers are complete. */
@@ -938,17 +1461,25 @@ export class StreamWorld implements HeightSampler {
     for (const level of lod.levels) (level.object as THREE.Mesh).geometry.dispose();
   }
 
-  /** Swap a tile back to its coarse chunk and drop its crop and heightfield collider. */
-  private releaseTerrain(meta: StreamTileMeta) {
+  /**
+   * Swap a released tile back to a coarse chunk and free what its terrain held: the street
+   * surface (textures freed, slot kept), the crop and footprints, the heightfield collider.
+   * True when the tile had rasters (listeners hear about it).
+   */
+  private releaseTerrain(meta: StreamTileMeta): boolean {
+    this.undress(meta.id);
     const part = this.parts.get(meta.id);
     if (part && part.detail) {
-      const lod = this.coarseChunk(meta.terrain!, this.fieldMaterials.get(meta.id) ?? this.fallback);
-      if (lod) {
+      const coarse = this.coarsePart(meta);
+      if (coarse) {
         this.scene.remove(part.lod);
         this.disposeLod(part.lod);
-        this.scene.add(lod);
-        part.lod = lod;
+        this.scene.add(coarse.lod);
+        part.lod = coarse.lod;
         part.detail = false;
+        part.bytes = coarse.bytes;
+      } else {
+        this.dropPart(meta, part);
       }
     }
     const key = this.keyOf(meta);
@@ -958,12 +1489,33 @@ export class StreamWorld implements HeightSampler {
       this.groundColliders.delete(key);
     }
     this.crops.delete(key);
+    this.footprints.delete(key);
+    // The coarse chunk may now belong back in its block.
+    this.coverageDirty = true;
+    return this.rasters.delete(meta.id);
+  }
+
+  /** A tile's rasters are in: heightAt and footprintAt read them, listeners hear about them. */
+  private addRasters(meta: StreamTileMeta, heights: HeightCrop, ground: GroundCrop | undefined, footprints: GroundCrop | undefined) {
+    const key = this.keyOf(meta);
+    this.crops.set(key, heights);
+    if (footprints) this.footprints.set(key, footprints);
+    const size = this.map.tiles.size;
+    const rasters: TileRasters = { id: meta.id, i: Math.round(meta.x / size), j: Math.round(meta.z / size), heights, ground, footprints };
+    this.rasters.set(meta.id, rasters);
+    for (const listener of this.rasterListeners) listener([rasters], []);
+  }
+
+  /** A tile's props are in the world: listeners (Surroundings) index them. */
+  private addProps(props: TileProps) {
+    this.tileProps.set(props.id, props);
+    for (const listener of this.propListeners) listener([props], []);
   }
 
   /**
-   * Terrain height at (x, z): the resident tile's 2 m detail, else the coarse 8 m grid. Traffic
-   * and pedestrians call this every frame, so the tile lookup is two integer arrays, and both
-   * crops agree along every shared edge.
+   * Terrain height at (x, z): the resident tile's 2 m detail, else the coarse grid. Traffic and
+   * pedestrians call this every frame, so the tile lookup is two integer arrays, and both crops
+   * agree along every shared edge.
    */
   heightAt(x: number, z: number): number {
     const { cols, rows, cell, x0, z0, y0, yScale } = this.map.terrain;
@@ -980,6 +1532,45 @@ export class StreamWorld implements HeightSampler {
     return sampleCoarse(this.map.coarse, this.coarseHeights, x, z);
   }
 
+  /** Building footprint at the nearest 2 m cell, where that tile is resident (same lookup as heightAt). */
+  footprintAt(x: number, z: number): boolean {
+    const { cols, rows, cell, x0, z0 } = this.map.terrain;
+    const fc = Math.round((x - x0) / cell);
+    const fr = Math.round((z - z0) / cell);
+    if (fc < 0 || fc >= cols || fr < 0 || fr >= rows) return false;
+    const ti = this.colTile[fc];
+    const tj = this.rowTile[fr];
+    if (ti === NO_TILE || tj === NO_TILE) return false;
+    const crop = this.footprints.get(tileTerrainKey(ti, tj));
+    if (!crop) return false;
+    const c = Math.round((x - crop.x0) / cell);
+    const r = Math.round((z - crop.z0) / cell);
+    return c >= 0 && c < crop.cols && r >= 0 && r < crop.rows && crop.data[r * crop.cols + c] !== 0;
+  }
+
+  /** The resident tiles' 2 m rasters (a new array; call once, then follow `onRasters`). */
+  residentRasters(): TileRasters[] {
+    return [...this.rasters.values()];
+  }
+
+  /**
+   * Rasters of tiles as their terrain arrives and the ids of tiles as they release, from inside
+   * the loader job that does it (keep the listener's own work small). Returns the unsubscribe.
+   */
+  onRasters(listener: TileListener<TileRasters>): () => void {
+    this.rasterListeners.add(listener);
+    return () => this.rasterListeners.delete(listener);
+  }
+
+  residentProps(): TileProps[] {
+    return [...this.tileProps.values()];
+  }
+
+  onProps(listener: TileListener<TileProps>): () => void {
+    this.propListeners.add(listener);
+    return () => this.propListeners.delete(listener);
+  }
+
   /**
    * True when a terrain collider covers this point. Outside the core grid the highway region's
    * own colliders own the ground, so there is nothing to wait for there.
@@ -990,29 +1581,31 @@ export class StreamWorld implements HeightSampler {
     const x1 = x0 + (cols - 1) * cell;
     const z1 = z0 + (rows - 1) * cell;
     if (x < x0 - margin || x > x1 + margin || z < z0 - margin || z > z1 + margin) return true;
-    const size = this.map.tiles.size;
     // A crop can sit up to half a coarse cell inside its tile, so ask the neighbours too.
-    for (const meta of this.map.tiles.list) {
-      if (!meta.terrain || tileDistance(meta, size, x, z) > 8) continue;
-      if (!this.groundColliders.has(this.keyOf(meta))) return false;
+    for (const meta of this.tilesNear(x, z, margin)) {
+      if (meta.terrain && !this.groundColliders.has(this.keyOf(meta))) return false;
     }
     return true;
   }
 
-  /** Add a tile that was fetched before the first frame (the spawn ring). */
+  /**
+   * Add the tiles fetched before the first frame (the spawn ring), props included, and build the
+   * signs around the spawn: the first frame shows a finished street.
+   */
   addInitial(tiles: StreamTileData[]) {
     for (const tile of tiles) {
-      const meta = this.map.tiles.list.find((m) => m.id === tile.id);
+      const meta = this.metaById.get(tile.id);
       if (!meta) continue;
       const t0 = performance.now();
       this.attachNow(tile, meta);
       this.worstAttach = Math.max(this.worstAttach, performance.now() - t0);
     }
+    this.props.primeSigns(this.focus.x, this.focus.y);
   }
 
   /**
    * Per-frame streaming. The centre leads the camera by its own velocity, and a jump larger than
-   * a teleport pulls the queue to the destination immediately.
+   * a teleport pulls the queue to the destination immediately. Props follow the camera itself.
    */
   update(camera: THREE.Vector3) {
     if (!this.firstFrameMarked) {
@@ -1032,6 +1625,7 @@ export class StreamWorld implements HeightSampler {
         this.lastCamera.set(camera.x, camera.z);
         this.lastUpdate = now;
         this.pump(true);
+        this.props.update(camera);
         return;
       }
       if (dt > 0) {
@@ -1044,6 +1638,7 @@ export class StreamWorld implements HeightSampler {
     this.lastCamera.set(camera.x, camera.z);
     this.lastUpdate = now;
     this.pump(true);
+    this.props.update(camera);
   }
 
   /**
@@ -1084,9 +1679,7 @@ export class StreamWorld implements HeightSampler {
   private gateCovered(): boolean {
     const gate = this.gate;
     if (!gate) return true;
-    const size = this.map.tiles.size;
-    for (const meta of this.map.tiles.list) {
-      if (tileDistance(meta, size, gate.x, gate.z) > GATE_RADIUS) continue;
+    for (const meta of this.tilesNear(gate.x, gate.z, GATE_RADIUS)) {
       if (!this.loaded.has(meta.id)) return false;
       if (meta.terrain && !this.groundColliders.has(this.keyOf(meta))) return false;
     }
@@ -1096,77 +1689,106 @@ export class StreamWorld implements HeightSampler {
   /** Queue every wanted tile and drop the ones that fell out of range before they were fetched. */
   private ensureDesired() {
     const size = this.map.tiles.size;
-    for (const meta of this.map.tiles.list) {
-      const dist = tileDistance(meta, size, this.focus.x, this.focus.y);
-      const wasPending = this.pending.has(meta.id);
-      if (dist <= this.loadRadius) {
-        if (!wasPending && !this.loaded.has(meta.id) && !this.inflight.has(meta.id)) this.pending.set(meta.id, dist);
-        else if (wasPending) this.pending.set(meta.id, dist);
-      } else if (wasPending && dist > this.loadRadius * QUEUE_SLACK) {
-        this.pending.delete(meta.id);
-      }
+    const { x: fx, y: fz } = this.focus;
+    for (const [id] of this.pending) {
+      const dist = tileDistance(this.metaById.get(id)!, size, fx, fz);
+      if (dist > this.loadRadius * QUEUE_SLACK) this.pending.delete(id);
+      else this.pending.set(id, dist);
+    }
+    for (const meta of this.tilesNear(fx, fz, this.loadRadius)) {
+      const id = meta.id;
+      // Fetched and waiting to decode, or decoding, counts as on its way: no second download.
+      if (this.pending.has(id) || this.loaded.has(id) || this.inflight.has(id) || this.readyIds.has(id) || this.staged.has(id)) continue;
+      this.pending.set(id, tileDistance(meta, size, fx, fz));
     }
     if (this.gate && this.gateCovered()) this.gate = null;
   }
 
   /** Start fetches nearest-first, at most MAX_INFLIGHT at a time. */
   private startFetches() {
+    const size = this.map.tiles.size;
     while (this.inflight.size < MAX_INFLIGHT && this.pending.size > 0) {
-      const size = this.map.tiles.size;
       let best: StreamTileMeta | null = null;
-      let bestDist = Infinity;
-      for (const meta of this.map.tiles.list) {
-        const dist = this.pending.get(meta.id);
-        if (dist === undefined || dist > bestDist) continue;
+      let bestScore = Infinity;
+      for (const [id, dist] of this.pending) {
+        const meta = this.metaById.get(id)!;
         // Prefer the destination while a teleport is held.
         const score = this.gate ? Math.hypot(meta.x + size / 2 - this.gate.x, meta.z + size / 2 - this.gate.z) : dist;
-        if (score < bestDist) { bestDist = score; best = meta; }
+        if (score < bestScore) { bestScore = score; best = meta; }
       }
       if (!best) return;
       const meta = best;
       this.pending.delete(meta.id);
       this.inflight.add(meta.id);
-      const size2 = this.map.tiles.size;
-      const dist = tileDistance(meta, size2, this.focus.x, this.focus.y);
+      const dist = tileDistance(meta, size, this.focus.x, this.focus.y);
       this.fetchTile(meta)
-        .then((buffer) => this.ready.push({ meta, dist, buffer }))
+        .then((buffer) => {
+          this.ready.push({ meta, dist, buffer });
+          this.readyIds.add(meta.id);
+        })
         .catch((error) => console.warn(`SeaTaxi: tile ${meta.id} failed to load`, error))
         .finally(() => this.inflight.delete(meta.id));
     }
   }
 
   /**
-   * Decode and attach tiles nearest-first in frame-sized jobs: header, one layer's arrays,
-   * one mesh (normals), then collider groups of at most 2,500 triangles. Spreading the work
-   * keeps every frame under the budget while a 6 MB ring comes in.
+   * The loader, a frame's budget at a time: terrain coverage around the focus (a coarse chunk or
+   * far block per step, at most half the budget while tiles wait), then the nearest wanted tile's
+   * street signs (one tile a frame), then the tiles' decode/attach jobs (header, one layer's
+   * arrays, one mesh slice, collider groups of at most 2,500 triangles, props a quarter at a time)
+   * and the next fetched tile, nearest first. Spreading the work keeps every frame under the
+   * budget while a 6 MB ring comes in.
    */
   private decodeBudgeted() {
-    const until = performance.now() + this.decodeMs;
+    const { x: fx, y: fz } = this.focus;
+    if (this.coverageDirty || Math.hypot(fx - this.coverageAt.x, fz - this.coverageAt.y) >= COVERAGE_STEP) this.planCoverage();
+    const start = performance.now();
+    const until = start + this.decodeMs;
+    const coverageUntil = start + this.decodeMs / 2;
+    let signs = this.props.signJob();
     while (performance.now() < until) {
+      const t0 = performance.now();
+      const item = t0 < coverageUntil || (this.jobs.length === 0 && this.ready.length === 0) ? this.coverageStep() : null;
+      if (item) {
+        this.noteStep(performance.now() - t0, item.meta?.id ?? `block ${item.block}`, `terrain ${item.kind}`);
+        continue;
+      }
+      if (signs) {
+        this.runJob(signs);
+        signs = null;
+        continue;
+      }
       if (this.jobs.length > 0) {
-        const job = this.jobs.shift()!;
-        const t0 = performance.now();
-        try {
-          job.run();
-        } catch (error) {
-          console.warn(`SeaTaxi: tile ${job.tile} ${job.label} failed`, error);
-        }
-        const ms = performance.now() - t0;
-        if (ms > this.worstStep) {
-          this.worstStep = ms;
-          this.worstStepLabel = `${job.tile} ${job.label}`;
-        }
-        if (ms > 8 && this.slowSteps.length < 40) this.slowSteps.push({ label: `${job.tile} ${job.label}`, ms: +ms.toFixed(1) });
+        this.runJob(this.jobs.shift()!);
         continue;
       }
       if (this.ready.length === 0) return;
       this.ready.sort((a, b) => a.dist - b.dist);
-      const item = this.ready.shift()!;
-      if (this.loaded.has(item.meta.id) || this.staged.has(item.meta.id)) continue;
-      const size = this.map.tiles.size;
-      if (tileDistance(item.meta, size, this.focus.x, this.focus.y) > this.unloadRadius) continue;
-      this.enqueueTile(openStreamTile(item.buffer, item.meta));
+      const fetched = this.ready.shift()!;
+      this.readyIds.delete(fetched.meta.id);
+      if (this.loaded.has(fetched.meta.id) || this.staged.has(fetched.meta.id)) continue;
+      if (tileDistance(fetched.meta, this.map.tiles.size, fx, fz) > this.unloadRadius) continue;
+      this.enqueueTile(openStreamTile(fetched.buffer, fetched.meta));
     }
+  }
+
+  private runJob(job: LoadJob) {
+    const t0 = performance.now();
+    try {
+      job.run();
+    } catch (error) {
+      console.warn(`SeaTaxi: tile ${job.tile} ${job.label} failed`, error);
+    }
+    this.noteStep(performance.now() - t0, job.tile, job.label);
+  }
+
+  /** Keep the worst loader step, and every one over 8 ms (capped), so hitches can be traced. */
+  private noteStep(ms: number, tile: string, label: string) {
+    if (ms > this.worstStep) {
+      this.worstStep = ms;
+      this.worstStepLabel = `${tile} ${label}`;
+    }
+    if (ms > 8 && this.slowSteps.length < 40) this.slowSteps.push({ label: `${tile} ${label}`, ms: +ms.toFixed(1) });
   }
 
   /** Split one fetched tile into frame-sized jobs; the tile is resident when the last one runs. */
@@ -1200,16 +1822,17 @@ export class StreamWorld implements HeightSampler {
     push('terrain', () => {
       const crop = decodeTileHeights(opened);
       if (!crop) return;
-      this.crops.set(this.keyOf(meta), crop);
+      const ground = decodeTileGround(opened);
+      this.addRasters(meta, crop, ground, decodeTileFootprints(opened));
       this.addGroundCollider(meta, crop);
-      terrain = this.startDetail(crop, decodeTileGround(opened));
+      terrain = this.startDetail(crop, ground);
     });
     advanceTerrain();
     if (opened.header.field && opened.header.kind) {
       push('field', () => {
         const field = decodeTileRaster(opened, 'field');
         const kind = decodeTileRaster(opened, 'kind');
-        if (field && kind) this.dressTerrain(meta.id, field, kind);
+        if (field && kind) this.dressTerrain(meta, field, kind);
       });
     }
     for (const name of LAYER_ORDER) {
@@ -1262,17 +1885,40 @@ export class StreamWorld implements HeightSampler {
         return part ? [part] : [];
       });
     }
+    // The props standing in the tile: decoded and sorted into quarters, then built a slice per job.
+    if (opened.header.props) {
+      let build: PropBuild | null = null;
+      const advanceProps = () => {
+        push('props', () => {
+          if (!build) {
+            stage.props = decodeTileProps(opened);
+            if (!stage.props) return;
+            build = this.props.begin(stage.props, meta.x, meta.z, this.map.tiles.size);
+          }
+          if (build.step()) advanceProps();
+        });
+      };
+      advanceProps();
+    }
   }
 
   private finishTile(stage: StagedTile) {
     this.staged.delete(stage.meta.id);
     this.loaded.set(stage.meta.id, { meta: stage.meta, meshes: stage.meshes, colliders: stage.colliders, bytes: stage.meta.bytes });
     this.bytes += stage.meta.bytes;
+    if (stage.props) this.addProps(stage.props);
   }
 
-  /** Release meshes and colliders far behind the taxi; street rasters stay (they are cheap). */
+  /**
+   * Release tiles far behind the taxi: meshes, colliders, terrain (2 m chunk, street surface,
+   * crop, heightfield) and props. At most RELEASE_BUDGET_MS of it per frame, so a teleport that
+   * leaves a whole ring behind never spikes a frame; listeners hear once per frame.
+   */
   private release() {
     const size = this.map.tiles.size;
+    const t0 = performance.now();
+    let rasters: string[] | null = null;
+    let props: string[] | null = null;
     for (const [id, tile] of this.loaded) {
       if (tileDistance(tile.meta, size, this.focus.x, this.focus.y) <= this.unloadRadius) continue;
       for (const mesh of tile.meshes) {
@@ -1280,10 +1926,15 @@ export class StreamWorld implements HeightSampler {
         mesh.geometry.dispose();
       }
       for (const collider of tile.colliders) this.physics.removeCollider(collider, false);
-      this.releaseTerrain(tile.meta);
+      if (this.releaseTerrain(tile.meta)) (rasters ??= []).push(id);
+      this.props.remove(id);
+      if (this.tileProps.delete(id)) (props ??= []).push(id);
       this.bytes -= tile.bytes;
       this.loaded.delete(id);
+      if (performance.now() - t0 > RELEASE_BUDGET_MS) break;
     }
+    if (rasters) for (const listener of this.rasterListeners) listener([], rasters);
+    if (props) for (const listener of this.propListeners) listener([], props);
   }
 
   private pump(forceRelease: boolean) {
@@ -1299,9 +1950,8 @@ export class StreamWorld implements HeightSampler {
 
   /** True when every tile within the load radius of the focus is resident. */
   private caughtUp(): boolean {
-    const size = this.map.tiles.size;
-    for (const meta of this.map.tiles.list) {
-      if (tileDistance(meta, size, this.focus.x, this.focus.y) <= this.loadRadius && !this.loaded.has(meta.id)) return false;
+    for (const meta of this.tilesNear(this.focus.x, this.focus.y, this.loadRadius)) {
+      if (!this.loaded.has(meta.id)) return false;
     }
     return true;
   }
@@ -1309,14 +1959,14 @@ export class StreamWorld implements HeightSampler {
   /** Attach a fully decoded spawn-ring tile in one go (runs before the first frame). */
   private attachNow(tile: StreamTileData, meta: StreamTileMeta) {
     if (tile.heights) {
-      this.crops.set(this.keyOf(meta), tile.heights);
+      this.addRasters(meta, tile.heights, tile.ground, tile.footprints);
       this.addGroundCollider(meta, tile.heights);
       // Behind the loading screen a whole chunk can be built back to back.
       const build = this.startDetail(tile.heights, tile.ground);
       while (build.step()) { /* keep slicing */ }
       this.swapDetail(meta, build);
     }
-    if (tile.field && tile.kind) this.dressTerrain(tile.id, tile.field, tile.kind);
+    if (tile.field && tile.kind) this.dressTerrain(meta, tile.field, tile.kind);
     const stage: StagedTile = { meta, data: tile.layers, meshes: [], colliders: [], remaining: 0 };
     for (const name of LAYER_ORDER) {
       const layer = tile.layers[name];
@@ -1342,6 +1992,11 @@ export class StreamWorld implements HeightSampler {
       // one go; the slices still run, just back to back.
       const build = this.startSolid(stage, parts, 'buildings', true);
       while (this.stepSolid(build)) { /* keep slicing */ }
+    }
+    if (tile.props) {
+      const build = this.props.begin(tile.props, meta.x, meta.z, this.map.tiles.size);
+      while (build.step()) { /* keep slicing */ }
+      this.addProps(tile.props);
     }
     this.loaded.set(tile.id, { meta, meshes: stage.meshes, colliders: stage.colliders, bytes: meta.bytes });
     this.bytes += meta.bytes;
@@ -1552,28 +2207,50 @@ export class StreamWorld implements HeightSampler {
     stage.meshes.push(mesh);
   }
 
-  /** Swap a tile's high-resolution street surface (field + kind) onto its terrain chunk. */
-  private dressTerrain(id: string, field: RasterData, kind: RasterData) {
-    const part = this.parts.get(id);
-    if (!part || this.fields.has(id)) return;
-    const make = (raster: RasterData) => {
-      const texture = new THREE.DataTexture(raster.data, raster.cols, raster.rows, THREE.RGBAFormat);
+  /**
+   * Swap a tile's high-resolution street surface (field + kind) onto its terrain chunk, in a
+   * recycled slot when one is free (its material is compiled already).
+   */
+  private dressTerrain(meta: StreamTileMeta, field: RasterData, kind: RasterData) {
+    const t = meta.terrain;
+    if (!t || this.dressed.has(meta.id)) return;
+    const slot = this.fieldPool.pop() ?? this.fieldSlot();
+    slot.field.image = { data: field.data, width: field.cols, height: field.rows };
+    slot.kind.image = { data: kind.data, width: kind.cols, height: kind.rows };
+    slot.field.needsUpdate = true;
+    slot.kind.needsUpdate = true;
+    slot.grid.set(t.x, t.z, this.map.terrain.cell, 0);
+    slot.size.set(t.cols, t.rows);
+    this.dressed.set(meta.id, slot);
+    const part = this.parts.get(meta.id);
+    if (part) for (const level of part.lod.levels) (level.object as THREE.Mesh).material = slot.material;
+  }
+
+  private fieldSlot(): FieldSlot {
+    const raster = () => {
+      const texture = new THREE.DataTexture(null, 1, 1, THREE.RGBAFormat);
       texture.magFilter = texture.minFilter = THREE.LinearFilter;
-      texture.needsUpdate = true;
-      this.textures.push(texture);
       return texture;
     };
-    const fieldTexture = make(field);
-    const kindTexture = make(kind);
-    const material = terrainMaterial(this.gradient, {
-      field: fieldTexture,
-      kind: kindTexture,
-      grid: new THREE.Vector4(part.x0, part.z0, this.map.terrain.cell, 0),
-      size: new THREE.Vector2(part.cols, part.rows),
-    });
-    this.fieldMaterials.set(id, material);
-    for (const level of part.lod.levels) (level.object as THREE.Mesh).material = material;
-    this.fields.add(id);
+    const field = raster();
+    const kind = raster();
+    const grid = new THREE.Vector4();
+    const size = new THREE.Vector2();
+    return { material: terrainMaterial(this.gradient, { field, kind, grid, size }), field, kind, grid, size };
+  }
+
+  /** Take a tile's street surface off: free both textures (pixels and GPU) and keep the slot. */
+  private undress(id: string) {
+    const slot = this.dressed.get(id);
+    if (!slot) return;
+    this.dressed.delete(id);
+    const part = this.parts.get(id);
+    if (part) for (const level of part.lod.levels) (level.object as THREE.Mesh).material = this.fallback;
+    slot.field.dispose();
+    slot.kind.dispose();
+    slot.field.image = NO_RASTER;
+    slot.kind.image = NO_RASTER;
+    this.fieldPool.push(slot);
   }
 
   private addTrimesh(pos: Float32Array, idx: Uint16Array | Uint32Array): RAPIER.Collider {
@@ -1585,23 +2262,27 @@ export class StreamWorld implements HeightSampler {
     );
   }
 
-  /** Smaller rings and a shorter decode slice for a phone (see RenderTier): fewer tiles resident, less main-thread work per frame. */
-  setBudget(loadRadius: number, unloadRadius: number, decodeMs: number) {
+  /**
+   * Smaller rings, a shorter terrain reach and a shorter decode slice for a phone (see RenderTier):
+   * fewer tiles and terrain resident, less main-thread work per frame.
+   */
+  setBudget(loadRadius: number, unloadRadius: number, decodeMs: number, terrainRadius = this.terrainRadius) {
     this.loadRadius = loadRadius;
     this.unloadRadius = unloadRadius;
     this.decodeMs = decodeMs;
+    this.terrainRadius = terrainRadius;
+    this.coverageDirty = true;
   }
 
   /** Resolve once every tile within `radius` of (x, z) is resident (dev checks and the far-field gate). */
   async waitForArea(x: number, z: number, radius = this.loadRadius): Promise<void> {
-    const size = this.map.tiles.size;
     for (;;) {
       // Drive the stream from the wait's own point when the main loop is paused or behind.
       this.focus.set(x, z);
       this.pump(false);
       let ready = true;
-      for (const meta of this.map.tiles.list) {
-        if (tileDistance(meta, size, x, z) <= radius && !this.loaded.has(meta.id)) { ready = false; break; }
+      for (const meta of this.tilesNear(x, z, radius)) {
+        if (!this.loaded.has(meta.id)) { ready = false; break; }
       }
       if (ready) return;
       // Background tabs throttle requestAnimationFrame to nothing; the timer keeps the wait moving.
@@ -1614,9 +2295,8 @@ export class StreamWorld implements HeightSampler {
 
   /** True when every tile overlapping (x, z) is resident, colliders included. */
   readyAt(x: number, z: number): boolean {
-    const size = this.map.tiles.size;
-    for (const meta of this.map.tiles.list) {
-      if (tileDistance(meta, size, x, z) === 0 && !this.loaded.has(meta.id)) return false;
+    for (const meta of this.tilesNear(x, z, 0)) {
+      if (!this.loaded.has(meta.id)) return false;
     }
     return true;
   }
@@ -1625,11 +2305,27 @@ export class StreamWorld implements HeightSampler {
     let colliders = 0;
     for (const tile of this.loaded.values()) colliders += tile.colliders.length;
     let detail = 0;
-    for (const part of this.parts.values()) if (part.detail) detail++;
+    let coarse = 0;
+    let terrainBytes = 0;
+    for (const part of this.parts.values()) {
+      if (part.detail) detail++;
+      else coarse++;
+      terrainBytes += part.bytes;
+    }
+    let blockTiles = 0;
+    for (const block of this.blocks.values()) {
+      blockTiles += block.shown;
+      terrainBytes += block.bytes;
+    }
+    let rasterBytes = 0;
+    for (const r of this.rasters.values()) {
+      rasterBytes += r.heights.q.byteLength + (r.ground?.data.byteLength ?? 0) + (r.footprints?.data.byteLength ?? 0);
+    }
+    const props = this.props.stats();
     return {
       total: this.map.tiles.list.length,
       loaded: this.loaded.size,
-      fields: this.fields.size,
+      fields: this.dressed.size,
       detail,
       grounds: this.groundColliders.size,
       pending: this.pending.size,
@@ -1642,6 +2338,19 @@ export class StreamWorld implements HeightSampler {
       slowSteps: this.slowSteps,
       gate: this.gate !== null && !this.gateCovered(),
       center: [this.focus.x, this.focus.y],
+      coarse,
+      blocks: this.blocks.size,
+      blockTiles,
+      terrainBytes,
+      fieldPool: this.fieldPool.length,
+      propTiles: props.tiles,
+      propDraws: props.draws,
+      propInstances: props.instances,
+      propParts: props.parts,
+      propBytes: props.bytes,
+      signTiles: props.signTiles,
+      signBytes: props.signBytes,
+      rasterBytes,
     };
   }
 }
