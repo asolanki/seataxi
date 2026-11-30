@@ -116,7 +116,7 @@ const SECTIONS: Record<string, Record<string, Query>> = {
     screens: ae('Viewports', (c) =>
       `SELECT blob4 AS tier, ${col('session_start', 'w')} AS w, ${col('session_start', 'h')} AS h, ${col('session_start', 'dpr')} AS dpr, ${N} ${of(c, 'session_start')} GROUP BY tier, w, h, dpr ORDER BY n DESC LIMIT 15`),
     referrers: ae('Referrers', (c) => `SELECT ${col('session_start', 'ref')} AS referrer, ${N} ${of(c, 'session_start')} GROUP BY referrer ORDER BY n DESC LIMIT 15`),
-    privacy: ae('Do Not Track (on: only session start, perf, load and errors are recorded)', (c) =>
+    privacy: ae('Do Not Track (on: no user agent or referrer is recorded)', (c) =>
       `SELECT ${col('session_start', 'dnt')} AS dnt, ${N} ${of(c, 'session_start')} GROUP BY dnt`),
     builds: ae('Builds in use', (c) => `SELECT blob3 AS build, ${N}, min(timestamp) AS first_seen ${of(c, 'session_start')} GROUP BY build ORDER BY first_seen DESC LIMIT 10`),
   },

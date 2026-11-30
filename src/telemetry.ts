@@ -2,7 +2,8 @@
  * Anonymous gameplay telemetry for the owner's dashboard (worker/: POST /api/events, stored in
  * Workers Analytics Engine; field layout in worker/schema.ts). No cookies or storage: the session id
  * is random per page load. Events are batched and sent every 15 s and when the page is hidden.
- * With Do Not Track on, only session_start, load, perf and error are sent, and without the user agent.
+ * Nothing here identifies a person (no ids beyond the per-load session, no cookies), so gameplay
+ * events are sent with Do Not Track on too; DNT drops the user agent and the referrer.
  *
  * Also loads the Cloudflare Web Analytics beacon (cookieless page views) on the production hosts
  * when the build has a token (VITE_CF_BEACON_TOKEN; scripts/setup-analytics.sh).
@@ -17,7 +18,6 @@ const MAX_BATCH = 50;
 const MAX_BYTES = 15_000;
 const MAX_QUEUE = 500;
 const MAX_ERRORS = 20;
-const DNT_ALLOWED: Record<string, true> = { session_start: true, load: true, perf: true, error: true };
 const PROD_HOSTS = ['seataxi.adarshsolanki.com', 'seataxi.advrsh.com'];
 
 interface QueuedEvent { t: string; at: number; [field: string]: string | number | boolean }
@@ -58,7 +58,7 @@ function init() {
     document.head.append(beacon);
   }
   track('session_start', {
-    ref: document.referrer ? new URL(document.referrer).hostname : '',
+    ref: !dnt && document.referrer ? new URL(document.referrer).hostname : '',
     dnt: dnt ? 1 : 0,
   });
 }
@@ -67,7 +67,6 @@ function init() {
 export function track(t: string, fields: Fields = {}) {
   const s = state;
   if (!s) return;
-  if (s.dnt && !DNT_ALLOWED[t]) return;
   if (s.queue.length >= MAX_QUEUE) return;
   const event: QueuedEvent = { t, at: Math.round(performance.now()) };
   for (const [k, v] of Object.entries(fields)) {
