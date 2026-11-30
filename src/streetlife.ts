@@ -3,6 +3,20 @@ import { FLAG, InstanceSet, POSE, STREETLIFE_UNIFORMS, blobMesh, humanFarGeometr
 import type { HeightSampler } from './streamtiles';
 import { cellKey, LIFE_CELL, type LifeTables, type Streets } from './tables';
 
+/**
+ * Someone the taxi met this frame. `pass`: it went by within PASS_GAP of their own path and would
+ * have missed. `jump`: they leapt clear and the taxi would have missed them anyway. `hit`: they
+ * leapt clear of a taxi that would have hit them (the swept body crossed where they were going).
+ */
+export type Encounter = 'pass' | 'jump' | 'hit';
+/**
+ * Where they were when it happened, from the street they walk: a crossing that started at a
+ * corner (`crosswalk`) or mid-block (`jaywalk`), their sidewalk, a pedestrian or living street
+ * (`plaza`), or riding in the roadway (`road`: scooters and bikes at the road edge).
+ */
+export type Footing = 'crosswalk' | 'jaywalk' | 'sidewalk' | 'plaza' | 'road';
+export interface PersonEvent { id: number; label: string; event: Encounter; where: Footing }
+
 export interface StreetLifeMix {
   /** Target counts kept alive around the taxi (within ~220 m). */
   pedestrians: number;
@@ -88,6 +102,12 @@ const CROSS_FORWARD = 0.25;
 /** Below this |sin| between two segments, a turn is treated as straight on. */
 const PARALLEL = 0.3;
 const MAX_TRIM = 15;
+/**
+ * Jaywalking: on entering a sidewalk segment longer than twice JAYWALK_END, a pedestrian may
+ * cross it mid-block, at least JAYWALK_END from either end.
+ */
+const JAYWALK_CHANCE = 0.04;
+const JAYWALK_END = 12;
 
 // ---- the taxi ----
 const CAR_HALF_WIDTH = 0.95;
@@ -114,10 +134,16 @@ const DODGE_SNAP = 14;
 const DODGE_RETURN_RATE = 1.8;
 const DODGE_ROLL = 0.45;
 
-// ---- near misses ----
-const NEAR_MISS_SPEED = 8;
-const NEAR_MISS_GAP = 1.5;
-const NEAR_MISS_COOLDOWN = 5;
+// ---- encounters ----
+/** Close passes count from this taxi speed (18 mph, where bounties start). */
+const PASS_SPEED = 8;
+/** A close pass: the gap between the body's side and the person, along their own path (m). */
+const PASS_GAP = 1;
+const PASS_COOLDOWN = 5;
+/** "Would have hit": the body plus the person's radius plus this (m) reaches their path. */
+const HIT_MARGIN = 0.1;
+/** How long after a leap their undodged path is watched for the taxi's body (s). */
+const GHOST_TIME = DODGE_LOOKAHEAD + 0.5;
 
 // ---- palettes (sRGB hex; -1 hides an optional part) ----
 const SKIN = [0xf1c7a5, 0xe0ac86, 0xc68a64, 0x9a6a4a, 0x6e4a33, 0x4a3122];
@@ -176,6 +202,10 @@ class Agent {
   edge = 0;
   onWalk = true;
   crossing = false;
+  /** This crossing started mid-block (jaywalking), not at a corner. */
+  jay = false;
+  /** Distance along the segment where a planned jaywalk starts; -1 for none. */
+  jayAt = -1;
   speed = 0;
   /** Forward speed actually moved this frame. */
   moving = 0;
@@ -207,11 +237,23 @@ class Agent {
   // Path position (no dodge) and drawn position.
   x = 0;
   z = 0;
+  /** Path velocity over the last frame (m/s). */
+  vx = 0;
+  vz = 0;
   px = 0;
   pz = 0;
   py = 0;
   yaw = 0;
   lastMiss = -1e9;
+  // Ghost: where they would have gone had they not leapt, watched for GHOST_TIME after a leap.
+  gx = 0;
+  gz = 0;
+  gvx = 0;
+  gvz = 0;
+  /** Seconds left to watch the ghost; 0 when there is none. */
+  gT = 0;
+  /** The taxi went by within PASS_GAP while the ghost was still being watched. */
+  gPass = false;
   // Looks: colours are sRGB 0xRRGGBB, the outfit word is packLook (see streetlife-rig.ts).
   phase = 0;
   legAmp = 0;
@@ -224,7 +266,8 @@ class Agent {
   accent = 0;
   outfit = 0;
   frame = 0;
-  readonly miss = { id: 0, label: '' };
+  readonly passEvent: PersonEvent = { id: 0, label: '', event: 'pass', where: 'road' };
+  readonly leapEvent: PersonEvent = { id: 0, label: '', event: 'jump', where: 'road' };
   /** The window line this agent stands in (-1: none), and its place in it. */
   queue = -1;
   slot = 0;
@@ -238,15 +281,17 @@ const chance = (p: number) => Math.random() < p;
  * Street life: pedestrians on the sidewalks (daytime lanyards and tourists, or the Capitol Hill
  * night crowd), Lime scooters and cyclists at the road edge, and six-wheeled delivery robots,
  * kept alive in a ring around the taxi. Agents walk the real street polylines at sidewalk or
- * bike-lane offsets, turn corners onto connected roads, wait at crossings, and comedically leap
- * out of the taxi's way — they can't be hit and have no colliders. Near a Dick's, some of the
- * pedestrians stand in line at its windows instead, the line growing toward 2 AM. Four instanced
- * draws (people, distant people, vehicles, blob shadows); limbs, glances and rain gear are posed
- * in the vertex shader, so the per-agent CPU work is the simulation plus a few float writes.
+ * bike-lane offsets, turn corners onto connected roads, wait at crossings (now and then cross
+ * mid-block), and comedically leap out of the taxi's way — they can't be hit and have no
+ * colliders. Each leap is judged against where they would have gone had they not leapt: see
+ * `encounters`. Near a Dick's, some of the pedestrians stand in line at its windows instead, the
+ * line growing toward 2 AM. Four instanced draws (people, distant people, vehicles, blob
+ * shadows); limbs, glances and rain gear are posed in the vertex shader, so the per-agent CPU
+ * work is the simulation plus a few float writes.
  */
 export class StreetLife {
-  /** Things the taxi slipped past this frame within the near-miss gap. Reset each update. */
-  readonly nearMisses: { id: number; label: string }[] = [];
+  /** Close passes and resolved leaps this frame (see PersonEvent). Reset each update. */
+  readonly encounters: PersonEvent[] = [];
 
   private readonly pools: Agent[][];
   private readonly live = [0, 0, 0, 0];
@@ -306,7 +351,7 @@ export class StreetLife {
 
   update(dt: number, car: CarState, time: number) {
     dt = Math.min(dt, 0.1);
-    this.nearMisses.length = 0;
+    this.encounters.length = 0;
     const cp = car.position;
     const fresh = !this.hasCar || Math.hypot(cp.x - this.lastCar.x, cp.z - this.lastCar.z) > TELEPORT_DISTANCE;
     this.hasCar = true;
@@ -467,16 +512,14 @@ export class StreetLife {
     a.rng = (Math.random() * 0x7fffffff) | 0;
     a.speed = range(SPEED[kind]);
     a.wait = 0;
-    a.crossing = false;
+    this.resetEncounters(a, kind);
     a.corrX = a.corrZ = a.offX = a.offZ = a.tgtX = a.tgtZ = 0;
     a.leap = a.hold = a.up = a.roll = 0;
     a.hopT = 1;
     a.x = a.px = x;
     a.z = a.pz = z;
     a.yaw = Math.atan2(a.dx, a.dz);
-    a.lastMiss = -1e9;
     a.phase = Math.random() * Math.PI * 2;
-    a.miss.label = LABELS[kind];
     a.queue = -1;
   }
 
@@ -507,17 +550,15 @@ export class StreetLife {
       a.id = this.nextId++;
       a.speed = leader.speed;
       a.wait = leader.wait;
-      a.crossing = false;
+      this.resetEncounters(a, Kind.Ped);
       a.corrX = a.corrZ = a.offX = a.offZ = a.tgtX = a.tgtZ = 0;
       a.leap = a.hold = a.up = a.roll = 0;
       a.hopT = 1;
       a.x = a.px = x;
       a.z = a.pz = z;
       a.yaw = leader.yaw;
-      a.lastMiss = -1e9;
       a.queue = -1;
       a.phase = Math.random() * Math.PI * 2;
-      a.miss.label = LABELS[Kind.Ped];
       this.dressPed(a, leader.look);
       a.speed = leader.speed;
       // Same seed as the leader had before planning: identical choices at every corner.
@@ -533,6 +574,15 @@ export class StreetLife {
       a.nLat = a.nSide * this.latMagnitude(a, a.nRoad);
       this.live[Kind.Ped]++;
     }
+  }
+
+  /** A fresh spawn: not crossing, no ghost, no recent pass. */
+  private resetEncounters(a: Agent, kind: Kind) {
+    a.crossing = a.jay = a.gPass = false;
+    a.jayAt = -1;
+    a.vx = a.vz = a.gT = 0;
+    a.lastMiss = -1e9;
+    a.passEvent.label = a.leapEvent.label = LABELS[kind];
   }
 
   // ---------------------------------------------------------------- looks
@@ -843,6 +893,10 @@ export class StreetLife {
       a.corrX += oldX - (a.ax + a.dx * a.s - a.dz * a.lat);
       a.corrZ += oldZ - (a.az + a.dz * a.s + a.dx * a.lat);
       this.planNext(a);
+      a.jay = false;
+      const room = a.switchAt - a.s - 2 * JAYWALK_END;
+      a.jayAt = a.kind === Kind.Ped && !a.crossing && this.sidewalk[a.road] > 0 && room > 0 && this.rand(a) < JAYWALK_CHANCE
+        ? a.s + JAYWALK_END + this.rand(a) * room : -1;
       if (wait) {
         a.wait = WAIT_TIME[0] + this.rand(a) * (WAIT_TIME[1] - WAIT_TIME[0]);
         break;
@@ -850,14 +904,25 @@ export class StreetLife {
       a.s += carry;
     }
     if (a.s > a.switchAt) a.s = a.switchAt;
+    if (a.jayAt >= 0 && a.s >= a.jayAt && !dodging && a.wait <= 0) {
+      // Mid-block, straight across to the other sidewalk; the next corner is planned from there.
+      a.jayAt = -1;
+      a.side = -a.side;
+      a.crossing = a.jay = true;
+      this.planNext(a);
+    }
     const decay = Math.exp(-dt * CORR_RATE);
     a.corrX *= decay;
     a.corrZ *= decay;
-    a.x = a.ax + a.dx * a.s - a.dz * a.lat + a.corrX;
-    a.z = a.az + a.dz * a.s + a.dx * a.lat + a.corrZ;
+    const x = a.ax + a.dx * a.s - a.dz * a.lat + a.corrX;
+    const z = a.az + a.dz * a.s + a.dx * a.lat + a.corrZ;
+    a.vx = (x - a.x) / dt;
+    a.vz = (z - a.z) / dt;
+    a.x = x;
+    a.z = z;
   }
 
-  /** Dodge leaps, push-out from the taxi body, and near-miss reports. */
+  /** Dodge leaps, push-out from the taxi body, and the encounters they make (see PersonEvent). */
   private react(a: Agent, dt: number, car: CarState, speed: number, time: number) {
     const cp = car.position;
     const hx = car.heading.x;
@@ -901,6 +966,15 @@ export class StreetLife {
           const localX = Math.cos(a.yaw) * qx * sign - Math.sin(a.yaw) * qz * sign;
           a.roll = -Math.sign(localX || 1) * DODGE_ROLL;
           a.wait = 0;
+          // Watch where they were going from here on: that, not the leap, decides a hit.
+          if (a.gT <= 0) {
+            a.gx = a.x;
+            a.gz = a.z;
+            a.gvx = a.vx;
+            a.gvz = a.vz;
+            a.gPass = false;
+          }
+          a.gT = GHOST_TIME;
         }
       }
     }
@@ -924,6 +998,7 @@ export class StreetLife {
     a.px = a.x + a.offX;
     a.pz = a.z + a.offZ;
     a.py = this.terrain.heightAt(a.px, a.pz);
+    if (a.gT > 0) this.watchGhost(a, dt, car, time);
     if (!near) return;
 
     // Never inside the taxi: push out along the shallower axis, and keep the offset.
@@ -957,18 +1032,73 @@ export class StreetLife {
       a.py = this.terrain.heightAt(a.px, a.pz);
     }
 
-    // Near miss: measured against where the agent was walking, so the leap is the reward.
-    if (speed > NEAR_MISS_SPEED && time - a.lastMiss > NEAR_MISS_COOLDOWN) {
+    // Close pass: measured against where they were walking, so the leap is the reward. Only on
+    // the roadway (riders, people crossing): a sidewalk or plaza pass is no stunt.
+    if (speed > PASS_SPEED && time - a.lastMiss > PASS_COOLDOWN) {
       const bx = a.x - cp.x;
       const bz = a.z - cp.z;
       const blon = bx * hx + bz * hz;
-      const blat = -bx * hz + bz * hx;
-      if (Math.abs(blon) < CAR_HALF_LENGTH + radius && Math.abs(blat) - CAR_HALF_WIDTH < NEAR_MISS_GAP) {
-        a.lastMiss = time;
-        a.miss.id = a.id;
-        this.nearMisses.push(a.miss);
+      const gap = Math.abs(-bx * hz + bz * hx) - CAR_HALF_WIDTH - radius;
+      if (Math.abs(blon) < CAR_HALF_LENGTH + radius && gap > HIT_MARGIN && gap < PASS_GAP) {
+        const where = this.footing(a, a.x, a.z);
+        if (where === 'road' || where === 'crosswalk' || where === 'jaywalk') {
+          a.lastMiss = time;
+          // While a leap is being judged, the pass waits for the verdict: a hit pays nothing.
+          if (a.gT > 0) a.gPass = true;
+          else this.pushPass(a, where);
+        }
       }
     }
+  }
+
+  /**
+   * After a leap: move the ghost (where they would have walked had they not leapt) and test it
+   * against the taxi's body, grown by their radius and HIT_MARGIN. Touching it is a `hit`; the
+   * body getting past it, or GHOST_TIME running out, is a `jump`.
+   */
+  private watchGhost(a: Agent, dt: number, car: CarState, time: number) {
+    const hx = car.heading.x;
+    const hz = car.heading.z;
+    const gx = a.gx - car.position.x;
+    const gz = a.gz - car.position.z;
+    const lon = gx * hx + gz * hz;
+    const lat = -gx * hz + gz * hx;
+    const reach = AGENT_RADIUS[a.kind] + HIT_MARGIN;
+    const hit = Math.abs(lat) < CAR_HALF_WIDTH + reach && Math.abs(lon) < CAR_HALF_LENGTH + reach && Math.abs(a.py - car.position.y) < CAR_REACH_Y;
+    const past = lon < -(CAR_HALF_LENGTH + reach) && car.velocity.x * hx + car.velocity.z * hz > 0;
+    a.gx += a.gvx * dt;
+    a.gz += a.gvz * dt;
+    if (!hit && !past && (a.gT -= dt) > 0) return;
+    const e = a.leapEvent;
+    e.id = a.id;
+    e.event = hit ? 'hit' : 'jump';
+    e.where = this.footing(a, a.gx, a.gz);
+    this.encounters.push(e);
+    if (hit) a.lastMiss = time;
+    else if (a.gPass) this.pushPass(a, this.footing(a, a.x, a.z));
+    a.gT = 0;
+    a.gPass = false;
+  }
+
+  private pushPass(a: Agent, where: Footing) {
+    const e = a.passEvent;
+    e.id = a.id;
+    e.where = where;
+    this.encounters.push(e);
+  }
+
+  /**
+   * Where (x, z) on this agent's street is: riders are in the roadway; walkers are on a plaza
+   * (a street with no sidewalks: pedestrian and living streets), on their sidewalk (beyond the
+   * carriageway's half width from its centerline), or crossing it (inside), at a crosswalk if
+   * the crossing began at a corner and jaywalking if it began mid-block.
+   */
+  private footing(a: Agent, x: number, z: number): Footing {
+    if (!a.onWalk) return 'road';
+    if (this.sidewalk[a.road] <= 0) return 'plaza';
+    const lat = -(x - a.ax) * a.dz + (z - a.az) * a.dx;
+    if (Math.abs(lat) >= this.roads[a.road].w / 2) return 'sidewalk';
+    return a.jay ? 'jaywalk' : 'crosswalk';
   }
 
   private animate(a: Agent, dt: number) {

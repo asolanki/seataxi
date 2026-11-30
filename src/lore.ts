@@ -1270,8 +1270,15 @@ export const DRIVER_COSTS = {
   CLEANING_COMFORT: 45,
   /** Body work, $ per m/s of crash impact. */
   DAMAGE_PER_IMPACT: 3,
-  /** Taken from your cut on the spot every time someone has to jump out of your way. */
-  INCIDENT_FINE: 25,
+  /**
+   * Licence strikes: taken from your cut on the spot each time someone has to jump clear of a
+   * taxi that would have hit them in a crosswalk or on a sidewalk or plaza. Each strike in a
+   * shift costs the next amount here; past the end, the last one.
+   */
+  STRIKE_FINES: [25, 50, 100] as readonly number[],
+  /** From this strike in a shift on, dispatch pauses for a retraining module (no new riders). */
+  RETRAINING_STRIKE: 3,
+  RETRAINING_SECONDS: 20,
 };
 /** Seattle's minimum wage in 2026 ($/h); the shift statement compares your take-home to it. */
 export const SEATTLE_MINIMUM_WAGE = 21.3;

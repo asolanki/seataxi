@@ -158,6 +158,19 @@
       #app-nav { margin: 8px; padding: 8px 10px 7px; border-radius: 12px; background: #15151a; color: #fff; border-left: 6px solid var(--nav, var(--arcade)); }
       #fare-title { margin: 0; font: 900 17px/1.1 var(--sign-font); }
       #fare-objective { margin: 3px 0 0; font-size: 12px; opacity: 0.85; }
+      /* Licence strikes this shift; the retraining module's countdown while dispatch is paused. */
+      #licence { margin: 0 8px 8px; padding: 6px 9px; border-radius: 12px; background: #15151a; color: #fff; }
+      #licence.fresh { animation: buzz 0.28s linear; }
+      .lic-row { display: flex; align-items: center; gap: 6px; font: 900 10px/1 var(--sign-font); letter-spacing: 0.08em; }
+      .lic-row > span { flex: 1; opacity: 0.75; }
+      #licence-strikes { display: flex; gap: 4px; }
+      #licence-strikes i { width: 10px; height: 10px; border-radius: 50%; box-shadow: inset 0 0 0 2px #ff3b3b66; }
+      #licence-strikes i.on { background: #ff3b3b; box-shadow: 0 0 6px #ff3b3b; }
+      #licence-next { font-style: normal; color: #ff9a8a; }
+      #retraining { position: relative; margin-top: 6px; padding: 5px 8px 7px; border-radius: 8px; background: #3a0d12; color: #ffb3a8; overflow: hidden; }
+      #retraining b { display: block; font: 900 10px/1.2 var(--sign-font); letter-spacing: 0.08em; color: #ff5a4a; }
+      #retraining span { font: 900 15px/1.2 var(--led-font); }
+      #retraining i { position: absolute; left: 0; bottom: 0; height: 3px; width: var(--left, 100%); background: #ff3b3b; }
       #app-intro { margin: 0 10px 8px; font-size: 12px; line-height: 1.4; }
       #start-shift { display: block; width: calc(100% - 16px); margin: 0 8px 10px; padding: 11px 8px 9px; font: italic 900 17px/1 var(--arcade-font); color: #08200f; background: #3ddc6b; border: 3px solid #000; border-radius: 12px; box-shadow: 0 4px 0 #000; text-transform: uppercase; }
       #rider-card { margin: 0 8px 8px; display: grid; grid-template-columns: 54px 1fr; gap: 9px; align-items: start; }
@@ -556,6 +569,10 @@
         <div class="screen">
           <div class="app-bar"><span class="app">SeaTaxi Driver</span><span id="app-rating"></span><button id="mute" aria-pressed="false" title="Sound">♪</button></div>
           <div id="app-nav"><h2 id="fare-title">Offline</h2><p id="fare-objective"></p></div>
+          <div id="licence" hidden aria-label="Licence strikes this shift">
+            <div class="lic-row"><span>LICENCE STRIKES</span><b id="licence-strikes"></b><em id="licence-next"></em></div>
+            <div id="retraining" role="status" hidden><b>MANDATORY RETRAINING MODULE</b><span id="retraining-text"></span><i></i></div>
+          </div>
           <div id="rider-card" hidden>
             <canvas id="rider-portrait" width="128" height="128"></canvas>
             <div><b id="rider-name"></b><span id="rider-role"></span><p id="rider-bio"></p></div>

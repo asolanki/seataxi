@@ -15,10 +15,10 @@ import { createSky } from './sky';
 import { TireEffects } from './effects';
 import { compass, StreetLookup } from './streets';
 import { CarAudio, type DriveSound } from './audio';
-import { FareGame, type RideReceipt } from './fares';
+import { FareGame, FOOTING_TEXT, type RideReceipt } from './fares';
 import { Navigation, TIER_COLORS } from './navigation';
 import { Router } from './routing';
-import { CAMP_PASSED, DISPATCH, DRIVER_CUT, loadAutonomy, RETRAIN_RATING, SEATTLE_MINIMUM_WAGE, SWEEP_NOTICES, type SlotId } from './lore';
+import { CAMP_PASSED, DISPATCH, DRIVER_COSTS, DRIVER_CUT, loadAutonomy, RETRAIN_RATING, SEATTLE_MINIMUM_WAGE, SWEEP_NOTICES, type SlotId } from './lore';
 import { BOUNTIES, StuntTracker, STREAK_WINDOW } from './stunts';
 import { LedgerFeed } from './ledger';
 import type { VoidCause } from './shortcut';
@@ -30,7 +30,7 @@ import { Surroundings } from './surroundings';
 import { MonorailTrains } from './monorail';
 import { Ferries } from './ferries';
 import { FREE_DRIVE_WEATHER, SHIFT_WEATHER, Weather } from './weather';
-import { StreetLife } from './streetlife';
+import { StreetLife, type PersonEvent } from './streetlife';
 import { Traffic } from './traffic';
 import { Encampments } from './encampments';
 import { Sitters } from './sitters';
@@ -227,6 +227,7 @@ game.onEvent = (kind) => {
     slotId: game.slot.id, slotLabel: daily ? `Today's shift · ${dailyLabel(daily)}` : SLOT_LABELS[game.slot.id], rides: game.completed,
     fares: game.fares, tips: game.tips, trainingData: game.trainingData, clips: game.clips, shortcuts, bestStreak: game.bestStreak,
     kept: game.kept, incidents: game.incidents, incidentData: game.incidentData, crashes: game.crashes,
+    strikes: game.strikeFines, retrainings: game.retrainings, scares: game.scares, scareData: game.scareData,
     costs: game.costs, hours: game.hours, minimumWage: SEATTLE_MINIMUM_WAGE,
     rating: game.rating, autonomy: game.autonomy,
     daily: daily ? { day: dateLabel(daily.date) } : undefined,
@@ -334,21 +335,29 @@ stunts.onCrash = (impact, lostStreak, voided) => {
   juice.pop('CRASH!', car.mesh.position, '#ff3b3b');
   audio.chime('disengage');
 };
-// A near miss with a person: training data for SeaTaxi, a fine for you.
-stunts.onIncident = (label, dataValue, lostStreak) => {
+// A person leapt clear of a taxi that would have hit them in a crosswalk or on a sidewalk:
+// training data for SeaTaxi, a licence strike and an escalating fine for you.
+stunts.onIncident = (label, where, dataValue, lostStreak, voided) => {
   track('incident', { ...whereTaxi(), label });
   challenges.noteIncident();
-  const fine = game.incident(label, dataValue);
-  const notes = [streakLost(lostStreak)].filter(Boolean);
+  const retraining = game.retrainings;
+  const fine = game.incident(label, where, dataValue);
+  const notes = [streakLost(lostStreak), voided ? `${BOUNTIES[voided].label.toLowerCase()} lost` : ''].filter(Boolean);
+  const detail = `${label} ${FOOTING_TEXT[where]}`;
   if (fine) {
-    moneyFeed.ledger.add({
-      key: 'person', amount: -fine, reason: 'Fine · person jumped clear', detail: label,
-      notes: [...notes, `SeaTaxi sold the clip for $${dataValue.toFixed(2)}`],
-    });
-  } else moneyFeed.ledger.add({ key: 'person', amount: 0, tone: 'note', reason: `Near miss · ${label}`, notes });
+    moneyFeed.ledger.add({ key: 'person', amount: -fine, reason: `Fine · licence strike ${game.strikeFines.length}`, detail, notes, sold: dataValue });
+    if (game.retrainings > retraining) {
+      moneyFeed.ledger.add({ key: 'retraining', amount: 0, tone: 'note', reason: 'Dispatch paused', detail: `mandatory retraining module · ${Math.round(game.retraining)} s` });
+    }
+  } else moneyFeed.ledger.add({ key: 'person', amount: 0, tone: 'note', reason: 'Incident', detail, notes, sold: dataValue });
   audio.chime('disengage');
 };
-const VOID_REASONS: Record<VoidCause, string> = { crash: 'you crashed', person: 'a person had to jump clear', reset: 'you hit reset' };
+// A person leapt clear but you weren't at fault: SeaTaxi sells the footage anyway, you get nothing.
+stunts.onScare = (label, where, dataValue) => {
+  game.scare(dataValue);
+  moneyFeed.ledger.add({ key: 'footage', amount: 0, tone: 'note', reason: 'Person jumped clear', detail: `${label} ${FOOTING_TEXT[where]}`, notes: ['not your fault'], sold: dataValue });
+};
+const VOID_REASONS: Record<VoidCause, string> = { crash: 'you crashed', person: 'you nearly hit someone on the sidewalk', reset: 'you hit reset' };
 // A shortcut cut short: what it would have paid, struck through, and why.
 stunts.onShortcutVoid = (cause, value, run) => {
   moneyFeed.ledger.add({
@@ -491,6 +500,12 @@ const appNav = document.getElementById('app-nav')!;
 const fareTitle = document.getElementById('fare-title')!;
 const objective = document.getElementById('fare-objective')!;
 const appIntro = document.getElementById('app-intro')!;
+const licence = document.getElementById('licence')!;
+const licenceStrikes = document.getElementById('licence-strikes')!;
+const licenceNext = document.getElementById('licence-next')!;
+const retrainingEl = document.getElementById('retraining')!;
+const retrainingText = document.getElementById('retraining-text')!;
+let shownStrikes = -1;
 const appRating = document.getElementById('app-rating')!;
 const toast = document.getElementById('toast')!;
 const toastText = document.getElementById('toast-text')!;
@@ -551,6 +566,21 @@ function updateFareHud(dt: number) {
     ? `${game.target.name} · ${(router.distance(game.route) / 1000).toFixed(1)} km. ${stopHint}`
     : game.phase === 'ended' ? 'Dispatch has logged off.' : 'Free drive. Go online to take rides.';
   appIntro.hidden = active;
+  // Licence strikes this shift, and the retraining module's countdown while dispatch is paused.
+  const strikes = active ? game.strikeFines.length : 0;
+  licence.hidden = strikes === 0;
+  if (strikes !== shownStrikes) {
+    shownStrikes = strikes;
+    const fines = DRIVER_COSTS.STRIKE_FINES;
+    licenceStrikes.innerHTML = Array.from({ length: Math.max(DRIVER_COSTS.RETRAINING_STRIKE, strikes) }, (_, i) => `<i class="${i < strikes ? 'on' : ''}"></i>`).join('');
+    licenceNext.textContent = `next $${fines[Math.min(strikes, fines.length - 1)]}`;
+    if (strikes) restart(licence);
+  }
+  retrainingEl.hidden = !(active && game.retraining > 0);
+  if (!retrainingEl.hidden) {
+    retrainingText.textContent = `Dispatch paused · 0:${String(Math.ceil(game.retraining)).padStart(2, '0')}`;
+    retrainingEl.style.setProperty('--left', `${(game.retraining / DRIVER_COSTS.RETRAINING_SECONDS) * 100}%`);
+  }
   startButton.hidden = active || challenges.racing;
   // Keyboard hints (the Enter on the start button, Tab in the dispatch notice) are for keyboards.
   const touch = document.body.classList.contains('touch');
@@ -1122,8 +1152,11 @@ renderer.setAnimationLoop((now) => {
   }
   if (dt > 0 && !freeCam && !flying) {
     const around = surroundings.sense(car);
-    // Someone sitting on the sidewalk counts as a pedestrian (allocates only on a frame with a hit).
-    around.people = sitters.hits.length ? streetLife.nearMisses.concat(sitters.hits) : streetLife.nearMisses;
+    // Someone sitting on the sidewalk doesn't move, so reaching them is a would-have-hit on the
+    // sidewalk (allocates only on a frame with a hit).
+    around.people = sitters.hits.length
+      ? streetLife.encounters.concat(sitters.hits.map((h): PersonEvent => ({ ...h, event: 'hit', where: 'sidewalk' })))
+      : streetLife.encounters;
     for (const m of traffic.nearMisses) around.grazes.push({ id: m.id + TRAFFIC_ID_OFFSET, label: m.label });
     stunts.update(dt, t, jolts, around);
   }
