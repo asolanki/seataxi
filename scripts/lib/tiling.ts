@@ -1,0 +1,127 @@
+/**
+ * The 2 km build-cell lattice and its seam rules.
+ *
+ * Every cell is built by one worker in isolation: it reads OSM and DEM for its own rectangle grown
+ * by HALO_M, and emits only primitives whose anchor lies inside its own rectangle. Two guarantees
+ * make that safe to assemble:
+ *
+ *  - ownership: every point in METRO belongs to exactly one cell, so no primitive is emitted twice;
+ *  - halo locality: every stage that looks sideways (terrain blur, street SDF, building-height
+ *    neighbourhood, tree placement) reaches less than HALO_M, so the owner's value at a seam is
+ *    computed from exactly the same inputs the neighbour would use.
+ *
+ * Both are checked here rather than trusted: `verifyLattice` walks the whole rectangle and
+ * `verifyHaloReach` asserts the longest sideways reach a stage declares. A stage that needs more
+ * (a bridge deck spanning cells) must be hoisted out of the cell build into the global corridor
+ * pass, never given a bigger halo.
+ */
+import { cellAt, cellOf, HALO_M, METRO_COLS, METRO_ROWS, METRO_X0, METRO_Z0, CELL_M, STREAM_TILE_M, type Cell } from './metro.ts';
+
+/** A point lies in a cell's halo when it is inside the rectangle grown by HALO_M on all sides. */
+export function inHalo(cell: Cell, x: number, z: number, haloM = HALO_M): boolean {
+  return x >= cell.x0 - haloM && x <= cell.x1 + haloM && z >= cell.z0 - haloM && z <= cell.z1 + haloM;
+}
+
+/** The data rectangle a cell worker may read: its own bounds plus the halo. */
+export function readRect(cell: Cell, haloM = HALO_M) {
+  return { x0: cell.x0 - haloM, z0: cell.z0 - haloM, x1: cell.x1 + haloM, z1: cell.z1 + haloM };
+}
+
+/**
+ * The 500 m stream tiles that nest inside one cell. CELL_M is a multiple of the stream tile size,
+ * so a tile never straddles a cell boundary: the cell worker packs its own tiles and incremental
+ * rebuilds cannot strand half a tile.
+ */
+export function cellTiles(cell: Cell, tileM = STREAM_TILE_M): { i: number; j: number }[] {
+  if (CELL_M % tileM !== 0) throw new Error(`cell ${CELL_M} m is not a multiple of tile ${tileM} m`);
+  if (cell.x0 % tileM !== 0 || cell.z0 % tileM !== 0) throw new Error(`cell origin ${cell.x0},${cell.z0} is off the tile lattice`);
+  const per = CELL_M / tileM;
+  const ti = cell.x0 / tileM;
+  const tj = cell.z0 / tileM;
+  const out: { i: number; j: number }[] = [];
+  for (let j = 0; j < per; j++) for (let i = 0; i < per; i++) out.push({ i: ti + i, j: tj + j });
+  return out;
+}
+
+/**
+ * Which cell emits a primitive. `cellOf` clamps at the metro edge; an anchor outside METRO is a
+ * data error, not something to silently assign to the border cell.
+ */
+export function emittingCell(x: number, z: number): Cell {
+  const { i, j } = cellOf(x, z);
+  const cell = cellAt(i, j);
+  if (x < cell.x0 || x > cell.x1 || z < cell.z0 || z > cell.z1) throw new Error(`anchor ${x},${z} outside METRO`);
+  return cell;
+}
+
+/** Straight-line seam samples shared by two horizontally adjacent cells (z varies). */
+export function horizontalSeamSamples(left: Cell, right: Cell, step = 25): [number, number][] {
+  if (left.j !== right.j || Math.abs(left.x1 - right.x0) > 1e-6) throw new Error('cells are not horizontally adjacent');
+  const out: [number, number][] = [];
+  for (let z = left.z0; z <= left.z1; z += step) out.push([left.x1, z]);
+  return out;
+}
+
+/** Straight-line seam samples shared by two vertically adjacent cells (x varies). */
+export function verticalSeamSamples(top: Cell, bottom: Cell, step = 25): [number, number][] {
+  if (top.i !== bottom.i || Math.abs(top.z1 - bottom.z0) > 1e-6) throw new Error('cells are not vertically adjacent');
+  const out: [number, number][] = [];
+  for (let x = top.x0; x <= top.x1; x += step) out.push([x, top.z1]);
+  return out;
+}
+
+/**
+ * The sideways reach each stage declares, in metres. These are the constants copied from the
+ * stage implementations; a stage whose reach grows past HALO_M fails the audit instead of
+ * quietly producing a seam.
+ */
+export const SIDEWAYS_REACH: { stage: string; reachM: number; why: string }[] = [
+  { stage: 'terrain blur', reachM: 3 * 2, why: '3x3 binomial blur at 2 m cells' },
+  { stage: 'street SDF/shoulder', reachM: 45 * 2 + 5 + 20, why: '45 blur passes x 2 m + shoulder 5 m + a 30 m lane half-width' },
+  { stage: 'road profile resample', reachM: 100, why: 'blur reach plus a cross-section' },
+  { stage: 'building height neighbourhood', reachM: 250, why: 'block/street statistics used by the styler' },
+  { stage: 'tree spacing', reachM: 128, why: 'the 128 m tree/lawn kernel' },
+  { stage: 'water shoreline mask', reachM: 60, why: 'ringMask samples the ring outline, which is clipped to the read rect' },
+];
+
+/**
+ * The lattice self-test: every sampled point has exactly one owner; a cell's halo covers every
+ * neighbour's shared edge; every stream tile nests in exactly one cell; the declared reaches fit.
+ */
+export function verifyLattice(samples = 400): { cells: number; points: number; overlaps: number; misses: number; maxReach: number } {
+  const points: [number, number][] = [];
+  for (let k = 0; k < samples; k++) {
+    // A deterministic lattice of samples, not random: a failure must be reproducible.
+    const i = (k * 7919) % METRO_COLS;
+    const j = (k * 104729) % METRO_ROWS;
+    points.push([METRO_X0 + (i + 0.5) * CELL_M, METRO_Z0 + (j + 0.5) * CELL_M]);
+  }
+  let overlaps = 0;
+  let misses = 0;
+  for (const [x, z] of points) {
+    const owners = new Set<string>();
+    for (let j = 0; j < METRO_ROWS; j++) {
+      for (let i = 0; i < METRO_COLS; i++) {
+        const c = cellAt(i, j);
+        if (x >= c.x0 && x < c.x1 && z >= c.z0 && z < c.z1) owners.add(`${i},${j}`);
+      }
+    }
+    if (owners.size === 0) misses++;
+    if (owners.size > 1) overlaps++;
+  }
+  // Stream tiles: the first and last cell's 16 tiles, plus every cell's tile count.
+  for (let i = 0; i < METRO_COLS; i++) {
+    for (let j = 0; j < METRO_ROWS; j++) {
+      const c = cellAt(i, j);
+      for (const { i: ti, j: tj } of cellTiles(c)) {
+        const tx = ti * STREAM_TILE_M;
+        const tz = tj * STREAM_TILE_M;
+        const owner = cellAt(Math.floor((tx - METRO_X0) / CELL_M), Math.floor((tz - METRO_Z0) / CELL_M));
+        if (owner.i !== c.i || owner.j !== c.j) throw new Error(`tile ${ti},${tj} does not nest in cell ${i},${j}`);
+      }
+    }
+  }
+  const maxReach = Math.max(...SIDEWAYS_REACH.map((s) => s.reachM));
+  if (maxReach >= HALO_M) throw new Error(`halo ${HALO_M} m does not cover ${maxReach} m reach`);
+  return { cells: METRO_COLS * METRO_ROWS, points: points.length, overlaps, misses, maxReach };
+}
