@@ -11,10 +11,10 @@ import * as THREE from 'three';
 import { BuildingUse, RoofKind, type BuildingRecord } from './buildingdata.ts';
 import { houseRidge, roofFromPhoto, wallFromRecord } from './buildinglook.ts';
 import {
-  CELL, COLS, hash01, MeshData, mulberry32, pointInRing, ringBounds, ROWS, sampleGrid, SEABED, signedArea, wayRing, X0, Z0,
+  CELL, COLS, hash01, MeshData, mulberry32, pointInRing, project, ringBounds, ROWS, sampleGrid, SEABED, signedArea, wayRing, X0, Z0,
   type OsmData, type OsmRelation, type OsmWay, type Ring, type Tags,
 } from './mapdata.ts';
-import { ARENA, blockText, LANDMARK_CLEARINGS, LANDMARK_WAYS, MASSINGS, SPHERES, type Massing } from './landmarks.ts';
+import { ARENA, blockText, inArea, LANDMARK_CLEARINGS, LANDMARK_WAYS, MASSINGS, SPHERES, type Massing } from './landmarks.ts';
 import { downtownStructures, TOWER_WAYS, type Piece, type PieceFacade } from './downtown.ts';
 import { poiSigns } from './routes.ts';
 import { speciesOf } from './species.ts';
@@ -1269,8 +1269,11 @@ export function buildBuildings(
       });
     }
   }
-  amazonSpheres(mesh, parts, terrain);
-  climatePledgeArena(mesh, parts, terrain);
+  // The hand-built glass landmarks stand only in a build whose bounds hold their site; a metro cell
+  // build elsewhere (scripts/metro-build.ts) skips them. Inside the bounds a missing OSM part still
+  // throws: that is a broken fetch, not a smaller map.
+  if (inArea(...project(...SPHERES.site))) amazonSpheres(mesh, parts, terrain);
+  if (inArea(...project(...ARENA.site))) climatePledgeArena(mesh, parts, terrain);
   downtownLandmarks(mesh, outlines, parts, terrain);
   return {
     mesh,
