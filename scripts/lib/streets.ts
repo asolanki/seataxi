@@ -1340,7 +1340,7 @@ function carriageways(roads: Road[]): Map<Road, number> {
 /**
  * Where a merge climb (openUnderpasses) stands its carriageway more than this (m) over a rival
  * carriageway's lanes, the two are split by a median wall on the line between them: a retaining
- * face down to the low side with a jersey barrier on top, the high side driving on a slab beside it.
+ * face down to the low side with a concrete barrier on top, the high side driving on a slab beside it.
  */
 const MEDIAN_STEP = 0.5;
 /** …and it carries on, retaining the step, until the step is down to this (m). */
@@ -1352,11 +1352,15 @@ const MEDIAN_SLAB_STEP = 1.25;
 /** The low ground at a retaining face is read this far (m) out from it, and the face goes this deep under it. */
 const MEDIAN_FOOT_OUT = 0.6;
 const MEDIAN_FOOT_DEPTH = 1;
-/** Half the jersey barrier's foot (m). */
-const JERSEY_FOOT = JERSEY_PROFILE[0][1];
-/** The jersey barrier's height (m), and the length (m) over which a flared end turns down into the ground. */
-const JERSEY_TOP = JERSEY_PROFILE[JERSEY_PROFILE.length - 1][0];
+/** The barrier on top is the freeways' jersey: half its foot's width and its height (m). */
+const MEDIAN_HALF = JERSEY_PROFILE[0][1];
+const MEDIAN_TOP = JERSEY_PROFILE[JERSEY_PROFILE.length - 1][0];
+/** A flared end turns down into the ground over this length (m). */
 const MEDIAN_TURNDOWN = 10;
+/** The barrier beside a deck's lanes keeps its face at least this far (m) off them: past the lane audit's reach. */
+const MEDIAN_LANE_CLEAR = 0.7;
+/** …cantilevered out over the retaining face, its centre at most this far (m) past the line. */
+const MEDIAN_CANTILEVER = 1;
 
 /** One station of a median wall. */
 export interface MedianStation {
@@ -1365,16 +1369,17 @@ export interface MedianStation {
   z: number;
   mx: number;
   mz: number;
-  /** The jersey's centre stands this far (m) along the normal: its foot on the line, or out on a flare. */
+  /** The barrier's centre stands this far (m) along the normal: its low-side face on the line, out over the face, or out on a flare. */
   shift: number;
-  /** The ground under the jersey: the high carriageway's surface where the two step. */
+  /** The ground under the barrier: the high carriageway's surface where the two step. */
   base: number;
   /**
-   * Where the two step: the low ground the retaining face on the line goes down into, and the high
-   * carriageway's surface on the slab it drives on beside the wall, evenly spaced from the line
-   * across `width` (m) into the high side.
+   * Where the two step: the low ground the retaining face goes down into, the face's offset (m)
+   * along the normal (0, on the line, unless the barrier is cantilevered past it: the slab reaches
+   * out under the barrier's far face), and the high carriageway's surface on the slab it drives on
+   * beside the wall, evenly spaced from the line across `width` (m) into the high side.
    */
-  step: { foot: number; width: number; slab: number[] } | null;
+  step: { foot: number; out: number; width: number; slab: number[] } | null;
 }
 
 export interface MedianWall {
@@ -1448,9 +1453,10 @@ const cellReach = (mx: number, mz: number) => CELL * (Math.abs(mx) + Math.abs(mz
  * The median walls a merge climb needs (see MEDIAN_STEP). Each runs on the line between the climbing
  * carriageway and a rival one (equally far from both centrelines) wherever both cover it and the
  * climb would stand more than MEDIAN_STEP over it, plus a station each end. An end the traffic of
- * one oneway carriageway meets flares away from it, 1:MEDIAN_FLARE, until it clears that
- * carriageway's whole flat surface, so a car anywhere on it glances off the flare's face, never
- * its end. Returns the walls' lines and the cells the climb must leave at the low side's level:
+ * one oneway carriageway meets flares away from it, 1:MEDIAN_FLARE, until its near foot is at that
+ * carriageway's ribbon edge, so a car on its lanes glances off the flare's face, never its end, and
+ * the flare stops short of the other carriageway's lanes it overlaps. Returns the walls' lines and
+ * the cells the climb must leave at the low side's level:
  * every cell a terrain triangle reaching the low side of the line takes its height from, so the
  * retaining face stands on clean low ground and the slab covers the high side's slope.
  */
@@ -1549,8 +1555,8 @@ function planMedians(
           for (let i = from + dir; at[i] && at[i - dir]; i += dir) {
             const a = at[i]!;
             u += Math.hypot(a.x - at[i - dir]!.x, a.z - at[i - dir]!.z);
-            // How far the jersey's near foot must move off the line to clear the meeting carriageway.
-            const need = who[0] === 'own' ? outerOf(a.run) + 2 * JERSEY_FOOT - a.o : outerOf(a.them.run) - a.them.d;
+            // How far the barrier's near face must move off the line to clear the meeting carriageway.
+            const need = who[0] === 'own' ? a.run.width / 2 + 2 * MEDIAN_HALF - a.o : a.them.run.width / 2 - a.them.d;
             if (need <= 0) break;
             const delta = Math.min(need, u / MEDIAN_FLARE);
             out.push({ x: a.x, z: a.z, mx: a.mx, mz: a.mz, delta: who[0] === 'own' ? delta : -delta, step: false, width: 0 });
@@ -1604,9 +1610,13 @@ function sampleOver(grid: Float32Array, over: ReadonlyMap<number, number>, x: nu
 /**
  * The planned median walls stood on the final terrain (`high`: per carriageway with a wall, its
  * surface where the climb left cells to the rival or the wall), each carried by its climbing road,
- * and every road abreast of one given its `edge` there.
+ * and every road abreast of one given its `edge` there. Beside a deck lying on the high side
+ * (`decks`: every deck's ribbon) the barrier moves out over the retaining face until it stands
+ * MEDIAN_LANE_CLEAR off the deck's lanes (the lane audit's box), cantilevered out to at most
+ * MEDIAN_CANTILEVER past the line: ramp 4910875's lanes come within 1.8 m of the line as it merges
+ * into I-90 eastbound.
  */
-function raiseMedians(plans: readonly MedianPlan[], lanes: ReadonlyMap<Road, number>, high: ReadonlyMap<number, ReadonlyMap<number, number>>, terrain: Float32Array) {
+function raiseMedians(plans: readonly MedianPlan[], lanes: ReadonlyMap<Road, number>, high: ReadonlyMap<number, ReadonlyMap<number, number>>, terrain: Float32Array, decks: BarrierRoadIndex) {
   const lines: string[] = [];
   let stepped = 0;
   let flared = 0;
@@ -1618,17 +1628,30 @@ function raiseMedians(plans: readonly MedianPlan[], lanes: ReadonlyMap<Road, num
     const total = along[along.length - 1];
     const sunk = (i: number) => {
       const from = [plan.stations[0].step ? Infinity : along[i], plan.stations[plan.stations.length - 1].step ? Infinity : total - along[i]];
-      return JERSEY_TOP * Math.max(0, 1 - Math.min(...from) / MEDIAN_TURNDOWN);
+      return MEDIAN_TOP * Math.max(0, 1 - Math.min(...from) / MEDIAN_TURNDOWN);
     };
+    const needs = plan.stations.map((s) => {
+      const shift = s.delta - MEDIAN_HALF;
+      if (!s.step) return shift;
+      const level = sampleOver(terrain, over, s.x, s.z);
+      const crowded = (o: number) => decks.near(s.x + s.mx * o, s.z + s.mz * o, -1, 12)
+        .some((d) => d.h < level + UNDERPASS_HEADROOM && d.distance - MEDIAN_HALF < d.half - 1.4 + MEDIAN_LANE_CLEAR);
+      // Where no such move clears them, the deck's lanes cross the line and the barrier opens (layMedians).
+      for (let o = shift; o <= MEDIAN_CANTILEVER; o += 0.05) if (!crowded(o)) return o;
+      return shift;
+    });
+    // Moved out, the barrier eases there and back at the flare's rate: a jog is a face across traffic.
+    const shifts = needs.map((_, i) => Math.max(...needs.map((v, j) => v - Math.abs(along[i] - along[j]) / MEDIAN_FLARE)));
     const stations = plan.stations.map((s, i): MedianStation => {
-      const shift = s.delta - JERSEY_FOOT;
+      const shift = shifts[i];
       const cx = s.x + s.mx * shift;
       const cz = s.z + s.mz * shift;
       if (!s.step) return { x: s.x, z: s.z, mx: s.mx, mz: s.mz, shift, base: sampleGrid(terrain, cx, cz) - sunk(i), step: null };
       const n = Math.max(1, Math.ceil(s.width / MEDIAN_SLAB_STEP));
       const slab = Array.from({ length: n + 1 }, (_, k) => sampleOver(terrain, over, s.x - (s.mx * s.width * k) / n, s.z - (s.mz * s.width * k) / n) + 0.01);
-      const foot = sampleGrid(terrain, s.x + s.mx * MEDIAN_FOOT_OUT, s.z + s.mz * MEDIAN_FOOT_OUT) - MEDIAN_FOOT_DEPTH;
-      return { x: s.x, z: s.z, mx: s.mx, mz: s.mz, shift, base: sampleOver(terrain, over, cx, cz) + 0.01, step: { foot, width: s.width, slab } };
+      const out = Math.max(0, shift + MEDIAN_HALF);
+      const foot = sampleGrid(terrain, s.x + s.mx * (out + MEDIAN_FOOT_OUT), s.z + s.mz * (out + MEDIAN_FOOT_OUT)) - MEDIAN_FOOT_DEPTH;
+      return { x: s.x, z: s.z, mx: s.mx, mz: s.mz, shift, base: sampleOver(terrain, over, cx, cz) + 0.01, step: { foot, out, width: s.width, slab } };
     });
     (plan.road.median ??= []).push({ stations });
     let worst = 0;
@@ -1643,8 +1666,8 @@ function raiseMedians(plans: readonly MedianPlan[], lanes: ReadonlyMap<Road, num
     const rival = nearestRun([...lanes].filter(([, id]) => id === plan.rival).map(([r]) => r), mid.x, mid.z).run;
     lines.push(`${plan.road.way.id} | ${rival.way.id} @ ${Math.round(mid.x)},${Math.round(mid.z)}, ${Math.round(stations[0].x)},${Math.round(stations[0].z)} to ${Math.round(stations[stations.length - 1].x)},${Math.round(stations[stations.length - 1].z)}, step ≤ ${worst.toFixed(1)} m`);
 
-    // Every road of the two carriageways abreast of the wall stops at its jersey: a station's edge on
-    // that side is the distance to the jersey's centre, as a barrier stands just past a road's edge.
+    // Every road of the two carriageways abreast of the wall stops at its barrier: a station's edge on
+    // that side is the distance to the barrier's centre, as a barrier stands just past a road's edge.
     for (const road of [...lanes].filter(([, id]) => id === plan.lane || id === plan.rival).map(([r]) => r)) {
       const half = road.width / 2;
       road.pts.forEach(([px, pz], i) => {
@@ -2081,7 +2104,11 @@ function openUnderpasses(roads: Road[], terrain: Float32Array, locked?: Uint8Arr
     const surface = high.get(lanes.get(r) ?? -1);
     r.heights = r.pts.map(([x, z]) => (surface ? sampleOver(terrain, surface, x, z) : sampleGrid(terrain, x, z)));
   }
-  raiseMedians(medians.plans, lanes, high, terrain);
+  const deckIndex = new BarrierRoadIndex();
+  roads.forEach((r, i) => {
+    if (r.bridge) deckIndex.add(r, i);
+  });
+  raiseMedians(medians.plans, lanes, high, terrain, deckIndex);
 }
 
 /**
@@ -4737,7 +4764,7 @@ export function buildEdgeBarricades(roads: Road[], decks: MeshData): number {
 }
 
 /**
- * The median walls openUnderpasses planned (Road.median). A jersey barrier stands on the line
+ * The median walls openUnderpasses planned (Road.median). A concrete barrier stands on the line
  * between the two carriageways, except where a deck lying on the high side covers it (the lanes go
  * on onto the deck); where they step, a retaining face goes from the line down into the low ground,
  * the high side drives on a slab beside it (the terrain under it is the low side's: see
@@ -4767,34 +4794,43 @@ function layMedians(roads: Road[], soup: BarrierSoup, decks: MeshData) {
   soup.road = -1;
   for (const road of roads) {
     for (const { stations } of road.median ?? []) {
-      const jersey = stations.map((s) => ({ x: s.x + s.mx * s.shift, z: s.z + s.mz * s.shift, h: s.base, nx: s.mx, nz: s.mz }));
-      // Open only where a deck's lanes (the lane audit's box) cross the line: a ramp merging onto
-      // the high side across it. A deck edge merely overhanging the line keeps its jersey.
-      const open = jersey.map((j) => covers.near(j.x, j.z, -1, 12).some((o) => o.distance < o.half - 1.4 && o.h > j.h - 0.3 && o.h < j.h + JERSEY_TOP + 0.1));
+      const barrier = stations.map((s) => ({ x: s.x + s.mx * s.shift, z: s.z + s.mz * s.shift, h: s.base, nx: s.mx, nz: s.mz }));
+      // Open where it still stands within MEDIAN_LANE_CLEAR of a deck's lanes (the lane audit's box)
+      // at its level: a ramp merging onto the high side across the line.
+      const open = barrier.map((j) => covers.near(j.x, j.z, -1, 12).some((o) => o.distance - MEDIAN_HALF < o.half - 1.4 + MEDIAN_LANE_CLEAR && o.h > j.h - 0.3 && o.h < j.h + MEDIAN_TOP + 0.1));
+      // Beside an opening the barrier turns down into the ground, like a flared end: a car brushing
+      // along either face slides past instead of meeting an end cap.
+      const along = cumulativeLengths(barrier.map((j): [number, number] => [j.x, j.z]));
+      const gap = barrier.map((_, i) => Math.min(...barrier.map((__, k) => (open[k] ? Math.abs(along[i] - along[k]) : Infinity))));
       let run: WallStation[] = [];
-      jersey.forEach((j, i) => {
-        if (!open[i]) run.push(j);
-        if (open[i] || i === jersey.length - 1) {
+      barrier.forEach((j, i) => {
+        if (!open[i]) run.push({ ...j, h: j.h - MEDIAN_TOP * Math.max(0, 1 - gap[i] / MEDIAN_TURNDOWN) });
+        if (open[i] || i === barrier.length - 1) {
           sweepWall(soup, run, 0);
           run = [];
         }
       });
-      // Under a deck lying on the high side across the line, the face stops just under the deck,
-      // which carries the lanes on over the drop.
+      /** A point `o` along a station's normal, at height y. */
+      const at = (s: MedianStation, o: number, y: number): [number, number, number] => [s.x + s.mx * o, y, s.z + s.mz * o];
+      // Under a deck lying on the high side across the face, the face stops under the deck, which
+      // carries the lanes on over the drop: far enough under it to stay below the deck's lanes
+      // (the lane audit's box starts 0.15 m over a segment's lower end) where the deck climbs.
       const faceTop = stations.map((s) => {
         if (!s.step) return 0;
-        const decksOver = covers.hits(s.x, s.z, -1).map((hit) => hit.h).filter((h) => Math.abs(h - s.step!.slab[0]) < OVERLAP_OPEN_LEVEL);
-        return Math.min(s.step.slab[0], ...decksOver.map((h) => h - 0.05));
+        const decksOver = covers.hits(s.x + s.mx * s.step.out, s.z + s.mz * s.step.out, -1).map((hit) => hit.h).filter((h) => Math.abs(h - s.step!.slab[0]) < OVERLAP_OPEN_LEVEL);
+        return Math.min(s.step.slab[0], ...decksOver.map((h) => h - 0.3));
       });
       for (let i = 1; i < stations.length; i++) {
         const a = stations[i - 1];
         const b = stations[i];
         if (!a.step || !b.step) continue;
         const out: [number, number, number] = [a.mx + b.mx, 0, a.mz + b.mz];
-        quad(soup, [[a.x, a.step.foot, a.z], [b.x, b.step.foot, b.z], [b.x, faceTop[i], b.z], [a.x, faceTop[i - 1], a.z]], BARRIER_CONCRETE, out);
+        quad(soup, [at(a, a.step.out, a.step.foot), at(b, b.step.out, b.step.foot), at(b, b.step.out, faceTop[i]), at(a, a.step.out, faceTop[i - 1])], BARRIER_CONCRETE, out);
+        // The slab: out to the face under a cantilevered barrier, then across the high side.
+        if (a.step.out > 0 || b.step.out > 0) quad(decks, [at(a, a.step.out, a.step.slab[0]), at(b, b.step.out, b.step.slab[0]), at(b, 0, b.step.slab[0]), at(a, 0, a.step.slab[0])], ASPHALT_COLOR, [0, 1, 0]);
         const strips = Math.max(a.step.slab.length, b.step.slab.length) - 1;
         for (let k = 0; k < strips; k++) {
-          const corner = (s: MedianStation, f: number): [number, number, number] => [s.x - s.mx * s.step!.width * f, slabAt(s.step!.slab, f), s.z - s.mz * s.step!.width * f];
+          const corner = (s: MedianStation, f: number) => at(s, -s.step!.width * f, slabAt(s.step!.slab, f));
           quad(decks, [corner(a, k / strips), corner(b, k / strips), corner(b, (k + 1) / strips), corner(a, (k + 1) / strips)], ASPHALT_COLOR, [0, 1, 0]);
         }
       }
@@ -4807,7 +4843,7 @@ function layMedians(roads: Road[], soup: BarrierSoup, decks: MeshData) {
         // Facing out of the run, away from its neighbour.
         const o = stations[before ? i - 1 : i + 1] ?? s;
         const w = s.step.width;
-        quad(decks, [[s.x, s.step.foot, s.z], [s.x - s.mx * w, s.step.foot, s.z - s.mz * w], [s.x - s.mx * w, s.step.slab[s.step.slab.length - 1], s.z - s.mz * w], [s.x, s.step.slab[0], s.z]], BARRIER_CONCRETE, [s.x - o.x, 0, s.z - o.z]);
+        quad(decks, [at(s, s.step.out, s.step.foot), at(s, -w, s.step.foot), at(s, -w, s.step.slab[s.step.slab.length - 1]), at(s, s.step.out, s.step.slab[0])], BARRIER_CONCRETE, [s.x - o.x, 0, s.z - o.z]);
       });
     }
   }
