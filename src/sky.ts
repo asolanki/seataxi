@@ -316,8 +316,8 @@ export interface Sky {
   /** 0 = day, 1 = night (blue hour in between). */
   setNight(n: number): void;
   /**
-   * 0 = clear, 1 = flat Seattle overcast: greys the dome to silver, puts out the sun disc and
-   * hazes the mountains (Rainier mostly gone), and flattens the cumulus into bright grey puffs.
+   * 0 = clear, 1 = flat Seattle overcast: greys the dome to a softly textured silver lid (sodium
+   * grey at night), puts out the sun disc, hides the mountains and melts the cumulus into the deck.
    */
   setOvercast(n: number): void;
 }
@@ -334,10 +334,13 @@ const OVERCAST_DAY = {
   top: new THREE.Color('#8e979e'), mid: new THREE.Color('#99a2a9'), horizon: new THREE.Color('#a7afb5'),
   sun: new THREE.Color('#c3c9ce'), cloud: new THREE.Color('#e3e8ec'), emissive: new THREE.Color('#b3bcc4'),
 };
+/** Night: the low deck glows sodium-grey with the city's light, warmest at the horizon. */
 const OVERCAST_NIGHT = {
-  top: new THREE.Color('#22272e'), mid: new THREE.Color('#2a3037'), horizon: new THREE.Color('#333a42'),
-  sun: new THREE.Color('#3a4148'), cloud: new THREE.Color('#4b535c'), emissive: new THREE.Color('#2c333a'),
+  top: new THREE.Color('#25252a'), mid: new THREE.Color('#302d2e'), horizon: new THREE.Color('#4d4642'),
+  sun: new THREE.Color('#3a3836'), cloud: new THREE.Color('#4b4744'), emissive: new THREE.Color('#2c333a'),
 };
+/** Above this cover the deck is one flat lid: no cumulus or ridges left to draw. */
+const LID = 0.97;
 
 export function createSky(sunDir: THREE.Vector3, _gradient: THREE.Texture): Sky {
   const group = new THREE.Group();
@@ -361,6 +364,7 @@ export function createSky(sunDir: THREE.Vector3, _gradient: THREE.Texture): Sky 
         cityAlpha: { value: 0 },
         upgrade: { value: 1 },
         cloudy: { value: 0 },
+        drift: { value: 0 },
       },
       vertexShader: /* glsl */ `
         varying vec3 vDir;
@@ -370,9 +374,14 @@ export function createSky(sunDir: THREE.Vector3, _gradient: THREE.Texture): Sky 
         }`,
       fragmentShader: /* glsl */ `
         uniform vec3 top, mid, horizon, sunDir, sunColor, warmColor, cityColor;
-        uniform float glow, starAlpha, cityAlpha, upgrade, cloudy;
+        uniform float glow, starAlpha, cityAlpha, upgrade, cloudy, drift;
         varying vec3 vDir;
         float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+        float vnoise(vec2 p) {
+          vec2 i = floor(p), f = fract(p);
+          f = f * f * (3.0 - 2.0 * f);
+          return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
+        }
 
         void main() {
           vec3 dir = normalize(vDir);
@@ -414,6 +423,16 @@ export function createSky(sunDir: THREE.Vector3, _gradient: THREE.Texture): Sky 
           float band = smoothstep(0.2, -0.02, h) * (1.0 - smoothstep(-0.06, 0.005, h));
           float clump = 0.55 + 0.45 * hash(vec2(floor(atan(dir.z, dir.x) * 20.0), 5.0));
           col += cityColor * band * clump * cityAlpha * 0.3 * upgrade;
+
+          // Under a lid: a soft, slowly drifting cloud base instead of a flat fill (projected onto
+          // a ceiling, so the texture shrinks into the distance), and the city's glow spread up
+          // the underside of the deck at night.
+          if (cloudy > 0.01) {
+            vec2 cp = dir.xz / max(h, 0.08) * 1.3 + vec2(drift, drift * 0.4);
+            float n = vnoise(cp) * 0.6 + vnoise(cp * 2.7 + 3.1) * 0.4;
+            col *= 1.0 + (n - 0.5) * 0.16 * cloudy * smoothstep(0.03, 0.25, h);
+            col += cityColor * smoothstep(0.6, 0.0, h) * cityAlpha * cloudy * 0.07 * upgrade;
+          }
 
           gl_FragColor = vec4(col, 1.0);
           #include <colorspace_fragment>
@@ -459,24 +478,30 @@ export function createSky(sunDir: THREE.Vector3, _gradient: THREE.Texture): Sky 
     u.horizon.value.lerpColors(DAY.horizon, NIGHT_SKY.horizon, night).lerp(greyAt(OVERCAST_DAY.horizon, OVERCAST_NIGHT.horizon), overcast);
     // The sun disc and its glow go out behind the deck; at night it becomes the moon.
     u.sunColor.value.lerpColors(DAY.sun, NIGHT_SKY.sun, night).lerp(greyAt(OVERCAST_DAY.sun, OVERCAST_NIGHT.sun), overcast);
-    u.warmColor.value.lerpColors(DAY_WARM, NIGHT_CITY, night).multiplyScalar(1 - 0.9 * overcast);
+    u.warmColor.value.lerpColors(DAY_WARM, NIGHT_CITY, night).multiplyScalar(1 - overcast);
     u.cityColor.value.copy(NIGHT_CITY);
     u.cityAlpha.value = night * (1 - 0.35 * overcast);
-    u.glow.value = (1 - 0.8 * overcast) * (1 - 0.35 * night);
+    // Broken cloud keeps its sun; a lid hides the disc and its halo completely.
+    const lid = THREE.MathUtils.smoothstep(overcast, 0.55, 0.95);
+    u.glow.value = (1 - 0.6 * overcast) * (1 - lid) * (1 - 0.35 * night);
     u.starAlpha.value = night * night * (1 - overcast);
     u.upgrade.value = LOOK.sky;
     u.cloudy.value = overcast;
-    // Rainier and the Olympics fade into the haze: mostly gone at full overcast.
+    // Rainier and the Olympics fade into the haze: gone under a full lid.
     mountainMat.color.lerpColors(WHITE, NIGHT_MOUNTAINS, night);
-    mountainMat.opacity = 1 - 0.88 * overcast;
-    // Cumulus flatten and cool at night; overcast pulls top and underside together.
-    cloudLit.lerpColors(CLOUD_LIT_DAY, CLOUD_LIT_NIGHT, night).lerp(greyAt(OVERCAST_DAY.cloud, OVERCAST_NIGHT.cloud), overcast * 0.8);
-    cloudShade.lerpColors(CLOUD_SHADE_DAY, CLOUD_SHADE_NIGHT, night).lerp(greyAt(OVERCAST_DAY.cloud, OVERCAST_NIGHT.cloud), overcast * 0.8);
-    cloudRim.lerpColors(CLOUD_RIM_DAY, CLOUD_RIM_NIGHT, night).lerp(greyAt(OVERCAST_DAY.cloud, OVERCAST_NIGHT.cloud), overcast);
+    mountainMat.opacity = 1 - 0.97 * THREE.MathUtils.smoothstep(overcast, 0, 1);
+    mountains.visible = overcast < LID;
+    // Cumulus flatten and cool at night; overcast pulls top and underside together, and a lid
+    // melts them into the deck itself.
+    const deckColor = greyAt(OVERCAST_DAY.cloud, OVERCAST_NIGHT.cloud);
+    cloudLit.lerpColors(CLOUD_LIT_DAY, CLOUD_LIT_NIGHT, night).lerp(deckColor, overcast * 0.8).lerp(u.mid.value, lid);
+    cloudShade.lerpColors(CLOUD_SHADE_DAY, CLOUD_SHADE_NIGHT, night).lerp(deckColor, overcast * 0.8).lerp(u.mid.value, lid);
+    cloudRim.lerpColors(CLOUD_RIM_DAY, CLOUD_RIM_NIGHT, night).lerp(deckColor, overcast).lerp(u.mid.value, lid);
     cloudU.litColor.value.copy(cloudLit);
     cloudU.shadeColor.value.copy(cloudShade);
     cloudU.rimColor.value.copy(cloudRim);
     cloudU.upgrade.value = LOOK.sky;
+    clouds.visible = overcast < LID;
   }
   apply();
   return {
@@ -492,6 +517,7 @@ export function createSky(sunDir: THREE.Vector3, _gradient: THREE.Texture): Sky 
     update(camera, time) {
       group.position.set(camera.position.x, 0, camera.position.z);
       clouds.rotation.y = time * 0.004;
+      u.drift.value = time * 0.012;
       // Cheap enough to poll every frame: the dev look gates and weather both feed the dome.
       u.upgrade.value = LOOK.sky;
       cloudU.upgrade.value = LOOK.sky;
