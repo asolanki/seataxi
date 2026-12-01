@@ -17,6 +17,8 @@ export interface BarrierRoad {
   pts: [number, number][];
   heights: number[];
   width: number;
+  /** Usable half width on the +n / -n side per station, where a median wall stands inside the ribbon. */
+  edge?: [number[], number[]];
 }
 
 /** A road end, for merge-mouth detection: where it is, how wide, and how high its asphalt sits. */
@@ -291,7 +293,10 @@ export function auditLaneClearance(
       const len = Math.hypot(dx, dz) || 1;
       const nx = -dz / len;
       const nz = dx / len;
-      for (let o = -half; o <= half + 0.01; o += step) {
+      // A median wall inside the ribbon is the lane's edge there, like a barrier at a road's edge.
+      const lo = road.edge ? 1.4 - Math.min(road.edge[1][i - 1], road.edge[1][i]) : -half;
+      const hi = road.edge ? Math.min(road.edge[0][i - 1], road.edge[0][i]) - 1.4 : half;
+      for (let o = lo; o <= hi + 0.01; o += step) {
         add(ax + nx * o, az + nz * o, bx + nx * o, bz + nz * o, Math.min(ha, hb) + 0.15, Math.max(ha, hb) + 2.2, ri);
       }
     }

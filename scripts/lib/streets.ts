@@ -15,8 +15,8 @@ import * as THREE from 'three';
 import { MeshData, X0, Z0, CELL, COLS, ROWS, LAKE_LEVEL, smoothstep, sampleGrid, type OsmWay, type Tags, type Ring, wayRing, pointInRing, ringBounds, regionOwnsI90 } from './mapdata.ts';
 import { AREA, REGION_RECTS } from '../area.ts';
 import {
-  auditLaneClearance, barrierRuns, BarrierRoadIndex, BarrierSoup, removeTrianglesByKind, stationNormal, sweepWall,
-  type BarrierBan,
+  auditLaneClearance, BARRIER_CONCRETE, barrierRuns, BarrierRoadIndex, BarrierSoup, JERSEY_PROFILE, removeTrianglesByKind, stationNormal, sweepWall,
+  type BarrierBan, type WallSink, type WallStation,
 } from './barriers.ts';
 
 const ASPHALT_COLOR = new THREE.Color('#5a6065');
@@ -105,6 +105,14 @@ export interface Road {
    * pulled an edge back off a lower deck it overlapped; absent for a full-width deck.
    */
   trim?: [number[], number[]];
+  /**
+   * A ground road's usable half width (m) on its +n and -n sides at each station, where a median
+   * wall (openUnderpasses) stands inside its ribbon: its paint, its lane audit and its own edge
+   * barriers stop there. Absent where nothing stands in it.
+   */
+  edge?: [number[], number[]];
+  /** The median walls between this merging freeway and the rival carriageway it climbs away from. */
+  median?: MedianWall[];
   /** A street's span over a covered freeway (spanCovers): a deck even when it barely clears the trench. */
   overCover?: boolean;
   /** A deck end (start, end) that cannot land where OSM ends it and is closed by a barricade (layDecks). */
@@ -1328,6 +1336,330 @@ function carriageways(roads: Road[]): Map<Road, number> {
   return new Map(runs.map((r, i) => [r, find(i)]));
 }
 
+// ---------- median walls ----------
+/**
+ * Where a merge climb (openUnderpasses) stands its carriageway more than this (m) over a rival
+ * carriageway's lanes, the two are split by a median wall on the line between them: a retaining
+ * face down to the low side with a jersey barrier on top, the high side driving on a slab beside it.
+ */
+const MEDIAN_STEP = 0.5;
+/** A median wall's end flares away from the traffic that meets it: this many metres along per metre across. */
+const MEDIAN_FLARE = 12;
+/** The high side's slab beside a median wall has a vertex at least this often (m) across. */
+const MEDIAN_SLAB_STEP = 1.25;
+/** The low ground at a retaining face is read this far (m) out from it, and the face goes this deep under it. */
+const MEDIAN_FOOT_OUT = 0.6;
+const MEDIAN_FOOT_DEPTH = 1;
+/** Half the jersey barrier's foot (m). */
+const JERSEY_FOOT = JERSEY_PROFILE[0][1];
+
+/** One station of a median wall. */
+export interface MedianStation {
+  /** A point of the line between the two carriageways, and the unit normal from it toward the low one. */
+  x: number;
+  z: number;
+  mx: number;
+  mz: number;
+  /** The jersey's centre stands this far (m) along the normal: its foot on the line, or out on a flare. */
+  shift: number;
+  /** The ground under the jersey: the high carriageway's surface where the two step. */
+  base: number;
+  /**
+   * Where the two step: the low ground the retaining face on the line goes down into, and the high
+   * carriageway's surface on the slab it drives on beside the wall, evenly spaced from the line
+   * across `width` (m) into the high side.
+   */
+  step: { foot: number; width: number; slab: number[] } | null;
+}
+
+export interface MedianWall {
+  stations: MedianStation[];
+}
+
+/** A median wall's line before the terrain under it is final (planMedians). */
+interface MedianPlan {
+  /** The climbing road, which carries the wall, and the two carriageways' ids. */
+  road: Road;
+  lane: number;
+  rival: number;
+  stations: { x: number; z: number; mx: number; mz: number; delta: number; step: boolean; width: number }[];
+}
+
+const outerOf = (r: Road) => r.width / 2 + r.sidewalk + flatPad(r);
+
+/** The nearest point of any of `runs`' centrelines to (x, z): distance, run, point and the run's direction there. */
+function nearestRun(runs: readonly Road[], x: number, z: number) {
+  let best = { d: Infinity, run: runs[0], qx: x, qz: z, tx: 0, tz: 0 };
+  for (const run of runs) {
+    for (let i = 1; i < run.pts.length; i++) {
+      const [ax, az] = run.pts[i - 1];
+      const vx = run.pts[i][0] - ax;
+      const vz = run.pts[i][1] - az;
+      const len2 = vx * vx + vz * vz || 1;
+      const t = THREE.MathUtils.clamp(((x - ax) * vx + (z - az) * vz) / len2, 0, 1);
+      const qx = ax + vx * t;
+      const qz = az + vz * t;
+      const d = Math.hypot(x - qx, z - qz);
+      if (d >= best.d) continue;
+      const len = Math.sqrt(len2);
+      best = { d, run, qx, qz, tx: vx / len, tz: vz / len };
+    }
+  }
+  return best;
+}
+
+/**
+ * `road`'s centreline carried on through the runs of its carriageway (`own`) joined at its ends, up
+ * to `reach` m past each end, with the run each point lies on: a climb's sweep runs past its road's ends.
+ */
+function carriagewayLine(road: Road, own: readonly Road[], reach: number): { x: number; z: number; run: Road }[] {
+  const line = road.pts.map(([x, z]) => ({ x, z, run: road }));
+  const seen = new Set([road]);
+  for (const forward of [true, false]) {
+    let at = forward ? line[line.length - 1] : line[0];
+    let length = 0;
+    while (length < reach) {
+      const key = endKey(at.x, at.z);
+      const next = own.find((r) => !seen.has(r) && (endKey(...r.pts[0]) === key || endKey(...r.pts[r.pts.length - 1]) === key));
+      if (!next) break;
+      seen.add(next);
+      const pts = endKey(...next.pts[0]) === key ? next.pts.slice(1) : [...next.pts].reverse().slice(1);
+      for (const [x, z] of pts) {
+        length += Math.hypot(x - at.x, z - at.z);
+        at = { x, z, run: next };
+        if (forward) line.push(at);
+        else line.unshift(at);
+        if (length >= reach) break;
+      }
+    }
+  }
+  return line;
+}
+
+/** How far across (m) a terrain triangle can reach along the unit direction (mx, mz). */
+const cellReach = (mx: number, mz: number) => CELL * (Math.abs(mx) + Math.abs(mz)) + 0.1;
+
+/**
+ * The median walls a merge climb needs (see MEDIAN_STEP). Each runs on the line between the climbing
+ * carriageway and a rival one (equally far from both centrelines) wherever both cover it and the
+ * climb would stand more than MEDIAN_STEP over it, plus a station each end. An end the traffic of
+ * one oneway carriageway meets flares away from it, 1:MEDIAN_FLARE, until it clears that
+ * carriageway's whole flat surface, so a car anywhere on it glances off the flare's face, never
+ * its end. Returns the walls' lines and the cells the climb must leave at the low side's level:
+ * every cell a terrain triangle reaching the low side of the line takes its height from, so the
+ * retaining face stands on clean low ground and the slab covers the high side's slope.
+ */
+function planMedians(
+  climbs: readonly { road: Road; would: ReadonlyMap<number, number> }[],
+  lanes: ReadonlyMap<Road, number>,
+  rivalsOf: (road: Road) => Road[],
+  rival: (road: Road, k: number) => boolean,
+): { plans: MedianPlan[]; margin: Set<number> } {
+  const plans: MedianPlan[] = [];
+  const margin = new Set<number>();
+  const byLane = new Map<number, Road[]>();
+  for (const [r, id] of lanes) {
+    const list = byLane.get(id);
+    if (list) list.push(r);
+    else byLane.set(id, [r]);
+  }
+  for (const { road, would } of climbs) {
+    const lane = lanes.get(road)!;
+    const own = byLane.get(lane)!;
+    const line = carriagewayLine(road, own, RIDE_REACH);
+    /** The climb's lift at a point, bilinear over its cells. */
+    const risen = (x: number, z: number) => {
+      const fx = (x - X0) / CELL;
+      const fz = (z - Z0) / CELL;
+      const c = Math.floor(fx);
+      const r = Math.floor(fz);
+      const tx = fx - c;
+      const tz = fz - r;
+      const v = (dc: number, dr: number) => would.get((r + dr) * COLS + c + dc) ?? 0;
+      return (v(0, 0) * (1 - tx) + v(1, 0) * tx) * (1 - tz) + (v(0, 1) * (1 - tx) + v(1, 1) * tx) * tz;
+    };
+    for (const other of new Set(rivalsOf(road).map((r) => lanes.get(r)!))) {
+      const theirs = byLane.get(other)!;
+      const at = line.map((p, i) => {
+        const a = line[Math.max(0, i - 1)];
+        const b = line[Math.min(line.length - 1, i + 1)];
+        const len = Math.hypot(b.x - a.x, b.z - a.z) || 1;
+        const nx = -(b.z - a.z) / len;
+        const nz = (b.x - a.x) / len;
+        const q = nearestRun(theirs, p.x, p.z);
+        if (q.d > outerOf(p.run) + outerOf(q.run)) return null;
+        const side = Math.sign(nx * (q.qx - p.x) + nz * (q.qz - p.z)) || 1;
+        const mx = nx * side;
+        const mz = nz * side;
+        const gap = (o: number) => nearestRun(own, p.x + mx * o, p.z + mz * o).d - nearestRun(theirs, p.x + mx * o, p.z + mz * o).d;
+        let lo = 0;
+        let hi = 2 * q.d;
+        if (gap(hi) < 0) return null;
+        for (let k = 0; k < 24; k++) {
+          const mid = (lo + hi) / 2;
+          if (gap(mid) < 0) lo = mid;
+          else hi = mid;
+        }
+        const o = (lo + hi) / 2;
+        const x = p.x + mx * o;
+        const z = p.z + mz * o;
+        const them = nearestRun(theirs, x, z);
+        if (o > outerOf(p.run) || them.d > outerOf(them.run)) return null;
+        return { x, z, mx, mz, o, run: p.run, them, rise: risen(x, z) };
+      });
+      for (let i0 = 0; i0 < at.length; i0++) {
+        if (!at[i0] || at[i0]!.rise <= MEDIAN_STEP) continue;
+        let i1 = i0;
+        while (i1 + 1 < at.length && at[i1 + 1] && at[i1 + 1]!.rise > MEDIAN_STEP) i1++;
+        const zone = at.slice(i0, i1 + 1) as NonNullable<(typeof at)[number]>[];
+        const first = at[i0 - 1] ? i0 - 1 : i0;
+        const last = at[i1 + 1] ? i1 + 1 : i1;
+        i0 = i1;
+        if (zone.length < 2) continue;
+        const stations: MedianPlan['stations'] = [];
+        for (let i = first; i <= last; i++) {
+          const a = at[i]!;
+          // The slab spans every high-side triangle that reaches below the high surface, and no
+          // further than the high carriageway's far edge.
+          const width = Math.min(2 * cellReach(a.mx, a.mz) + 0.2, a.o + a.run.width / 2);
+          stations.push({ x: a.x, z: a.z, mx: a.mx, mz: a.mz, delta: 0, step: true, width });
+        }
+        // Which way each carriageway's traffic meets the wall: the climbing one along its stations.
+        const mid = zone[zone.length >> 1];
+        const [tx, tz] = [zone[zone.length - 1].x - zone[0].x, zone[zone.length - 1].z - zone[0].z];
+        const opposed = mid.them.tx * tx + mid.them.tz * tz < 0;
+        const meets = (start: boolean) => [
+          ...(!road.oneway || start ? ['own' as const] : []),
+          ...(!mid.them.run.oneway || opposed !== start ? ['theirs' as const] : []),
+        ];
+        const flare = (from: number, dir: -1 | 1) => {
+          const who = meets(dir < 0);
+          if (who.length !== 1 || (who[0] === 'own' ? !road.oneway : !mid.them.run.oneway)) return [];
+          const out: MedianPlan['stations'] = [];
+          let u = 0;
+          for (let i = from + dir; at[i] && at[i - dir]; i += dir) {
+            const a = at[i]!;
+            u += Math.hypot(a.x - at[i - dir]!.x, a.z - at[i - dir]!.z);
+            // How far the jersey's near foot must move off the line to clear the meeting carriageway.
+            const need = who[0] === 'own' ? outerOf(a.run) + 2 * JERSEY_FOOT - a.o : outerOf(a.them.run) - a.them.d;
+            if (need <= 0) break;
+            const delta = Math.min(need, u / MEDIAN_FLARE);
+            out.push({ x: a.x, z: a.z, mx: a.mx, mz: a.mz, delta: who[0] === 'own' ? delta : -delta, step: false, width: 0 });
+            if (delta >= need) break;
+          }
+          return out;
+        };
+        plans.push({ road, lane, rival: other, stations: [...flare(first, -1).reverse(), ...stations, ...flare(last, 1)] });
+        // The cells the climb leaves to the low side: on the low side of the line, or near enough
+        // that a triangle from them reaches it.
+        for (const k of would.keys()) {
+          if (rival(road, k)) continue;
+          const x = X0 + (k % COLS) * CELL;
+          const z = Z0 + Math.floor(k / COLS) * CELL;
+          for (let j = 1; j < zone.length; j++) {
+            const a = zone[j - 1];
+            const b = zone[j];
+            const vx = b.x - a.x;
+            const vz = b.z - a.z;
+            const t = ((x - a.x) * vx + (z - a.z) * vz) / (vx * vx + vz * vz || 1);
+            if (t < -0.05 || t > 1.05) continue;
+            const mx = a.mx + (b.mx - a.mx) * t;
+            const mz = a.mz + (b.mz - a.mz) * t;
+            const ml = Math.hypot(mx, mz) || 1;
+            const s = ((x - a.x - vx * t) * mx + (z - a.z - vz * t) * mz) / ml;
+            if (s > -cellReach(mx / ml, mz / ml) && s < 4 * CELL) {
+              margin.add(k);
+              break;
+            }
+          }
+        }
+      }
+    }
+  }
+  return { plans, margin };
+}
+
+/** sampleGrid over `grid` with some cells' heights replaced by `over`. */
+function sampleOver(grid: Float32Array, over: ReadonlyMap<number, number>, x: number, z: number): number {
+  const fx = THREE.MathUtils.clamp((x - X0) / CELL, 0, COLS - 1.001);
+  const fz = THREE.MathUtils.clamp((z - Z0) / CELL, 0, ROWS - 1.001);
+  const c = Math.floor(fx);
+  const r = Math.floor(fz);
+  const tx = fx - c;
+  const tz = fz - r;
+  const i = r * COLS + c;
+  const h = (k: number) => over.get(k) ?? grid[k];
+  return (h(i) * (1 - tx) + h(i + 1) * tx) * (1 - tz) + (h(i + COLS) * (1 - tx) + h(i + COLS + 1) * tx) * tz;
+}
+
+/**
+ * The planned median walls stood on the final terrain (`high`: per carriageway with a wall, its
+ * surface where the climb left cells to the rival or the wall), each carried by its climbing road,
+ * and every road abreast of one given its `edge` there.
+ */
+function raiseMedians(plans: readonly MedianPlan[], lanes: ReadonlyMap<Road, number>, high: ReadonlyMap<number, ReadonlyMap<number, number>>, terrain: Float32Array) {
+  const lines: string[] = [];
+  let stepped = 0;
+  let flared = 0;
+  for (const plan of plans) {
+    const over = high.get(plan.lane)!;
+    const stations = plan.stations.map((s): MedianStation => {
+      const shift = s.delta - JERSEY_FOOT;
+      const cx = s.x + s.mx * shift;
+      const cz = s.z + s.mz * shift;
+      if (!s.step) return { x: s.x, z: s.z, mx: s.mx, mz: s.mz, shift, base: sampleGrid(terrain, cx, cz), step: null };
+      const n = Math.max(1, Math.ceil(s.width / MEDIAN_SLAB_STEP));
+      const slab = Array.from({ length: n + 1 }, (_, k) => sampleOver(terrain, over, s.x - (s.mx * s.width * k) / n, s.z - (s.mz * s.width * k) / n) + 0.01);
+      const foot = sampleGrid(terrain, s.x + s.mx * MEDIAN_FOOT_OUT, s.z + s.mz * MEDIAN_FOOT_OUT) - MEDIAN_FOOT_DEPTH;
+      return { x: s.x, z: s.z, mx: s.mx, mz: s.mz, shift, base: sampleOver(terrain, over, cx, cz) + 0.01, step: { foot, width: s.width, slab } };
+    });
+    (plan.road.median ??= []).push({ stations });
+    let worst = 0;
+    for (let i = 1; i < stations.length; i++) {
+      const length = Math.hypot(stations[i].x - stations[i - 1].x, stations[i].z - stations[i - 1].z);
+      if (stations[i].step && stations[i - 1].step) stepped += length;
+      else flared += length;
+      const st = stations[i].step;
+      if (st) worst = Math.max(worst, st.slab[0] - st.foot - MEDIAN_FOOT_DEPTH);
+    }
+    const mid = stations[stations.length >> 1];
+    const rival = nearestRun([...lanes].filter(([, id]) => id === plan.rival).map(([r]) => r), mid.x, mid.z).run;
+    lines.push(`${plan.road.way.id} | ${rival.way.id} @ ${Math.round(mid.x)},${Math.round(mid.z)}, ${Math.round(stations[0].x)},${Math.round(stations[0].z)} to ${Math.round(stations[stations.length - 1].x)},${Math.round(stations[stations.length - 1].z)}, step ≤ ${worst.toFixed(1)} m`);
+
+    // Every road of the two carriageways abreast of the wall stops at its jersey: a station's edge on
+    // that side is the distance to the jersey's centre, as a barrier stands just past a road's edge.
+    for (const road of [...lanes].filter(([, id]) => id === plan.lane || id === plan.rival).map(([r]) => r)) {
+      const half = road.width / 2;
+      road.pts.forEach(([px, pz], i) => {
+        const [ax, az] = road.pts[Math.max(0, i - 1)];
+        const [bx, bz] = road.pts[Math.min(road.pts.length - 1, i + 1)];
+        const len = Math.hypot(bx - ax, bz - az) || 1;
+        const nx = -(bz - az) / len;
+        const nz = (bx - ax) / len;
+        for (let j = 1; j < stations.length; j++) {
+          const a = stations[j - 1];
+          const b = stations[j];
+          const ax2 = a.x + a.mx * a.shift;
+          const az2 = a.z + a.mz * a.shift;
+          const vx = b.x + b.mx * b.shift - ax2;
+          const vz = b.z + b.mz * b.shift - az2;
+          const t = ((px - ax2) * vx + (pz - az2) * vz) / (vx * vx + vz * vz || 1);
+          if (t < 0 || t > 1) continue;
+          const wx = ax2 + vx * t - px;
+          const wz = az2 + vz * t - pz;
+          const d = Math.hypot(wx, wz);
+          const across = nx * wx + nz * wz;
+          if (d - 0.05 >= half || Math.abs(across) < 0.9 * d) continue;
+          const edge = (road.edge ??= [road.pts.map(() => half), road.pts.map(() => half)]);
+          const k = across > 0 ? 0 : 1;
+          edge[k][i] = Math.min(edge[k][i], d - 0.05);
+        }
+      });
+    }
+  }
+  if (plans.length) console.log(`median walls: ${plans.length} between carriageways a merge climb splits, ${stepped.toFixed(0)} m stepped, ${flared.toFixed(0)} m flared — ${lines.join('; ')}`);
+}
+
 /** One deck segment, enough to ask what stands over a point of roadway. */
 interface DeckRibbon {
   x1: number;
@@ -1667,6 +1999,8 @@ function openUnderpasses(roads: Road[], terrain: Float32Array, locked?: Uint8Arr
   // I-5's trench under Denny Way reaches the ramp beside it, which a lift laid on the uncut
   // ground came out that much short of the deck.
   const lifts = new Float32Array(terrain.length);
+  /** Each merge climb's lift at every cell it reaches, its rival's included: laid once the median walls are planned. */
+  const climbs: { road: Road; would: Map<number, number> }[] = [];
   for (const { road, s, stations } of landed) {
     const ridden = new Set<number>();
     for (const { i, tops } of stations) {
@@ -1679,8 +2013,8 @@ function openUnderpasses(roads: Road[], terrain: Float32Array, locked?: Uint8Arr
     // no steeper than RIDE_GRADE, as far back as RIDE_REACH, and only on its own cells (`rival`).
     const own = [road.pts[0], road.pts[road.pts.length - 1]].map(([x, z]) => endKey(x, z));
     const merging = [...ridden].some((id) => decks[id].lands.some((key) => through.has(key) && own.includes(key)));
+    const would = merging ? new Map<number, number>() : null;
     sweep(road, s, merging ? RIDE_REACH : RIDE_BLEND, (k, x, z, _along, side) => {
-      if (merging && rival(road, k)) return;
       // The ridden deck nearest the cell: its top there, and how far the cell is off its edge.
       let off = Infinity;
       let top = 0;
@@ -1700,13 +2034,37 @@ function openUnderpasses(roads: Road[], terrain: Float32Array, locked?: Uint8Arr
       const blend = merging ? THREE.MathUtils.clamp((1.5 * lift) / RIDE_GRADE, RIDE_BLEND, RIDE_REACH) : RIDE_BLEND;
       if (off >= blend) return;
       const v = lift * (1 - smoothstep(0, blend, off)) * side;
-      if (v > lifts[k]) lifts[k] = v;
+      if (would) {
+        if (v > (would.get(k) ?? 0)) would.set(k, v);
+      } else if (v > lifts[k]) lifts[k] = v;
     });
+    if (would) climbs.push({ road, would });
+  }
+  // A climb that stands its carriageway over a rival's lanes leaves the cells by the line between
+  // them at the low side's level, and a median wall stands on the line (planMedians). The high
+  // side's surface over those cells (`high`, per carriageway) is what its roads and slab are read from.
+  const medians = planMedians(climbs, lanes, (road) => runs.filter((_, b) => rivals.has(runOf.get(road)! * runs.length + b)), rival);
+  const high = new Map<number, Map<number, number>>();
+  for (const { road, would } of climbs) {
+    const lane = lanes.get(road)!;
+    const surface = medians.plans.some((p) => p.road === road) ? (high.get(lane) ?? new Map<number, number>()) : null;
+    if (surface) high.set(lane, surface);
+    for (const [k, v] of would) {
+      if (rival(road, k) || medians.margin.has(k)) {
+        if (surface) surface.set(k, Math.max(surface.get(k) ?? -Infinity, terrain[k] + v));
+      } else if (v > lifts[k]) lifts[k] = v;
+    }
   }
   for (let k = 0; k < terrain.length; k++) terrain[k] += lifts[k];
+  for (const surface of high.values()) for (const [k, h] of surface) surface.set(k, Math.max(h, terrain[k]));
   // The cut moved the ground the ground roads are sampled from: re-read every one of them, so
   // the paint and the collider agree with the surface the car drives on.
-  for (const r of roads) if (!r.bridge) r.heights = r.pts.map(([x, z]) => sampleGrid(terrain, x, z));
+  for (const r of roads) {
+    if (r.bridge) continue;
+    const surface = high.get(lanes.get(r) ?? -1);
+    r.heights = r.pts.map(([x, z]) => (surface ? sampleOver(terrain, surface, x, z) : sampleGrid(terrain, x, z)));
+  }
+  raiseMedians(medians.plans, lanes, high, terrain);
 }
 
 /**
@@ -3961,6 +4319,9 @@ export function buildStreetMesh(roads: Road[], markings: MeshData, decks: MeshDa
         const t0 = along;
         along += Math.hypot(b.x - a.x, b.z - a.z);
         if (a.kerb < 0.95 || b.kerb < 0.95) continue;
+        // A median wall standing inside the ribbon is the road's edge: no paint past it.
+        const edge = road.edge;
+        if (edge && (Math.max(o0, o1) > Math.min(edge[0][i - 1], edge[0][i]) || -Math.min(o0, o1) > Math.min(edge[1][i - 1], edge[1][i]))) continue;
         if (dash && t0 % dash.period >= dash.on) continue;
         markings.quad(
           markings.vert(a.x + a.nx * o0, a.h + MARK_LIFT, a.z + a.nz * o0, color),
@@ -4359,9 +4720,86 @@ export function buildEdgeBarricades(roads: Road[], decks: MeshData): number {
 }
 
 /**
+ * The median walls openUnderpasses planned (Road.median). A jersey barrier stands on the line
+ * between the two carriageways, except where a deck lying on the high side covers it (the lanes go
+ * on onto the deck); where they step, a retaining face goes from the line down into the low ground,
+ * the high side drives on a slab beside it (the terrain under it is the low side's: see
+ * planMedians), and caps close the fill at the ends. The barrier and the face go in the audited
+ * soup as kind 'median'; the slab and caps, under the lanes, straight into the decks.
+ */
+function layMedians(roads: Road[], soup: BarrierSoup, decks: MeshData) {
+  const covers = new BarrierRoadIndex();
+  roads.forEach((road, i) => {
+    if (road.bridge) covers.add(road, i);
+  });
+  const top = JERSEY_PROFILE[JERSEY_PROFILE.length - 1][0];
+  /** One quad, wound to face `out`. */
+  const quad = (mesh: WallSink, v: [number, number, number][], color: THREE.Color, out: [number, number, number]) => {
+    const ux = v[1][0] - v[0][0], uy = v[1][1] - v[0][1], uz = v[1][2] - v[0][2];
+    const wx = v[2][0] - v[0][0], wy = v[2][1] - v[0][1], wz = v[2][2] - v[0][2];
+    const q = v.map(([x, y, z]) => mesh.vert(x, y, z, color));
+    if ((uy * wz - uz * wy) * out[0] + (uz * wx - ux * wz) * out[1] + (ux * wy - uy * wx) * out[2] >= 0) mesh.quad(q[0], q[1], q[2], q[3]);
+    else mesh.quad(q[3], q[2], q[1], q[0]);
+  };
+  /** A slab's height at fraction f of its width. */
+  const slabAt = (slab: number[], f: number) => {
+    const p = f * (slab.length - 1);
+    const k = Math.min(slab.length - 2, Math.floor(p));
+    return slab[k] + (slab[k + 1] - slab[k]) * (p - k);
+  };
+  soup.kind = 'median';
+  soup.road = -1;
+  for (const road of roads) {
+    for (const { stations } of road.median ?? []) {
+      const jersey = stations.map((s) => ({ x: s.x + s.mx * s.shift, z: s.z + s.mz * s.shift, h: s.base, nx: s.mx, nz: s.mz }));
+      const open = jersey.map((j) => covers.hits(j.x, j.z, -1).some((hit) => hit.h > j.h - 0.3 && hit.h < j.h + top + 0.1));
+      let run: WallStation[] = [];
+      jersey.forEach((j, i) => {
+        if (!open[i]) run.push(j);
+        if (open[i] || i === jersey.length - 1) {
+          sweepWall(soup, run, 0);
+          run = [];
+        }
+      });
+      // Under a deck lying on the high side across the line, the face stops just under the deck,
+      // which carries the lanes on over the drop.
+      const faceTop = stations.map((s) => {
+        if (!s.step) return 0;
+        const decksOver = covers.hits(s.x, s.z, -1).map((hit) => hit.h).filter((h) => Math.abs(h - s.step!.slab[0]) < OVERLAP_OPEN_LEVEL);
+        return Math.min(s.step.slab[0], ...decksOver.map((h) => h - 0.05));
+      });
+      for (let i = 1; i < stations.length; i++) {
+        const a = stations[i - 1];
+        const b = stations[i];
+        if (!a.step || !b.step) continue;
+        const out: [number, number, number] = [a.mx + b.mx, 0, a.mz + b.mz];
+        quad(soup, [[a.x, a.step.foot, a.z], [b.x, b.step.foot, b.z], [b.x, faceTop[i], b.z], [a.x, faceTop[i - 1], a.z]], BARRIER_CONCRETE, out);
+        const strips = Math.max(a.step.slab.length, b.step.slab.length) - 1;
+        for (let k = 0; k < strips; k++) {
+          const corner = (s: MedianStation, f: number): [number, number, number] => [s.x - s.mx * s.step!.width * f, slabAt(s.step!.slab, f), s.z - s.mz * s.step!.width * f];
+          quad(decks, [corner(a, k / strips), corner(b, k / strips), corner(b, (k + 1) / strips), corner(a, (k + 1) / strips)], ASPHALT_COLOR, [0, 1, 0]);
+        }
+      }
+      // Caps across the fill where the step begins and ends.
+      stations.forEach((s, i) => {
+        if (!s.step) return;
+        const before = stations[i - 1]?.step;
+        const after = stations[i + 1]?.step;
+        if (before && after) return;
+        // Facing out of the run, away from its neighbour.
+        const o = stations[before ? i - 1 : i + 1] ?? s;
+        const w = s.step.width;
+        quad(decks, [[s.x, s.step.foot, s.z], [s.x - s.mx * w, s.step.foot, s.z - s.mz * w], [s.x - s.mx * w, s.step.slab[s.step.slab.length - 1], s.z - s.mz * w], [s.x, s.step.slab[0], s.z]], BARRIER_CONCRETE, [s.x - o.x, 0, s.z - o.z]);
+      });
+    }
+  }
+}
+
+/**
  * Jersey walls along both edges of every core freeway and ramp, with the region's lane sweep as
  * the acceptance gate. A span the sweep finds inside a live lane is banned and the wall is laid
- * again around the opening, so a ramp merge can never carry a wall across its own lane.
+ * again around the opening, so a ramp merge can never carry a wall across its own lane. A median
+ * wall (layMedians) is a road's edge where it stands inside the ribbon: no edge wall there.
  */
 export function buildCoreFreewayBarriers(roads: Road[], freeways: Set<Road>, decks: MeshData): CoreBarrierAudit {
   const index = new BarrierRoadIndex();
@@ -4374,6 +4812,7 @@ export function buildCoreFreewayBarriers(roads: Road[], freeways: Set<Road>, dec
     }));
   });
   const soup = new BarrierSoup();
+  layMedians(roads, soup, decks);
   const lay = (bans: Map<number, BarrierBan[]>) => {
     roads.forEach((road, i) => {
       if (!freeways.has(road) || !road.heights.length) return;
@@ -4385,11 +4824,16 @@ export function buildCoreFreewayBarriers(roads: Road[], freeways: Set<Road>, dec
       }
     });
   };
-  lay(new Map());
+  const bans = new Map<number, BarrierBan[]>();
+  roads.forEach((road, i) => {
+    if (!road.edge) return;
+    const list = ([1, -1] as const).map((side) => ({ side, stations: Uint8Array.from(road.edge![side > 0 ? 0 : 1], (e) => (e < road.width / 2 - 0.01 ? 1 : 0)) }));
+    bans.set(i, list);
+  });
+  lay(bans);
   let audit = auditLaneClearance(roads, soup);
   let passes = 0;
   let reopened = 0;
-  const bans = new Map<number, BarrierBan[]>();
   while (passes < 3 && audit.offenders.length) {
     const tried = audit.offenders.length;
     for (const hit of audit.offenders) {
