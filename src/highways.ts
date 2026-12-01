@@ -2,7 +2,8 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { NIGHT, flatMaterial } from './materials';
-import { COLLIDER_WORDS, UNIT_BOUNDS, UnitMeshes, colliderTriangles, colliderWords, decodeUnit, dequantize, unitBounds, unitGeometry, unitWords, type PackedLayerMeta } from './meshpack';
+import { UNIT_BOUNDS, UnitMeshes, colliderDesc, decodeUnit, dequantize, unitBounds, unitGeometry, unitWords, COLLISION_WORDS, type PackedLayerMeta } from './meshpack';
+import type { BufferView } from './streamtiles';
 
 export interface RegionSignData {
   x: number;
@@ -26,8 +27,10 @@ export interface RegionBlockData {
 }
 
 export interface RegionMeta {
-  /** Draw units of 1.5 km (scripts/build-map.ts REGION_UNIT), with trimesh colliders per 300 m tile. */
+  /** Draw units of 1.5 km (scripts/build-map.ts REGION_UNIT). */
   layers: PackedLayerMeta[];
+  /** The collision mesh: COLLISION_WORDS Int32 per trimesh collider (src/meshpack.ts). */
+  collision: Pick<BufferView, 'offset' | 'length'>;
   signs: RegionSignData[];
   lamps: RegionLampData[];
   blocks: RegionBlockData[];
@@ -198,9 +201,11 @@ function lampGroup(lamps: RegionLampData[], gradient: THREE.Texture): { group: T
 const BLOCKS_PER_STEP = 256;
 
 /**
- * Add the deferred highway region: a mesh per draw unit, trimesh colliders on road decks and
- * barriers, box colliders for far buildings beside the roads, signs and lamps. `steps` does the
- * work a unit or a collider at a time, so the caller spreads it over frames.
+ * Add the deferred highway region: trimesh colliders from its collision mesh (road decks,
+ * barriers, the ground beside them, the stadiums), a mesh per draw unit, box colliders for far
+ * buildings beside the roads, signs and lamps. `steps` does the work a collider or a unit at a
+ * time, so the caller spreads it over frames; the colliders come first, since they carry the
+ * freeways out of the core.
  */
 export function createRegion(
   scene: THREE.Scene,
@@ -217,6 +222,14 @@ export function createRegion(
   const lamps = lampGroup(meta.lamps, gradient);
   function* steps(): Generator<void> {
     const staticBody = physics.createRigidBody(RAPIER.RigidBodyDesc.fixed());
+    const table = new Int32Array(bin, meta.collision.offset, meta.collision.length);
+    for (let c = 0; c < table.length / COLLISION_WORDS; c++) {
+      const collider = physics.createCollider(colliderDesc(bin, 0, table, c).setFriction(0.7), staticBody);
+      // The physics world holds its own copy of the triangles; the collider's JS-side shape
+      // cache would pin these arrays for good.
+      collider.clearShapeCache();
+      yield;
+    }
     for (const layer of meta.layers) {
       // three honours flatShading on any lit material; MeshToonMaterial's parameter type omits it.
       const material =
@@ -234,22 +247,8 @@ export function createRegion(
       material.onBeforeCompile = (shader) => dequantize(shader, layer);
       const words = unitWords(bin, layer);
       const bounds = unitBounds(bin, layer);
-      const colliders = colliderWords(bin, layer);
-      let c = 0;
       for (let u = 0; u < bounds.length / UNIT_BOUNDS; u++) {
         const unit = decodeUnit(bin, words, u);
-        // The build writes colliders in unit order; each takes its tile's run of the unit.
-        for (; c < colliders.length / COLLIDER_WORDS && colliders[c * COLLIDER_WORDS] === u; c++) {
-          const tile = colliderTriangles(unit, layer, colliders, c);
-          const collider = physics.createCollider(
-            RAPIER.ColliderDesc.trimesh(tile.vertices, tile.indices, RAPIER.TriMeshFlags.FIX_INTERNAL_EDGES).setFriction(0.7),
-            staticBody,
-          );
-          // The physics world holds its own copy of the triangles; the collider's JS-side shape
-          // cache would pin these arrays for good (Rapier refills it from the world if it is read).
-          collider['_shape'] = null;
-          yield;
-        }
         const [x0, y0, z0, x1, y1, z1, range] = bounds.subarray(u * UNIT_BOUNDS, (u + 1) * UNIT_BOUNDS);
         const box = new THREE.Box3(new THREE.Vector3(x0, y0, z0), new THREE.Vector3(x1, y1, z1));
         const mesh = new THREE.Mesh(unitGeometry(unit, box), material);

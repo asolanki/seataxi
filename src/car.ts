@@ -516,7 +516,8 @@ export class Car {
       if (other.isSensor() || other.parent()?.isDynamic()) return;
       this.physics.contactPair(this.collider, other, (manifold) => {
         // A flat trimesh barrier can show the car one point; smaller props need a real face.
-        const minPoints = other.shape.type === 6 ? 1 : 2;
+        // (shapeType reads the world; `shape` would copy a whole trimesh into JS and keep it.)
+        const minPoints = other.shapeType() === RAPIER.ShapeType.TriMesh ? 1 : 2;
         const points = manifold.numContacts();
         if (points < minPoints) return;
         manifold.normal(n);

@@ -211,7 +211,8 @@ export async function loadMap(report?: LoadReport): Promise<MapPayload> {
     report?.(Math.min(tileLoaded, tileTotal), tileTotal, 'Bringing in the city');
     return decodeStreamTile(buffer, tile);
   }));
-  const [bin, tiles] = await Promise.all([binPromise, tilesPromise]);
+  // The spawn tiles' colliders decode with the meshopt decoder when they are attached.
+  const [bin, tiles] = await Promise.all([binPromise, tilesPromise, meshDecoderReady]);
   report?.(lastLoaded, lastTotal, 'Unpacking the map');
   const data = decodeMap(meta, bin);
   report?.(lastLoaded, lastTotal, 'Warming up the lidar');

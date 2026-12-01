@@ -1,12 +1,13 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { buildingMaterial, flatMaterial, GROUND_COLORS, terrainMaterial } from './materials';
+import { COLLISION_WORDS, colliderDesc } from './meshpack';
 
 /**
  * The core city streams in 500 m square tiles. Each tile is one small packed binary (see
  * scripts/build-map.ts) carrying its buildings, street markings, decks and landmarks, the
- * building/deck/landmark trimeshes that collide, the street-surface rasters the terrain shader
- * samples, and its own 2 m heights and ground class.
+ * collision mesh built for its buildings, decks and landmarks (scripts/lib/collision.ts), the
+ * street-surface rasters the terrain shader samples, and its own 2 m heights and ground class.
  *
  * map.bin keeps only whole-map rasters: an 8 m coarse terrain (drawn wherever a tile is not
  * resident, and the fallback for the game's height lookups), a 4 m ground class and 2 m shore
@@ -21,7 +22,7 @@ import { buildingMaterial, flatMaterial, GROUND_COLORS, terrainMaterial } from '
 export interface BufferView {
   offset: number;
   length: number;
-  type: 'Int16Array' | 'Uint16Array' | 'Uint8Array' | 'Uint32Array' | 'Float32Array';
+  type: 'Int16Array' | 'Uint16Array' | 'Uint8Array' | 'Int32Array' | 'Uint32Array' | 'Float32Array';
   /** The payload is byte planes of cumulative 16/32-bit deltas, not the typed array itself. */
   packed?: { width: 2 | 4; count: number; signed: boolean };
 }
@@ -64,8 +65,6 @@ interface TileLayerView {
   idx: BufferView;
   min: [number, number, number];
   scale: [number, number, number];
-  /** Collider layers: contiguous index ranges, each at most 2,500 triangles (build order). */
-  groups?: { i: number; c: number }[];
 }
 
 interface RasterView extends BufferView {
@@ -85,6 +84,8 @@ interface TileHeader {
   x: number;
   z: number;
   layers: Partial<Record<CoreLayerName, TileLayerView>>;
+  /** The tile's collision mesh: COLLISION_WORDS Int32 per trimesh collider (src/meshpack.ts). */
+  collision?: BufferView;
   field?: RasterView;
   kind?: RasterView;
   /** The tile's own 2 m heights, row-major with a one-cell halo for the chunk's edge normals. */
@@ -101,7 +102,13 @@ export interface MeshTileData {
   col: Uint8Array;
   attr?: Uint16Array;
   idx: Uint16Array | Uint32Array;
-  groups?: { i: number; c: number }[];
+}
+
+/** A tile's collision table and the binary its streams sit in (decodeCollider reads them). */
+export interface TileCollision {
+  bin: ArrayBuffer;
+  base: number;
+  table: Int32Array;
 }
 
 /** A fetched tile whose layers are still packed; header parsing does no geometry work. */
@@ -149,6 +156,7 @@ export interface StreamTileData {
   x: number;
   z: number;
   layers: Partial<Record<CoreLayerName, MeshTileData>>;
+  collision?: TileCollision;
   field?: RasterData;
   kind?: RasterData;
   heights?: HeightCrop;
@@ -210,16 +218,15 @@ const SOLID_PASS_SLICE = 12288;
 const QUEUE_SLACK = 1.25;
 
 const LAYER_ORDER: CoreLayerName[] = ['buildings', 'marks', 'decks', 'landmarks'];
-/** Mirrors the build: only these layers get collision trimeshes. */
-const COLLIDES: Record<CoreLayerName, boolean> = { buildings: true, marks: false, decks: true, landmarks: true };
 const CASTS: Record<CoreLayerName, boolean> = { buildings: true, marks: false, decks: true, landmarks: true };
 
 /** Typed-array view of a section at `base` bytes into the buffer. */
-function viewOf<T extends Int16Array | Uint16Array | Uint8Array | Uint32Array | Float32Array>(bin: ArrayBuffer, base: number, b: BufferView): T {
+function viewOf<T extends Int16Array | Uint16Array | Uint8Array | Int32Array | Uint32Array | Float32Array>(bin: ArrayBuffer, base: number, b: BufferView): T {
   const at = base + b.offset;
   switch (b.type) {
     case 'Int16Array': return new Int16Array(bin, at, b.length) as T;
     case 'Uint16Array': return new Uint16Array(bin, at, b.length) as T;
+    case 'Int32Array': return new Int32Array(bin, at, b.length) as T;
     case 'Uint32Array': return new Uint32Array(bin, at, b.length) as T;
     case 'Float32Array': return new Float32Array(bin, at, b.length) as T;
     default: return new Uint8Array(bin, at, b.length) as T;
@@ -264,7 +271,6 @@ function decodeLayer(bin: ArrayBuffer, base: number, layer: TileLayerView): Mesh
     col: viewOf<Uint8Array>(bin, base, layer.col),
     attr: layer.attr ? viewOf<Uint16Array>(bin, base, layer.attr) : undefined,
     idx,
-    groups: layer.groups,
   };
 }
 
@@ -283,6 +289,11 @@ export function openStreamTile(buffer: ArrayBuffer, meta: StreamTileMeta): Opene
 export function decodeTileLayer(opened: OpenedTile, name: CoreLayerName): MeshTileData | undefined {
   const layer = opened.header.layers[name];
   return layer ? decodeLayer(opened.buffer, opened.base, layer) : undefined;
+}
+
+export function tileCollision(opened: OpenedTile): TileCollision | undefined {
+  const view = opened.header.collision;
+  return view ? { bin: opened.buffer, base: opened.base, table: viewOf<Int32Array>(opened.buffer, opened.base, view) } : undefined;
 }
 
 export function decodeTileRaster(opened: OpenedTile, name: 'field' | 'kind'): RasterData | undefined {
@@ -331,6 +342,7 @@ export function decodeStreamTile(buffer: ArrayBuffer, meta: StreamTileMeta): Str
     x: meta.x,
     z: meta.z,
     layers,
+    collision: tileCollision(opened),
     field: decodeTileRaster(opened, 'field'),
     kind: decodeTileRaster(opened, 'kind'),
     heights: decodeTileHeights(opened),
@@ -954,6 +966,8 @@ export class StreamWorld implements HeightSampler {
         .setTranslation(crop.x0 + cell + ((nc - 1) * cell) / 2, 0, crop.z0 + cell + ((nr - 1) * cell) / 2);
     }
     const collider = this.physics.createCollider(desc.setFriction(0.85), this.staticBody);
+    // Rapier holds the ground; the JS shape cache would keep a second copy per resident tile.
+    collider.clearShapeCache();
     const key = this.keyOf(meta);
     const old = this.groundColliders.get(key);
     if (old) this.physics.removeCollider(old, false);
@@ -1189,9 +1203,9 @@ export class StreamWorld implements HeightSampler {
   }
 
   /**
-   * Decode and attach tiles nearest-first in frame-sized jobs: header, one layer's arrays,
-   * one mesh (normals), then collider groups of at most 2,500 triangles. Spreading the work
-   * keeps every frame under the budget while a 6 MB ring comes in.
+   * Decode and attach tiles nearest-first in frame-sized jobs: header, one collider (at most
+   * 2,500 triangles), one layer's arrays, one mesh slice. Spreading the work keeps every frame
+   * under the budget while a 6 MB ring comes in.
    */
   private decodeBudgeted() {
     const until = performance.now() + this.decodeMs;
@@ -1266,21 +1280,16 @@ export class StreamWorld implements HeightSampler {
         if (field && kind) this.dressTerrain(meta.id, field, kind);
       });
     }
+    const collision = tileCollision(opened);
+    for (let c = 0; collision && c < collision.table.length / COLLISION_WORDS; c++) {
+      push('collider', () => stage.colliders.push(this.addTrimesh(collision, c)));
+    }
     for (const name of LAYER_ORDER) {
       if (!opened.header.layers[name]) continue;
       push(`decode ${name}`, () => {
         const layer = decodeTileLayer(opened, name);
         if (layer) stage.data[name] = layer;
       });
-      if (!COLLIDES[name]) continue;
-      const groups = opened.header.layers[name]?.groups ?? [];
-      for (const group of groups) {
-        push(`collider ${name}`, () => {
-          const layer = stage.data[name];
-          if (!layer) return;
-          stage.colliders.push(this.addTrimesh(layer.pos, layer.idx.subarray(group.i, group.i + group.c)));
-        });
-      }
     }
     /**
      * One mesh per tile, built a fixed slice per job and re-queued until complete: the merged
@@ -1372,13 +1381,8 @@ export class StreamWorld implements HeightSampler {
     }
     if (tile.field && tile.kind) this.dressTerrain(tile.id, tile.field, tile.kind);
     const stage: StagedTile = { meta, data: tile.layers, meshes: [], colliders: [], remaining: 0 };
-    for (const name of LAYER_ORDER) {
-      const layer = tile.layers[name];
-      if (!layer) continue;
-      if (!COLLIDES[name]) continue;
-      for (const group of layer.groups ?? [{ i: 0, c: layer.idx.length }]) {
-        stage.colliders.push(this.addTrimesh(layer.pos, layer.idx.subarray(group.i, group.i + group.c)));
-      }
+    for (let c = 0; tile.collision && c < tile.collision.table.length / COLLISION_WORDS; c++) {
+      stage.colliders.push(this.addTrimesh(tile.collision, c));
     }
     // The spawn ring is attached behind the loading screen, so a whole tile can be built in one
     // go; the slices still run, just back to back.
@@ -1630,13 +1634,11 @@ export class StreamWorld implements HeightSampler {
     this.fields.add(id);
   }
 
-  private addTrimesh(pos: Float32Array, idx: Uint16Array | Uint32Array): RAPIER.Collider {
-    // Rapier takes Uint32 indices; tiles store Uint16 where they fit.
-    const indices = idx instanceof Uint32Array ? idx : Uint32Array.from(idx);
-    return this.physics.createCollider(
-      RAPIER.ColliderDesc.trimesh(pos, indices, RAPIER.TriMeshFlags.FIX_INTERNAL_EDGES).setFriction(0.5),
-      this.staticBody,
-    );
+  /** Collider `c` of a tile's collision mesh; Rapier keeps its own copy of the triangles. */
+  private addTrimesh(collision: TileCollision, c: number): RAPIER.Collider {
+    const collider = this.physics.createCollider(colliderDesc(collision.bin, collision.base, collision.table, c).setFriction(0.5), this.staticBody);
+    collider.clearShapeCache();
+    return collider;
   }
 
   /** Smaller rings and a shorter decode slice for a phone (see RenderTier): fewer tiles resident, less main-thread work per frame. */

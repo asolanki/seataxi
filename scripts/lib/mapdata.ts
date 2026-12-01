@@ -372,6 +372,8 @@ export class MeshData {
   readonly col: number[] = [];
   readonly attr: number[] = [];
   readonly idx: number[] = [];
+  /** [first index, index count] pairs: triangles drawn but left out of the collision mesh. */
+  readonly visualRuns: number[] = [];
 
   constructor(private readonly kind: 'flat' | 'building' = 'flat') {}
 
@@ -388,6 +390,25 @@ export class MeshData {
 
   quad(a: number, b: number, c: number, d: number) {
     this.idx.push(a, b, c, a, c, d);
+  }
+
+  /** Draw detail the taxi never meets (awnings, rooftop kit, parapets, signs): no collider. */
+  visualOnly(draw: () => void) {
+    const start = this.idx.length;
+    draw();
+    if (this.idx.length > start) this.visualRuns.push(start, this.idx.length - start);
+  }
+
+  /** [first index, index count] runs of the triangles that collide: everything but visualRuns. */
+  collisionRuns(): [number, number][] {
+    const runs: [number, number][] = [];
+    let at = 0;
+    for (let i = 0; i < this.visualRuns.length; i += 2) {
+      if (this.visualRuns[i] > at) runs.push([at, this.visualRuns[i] - at]);
+      at = this.visualRuns[i] + this.visualRuns[i + 1];
+    }
+    if (this.idx.length > at) runs.push([at, this.idx.length - at]);
+    return runs;
   }
 
   /** Append any three.js geometry, transformed, in one flat color. */

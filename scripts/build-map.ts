@@ -13,9 +13,10 @@
  * for the encampments. The minimap and the full map draw from vector.bin (scripts/lib/mapvector.ts);
  * the street-name blades from signs.bin, an atlas rasterised here (scripts/lib/signatlas.ts).
  * Everything the eye sees of the core city is split into 500 m stream tiles, each its own packed
- * binary with a small JSON header. Buildings, decks and landmarks carry their colliders (the same
- * triangles); each tile also carries its own 2 m heights (with a one-cell halo), ground class,
- * and the street-field and surface-kind raster crops for its terrain chunk. The runtime builds a
+ * binary with a small JSON header. Each tile carries its collision mesh separately from what it
+ * draws (scripts/lib/collision.ts: buildings, decks and landmarks welded and simplified, drawn-only
+ * detail left out), its own 2 m heights (with a one-cell halo), ground class, and the
+ * street-field and surface-kind raster crops for its terrain chunk. The runtime builds a
  * heightfield collider per resident tile, fetches the spawn ring before the first frame, then
  * streams by distance and releases tiles behind the taxi, so the first drive stays small as the
  * city grows.
@@ -47,6 +48,7 @@ import { buildVectorMap, type VectorField, type VectorMapInput } from './lib/map
 import { buildSignAtlas } from './lib/signatlas.ts';
 import { buildStadiums, onStadiumSite, type StadiumBuild } from './lib/stadiums.ts';
 import { meshEncoderReady, packMeshLayer, type SectionSink } from './lib/meshpack.ts';
+import { buildCollision, COLLISION_BUILDING, COLLISION_GROUND, COLLISION_ROAD, COLLISION_SOLID, COLLISION_WALL, collisionReady, writeColliders, type CollisionBound, type CollisionBuild, type CollisionPiece } from './lib/collision.ts';
 import { auditGrades } from './lib/grades.ts';
 import { seatRegionI90 } from './lib/i90cut.ts';
 import type { StreetNetwork } from './lib/streets.ts';
@@ -264,10 +266,10 @@ const GROUND_STEP = GROUND_CELL / CELL;
 const SHORE_BASE = -4;
 const SHORE_STEP = 0.125;
 /**
- * Collider triangles per trimesh. Rapier builds a BVH when a trimesh collider is created; a
- * 35k-triangle tile took tens of milliseconds and hitched the stream, while a 2.5k group takes
- * ~3 ms. Groups are connected components (one building each where possible), so no seam ever
- * splits a solid's walls.
+ * Collision triangles per trimesh. Rapier builds a BVH when a trimesh collider is created; each
+ * collider is one loader job in the page, so a group stays a few milliseconds even on a phone.
+ * Groups are connected components where they fit (one building each where possible), so a seam
+ * rarely splits a solid's walls.
  */
 const COLLIDER_TRIS = 2500;
 /** One tile payload: header JSON describing the sections, then the 4-byte aligned binary. */
@@ -275,7 +277,9 @@ interface TileHeader {
   id: string;
   x: number;
   z: number;
-  layers: Record<string, { pos: Section; col: Section; attr?: Section; idx: Section; min: number[]; scale: number[]; groups?: { i: number; c: number }[] }>;
+  layers: Record<string, { pos: Section; col: Section; attr?: Section; idx: Section; min: number[]; scale: number[] }>;
+  /** The tile's collision mesh: COLLISION_WORDS Int32 per trimesh collider (src/meshpack.ts). */
+  collision?: Section;
   field?: Section & { cols: number; rows: number };
   kind?: Section & { cols: number; rows: number };
   /** The tile's own 2 m heights, row-major with a one-cell halo (see tileCrop). */
@@ -527,7 +531,10 @@ const REGION_UNIT = 1500;
  * round their profile. Decks, markings, structures and the stadiums are flat-shaded in the page.
  */
 const REGION_SMOOTH: Record<string, true> = { ground: true, walls: true };
-
+/** How far each colliding region layer's collision mesh may depart from what it draws. */
+const REGION_COLLISION: Record<string, CollisionBound> = { ground: COLLISION_GROUND, roads: COLLISION_ROAD, walls: COLLISION_WALL, stadiums: COLLISION_SOLID };
+/** The region's own tiling (scripts/lib/highways.ts packs and picks colliding tiles on it). */
+const REGION_TILE = 300;
 
 /**
  * A far building's box collider may not reach onto a drivable road. OSM footprints near a tunnel
@@ -563,65 +570,6 @@ type CoreLayer = 'buildings' | 'marks' | 'decks' | 'landmarks';
 const CORE_LAYERS: CoreLayer[] = ['buildings', 'marks', 'decks', 'landmarks'];
 
 /**
- * Reorder one layer's triangles so each collider group is one contiguous index range of at most
- * `maxTris` triangles, keeping every connected component (a building, a deck run) whole. Rapier
- * then builds several small BVHs instead of one huge one, and no group seam cuts through a solid.
- */
-function groupColliderTriangles(idx: Uint16Array | Uint32Array, maxTris: number): { idx: Uint16Array | Uint32Array; groups: { i: number; c: number }[] } {
-  if (idx.length === 0) return { idx, groups: [] };
-  let vertexCount = 0;
-  for (let i = 0; i < idx.length; i++) if (idx[i] + 1 > vertexCount) vertexCount = idx[i] + 1;
-  const parent = new Int32Array(vertexCount);
-  for (let i = 0; i < vertexCount; i++) parent[i] = i;
-  const find = (a: number) => {
-    while (parent[a] !== a) {
-      parent[a] = parent[parent[a]];
-      a = parent[a];
-    }
-    return a;
-  };
-  const union = (a: number, b: number) => {
-    const ra = find(a), rb = find(b);
-    if (ra !== rb) parent[rb] = ra;
-  };
-  for (let t = 0; t < idx.length; t += 3) {
-    union(idx[t], idx[t + 1]);
-    union(idx[t + 1], idx[t + 2]);
-  }
-  const components = new Map<number, number[]>();
-  for (let t = 0; t < idx.length; t += 3) {
-    // Every triangle's vertices were just unioned, so one root identifies the component.
-    const root = find(idx[t]);
-    const list = components.get(root);
-    if (list) list.push(t);
-    else components.set(root, [t]);
-  }
-  const out = idx instanceof Uint32Array ? new Uint32Array(idx.length) : new Uint16Array(idx.length);
-  const groups: { i: number; c: number }[] = [];
-  let at = 0;
-  let batchStart = 0;
-  let batchTris = 0;
-  const flush = () => {
-    if (batchTris === 0) return;
-    groups.push({ i: batchStart, c: batchTris * 3 });
-    batchStart = at;
-    batchTris = 0;
-  };
-  for (const tris of components.values()) {
-    if (batchTris > 0 && batchTris + tris.length > maxTris) flush();
-    for (const t of tris) {
-      out[at++] = idx[t];
-      out[at++] = idx[t + 1];
-      out[at++] = idx[t + 2];
-    }
-    batchTris += tris.length;
-    if (batchTris >= maxTris) flush();
-  }
-  flush();
-  return { idx: out, groups };
-}
-
-/**
  * Pack one 500 m stream tile: uint32 header length + JSON header, then the 4-byte aligned
  * binary holding this tile's slice of every core layer and its street-field/kind crop. The
  * header's section offsets are relative to the binary, so the client decodes from one buffer
@@ -632,11 +580,12 @@ function packTile(
   i: number,
   j: number,
   packs: Partial<Record<CoreLayer, PackedLayer>>,
+  collision: CollisionPiece | undefined,
   streetField: { field: Uint8Array; kind: Uint8Array },
   heights: Uint16Array,
   ground: Uint8Array,
   holes: Uint8Array | null,
-): Buffer {
+): { payload: Buffer; collisionBytes: number } {
   const writer = new BinWriter();
   const header: TileHeader = { id, x: i * TILE, z: j * TILE, layers: {} };
   for (const name of CORE_LAYERS) {
@@ -650,19 +599,24 @@ function packTile(
     pos.set(packed.pos.subarray(packed.total + rec.v, packed.total + rec.v + n), n);
     pos.set(packed.pos.subarray(2 * packed.total + rec.v, 2 * packed.total + rec.v + n), 2 * n);
     const posPacked = packDeltas(pos);
-    let idx = packed.idx.subarray(rec.i, rec.i + rec.c);
-    let groups: { i: number; c: number }[] | undefined;
-    if (name !== 'marks') ({ idx, groups } = groupColliderTriangles(idx, COLLIDER_TRIS));
-    const idxPacked = packDeltas(idx);
+    const idxPacked = packDeltas(packed.idx.subarray(rec.i, rec.i + rec.c));
     header.layers[name] = {
       pos: writer.add(`${name}.pos`, posPacked.data, posPacked.packed),
       col: writer.add(`${name}.col`, packed.col.subarray(rec.v * 3, (rec.v + n) * 3)),
       ...(packed.attr ? { attr: writer.add(`${name}.attr`, packed.attr.subarray(rec.v * 4, (rec.v + n) * 4)) } : {}),
       idx: writer.add(`${name}.idx`, idxPacked.data, idxPacked.packed),
-      ...(groups ? { groups } : {}),
       min: rec.min,
       scale: rec.scale,
     };
+  }
+  let collisionBytes = 0;
+  if (collision) {
+    const table = writeColliders('collision', collision.colliders, (name, data) => {
+      collisionBytes += data.length;
+      return writer.add(name, data).offset;
+    });
+    header.collision = writer.add('collision', table);
+    collisionBytes += table.byteLength;
   }
   // The tile's own ground: the 2 m detail chunk's heights (with a one-cell halo so edge normals
   // are the same central differences the whole-grid mesh computed) and ground class. Bounds snap
@@ -722,7 +676,7 @@ function packTile(
   const prefix = Buffer.alloc(4);
   prefix.writeUInt32LE(head.length, 0);
   const pad = Buffer.alloc((4 - ((4 + head.length) % 4)) % 4);
-  return Buffer.concat([prefix, head, pad, writer.buffer()]);
+  return { payload: Buffer.concat([prefix, head, pad, writer.buffer()]), collisionBytes };
 }
 
 async function main() {
@@ -1043,20 +997,45 @@ async function main() {
   const regionSink: SectionSink = (name, data) => regionBin.add(name, data);
   const packedRegion: Pick<StadiumBuild, 'layer' | 'collideTiles'>[] = region ? region.layers.map((layer, i) => ({ layer, collideTiles: region.collideTiles[i] })) : [];
   if (stadiums) packedRegion.push(stadiums);
-  const regionLayers = packedRegion.map(({ layer, collideTiles }) =>
+  const regionLayers = packedRegion.map(({ layer }) =>
     packMeshLayer(layer, {
       name: layer.name,
       receiveShadow: layer.receiveShadow,
       normals: REGION_SMOOTH[layer.name] === true,
       unitKey: (x0, z0, x1, z1) => `${Math.floor((x0 + x1) / 2 / REGION_UNIT)},${Math.floor((z0 + z1) / 2 / REGION_UNIT)}`,
-      collideTiles,
     }, regionSink),
   );
+  // The region's collision mesh: the colliding tiles of each layer, pieced on the region's own
+  // 300 m tiling, after the draw units in region.bin.
+  await collisionReady;
+  const regionCollision = buildCollision(
+    packedRegion.filter(({ collideTiles }) => collideTiles.length).map(({ layer, collideTiles }) => {
+      const bound = REGION_COLLISION[layer.name];
+      if (!bound) throw new Error(`region layer ${layer.name} collides but has no collision bound`);
+      return { pos: layer.pos, idx: layer.idx, runs: collideTiles.map((t): [number, number] => [layer.tiles[t * 9], layer.tiles[t * 9 + 1]]), bound };
+    }),
+    (x, z) => `${Math.floor(x / REGION_TILE)},${Math.floor(z / REGION_TILE)}`,
+    COLLIDER_TRIS,
+  );
+  let regionCollisionBytes = 0;
+  const regionColliders = writeColliders('collision', regionCollision.pieces.flatMap((piece) => piece.colliders), (name, data) => {
+    regionCollisionBytes += data.length;
+    return regionBin.add(name, data).offset;
+  });
+  const regionCollisionTable = regionBin.add('collision', regionColliders);
+  regionCollisionBytes += regionColliders.byteLength;
   const layerPacks: Partial<Record<CoreLayer, PackedLayer>> = {};
   for (const [name, mesh] of [['buildings', buildings.mesh], ['marks', marks], ['decks', decks], ['landmarks', landmarks.mesh]] as const) {
     if (mesh.empty) continue;
     layerPacks[name] = packLayer(mesh, name === 'buildings');
   }
+  // The core's collision mesh, pieced by stream tile the way packLayer tiles what it draws.
+  const coreCollision = buildCollision(
+    ([[buildings.mesh, COLLISION_BUILDING], [decks, COLLISION_ROAD], [landmarks.mesh, COLLISION_ROAD]] as const).map(([mesh, bound]) => ({ pos: mesh.pos, idx: mesh.idx, runs: mesh.collisionRuns(), bound })),
+    tileKey,
+    COLLIDER_TRIS,
+  );
+  const corePieces = new Map(coreCollision.pieces.map((piece) => [piece.key, piece]));
 
 
   const spawn = spawnPoint(roads, pike);
@@ -1091,13 +1070,16 @@ async function main() {
   for (const packed of Object.values(layerPacks)) {
     if (packed) for (const rec of packed.tiles) cells.add(rec.key);
   }
+  for (const key of corePieces.keys()) cells.add(key);
   const cellsSorted = [...cells].map((key) => key.split(',').map(Number)).sort((a, b) => a[1] - b[1] || a[0] - b[0]);
   const tileList: { id: string; x: number; z: number; bytes: number; terrain?: { x: number; z: number; cols: number; rows: number } }[] = [];
   let tileGzTotal = 0;
   let tileTerrainRaw = 0;
+  let tileCollisionBytes = 0;
   for (const [i, j] of cellsSorted) {
     const id = `x${i}z${j}`;
-    const payload = packTile(id, i, j, layerPacks, streetField, heights, ground, i90?.holes ?? null);
+    const { payload, collisionBytes } = packTile(id, i, j, layerPacks, corePieces.get(`${i},${j}`), streetField, heights, ground, i90?.holes ?? null);
+    tileCollisionBytes += collisionBytes;
     const gz = gzipSync(payload, { level: 9 });
     await writeFile(new URL(`${id}.bin`, tileDir), payload);
     await writeFile(new URL(`${id}.bin.gz`, tileDir), gz);
@@ -1145,9 +1127,10 @@ async function main() {
     streets,
     neighborhoods: NEIGHBORHOODS,
     monorail: landmarks.monorail,
-    // The deferred highway region: geometry layers plus the sparse props and collider boxes.
+    // The deferred highway region: geometry layers, the collision mesh, and the sparse props and
+    // collider boxes.
     region: region
-      ? { layers: regionLayers, signs: region.signs, lamps: region.lamps, blocks: far ? farBlocksClearOfRoads(far.blocks, region.roads) : [] }
+      ? { layers: regionLayers, collision: regionCollisionTable, signs: region.signs, lamps: region.lamps, blocks: far ? farBlocksClearOfRoads(far.blocks, region.roads) : [] }
       : null,
     // Building heights, roofs and colours (buildings.bin): USGS 3DEP lidar and USDA NAIP are public
     // domain; King County lets its assessor data be copied and redistributed but not sold.
@@ -1211,6 +1194,10 @@ async function main() {
       `resident ring ${resident.length} tiles ${mb(residentBytes)} MB gzip; deferred core ${mb(tileGzTotal - residentBytes)} MB gzip`,
   );
   console.log(`deferred: far.bin ${mb(farGz.length)} MB gzip, region.bin ${mb(regionGz.length)} MB gzip (fetched after the near ring)`);
+  const collisionLine = (build: CollisionBuild, bytes: number) =>
+    `${(build.sourceTriangles / 1000).toFixed(0)}k drawn tris -> ${(build.triangles / 1000).toFixed(0)}k in ${build.pieces.reduce((n, p) => n + p.colliders.length, 0)} colliders`
+    + `${build.skirts ? ` (${(build.skirts / 1000).toFixed(0)}k skirt tris dropped)` : ''}, ${mb(bytes)} MB encoded`;
+  console.log(`collision: core ${collisionLine(coreCollision, tileCollisionBytes)}; region ${collisionLine(regionCollision, regionCollisionBytes)}`);
   console.log(
     `wrote map.bin ${mb(coreBytes.length)} MB raw / ${mb(coreGz.length)} MB gzip; map.json ${mb(json.length)} / ${mb(jsonGz.length)} gzip; ` +
       `first drive ${mb(firstDrive)} MB gzip (map.bin ${mb(coreGz.length)} + map.json ${mb(jsonGz.length)} + ${resident.length} resident tiles ${mb(residentBytes)}) ` +
