@@ -12,15 +12,19 @@ export interface Section {
   packed?: PackedDelta;
 }
 
-export type SectionArray = Float32Array | Int32Array | Int16Array | Int8Array | Uint32Array | Uint16Array | Uint8Array;
+export type SectionArray = Float64Array | Float32Array | Int32Array | Int16Array | Int8Array | Uint32Array | Uint16Array | Uint8Array;
 
-/** Collects named typed-array sections into one binary, 4-byte aligned. */
+/** Collects named typed-array sections into one binary, 4-byte aligned (8 for Float64 sections). */
 export class BinWriter {
   readonly sections: Record<string, Section> = {};
   private readonly chunks: Buffer[] = [];
   private offset = 0;
 
   add(name: string, array: SectionArray, packed?: PackedDelta): Section {
+    if (array.BYTES_PER_ELEMENT === 8 && this.offset % 8) {
+      this.chunks.push(Buffer.alloc(4));
+      this.offset += 4;
+    }
     const bytes = Buffer.from(array.buffer, array.byteOffset, array.byteLength);
     const pad = (4 - (bytes.length % 4)) % 4;
     const section = { offset: this.offset, length: array.length, type: array.constructor.name, ...(packed ? { packed } : {}) };

@@ -553,7 +553,7 @@ function trafficTables(input: TablesInput, out: BinWriter) {
   out.add('traffic.linkRoad', ids(links.map((l) => l.road)));
   out.add('traffic.linkI0', ids(links.map((l) => l.i0)));
   out.add('traffic.linkDir', Int8Array.from(links, (l) => l.dir));
-  out.add('traffic.linkS', Float32Array.from(links, (l) => l.s));
+  out.add('traffic.linkS', Float64Array.from(links, (l) => l.s));
   out.add('traffic.cum', cum);
   const keys = writeGrid(out, 'traffic.grid', grid);
   out.add('traffic.gridFreeway', Uint8Array.from(keys, (key) => (freewayCells.has(key) ? 1 : 0)));
@@ -678,7 +678,8 @@ function propTables(input: TablesInput, out: BinWriter) {
   out.add('trees.r', quantize(Uint16Array, trees.map((t) => t.r), TREE_SIZE_SCALE, 'trees.r'));
   out.add('trees.t', Uint8Array.from(trees, (t) => t.t));
   out.add('trees.c', Uint8Array.from(trees, (t) => t.c ?? 0));
-  const posts = (list: Post[]) => Float32Array.from(list.flatMap((p) => [p.x, p.y, p.z, p.r]));
+  // `+ 0` turns -0 into 0, as the JSON the page used to read did (a -0 yaw draws the same).
+  const posts = (list: Post[]) => Float32Array.from(list.flatMap((p) => [p.x + 0, p.y + 0, p.z + 0, p.r + 0]));
   out.add('props.lamps', posts(input.lamps));
   out.add('props.signals', posts(input.signals));
   out.add('props.hydrants', posts(input.hydrants));

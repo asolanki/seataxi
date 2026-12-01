@@ -23,7 +23,7 @@ import { decodeDeltas, viewOf } from './tables';
 export interface BufferView {
   offset: number;
   length: number;
-  type: 'Int8Array' | 'Int16Array' | 'Uint16Array' | 'Uint8Array' | 'Int32Array' | 'Uint32Array' | 'Float32Array';
+  type: 'Int8Array' | 'Int16Array' | 'Uint16Array' | 'Uint8Array' | 'Int32Array' | 'Uint32Array' | 'Float32Array' | 'Float64Array';
   /** The payload is byte planes of cumulative 16/32-bit deltas, not the typed array itself. */
   packed?: { width: 2 | 4; count: number; signed: boolean };
 }
