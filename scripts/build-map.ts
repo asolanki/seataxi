@@ -46,6 +46,7 @@ import { buildRegion, REG_X0, REG_X1, REG_Z0, REG_Z1, type RegionBuild } from '.
 import { buildVectorMap, type VectorField, type VectorMapInput } from './lib/mapvector.ts';
 import { buildSignAtlas } from './lib/signatlas.ts';
 import { buildStadiums, type StadiumBuild } from './lib/stadiums.ts';
+import { meshEncoderReady, packMeshLayer, type SectionSink } from './lib/meshpack.ts';
 import { auditGrades } from './lib/grades.ts';
 import type { StreetNetwork } from './lib/streets.ts';
 
@@ -512,23 +513,17 @@ function vectorInput(terrain: Float32Array, ground: Uint8Array, footprints: Uint
   };
 }
 
-/** Quantize a whole far-field layer to Int16 with one city-scale offset and scale. */
-function quantizeGlobal(pos: Float32Array): { data: Int16Array; min: number[]; scale: number[] } {
-  const min = [Infinity, Infinity, Infinity];
-  const max = [-Infinity, -Infinity, -Infinity];
-  for (let i = 0; i < pos.length; i += 3) {
-    for (let k = 0; k < 3; k++) {
-      if (pos[i + k] < min[k]) min[k] = pos[i + k];
-      if (pos[i + k] > max[k]) max[k] = pos[i + k];
-    }
-  }
-  const scale = min.map((lo, k) => (max[k] > lo ? (max[k] - lo) / 65535 : 1));
-  const data = new Int16Array(pos.length);
-  for (let i = 0; i < pos.length; i += 3) {
-    for (let k = 0; k < 3; k++) data[i + k] = clampI16(Math.round((pos[i + k] - min[k]) / scale[k]) - 32768);
-  }
-  return { data, min, scale };
-}
+/**
+ * Region tiles are 300 m, so a freeway view crosses dozens of them per layer. Tiles are merged into
+ * draw units of this size (m): the whole region costs a handful of draws instead of 1,400, and the
+ * unit bounds still frustum cull and obey each layer's draw range.
+ */
+const REGION_UNIT = 1500;
+/**
+ * Region layers that ship smooth normals: the ground, and the barriers, whose shared vertices
+ * round their profile. Decks, markings, structures and the stadiums are flat-shaded in the page.
+ */
+const REGION_SMOOTH: Record<string, true> = { ground: true, walls: true };
 
 
 /**
@@ -1006,46 +1001,32 @@ async function main() {
   // Undilated building footprints, for the encampments: one bit per cell.
   core.add('footprints', packBits(footprintCells, 1));
   // ---------- deferred far field: own file, fetched after the first frame ----------
+  // Both deferred files are draw units of meshopt-encoded streams (scripts/lib/meshpack.ts).
+  await meshEncoderReady;
   const farBin = new BinWriter();
-  const farLayers: Record<string, unknown>[] = [];
+  const farSink: SectionSink = (name, data) => farBin.add(name, data);
   // The horizon ring is its own layer: its 60 km extent would coarsen the far ground's own
-  // Int16 quantisation past the precision its stitched inner edge needs.
-  const farParts: [string, FarLayer, boolean][] = far
-    ? [['far', far.ground, true], ['farBuildings', far.buildings, false]]
+  // Int16 quantisation past the precision its stitched inner edge needs. The two ground layers
+  // ship smooth normals; the buildings are flat-shaded in the page.
+  const farParts: [string, FarLayer, boolean, boolean][] = far
+    ? [['far', far.ground, true, true], ['farBuildings', far.buildings, false, false]]
     : [];
-  if (far?.horizon) farParts.push(['farHorizon', far.horizon, false]);
-  for (const [name, layer, receiveShadow] of farParts) {
-    const quantized = quantizeGlobal(layer.pos);
-    farLayers.push({
-      pos: farBin.add(`${name}.pos`, quantized.data),
-      col: farBin.add(`${name}.col`, layer.col),
-      idx: farBin.add(`${name}.idx`, layer.idx),
-      tiles: farBin.add(`${name}.tiles`, layer.tiles),
-      min: quantized.min,
-      scale: quantized.scale,
-      receiveShadow,
-    });
-  }
+  if (far?.horizon) farParts.push(['farHorizon', far.horizon, false, true]);
+  const farLayers = farParts.map(([name, layer, receiveShadow, normals]) => packMeshLayer(layer, { name, receiveShadow, normals }, farSink));
   // ---------- deferred highway region: own file, fetched with the far field ----------
   const regionBin = new BinWriter();
-  const regionLayers: Record<string, unknown>[] = [];
+  const regionSink: SectionSink = (name, data) => regionBin.add(name, data);
   const packedRegion: Pick<StadiumBuild, 'layer' | 'collideTiles'>[] = region ? region.layers.map((layer, i) => ({ layer, collideTiles: region.collideTiles[i] })) : [];
   if (stadiums) packedRegion.push(stadiums);
-  for (const { layer, collideTiles } of packedRegion) {
-    const quantized = quantizeGlobal(layer.pos);
-    regionLayers.push({
+  const regionLayers = packedRegion.map(({ layer, collideTiles }) =>
+    packMeshLayer(layer, {
       name: layer.name,
-      pos: regionBin.add(`${layer.name}.pos`, quantized.data),
-      col: regionBin.add(`${layer.name}.col`, layer.col),
-      idx: regionBin.add(`${layer.name}.idx`, layer.idx),
-      tiles: regionBin.add(`${layer.name}.tiles`, layer.tiles),
-      min: quantized.min,
-      scale: quantized.scale,
-      range: layer.range,
       receiveShadow: layer.receiveShadow,
+      normals: REGION_SMOOTH[layer.name] === true,
+      unitKey: (x0, z0, x1, z1) => `${Math.floor((x0 + x1) / 2 / REGION_UNIT)},${Math.floor((z0 + z1) / 2 / REGION_UNIT)}`,
       collideTiles,
-    });
-  }
+    }, regionSink),
+  );
   const layerPacks: Partial<Record<CoreLayer, PackedLayer>> = {};
   for (const [name, mesh] of [['buildings', buildings.mesh], ['marks', marks], ['decks', decks], ['landmarks', landmarks.mesh]] as const) {
     if (mesh.empty) continue;

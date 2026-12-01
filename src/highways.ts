@@ -2,28 +2,7 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { NIGHT, flatMaterial } from './materials';
-
-/** One packed region layer, as build-map.ts writes it into map.json / region.bin. */
-export interface RegionBufferView {
-  offset: number;
-  length: number;
-  type: 'Int16Array' | 'Uint16Array' | 'Uint8Array' | 'Uint32Array' | 'Float32Array';
-}
-
-export interface RegionLayerMeta {
-  name: string;
-  pos: RegionBufferView;
-  col: RegionBufferView;
-  idx: RegionBufferView;
-  /** Per tile: index start, index count, bounds min xyz, bounds max xyz, draw distance. */
-  tiles: RegionBufferView;
-  min: [number, number, number];
-  scale: [number, number, number];
-  range: number;
-  receiveShadow: boolean;
-  /** Tile indices that get a trimesh collider. */
-  collideTiles: number[];
-}
+import { COLLIDER_WORDS, UNIT_BOUNDS, UnitMeshes, colliderTriangles, colliderWords, decodeUnit, dequantize, unitBounds, unitGeometry, unitWords, type PackedLayerMeta } from './meshpack';
 
 export interface RegionSignData {
   x: number;
@@ -47,13 +26,13 @@ export interface RegionBlockData {
 }
 
 export interface RegionMeta {
-  layers: RegionLayerMeta[];
+  /** Draw units of 1.5 km (scripts/build-map.ts REGION_UNIT), with trimesh colliders per 300 m tile. */
+  layers: PackedLayerMeta[];
   signs: RegionSignData[];
   lamps: RegionLampData[];
   blocks: RegionBlockData[];
 }
 
-const TILE_STRIDE = 9;
 const SIGN_ATLAS_WIDTH = 2048;
 const SIGN_SLOT = 96;
 const PX_PER_M = SIGN_SLOT / 0.8;
@@ -215,54 +194,13 @@ function lampGroup(lamps: RegionLampData[], gradient: THREE.Texture): { group: T
   return { group, luminaire };
 }
 
-/**
- * Region tiles are 300 m, so a freeway view crosses dozens of them per layer. Index ranges into
- * the same layer buffers are merged into chunks of this size (m) before they reach the GPU: the
- * whole region costs a handful of draws instead of 1,400, and the chunk bounds still frustum
- * cull and obey each layer's draw range.
- */
-const REGION_CHUNK = 1500;
-
-/** Concatenated index ranges of one merged region chunk. */
-interface RegionChunk {
-  box: THREE.Box3;
-  range: number;
-  /** [start, count] pairs into the layer's index buffer. */
-  parts: number[];
-}
+/** Box colliders created per step (cheap, but there are thousands beside the freeways). */
+const BLOCKS_PER_STEP = 256;
 
 /**
- * The vertices and triangles one region tile's collider needs. A trimesh collider keeps its own
- * copy of the vertex array it is built from, so building every tile from the layer's whole
- * buffer (hundreds of thousands of vertices) held that buffer once per tile in the physics
- * world: gigabytes of vertex copies for the freeway region. `remap` is a scratch table, -1 where
- * a vertex is unused, left all -1 again on return.
- */
-function tileTrimesh(pos: Float32Array, tris: Uint32Array, remap: Int32Array): { vertices: Float32Array; indices: Uint32Array } {
-  const indices = new Uint32Array(tris.length);
-  const used: number[] = [];
-  for (let i = 0; i < tris.length; i++) {
-    const v = tris[i];
-    if (remap[v] < 0) {
-      remap[v] = used.length;
-      used.push(v);
-    }
-    indices[i] = remap[v];
-  }
-  const vertices = new Float32Array(used.length * 3);
-  for (let n = 0; n < used.length; n++) {
-    const v = used[n];
-    vertices[n * 3] = pos[v * 3];
-    vertices[n * 3 + 1] = pos[v * 3 + 1];
-    vertices[n * 3 + 2] = pos[v * 3 + 2];
-    remap[v] = -1;
-  }
-  return { vertices, indices };
-}
-
-/**
- * Add the deferred highway region: one mesh per merged tile chunk, trimesh colliders on road decks
- * and barriers, simple box colliders for far buildings beside the roads, signs and lamps.
+ * Add the deferred highway region: a mesh per draw unit, trimesh colliders on road decks and
+ * barriers, box colliders for far buildings beside the roads, signs and lamps. `steps` does the
+ * work a unit or a collider at a time, so the caller spreads it over frames.
  */
 export function createRegion(
   scene: THREE.Scene,
@@ -271,114 +209,75 @@ export function createRegion(
   meta: RegionMeta,
   bin: ArrayBuffer,
   anisotropy: number,
-): { group: THREE.Group; update(camera: THREE.Vector3): void } {
+): { group: THREE.Group; steps: Generator<void>; update(camera: THREE.Vector3): void } {
   const group = new THREE.Group();
   group.name = 'region';
   scene.add(group);
-  const staticBody = physics.createRigidBody(RAPIER.RigidBodyDesc.fixed());
-  const tiles: { mesh: THREE.Mesh; box: THREE.Box3; range: number }[] = [];
-  const view = <T extends Int16Array | Uint8Array | Uint32Array | Float32Array>(v: RegionBufferView): T => {
-    switch (v.type) {
-      case 'Int16Array': return new Int16Array(bin, v.offset, v.length) as T;
-      case 'Uint32Array': return new Uint32Array(bin, v.offset, v.length) as T;
-      case 'Float32Array': return new Float32Array(bin, v.offset, v.length) as T;
-      default: return new Uint8Array(bin, v.offset, v.length) as T;
-    }
-  };
-  for (const layer of meta.layers) {
-    const q = view<Int16Array>(layer.pos);
-    const pos = new Float32Array(q.length);
-    const [mx, my, mz] = layer.min;
-    const [sx, sy, sz] = layer.scale;
-    for (let i = 0; i < q.length; i += 3) {
-      pos[i] = (q[i] + 32768) * sx + mx;
-      pos[i + 1] = (q[i + 1] + 32768) * sy + my;
-      pos[i + 2] = (q[i + 2] + 32768) * sz + mz;
-    }
-    const col = view<Uint8Array>(layer.col);
-    const idx = view<Uint32Array>(layer.idx);
-    const tileTable = view<Float32Array>(layer.tiles);
-    const position = new THREE.BufferAttribute(pos, 3);
-    const color = new THREE.BufferAttribute(col, 3, true);
-    const whole = new THREE.BufferGeometry();
-    whole.setAttribute('position', position);
-    whole.setIndex(new THREE.BufferAttribute(idx, 1));
-    whole.computeVertexNormals();
-    const normal = whole.getAttribute('normal');
-    const material =
-      layer.name === 'glow'
-        ? new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide })
-        : flatMaterial(gradient, {
-            side: layer.name === 'roads' || layer.name === 'ground' ? THREE.FrontSide : THREE.DoubleSide,
-            polygonOffset: layer.name === 'ground',
-            polygonOffsetFactor: layer.name === 'ground' ? -1 : 0,
-            polygonOffsetUnits: layer.name === 'ground' ? -2 : 0,
-          });
-    const collides = new Set(layer.collideTiles);
-    const remap = new Int32Array(pos.length / 3).fill(-1);
-    const chunks = new Map<string, RegionChunk>();
-    let tileIndex = 0;
-    for (let t = 0; t < tileTable.length; t += TILE_STRIDE) {
-      const [start, count, x0, y0, z0, x1, y1, z1, range] = tileTable.subarray(t, t + TILE_STRIDE);
-      const key = `${Math.floor((x0 + x1) / 2 / REGION_CHUNK)},${Math.floor((z0 + z1) / 2 / REGION_CHUNK)}`;
-      const box = new THREE.Box3(new THREE.Vector3(x0, y0, z0), new THREE.Vector3(x1, y1, z1));
-      const chunk = chunks.get(key);
-      if (chunk) {
-        chunk.parts.push(start, count);
-        chunk.box.union(box);
-        // A chunk may not outlive its shortest-ranged tile, or far ground would pop against its
-        // neighbours' draw distance.
-        chunk.range = Math.min(chunk.range, range);
-      } else {
-        chunks.set(key, { box, range, parts: [start, count] });
-      }
-      if (collides.has(tileIndex)) {
-        const tile = tileTrimesh(pos, idx.subarray(start, start + count), remap);
-        physics.createCollider(
-          RAPIER.ColliderDesc.trimesh(tile.vertices, tile.indices, RAPIER.TriMeshFlags.FIX_INTERNAL_EDGES).setFriction(0.7),
-          staticBody,
-        );
-      }
-      tileIndex++;
-    }
-    for (const chunk of chunks.values()) {
-      let total = 0;
-      for (let i = 1; i < chunk.parts.length; i += 2) total += chunk.parts[i];
-      const merged = new Uint32Array(total);
-      let at = 0;
-      for (let i = 0; i < chunk.parts.length; i += 2) {
-        merged.set(idx.subarray(chunk.parts[i], chunk.parts[i] + chunk.parts[i + 1]), at);
-        at += chunk.parts[i + 1];
-      }
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', position);
-      geo.setAttribute('normal', normal);
-      geo.setAttribute('color', color);
-      geo.setIndex(new THREE.BufferAttribute(merged, 1));
-      geo.boundingBox = chunk.box;
-      geo.boundingSphere = chunk.box.getBoundingSphere(new THREE.Sphere());
-      const mesh = new THREE.Mesh(geo, material);
-      mesh.receiveShadow = layer.receiveShadow;
-      mesh.matrixAutoUpdate = false;
-      group.add(mesh);
-      tiles.push({ mesh, box: chunk.box, range: chunk.range });
-    }
-  }
-  group.add(signGroup(meta.signs, anisotropy));
+  const units = new UnitMeshes();
   const lamps = lampGroup(meta.lamps, gradient);
-  group.add(lamps.group);
-  for (const block of meta.blocks) {
-    const body = physics.createRigidBody(
-      RAPIER.RigidBodyDesc.fixed()
-        .setTranslation(block.x, (block.y0 + block.y1) / 2, block.z)
-        .setRotation(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), block.yaw)),
-    );
-    physics.createCollider(RAPIER.ColliderDesc.cuboid(block.hz, (block.y1 - block.y0) / 2, block.hx).setFriction(0.8), body);
+  function* steps(): Generator<void> {
+    const staticBody = physics.createRigidBody(RAPIER.RigidBodyDesc.fixed());
+    for (const layer of meta.layers) {
+      // three honours flatShading on any lit material; MeshToonMaterial's parameter type omits it.
+      const material =
+        layer.name === 'glow'
+          ? new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide })
+          : Object.assign(
+              flatMaterial(gradient, {
+                side: layer.name === 'roads' || layer.name === 'ground' ? THREE.FrontSide : THREE.DoubleSide,
+                polygonOffset: layer.name === 'ground',
+                polygonOffsetFactor: layer.name === 'ground' ? -1 : 0,
+                polygonOffsetUnits: layer.name === 'ground' ? -2 : 0,
+              }),
+              { flatShading: !layer.normals },
+            );
+      material.onBeforeCompile = (shader) => dequantize(shader, layer);
+      const words = unitWords(bin, layer);
+      const bounds = unitBounds(bin, layer);
+      const colliders = colliderWords(bin, layer);
+      let c = 0;
+      for (let u = 0; u < bounds.length / UNIT_BOUNDS; u++) {
+        const unit = decodeUnit(bin, words, u);
+        // The build writes colliders in unit order; each takes its tile's run of the unit.
+        for (; c < colliders.length / COLLIDER_WORDS && colliders[c * COLLIDER_WORDS] === u; c++) {
+          const tile = colliderTriangles(unit, layer, colliders, c);
+          const collider = physics.createCollider(
+            RAPIER.ColliderDesc.trimesh(tile.vertices, tile.indices, RAPIER.TriMeshFlags.FIX_INTERNAL_EDGES).setFriction(0.7),
+            staticBody,
+          );
+          // The physics world holds its own copy of the triangles; the collider's JS-side shape
+          // cache would pin these arrays for good (Rapier refills it from the world if it is read).
+          collider['_shape'] = null;
+          yield;
+        }
+        const [x0, y0, z0, x1, y1, z1, range] = bounds.subarray(u * UNIT_BOUNDS, (u + 1) * UNIT_BOUNDS);
+        const box = new THREE.Box3(new THREE.Vector3(x0, y0, z0), new THREE.Vector3(x1, y1, z1));
+        const mesh = new THREE.Mesh(unitGeometry(unit, box), material);
+        mesh.receiveShadow = layer.receiveShadow;
+        group.add(mesh);
+        units.add(mesh, box, range);
+        yield;
+      }
+    }
+    group.add(signGroup(meta.signs, anisotropy));
+    group.add(lamps.group);
+    yield;
+    for (let i = 0; i < meta.blocks.length; i++) {
+      const block = meta.blocks[i];
+      const body = physics.createRigidBody(
+        RAPIER.RigidBodyDesc.fixed()
+          .setTranslation(block.x, (block.y0 + block.y1) / 2, block.z)
+          .setRotation(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), block.yaw)),
+      );
+      physics.createCollider(RAPIER.ColliderDesc.cuboid(block.hz, (block.y1 - block.y0) / 2, block.hx).setFriction(0.8), body);
+      if ((i + 1) % BLOCKS_PER_STEP === 0) yield;
+    }
   }
   return {
     group,
+    steps: steps(),
     update(camera) {
-      for (const t of tiles) t.mesh.visible = t.box.distanceToPoint(camera) < t.range;
+      units.update(camera);
       lamps.luminaire.emissiveIntensity = NIGHT.value * LAMP_GLOW;
     },
   };

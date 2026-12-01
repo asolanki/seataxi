@@ -6,8 +6,9 @@ import { parkPropParts, parkPropScale } from './parkprops';
 import { buildSigns, type SignAtlas, type SignData } from './signs';
 import type { Neighborhood, StreetNetwork } from './streets';
 import { createWater, type Water } from './water';
-import { createFarField, type FarLayer } from './farfield';
+import { createFarField } from './farfield';
 import { createRegion, type RegionMeta } from './highways';
+import { meshDecoderReady, type PackedLayerMeta } from './meshpack';
 import {
   decodeStreamTile, RESIDENT_RADIUS, StreamWorld, tileDistance,
   type BufferView, type HeightSampler, type StreamStats, type StreamTileData, type StreamTileMeta,
@@ -41,7 +42,7 @@ export interface MapMeta {
   /** The streamed core: tile size and every tile's id, min corner and compressed size. */
   tiles: { size: number; list: StreamTileMeta[] };
   /** Present when the build had far-field data; fetched after the core ring is in. */
-  far: FarLayerMeta[] | null;
+  far: PackedLayerMeta[] | null;
   /** The deferred highway region outside AREA; fetched with the far field. */
   region: RegionMeta | null;
   spawn: { x: number; z: number; yaw: number };
@@ -63,18 +64,6 @@ export interface MapMeta {
   /** Monorail beam tops (x, y, z per point), one polyline per track. */
   monorail: number[][];
   attribution: string;
-}
-
-/** A deferred far-field layer: positions quantized over the whole (city-scale) layer. */
-export interface FarLayerMeta {
-  pos: BufferView;
-  col: BufferView;
-  idx: BufferView;
-  /** Per tile: index start, index count, bounds min xyz, bounds max xyz, draw distance. */
-  tiles: BufferView;
-  min: [number, number, number];
-  scale: [number, number, number];
-  receiveShadow: boolean;
 }
 
 /** The decoded core map rasters. Geometry and street surfaces arrive with the stream tiles. */
@@ -153,7 +142,7 @@ export interface MapRuntime {
 const LAMP_GLOW = new THREE.Color('#ffc978'); // sodium-ish warm white
 const LAMP_GLOW_INTENSITY = 1.6;
 
-/** Yield to the next animation frame so deferred work lands between frames, not inside one. */
+/** Yield until just after the next animation frame, so deferred work runs as its own task between frames. */
 async function nextFrame(): Promise<void> {
   await new Promise<void>((resolve) => {
     // Background tabs throttle requestAnimationFrame to nothing; the timer keeps the deferred
@@ -161,9 +150,40 @@ async function nextFrame(): Promise<void> {
     const timer = setTimeout(resolve, 100);
     requestAnimationFrame(() => {
       clearTimeout(timer);
-      resolve();
+      setTimeout(resolve, 0);
     });
   });
+}
+
+/**
+ * The deferred far field and region are built between frames: half the frame interval (within
+ * these bounds, ms) in tasks of at most TASK_MS, so input is never held up long. A desktop at
+ * 60 fps gives it 8 ms a frame; a phone drawing 8 fps reaches the 60 ms cap, in three tasks.
+ */
+const SLICE_SHARE = 0.5;
+const SLICE_MIN_MS = 4;
+const SLICE_MAX_MS = 60;
+const TASK_MS = 20;
+
+/** Run a build's steps a share of every frame until they are done. */
+async function runSliced(steps: Iterator<void>): Promise<void> {
+  let last = performance.now();
+  for (;;) {
+    await nextFrame();
+    const start = performance.now();
+    let left = Math.min(Math.max((start - last) * SLICE_SHARE, SLICE_MIN_MS), SLICE_MAX_MS);
+    last = start;
+    for (;;) {
+      const t0 = performance.now();
+      const until = t0 + Math.min(left, TASK_MS);
+      do {
+        if (steps.next().done) return;
+      } while (performance.now() < until);
+      left -= performance.now() - t0;
+      if (left <= 0) break;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+  }
 }
 
 /** Download one stream tile (gzip on the wire, plain sibling as the fallback). */
@@ -345,25 +365,6 @@ function decodeHeights(meta: MapMeta, bin: ArrayBuffer): Float32Array {
   return heights;
 }
 
-/** Decode a deferred far-field layer (positions quantized once over the whole layer). */
-function decodeFarLayer(bin: ArrayBuffer, layer: FarLayerMeta): FarLayer {
-  const q = viewOf<Int16Array>(bin, layer.pos);
-  const pos = new Float32Array(q.length);
-  const [mx, my, mz] = layer.min;
-  const [sx, sy, sz] = layer.scale;
-  for (let i = 0; i < q.length; i += 3) {
-    pos[i] = (q[i] + 32768) * sx + mx;
-    pos[i + 1] = (q[i + 1] + 32768) * sy + my;
-    pos[i + 2] = (q[i + 2] + 32768) * sz + mz;
-  }
-  return {
-    pos,
-    col: viewOf<Uint8Array>(bin, layer.col),
-    idx: viewOf<Uint32Array>(bin, layer.idx),
-    tiles: viewOf<Float32Array>(bin, layer.tiles),
-  };
-}
-
 /** Expand the packed rasters into the shapes the game code uses. */
 function decodeMap(meta: MapMeta, bin: ArrayBuffer): MapData {
   const ground = unpack2(viewOf<Uint8Array>(bin, meta.buffers.ground), meta.ground.cols * meta.ground.rows);
@@ -408,7 +409,7 @@ export function buildMap(
   const loadFarField = () => {
     if (!meta.far && !meta.region) return Promise.resolve();
     farLoad ??= (async () => {
-      // The far field is 25 MB of wire and would starve the core tiles, whose colliders the taxi
+      // The far field is 10 MB of wire and would starve the core tiles, whose colliders the taxi
       // needs. Let the near ring settle first, then fetch both deferred worlds side by side.
       try {
         await stream.waitForArea(meta.spawn.x, meta.spawn.z);
@@ -418,34 +419,36 @@ export function buildMap(
       performance.mark('seataxi-deferred-start');
       const farBin = meta.far ? fetchPacked('/map/far.bin.gz', '/map/far.bin') : Promise.resolve(null);
       const regionBin = meta.region ? fetchPacked('/map/region.bin.gz', '/map/region.bin') : Promise.resolve(null);
+      // The region first: its colliders carry the freeways out of the core. Each part decodes a
+      // draw unit (or builds a collider) per step, a slice of steps per frame.
+      try {
+        const bin = await regionBin;
+        if (bin && meta.region) {
+          await meshDecoderReady;
+          const part = createRegion(scene, physics, gradient, meta.region, bin, renderer.capabilities.getMaxAnisotropy());
+          far.push(part);
+          await runSliced(part.steps);
+        }
+      } catch (error) {
+        console.warn('SeaTaxi: highway region failed to load', error);
+      }
+      performance.mark('seataxi-region-done');
       try {
         const bin = await farBin;
         if (bin && meta.far) {
-          for (const layerMeta of meta.far) {
-            // One layer per frame: each normal pass covers every vertex of that layer.
-            await nextFrame();
-            const layer = decodeFarLayer(bin, layerMeta);
-            await nextFrame();
-            const part = createFarField([{ layer, receiveShadow: layerMeta.receiveShadow }], gradient);
+          await meshDecoderReady;
+          for (const layer of meta.far) {
+            const part = createFarField(layer, bin, gradient);
             scene.add(part.group);
             if (budget) part.setRanges(budget.houseRange, budget.blockRange);
             far.push(part);
+            await runSliced(part.steps);
           }
         }
       } catch (error) {
         console.warn('SeaTaxi: far field failed to load', error);
       }
       performance.mark('seataxi-far-done');
-      try {
-        const bin = await regionBin;
-        if (bin && meta.region) {
-          await nextFrame();
-          const part = createRegion(scene, physics, gradient, meta.region, bin, renderer.capabilities.getMaxAnisotropy());
-          far.push(part);
-        }
-      } catch (error) {
-        console.warn('SeaTaxi: highway region failed to load', error);
-      }
       performance.mark('seataxi-deferred-done');
     })();
     return farLoad;

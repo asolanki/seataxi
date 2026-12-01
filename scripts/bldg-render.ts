@@ -16,6 +16,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { deflateSync } from 'node:zlib';
 import { project } from './lib/mapdata.ts';
+import { UNIT_BOUNDS, decodeUnit, meshDecoderReady, unitBounds, unitWords, type PackedLayerMeta } from '../src/meshpack.ts';
 
 const [name, boxArg, dirArg, viewsArg] = process.argv.slice(2);
 const [west, south, east, north] = boxArg.split(',').map(Number);
@@ -106,25 +107,30 @@ for (const t of meta.tiles.list) {
   }
 }
 
-// The highway region and far field (far.bin buildings, region.bin ground): interleaved xyz layers.
-interface Packed { pos: View; col: View; idx: View; min: [number, number, number]; scale: [number, number, number] }
-const far = (meta as unknown as { far?: Packed[]; region?: { layers: (Packed & { name: string })[] } | null });
-const addPacked = (file: string, layer: Packed) => {
+// The highway region and far field (far.bin buildings, region.bin ground): meshopt-encoded draw units.
+await meshDecoderReady;
+const deferred = meta as unknown as { far?: PackedLayerMeta[] | null; region?: { layers: PackedLayerMeta[] } | null };
+const addPacked = (file: string, layer: PackedLayerMeta) => {
   const raw = readFileSync(`${dir}/${file}`);
   const buf = raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength) as ArrayBuffer;
-  const q = typed(buf, layer.pos.offset, layer.pos);
-  const col = typed(buf, layer.col.offset, layer.col);
-  const idx = typed(buf, layer.idx.offset, layer.idx);
-  const P = (i: number) => [0, 1, 2].map((k) => (q[i * 3 + k] + 32768) * layer.scale[k] + layer.min[k]);
-  for (let k = 0; k < idx.length; k += 3) {
-    const [a, b, c] = [P(idx[k]), P(idx[k + 1]), P(idx[k + 2])];
-    if (!inBox(a[0], a[2]) || !inBox(b[0], b[2]) || !inBox(c[0], c[2])) continue;
-    const v = idx[k];
-    tris.push({ p: [...a, ...b, ...c], c: [col[v * 3] / 255, col[v * 3 + 1] / 255, col[v * 3 + 2] / 255] });
+  const words = unitWords(buf, layer);
+  const bounds = unitBounds(buf, layer);
+  for (let u = 0; u < bounds.length / UNIT_BOUNDS; u++) {
+    const [bx0, , bz0, bx1, , bz1] = bounds.subarray(u * UNIT_BOUNDS, u * UNIT_BOUNDS + 6);
+    if (bx0 > x1 + 20 || bx1 < x0 - 20 || bz0 > z1 + 20 || bz1 < z0 - 20) continue;
+    const { pos, col, idx } = decodeUnit(buf, words, u);
+    const P = (i: number) => [0, 1, 2].map((k) => (pos[i * 4 + k] + 32768) * layer.scale[k] + layer.min[k]);
+    for (let k = 0; k < idx.length; k += 3) {
+      const [a, b, c] = [P(idx[k]), P(idx[k + 1]), P(idx[k + 2])];
+      if (!inBox(a[0], a[2]) || !inBox(b[0], b[2]) || !inBox(c[0], c[2])) continue;
+      const v = idx[k];
+      tris.push({ p: [...a, ...b, ...c], c: [col[v * 4] / 255, col[v * 4 + 1] / 255, col[v * 4 + 2] / 255] });
+    }
   }
 };
-if (far.far?.[1]) addPacked('far.bin', far.far[1]);
-const regionGround = far.region?.layers.find((l) => l.name === 'ground');
+const farBuildings = deferred.far?.find((l) => l.name === 'farBuildings');
+if (farBuildings) addPacked('far.bin', farBuildings);
+const regionGround = deferred.region?.layers.find((l) => l.name === 'ground');
 if (regionGround) addPacked('region.bin', regionGround);
 
 // ---------- rendering ----------
