@@ -1,3 +1,4 @@
+import { DEFAULT_VOICE, MOTOR_VOICES, type MotorVoice } from './audio/motor';
 import { DRIVER_COSTS } from './lore';
 import { COARSE_POINTER } from './perf';
 import { BOUNTIES, MAX_MULTIPLIER, STREAK_WINDOW, type BountyRule } from './stunts';
@@ -33,10 +34,12 @@ export interface Settings {
   quality: Quality;
   /** 0..1 */
   volume: number;
+  /** The motor sound the taxi's speaker plays (audio/motor.ts). */
+  voice: MotorVoice;
 }
 
 const STORAGE_KEY = 'seataxi.settings';
-const DEFAULTS: Settings = { quality: 'auto', volume: 0.8 };
+const DEFAULTS: Settings = { quality: 'auto', volume: 0.8, voice: DEFAULT_VOICE };
 
 /** Auto picks the render tier from the device (perf.ts); Phone is that tier for a phone, selectable anywhere. */
 const QUALITY_LABELS: Record<Quality, string> = {
@@ -53,6 +56,7 @@ function load(): Settings {
     return {
       quality: s.quality && s.quality in QUALITY_LABELS ? s.quality : DEFAULTS.quality,
       volume: typeof s.volume === 'number' ? Math.min(1, Math.max(0, s.volume)) : DEFAULTS.volume,
+      voice: s.voice && s.voice in MOTOR_VOICES ? s.voice : DEFAULTS.voice,
     };
   } catch {
     return { ...DEFAULTS };
@@ -88,6 +92,11 @@ export class Menu {
     const volume = this.root.querySelector<HTMLInputElement>('#volume')!;
     volume.value = String(Math.round(this.settings.volume * 100));
     volume.addEventListener('input', () => this.set({ volume: Number(volume.value) / 100 }));
+
+    const voice = this.root.querySelector<HTMLSelectElement>('#voice')!;
+    for (const [value, label] of Object.entries(MOTOR_VOICES)) voice.add(new Option(label, value));
+    voice.value = this.settings.voice;
+    voice.addEventListener('change', () => this.set({ voice: voice.value as MotorVoice }));
 
     this.root.querySelector('#resume')!.addEventListener('click', () => this.close());
     this.dailyPlay.addEventListener('click', () => this.onDailyPlay?.());

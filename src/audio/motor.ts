@@ -19,9 +19,9 @@ import { clamp01, Nodes, Rng } from './nodes';
  */
 
 export const MOTOR_VOICES = {
-  robotaxi: 'SeaTaxi Hum (factory)',
-  cab: 'Yellow Cab (V8 over the speaker)',
-  turbine: 'Jet (voids the lease)',
+  robotaxi: 'SeaTaxi Hum™ (factory)',
+  cab: 'Yellow Cab (a V8, through the pedestrian speaker)',
+  turbine: 'Turbine (voids the lease)',
 } as const;
 export type MotorVoice = keyof typeof MOTOR_VOICES;
 export const DEFAULT_VOICE: MotorVoice = 'robotaxi';
@@ -140,7 +140,7 @@ const SPECS: Record<MotorVoice, Spec> = {
     formants: [[320, 1.6, 7], [1100, 2.5, 7], [2600, 3, 4]],
     bright: [8, 12], drive: [0.12, 0.35], sub: [0.5, 0.25], growl: [1, 0.05, 0.35],
     whineLoad: [12, 0.03], whineRegen: [16, 0.035], rush: [8, 1.2, 0.02, 0.12], pops: 0,
-    level: [0.45, 0.45, 1], shift: [0.55, 0.12],
+    level: [0.75, 0.6, 1], shift: [0.55, 0.12],
   },
   // A cross-plane V8 with five short gears, a lumpy E1 idle, a blower whine and overrun pops: the
   // fleet's joke, piped through the robotaxi's pedestrian speaker. Shifts land on B3 and drop to E3.
@@ -174,6 +174,10 @@ const FADE = 0.02; // voice switch: fade out with this time constant…
 const SWAP_AFTER = 0.12; // …swap the voice this long after, then fade back in
 const CHOP_LEVEL = 0.25;
 const SHAPER_K = 3;
+const LEVEL_REF_HZ = 150;
+const LEVEL_COMP = 0.9;
+const LEVEL_COMP_MIN = 0.45;
+const LEVEL_COMP_MAX = 1.5;
 
 export class Motor {
   private readonly pitch: ConstantSourceNode;
@@ -363,8 +367,11 @@ export class Motor {
     } else if (this.chopping) this.shift.gain.setTargetAtTime(1, t, 0.01);
     this.chopping = chop;
 
+    // Higher notes push more harmonics into the ear's sensitive range; trim them so a cruise at
+    // 120 mph is about as loud as one at 30 (the road and wind carry the speed).
+    const comp = Math.min(LEVEL_COMP_MAX, Math.max(LEVEL_COMP_MIN, (note / LEVEL_REF_HZ) ** -LEVEL_COMP));
     const rolling = clamp01(v / 8);
-    const level = sp.level[2] * (sp.level[0] + (1 - sp.level[0]) * rolling) * (sp.level[1] + (1 - sp.level[1]) * effort + 0.25 * s.regen);
+    const level = comp * sp.level[2] * (sp.level[0] + (1 - sp.level[0]) * rolling) * (sp.level[1] + (1 - sp.level[1]) * effort + 0.25 * s.regen);
     this.level.gain.setTargetAtTime(level, t, SMOOTH);
     this.drive.gain.setTargetAtTime(sp.drive[0] + sp.drive[1] * effort, t, SMOOTH);
     this.lowpass.frequency.setTargetAtTime(Math.min(12000, note * (sp.bright[0] + sp.bright[1] * effort)), t, SMOOTH);
