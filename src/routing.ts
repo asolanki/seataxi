@@ -1,66 +1,49 @@
-export interface RouteGraph {
-  /** Road surface positions: x, y, z in meters. */
-  nodes: [number, number, number][];
-  edges: [number, number][];
-  /**
-   * Typical speed (m/s) at each node. A hop costs its length over the mean of its ends' speeds,
-   * so a long trip takes I-5 the way a driver would. Optional: a graph without it routes by
-   * distance alone, as every graph did before the highways.
-   */
-  speed?: number[];
-}
-export interface Place { name: string; node: number }
+import type { RouteGraph } from './tables';
 
-/** Speed of a node the builder left unlabelled, and the slowest a hop can be costed at. */
-const DEFAULT_SPEED = 10;
+/** A fare stop: its route node, and the node a waiting rider faces (their street's next node). */
+export interface Place { name: string; node: number; face: number }
+
+/** The slowest a hop can be costed at (m/s). */
 const MIN_SPEED = 3;
 
 /** Routing follows shared OSM junctions, never geometric crossings of overpasses. */
 export class Router {
-  private readonly neighbours: number[][];
   private readonly cost: Float64Array;
   private readonly parent: Int32Array;
   private readonly closed: Uint8Array;
   private readonly heap: number[] = [];
   private readonly scores: number[] = [];
-  /** Fastest node speed: the admissible scale for A*'s remaining-distance estimate. */
-  private readonly fastest: number;
 
   constructor(readonly graph: RouteGraph) {
-    this.neighbours = graph.nodes.map(() => []);
-    for (const [a, b] of graph.edges) this.neighbours[a].push(b);
-    this.cost = new Float64Array(graph.nodes.length);
-    this.parent = new Int32Array(graph.nodes.length);
-    this.closed = new Uint8Array(graph.nodes.length);
-    this.fastest = graph.speed?.reduce((fast, v) => (v > fast ? v : fast), DEFAULT_SPEED) ?? DEFAULT_SPEED;
+    this.cost = new Float64Array(graph.count);
+    this.parent = new Int32Array(graph.count);
+    this.closed = new Uint8Array(graph.count);
   }
 
   nearest(x: number, z: number): number {
+    const pos = this.graph.pos;
     let best = -1, distance = Infinity;
-    for (let i = 0; i < this.graph.nodes.length; i++) {
-      const p = this.graph.nodes[i];
-      const d = (p[0] - x) ** 2 + (p[2] - z) ** 2;
+    for (let i = 0; i < this.graph.count; i++) {
+      const d = (pos[i * 3] - x) ** 2 + (pos[i * 3 + 2] - z) ** 2;
       if (d < distance) { distance = d; best = i; }
     }
     return best;
   }
 
   private length(a: number, b: number) {
-    const p = this.graph.nodes[a], q = this.graph.nodes[b];
-    return Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+    const pos = this.graph.pos;
+    return Math.hypot(pos[a * 3] - pos[b * 3], pos[a * 3 + 1] - pos[b * 3 + 1], pos[a * 3 + 2] - pos[b * 3 + 2]);
   }
 
   /** Seconds to drive one hop: its length over the mean of the two ends' typical speeds. */
   private hop(a: number, b: number) {
     const speed = this.graph.speed;
-    if (!speed) return this.length(a, b);
-    const mean = ((speed[a] ?? DEFAULT_SPEED) + (speed[b] ?? DEFAULT_SPEED)) / 2;
-    return this.length(a, b) / Math.max(MIN_SPEED, mean);
+    return this.length(a, b) / Math.max(MIN_SPEED, (speed[a] + speed[b]) / 2);
   }
 
   /** A*'s straight-line estimate at the fastest speed in the graph: never an overestimate. */
   private estimate(a: number, b: number) {
-    return this.length(a, b) / this.fastest;
+    return this.length(a, b) / this.graph.fastest;
   }
 
   distance(path: readonly number[]): number {
@@ -70,7 +53,8 @@ export class Router {
   }
 
   route(from: number, to: number): number[] {
-    if (!this.graph.nodes[from] || !this.graph.nodes[to]) return [];
+    const { count, first, next } = this.graph;
+    if (!(from >= 0 && from < count && to >= 0 && to < count)) return [];
     this.cost.fill(Infinity); this.parent.fill(-1); this.closed.fill(0);
     this.heap.length = this.scores.length = 0;
     this.cost[from] = 0;
@@ -84,12 +68,13 @@ export class Router {
         return path.reverse();
       }
       this.closed[at] = 1;
-      for (const next of this.neighbours[at]) {
-        const cost = this.cost[at] + this.hop(at, next);
-        if (cost >= this.cost[next]) continue;
-        this.cost[next] = cost;
-        this.parent[next] = at;
-        this.push(next, cost + this.estimate(next, to));
+      for (let e = first[at]; e < first[at + 1]; e++) {
+        const node = next[e];
+        const cost = this.cost[at] + this.hop(at, node);
+        if (cost >= this.cost[node]) continue;
+        this.cost[node] = cost;
+        this.parent[node] = at;
+        this.push(node, cost + this.estimate(node, to));
       }
     }
     return [];

@@ -1,13 +1,10 @@
+import { cellKey, LOOKUP_CELL, type CellGrid, type Streets } from './tables';
+
 /**
  * Street-name lookup over the exported street network: which street the car is on, the next
- * cross street ahead, and the neighborhood. A uniform grid keeps each query to a handful of
- * segments.
+ * cross street ahead, and the neighborhood. The build's 24 m segment grid keeps each query to a
+ * handful of segments; a segment is named by its first point in `streets.pts`.
  */
-
-export interface StreetNetwork {
-  names: string[];
-  roads: { n: number; k: number; w: number; b: number; o: number; h: string; p: number[] }[];
-}
 
 export interface Neighborhood {
   name: string;
@@ -16,7 +13,6 @@ export interface Neighborhood {
   maxR?: number;
 }
 
-const CELL = 24;
 const COMPASS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
 /** |cos| between heading and street below which the car is crossing or turning, not driving along it. */
 const LANE_ALIGN = 0.7;
@@ -35,41 +31,18 @@ function fallbackName(highway: string): string {
 }
 
 export class StreetLookup {
-  private readonly grid = new Map<number, number[]>();
-  /** Per segment: x1, z1, x2, z2. */
-  private readonly segs: number[] = [];
-  private readonly segRoad: number[] = [];
   /** The last road we named: at an intersection the cross street must not steal the HUD. */
   private current = -1;
 
   constructor(
-    private readonly net: StreetNetwork,
+    private readonly net: Streets,
+    private readonly grid: CellGrid,
     private readonly hoods: Neighborhood[],
-  ) {
-    net.roads.forEach((road, r) => {
-      const pad = road.w / 2 + 4;
-      for (let i = 2; i < road.p.length; i += 2) {
-        const [x1, z1, x2, z2] = [road.p[i - 2], road.p[i - 1], road.p[i], road.p[i + 1]];
-        const id = this.segRoad.push(r) - 1;
-        this.segs.push(x1, z1, x2, z2);
-        const c0 = Math.floor((Math.min(x1, x2) - pad) / CELL);
-        const c1 = Math.floor((Math.max(x1, x2) + pad) / CELL);
-        const r0 = Math.floor((Math.min(z1, z2) - pad) / CELL);
-        const r1 = Math.floor((Math.max(z1, z2) + pad) / CELL);
-        for (let cz = r0; cz <= r1; cz++) {
-          for (let cx = c0; cx <= c1; cx++) {
-            const key = this.key(cx, cz);
-            const list = this.grid.get(key);
-            if (list) list.push(id);
-            else this.grid.set(key, [id]);
-          }
-        }
-      }
-    });
-  }
+  ) {}
 
-  private key(cx: number, cz: number) {
-    return (cx + 4096) * 8192 + (cz + 4096);
+  /** The grid cell under (x, z), or -1 when no segment is near. */
+  private cellAt(x: number, z: number) {
+    return this.grid.find(cellKey(Math.floor(x / LOOKUP_CELL), Math.floor(z / LOOKUP_CELL)));
   }
 
   /**
@@ -78,7 +51,7 @@ export class StreetLookup {
    */
   roadAt(x: number, z: number, dx: number, dz: number, slack = 3): number {
     const seg = this.segmentAt(x, z, dx, dz, slack);
-    return seg < 0 ? -1 : this.segRoad[seg];
+    return seg < 0 ? -1 : this.net.point[seg];
   }
 
   /**
@@ -89,15 +62,16 @@ export class StreetLookup {
   laneAt(x: number, z: number, dx: number, dz: number): 'ok' | 'oncoming' | 'wrongWay' | 'offRoad' {
     const seg = this.segmentAt(x, z, dx, dz, 0);
     if (seg < 0) return 'offRoad';
-    const road = this.net.roads[this.segRoad[seg]];
-    const o = seg * 4;
-    const [x1, z1, x2, z2] = [this.segs[o], this.segs[o + 1], this.segs[o + 2], this.segs[o + 3]];
+    const road = this.net.point[seg];
+    const pts = this.net.pts;
+    const o = seg * 2;
+    const [x1, z1, x2, z2] = [pts[o], pts[o + 1], pts[o + 2], pts[o + 3]];
     const vx = x2 - x1, vz = z2 - z1;
     const len = Math.hypot(vx, vz) || 1;
     const along = (vx * dx + vz * dz) / len;
     if (Math.abs(along) < LANE_ALIGN) return 'ok';
-    if (road.o) return along < 0 ? 'wrongWay' : 'ok';
-    if (road.w < CENTERLINE_MIN_WIDTH) return 'ok';
+    if (this.net.oneway[road]) return along < 0 ? 'wrongWay' : 'ok';
+    if (this.net.width[road] < CENTERLINE_MIN_WIDTH) return 'ok';
     const t = Math.max(0, Math.min(1, ((x - x1) * vx + (z - z1) * vz) / (len * len)));
     // Right of travel in map space (+x east, +z south) is (-dz, dx); taken along the street.
     const side = ((x - (x1 + vx * t)) * -vz + (z - (z1 + vz * t)) * vx) / len * Math.sign(along);
@@ -107,18 +81,23 @@ export class StreetLookup {
   private segmentAt(x: number, z: number, dx: number, dz: number, slack: number): number {
     let best = -1;
     let bestScore = Infinity;
-    for (const id of this.grid.get(this.key(Math.floor(x / CELL), Math.floor(z / CELL))) ?? []) {
-      const road = this.net.roads[this.segRoad[id]];
-      const o = id * 4;
-      const [x1, z1, x2, z2] = [this.segs[o], this.segs[o + 1], this.segs[o + 2], this.segs[o + 3]];
+    const c = this.cellAt(x, z);
+    if (c < 0) return best;
+    const { pts, point, width, rank } = this.net;
+    const { start, items } = this.grid;
+    for (let k = start[c]; k < start[c + 1]; k++) {
+      const id = items[k];
+      const road = point[id];
+      const o = id * 2;
+      const [x1, z1, x2, z2] = [pts[o], pts[o + 1], pts[o + 2], pts[o + 3]];
       const vx = x2 - x1;
       const vz = z2 - z1;
       const len = Math.hypot(vx, vz) || 1;
       const t = Math.max(0, Math.min(1, ((x - x1) * vx + (z - z1) * vz) / (len * len)));
-      const beyond = Math.hypot(x - (x1 + vx * t), z - (z1 + vz * t)) - road.w / 2;
+      const beyond = Math.hypot(x - (x1 + vx * t), z - (z1 + vz * t)) - width[road] / 2;
       if (beyond > slack) continue;
       const misaligned = 1 - Math.abs((vx * dx + vz * dz) / len);
-      const score = Math.max(beyond, 0) + misaligned * 8 - road.k * 0.2;
+      const score = Math.max(beyond, 0) + misaligned * 8 - rank[road] * 0.2;
       if (score < bestScore) {
         bestScore = score;
         best = id;
@@ -129,11 +108,16 @@ export class StreetLookup {
 
   /** Is (x,z) still inside this road's asphalt? Used to keep a name through an intersection. */
   private onRoad(road: number, x: number, z: number): boolean {
-    const width = this.net.roads[road].w;
-    for (const id of this.grid.get(this.key(Math.floor(x / CELL), Math.floor(z / CELL))) ?? []) {
-      if (this.segRoad[id] !== road) continue;
-      const o = id * 4;
-      const [x1, z1, x2, z2] = [this.segs[o], this.segs[o + 1], this.segs[o + 2], this.segs[o + 3]];
+    const c = this.cellAt(x, z);
+    if (c < 0) return false;
+    const { pts, point } = this.net;
+    const { start, items } = this.grid;
+    const width = this.net.width[road];
+    for (let k = start[c]; k < start[c + 1]; k++) {
+      const id = items[k];
+      if (point[id] !== road) continue;
+      const o = id * 2;
+      const [x1, z1, x2, z2] = [pts[o], pts[o + 1], pts[o + 2], pts[o + 3]];
       const vx = x2 - x1;
       const vz = z2 - z1;
       const len2 = vx * vx + vz * vz || 1;
@@ -144,8 +128,8 @@ export class StreetLookup {
   }
 
   label(road: number): string {
-    const r = this.net.roads[road];
-    return r.n >= 0 ? this.net.names[r.n] : fallbackName(r.h);
+    const name = this.net.name[road];
+    return name >= 0 ? this.net.names[name] : fallbackName(this.net.kinds[this.net.kind[road]]);
   }
 
   /**
@@ -176,7 +160,7 @@ export class StreetLookup {
       const road = this.roadAt(px, pz, -dz, dx, 0.5);
       if (road < 0) continue;
       const name = this.label(road);
-      if (name !== current && this.net.roads[road].n >= 0) return name;
+      if (name !== current && this.net.name[road] >= 0) return name;
     }
     return null;
   }

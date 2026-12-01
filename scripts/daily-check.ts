@@ -1,13 +1,14 @@
 // Headless checks for the daily shift: variety across days, determinism of a replayed shift,
 // every start place dealing riders, the leaderboard handle rules and the API client's failure
-// modes. Needs the built map (public/map/map.json or map.json.gz). Run: pnpm check:daily
+// modes. Needs the built map (public/map/map.json and tables.bin, or their .gz). Run: pnpm check:daily
 import { existsSync, readFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
 import type { CarTelemetry } from '../src/car.ts';
 import { addDays, BoardError, checkHandle, dailyShift, fetchBoard, postScore, seattleDate, type DailyShift } from '../src/daily.ts';
 import { FareGame } from '../src/fares.ts';
 import { DAILY_STARTS, DAILY_THEMES, SCENARIOS } from '../src/lore.ts';
-import { Router, type Place, type RouteGraph } from '../src/routing.ts';
+import { Router, type Place } from '../src/routing.ts';
+import { decodeTables, type TablesMeta } from '../src/tables.ts';
 
 // fares.ts reads SeaTaxi's autonomy level from localStorage.
 const store = new Map<string, string>();
@@ -15,12 +16,13 @@ Object.assign(globalThis, {
   localStorage: { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k) },
 });
 
-const path = 'public/map/map.json';
-const raw = existsSync(path) ? readFileSync(path) : gunzipSync(readFileSync(`${path}.gz`));
-const meta = JSON.parse(raw.toString('utf8')) as { graph: RouteGraph; places: Place[] };
-const router = new Router(meta.graph);
+const load = (path: string) => (existsSync(path) ? readFileSync(path) : gunzipSync(readFileSync(`${path}.gz`)));
+const meta = JSON.parse(load('public/map/map.json').toString('utf8')) as { tables: TablesMeta; places: Place[] };
+const bin = load('public/map/tables.bin');
+const graph = decodeTables(meta.tables, bin.buffer.slice(bin.byteOffset, bin.byteOffset + bin.byteLength)).graph;
+const router = new Router(graph);
 const places = meta.places;
-const node = (n: number) => meta.graph.nodes[n];
+const node = (n: number) => [graph.pos[n * 3], graph.pos[n * 3 + 1], graph.pos[n * 3 + 2]] as const;
 
 let failures = 0;
 function check(ok: boolean, what: string) {
@@ -80,7 +82,7 @@ function scriptedShift(day: DailyShift, rides: number) {
 const today = seattleDate();
 console.log(`\nSeattle today: ${today}\n`);
 const fixed = places.find((p) => p.name === 'Westlake Center')!;
-const days = Array.from({ length: 14 }, (_, i) => dailyShift(addDays(today, i - 1), places, meta.graph));
+const days = Array.from({ length: 14 }, (_, i) => dailyShift(addDays(today, i - 1), places, graph));
 for (const day of days) {
   console.log(`${day.date}${day.date === today ? ' (today)' : ''} · start ${day.start.label} · slot ${day.slot.id} · ${day.weather.label}`);
   console.log(`  theme: ${day.theme.line}`);
@@ -99,7 +101,7 @@ check(distinct((d) => firstOffers(d, fixed, 3).join()) === 14, 'every day deals 
 
 // 2. Determinism: same day, same driving, same shift; a different day differs.
 const day = days[1];
-const a = scriptedShift(day, 6), b = scriptedShift(dailyShift(day.date, places, meta.graph), 6);
+const a = scriptedShift(day, 6), b = scriptedShift(dailyShift(day.date, places, graph), 6);
 console.log(`\nScripted replay of ${day.date} (${day.start.label}):`);
 for (const line of a) console.log(`  ${line}`);
 check(JSON.stringify(a) === JSON.stringify(b), 'replaying the same day with the same inputs gives an identical offer and ride sequence');

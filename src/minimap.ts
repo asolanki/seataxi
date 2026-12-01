@@ -74,16 +74,14 @@ export class Minimap {
 
   constructor(private readonly view: HTMLCanvasElement, meta: MapMeta, renderer: WebGLRenderer) {
     const grid = meta.terrain;
-    const frame = { x0: grid.x0, z0: grid.z0, x1: grid.x0 + (grid.cols - 1) * grid.cell, z1: grid.z0 + (grid.rows - 1) * grid.cell };
-    for (const road of meta.streets.roads) {
-      for (let i = 0; i < road.p.length; i += 2) {
-        frame.x0 = Math.min(frame.x0, road.p[i]);
-        frame.x1 = Math.max(frame.x1, road.p[i]);
-        frame.z0 = Math.min(frame.z0, road.p[i + 1]);
-        frame.z1 = Math.max(frame.z1, road.p[i + 1]);
-      }
-    }
-    this.mapFrame = frame;
+    // The core grid, widened to every road point (the build measures the roads' extent).
+    const roads = meta.tables.bounds;
+    this.mapFrame = {
+      x0: Math.min(grid.x0, roads.x0),
+      z0: Math.min(grid.z0, roads.z0),
+      x1: Math.max(grid.x0 + (grid.cols - 1) * grid.cell, roads.x1),
+      z1: Math.max(grid.z0 + (grid.rows - 1) * grid.cell, roads.z1),
+    };
     this.gl = new MapGL(renderer);
     // The two canvases stay for layout and input only; the HTML default backing store (300 x 150)
     // would hold 180 KB each for nothing.

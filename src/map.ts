@@ -4,7 +4,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { NIGHT, flatMaterial } from './materials';
 import { parkPropParts, parkPropScale } from './parkprops';
 import { buildSigns, type SignAtlas, type SignData } from './signs';
-import type { Neighborhood, StreetNetwork } from './streets';
+import type { Neighborhood } from './streets';
 import { createWater, type Water } from './water';
 import { createFarField } from './farfield';
 import { createRegion, type RegionMeta } from './highways';
@@ -13,7 +13,8 @@ import {
   decodeStreamTile, RESIDENT_RADIUS, StreamWorld, tileDistance,
   type BufferView, type HeightSampler, type StreamStats, type StreamTileData, type StreamTileMeta,
 } from './streamtiles';
-import type { Place, RouteGraph } from './routing';
+import type { Place } from './routing';
+import { decodeDeltas, decodeTables, POS_SCALE, TREE_SIZE_SCALE, viewOf, type MapTables, type Props, type TablesMeta } from './tables';
 import { decodeVectorMap, type VectorMap } from './vectormap';
 
 /**
@@ -49,18 +50,13 @@ export interface MapMeta {
   signs: SignData[];
   /** Slot table of the prebaked blade atlas, public/map/signs.bin. */
   signAtlas: SignAtlas;
-  /** t: 0 broadleaf, 1 conifer, 2 shrub. c: colour class (LEAF_COLORS / NEEDLE_COLORS); absent = default. */
-  trees: { x: number; y: number; z: number; s: number; t: number; r: number; c?: number }[];
-  signals: { x: number; y: number; z: number; r: number }[];
-  lamps: { x: number; y: number; z: number; r: number }[];
-  hydrants: { x: number; y: number; z: number; r: number }[];
-  bins: { x: number; y: number; z: number; r: number }[];
   /** Park furniture and play equipment, flat `[kind, x, y, z, yaw, size]` tuples (PARK_PROPS). */
   parkProps: number[];
-  streets: StreetNetwork;
   neighborhoods: Neighborhood[];
-  graph: RouteGraph;
+  /** Fare stops: a route node, and the node a waiting rider faces. */
   places: Place[];
+  /** The route graph, streets, their lookup grids and the street props, in tables.bin. */
+  tables: TablesMeta;
   /** Monorail beam tops (x, y, z per point), one polyline per track. */
   monorail: number[][];
   attribution: string;
@@ -81,6 +77,7 @@ export interface MapData {
 export interface MapPayload {
   meta: MapMeta;
   data: MapData;
+  tables: MapTables;
   /** The spawn ring's tiles, decoded before the first frame so the taxi lands on a built street. */
   tiles: StreamTileData[];
   /** performance.now() when the map had finished downloading and decoding. */
@@ -178,9 +175,9 @@ function fetchStreamTile(tile: StreamTileMeta): Promise<ArrayBuffer> {
 }
 
 /**
- * Download and decode the playable map: the index, the heightfield and the spawn ring's tiles.
- * The index arrives first, so the spawn tiles download in parallel with map.bin. The rest of the
- * city streams after the first frame; the far field is not part of this call.
+ * Download and decode the playable map: the index, the heightfield, the lookup tables and the
+ * spawn ring's tiles. The index arrives first, so the spawn tiles download in parallel with
+ * map.bin. The rest of the city streams after the first frame; the far field is not part of this call.
  */
 export async function loadMap(report?: LoadReport): Promise<MapPayload> {
   // The index is small and arrives first; it carries the decoded size of the geometry file, which
@@ -199,6 +196,7 @@ export async function loadMap(report?: LoadReport): Promise<MapPayload> {
     return meta;
   });
   const binPromise = fetchPacked('/map/map.bin.gz', '/map/map.bin', tracked, 'Downloading Seattle', () => decodedBytes);
+  const tablesPromise = fetchPacked('/map/tables.bin.gz', '/map/tables.bin');
   const meta = await metaPromise;
   // The spawn ring is what the first frame needs: its buildings, decks, colliders and the street
   // surface under the taxi. Fetch it while map.bin is still in flight.
@@ -212,12 +210,13 @@ export async function loadMap(report?: LoadReport): Promise<MapPayload> {
     return decodeStreamTile(buffer, tile);
   }));
   // The spawn tiles' colliders decode with the meshopt decoder when they are attached.
-  const [bin, tiles] = await Promise.all([binPromise, tilesPromise, meshDecoderReady]);
+  const [bin, tiles, tablesBin] = await Promise.all([binPromise, tilesPromise, tablesPromise, meshDecoderReady]);
   report?.(lastLoaded, lastTotal, 'Unpacking the map');
   const data = decodeMap(meta, bin);
+  const tables = decodeTables(meta.tables, tablesBin);
   report?.(lastLoaded, lastTotal, 'Warming up the lidar');
   performance.mark('seataxi-map-loaded');
-  return { meta, data, tiles, loadedAt: performance.now() };
+  return { meta, data, tables, tiles, loadedAt: performance.now() };
 }
 
 /** Download and decode the minimap's and full map's vector data (public/map/vector.bin). */
@@ -295,39 +294,6 @@ async function fetchJson(gzPath: string, plainPath: string): Promise<MapMeta> {
   return JSON.parse(new TextDecoder().decode(bytes)) as MapMeta;
 }
 
-/** Typed-array view of one packed buffer (sections are 4-byte aligned by the build). */
-function viewOf<T extends Int16Array | Uint16Array | Uint8Array | Uint32Array | Float32Array>(bin: ArrayBuffer, b: BufferView): T {
-  switch (b.type) {
-    case 'Int16Array': return new Int16Array(bin, b.offset, b.length) as T;
-    case 'Uint16Array': return new Uint16Array(bin, b.offset, b.length) as T;
-    case 'Uint32Array': return new Uint32Array(bin, b.offset, b.length) as T;
-    case 'Float32Array': return new Float32Array(bin, b.offset, b.length) as T;
-    default: return new Uint8Array(bin, b.offset, b.length) as T;
-  }
-}
-
-/**
- * Undo the build's delta byte planes: each plane holds one byte of the difference from the
- * previous element, so accumulations rebuild the exact Int16 positions or Uint16/Uint32 indices.
- */
-function decodeDeltas(bin: ArrayBuffer, b: BufferView): Int16Array | Uint16Array | Uint32Array {
-  const { width, count, signed } = b.packed!;
-  const bytes = viewOf<Uint8Array>(bin, b);
-  const mask = width === 2 ? 0xffff : 0xffffffff;
-  const accumulate = (out: Uint16Array | Uint32Array | Int16Array) => {
-    let previous = 0;
-    for (let i = 0; i < count; i++) {
-      let delta = 0;
-      for (let k = 0; k < width; k++) delta |= bytes[k * count + i] << (8 * k);
-      previous = (previous + delta) & mask;
-      out[i] = previous;
-    }
-    return out;
-  };
-  if (signed) return accumulate(new Int16Array(count)) as Int16Array;
-  return width === 2 ? accumulate(new Uint16Array(count)) as Uint16Array : accumulate(new Uint32Array(count)) as Uint32Array;
-}
-
 /** Expand four 2-bit cells per byte. */
 function unpack2(packed: Uint8Array, n: number): Uint8Array {
   const out = new Uint8Array(n);
@@ -345,7 +311,7 @@ function unpack1(packed: Uint8Array, n: number): Uint8Array {
 /** Undo the row-major Uint16 delta encoding and scale the coarse heights in one pass. */
 function decodeHeights(meta: MapMeta, bin: ArrayBuffer): Float32Array {
   const source = meta.buffers.heights;
-  const q = source.packed ? decodeDeltas(bin, source) as Uint16Array : viewOf<Uint16Array>(bin, source);
+  const q = source.packed ? decodeDeltas(bin, 0, source) as Uint16Array : viewOf<Uint16Array>(bin, 0, source);
   const { y0, yScale } = meta.terrain;
   const heights = new Float32Array(q.length);
   for (let i = 0; i < q.length; i++) heights[i] = y0 + q[i] * yScale;
@@ -354,10 +320,10 @@ function decodeHeights(meta: MapMeta, bin: ArrayBuffer): Float32Array {
 
 /** Expand the packed rasters into the shapes the game code uses. */
 function decodeMap(meta: MapMeta, bin: ArrayBuffer): MapData {
-  const ground = unpack2(viewOf<Uint8Array>(bin, meta.buffers.ground), meta.ground.cols * meta.ground.rows);
-  const footprints = unpack1(viewOf<Uint8Array>(bin, meta.buffers.footprints), meta.terrain.cols * meta.terrain.rows);
+  const ground = unpack2(viewOf<Uint8Array>(bin, 0, meta.buffers.ground), meta.ground.cols * meta.ground.rows);
+  const footprints = unpack1(viewOf<Uint8Array>(bin, 0, meta.buffers.footprints), meta.terrain.cols * meta.terrain.rows);
   // A copy, so the 6 MB map.bin buffer is not kept alive by a view into it.
-  const shore = new Uint8Array(viewOf<Uint8Array>(bin, meta.buffers.shore));
+  const shore = new Uint8Array(viewOf<Uint8Array>(bin, 0, meta.buffers.shore));
   return { heights: decodeHeights(meta, bin), ground, shore, footprints };
 }
 
@@ -366,7 +332,7 @@ export function buildMap(
   physics: RAPIER.World,
   gradient: THREE.Texture,
   renderer: THREE.WebGLRenderer,
-  { meta, data, tiles }: MapPayload,
+  { meta, data, tables, tiles }: MapPayload,
   sunDir: THREE.Vector3,
   horizon: THREE.Color,
 ): MapRuntime {
@@ -383,7 +349,7 @@ export function buildMap(
   const water = createWater(data.shore, meta.terrain, meta.shore, sunDir, horizon, meta.lakes, meta.lakeLevel);
   scene.add(water.mesh);
   if (water.lake) scene.add(water.lake);
-  const props = scenery(meta, gradient);
+  const props = scenery(tables.props, meta.parkProps, gradient);
   scene.add(props.group);
   // The blade atlas (about 1 MB gzip) arrives on its own; the posts stand meanwhile.
   scene.add(buildSigns(meta.signs, meta.signAtlas, fetchPacked('/map/signs.bin.gz', '/map/signs.bin'), renderer.capabilities.getMaxAnisotropy()));
@@ -521,7 +487,7 @@ interface PropTile {
  * shadow frustum) are culled, tiles beyond PROP_RANGE switch off, and canopy swaps to a cheap
  * silhouette away from the car.
  */
-function scenery(meta: MapMeta, gradient: THREE.Texture): { group: THREE.Group; update(camera: THREE.Vector3): void; setNight(n: number): void; setShadowRange(m: number): void } {
+function scenery(props: Props, parkProps: number[], gradient: THREE.Texture): { group: THREE.Group; update(camera: THREE.Vector3): void; setNight(n: number): void; setShadowRange(m: number): void } {
   const group = new THREE.Group();
   const draws: PropDraw[] = [];
   const up = new THREE.Vector3(0, 1, 0);
@@ -689,56 +655,59 @@ function scenery(meta: MapMeta, gradient: THREE.Texture): { group: THREE.Group; 
   // default mix; shrubs without a class are glossy evergreens.
   const LEAF_COLORS = ['', '#cf7a25', '#a8402f', '#d9b23a', '#9a6232', '#2e5a3a', '#b4743a', '#b79a58', '#4e8040'].map((c) => (c ? new THREE.Color(c) : null));
   const NEEDLE_COLORS = ['', '#3d6560', '#477a3c', '#b4742f'].map((c) => (c ? new THREE.Color(c) : null));
-  for (const t of meta.trees) {
-    const tile = bucketAt(t.x, t.z);
-    const shade = 0.9 + ((t.r * 977) % 1) * 0.2;
-    if (t.t === 2) {
+  const trees = props.trees;
+  for (let i = 0; i < trees.count; i++) {
+    const x = trees.x[i] / POS_SCALE, y = trees.y[i] / POS_SCALE, z = trees.z[i] / POS_SCALE;
+    const s = trees.s[i] / TREE_SIZE_SCALE, r = trees.r[i] / TREE_SIZE_SCALE, c = trees.c[i];
+    const tile = bucketAt(x, z);
+    const shade = 0.9 + ((r * 977) % 1) * 0.2;
+    if (trees.t[i] === 2) {
       // A shrub: no trunk, a squat bush standing on the ground.
-      const crown = 2 * t.s;
+      const crown = 2 * s;
       tile.leafy.push({
-        x: t.x, z: t.z,
-        matrix: at(t.x, t.y - 0.02, t.z, t.r, new THREE.Vector3(crown, crown * 0.8, crown)),
-        color: (LEAF_COLORS[t.c ?? 5] ?? LEAF_COLORS[5]!).clone().multiplyScalar(shade),
+        x, z,
+        matrix: at(x, y - 0.02, z, r, new THREE.Vector3(crown, crown * 0.8, crown)),
+        color: (LEAF_COLORS[c] ?? LEAF_COLORS[5]!).clone().multiplyScalar(shade),
       });
-    } else if (t.t === 1) {
-      const h = 7 + t.s * 7;
-      const needle = t.c ? NEEDLE_COLORS[t.c] : null;
-      tile.trunks.push({ x: t.x, z: t.z, matrix: at(t.x, t.y - 0.2, t.z, t.r, new THREE.Vector3(0.9, 1.6 * t.s, 0.9)) });
+    } else if (trees.t[i] === 1) {
+      const h = 7 + s * 7;
+      const needle = c ? NEEDLE_COLORS[c] : null;
+      tile.trunks.push({ x, z, matrix: at(x, y - 0.2, z, r, new THREE.Vector3(0.9, 1.6 * s, 0.9)) });
       tile.firs.push({
-        x: t.x, z: t.z,
-        matrix: at(t.x, t.y + 1.2, t.z, t.r, new THREE.Vector3(1.9 * t.s, h / 2.4, 1.9 * t.s)),
-        color: needle ? needle.clone().multiplyScalar(shade) : new THREE.Color().setHSL(0.36 + (t.r % 0.3) * 0.1, 0.32, 0.17 + (t.s - 0.75) * 0.06),
+        x, z,
+        matrix: at(x, y + 1.2, z, r, new THREE.Vector3(1.9 * s, h / 2.4, 1.9 * s)),
+        color: needle ? needle.clone().multiplyScalar(shade) : new THREE.Color().setHSL(0.36 + (r % 0.3) * 0.1, 0.32, 0.17 + (s - 0.75) * 0.06),
       });
     } else {
-      const trunkH = 2.2 * t.s;
-      const crown = 3.6 * t.s;
-      const pick = (t.r * 1000) % 1;
-      const leaf = t.c ? LEAF_COLORS[t.c] : null;
-      tile.trunks.push({ x: t.x, z: t.z, matrix: at(t.x, t.y - 0.2, t.z, t.r, new THREE.Vector3(t.s, trunkH, t.s)) });
+      const trunkH = 2.2 * s;
+      const crown = 3.6 * s;
+      const pick = (r * 1000) % 1;
+      const leaf = c ? LEAF_COLORS[c] : null;
+      tile.trunks.push({ x, z, matrix: at(x, y - 0.2, z, r, new THREE.Vector3(s, trunkH, s)) });
       tile.leafy.push({
-        x: t.x, z: t.z,
-        matrix: at(t.x, t.y + trunkH - 0.4, t.z, t.r, new THREE.Vector3(crown, crown * 0.95, crown)),
+        x, z,
+        matrix: at(x, y + trunkH - 0.4, z, r, new THREE.Vector3(crown, crown * 0.95, crown)),
         color: leaf
           ? leaf.clone().multiplyScalar(shade)
-          : pick < 0.16 ? AUTUMN[Math.floor(pick * 18.75) % AUTUMN.length] : new THREE.Color().setHSL(0.24 + pick * 0.05, 0.42, 0.27 + (t.s - 0.75) * 0.08),
+          : pick < 0.16 ? AUTUMN[Math.floor(pick * 18.75) % AUTUMN.length] : new THREE.Color().setHSL(0.24 + pick * 0.05, 0.42, 0.27 + (s - 0.75) * 0.08),
       });
     }
   }
-  const furniture = (list: { x: number; y: number; z: number; r: number }[], geo: THREE.BufferGeometry, color: THREE.Color, glow: boolean) => {
-    for (const p of list) {
-      const tile = bucketAt(p.x, p.z);
-      (glow ? tile.soft : tile.cast).push({ geo, color, matrix: at(p.x, p.y, p.z, p.r), glow });
+  /** Posts are x, y, z, yaw per item. */
+  const furniture = (posts: Float32Array, geo: THREE.BufferGeometry, color: THREE.Color, glow: boolean) => {
+    for (let i = 0; i < posts.length; i += 4) {
+      const tile = bucketAt(posts[i], posts[i + 2]);
+      (glow ? tile.soft : tile.cast).push({ geo, color, matrix: at(posts[i], posts[i + 1], posts[i + 2], posts[i + 3]), glow });
     }
   };
   // Signals and lamp poles cast the thin street shadows; hydrants, bins and the lamp glass never
   // did, so they stay in the no-shadow batch to keep the image identical.
-  furniture(meta.signals, signalGeo, SIGNAL_COLOR, false);
-  furniture(meta.lamps, poleGeo, POLE_COLOR, false);
-  furniture(meta.lamps, luminaireGeo, POLE_COLOR, true);
-  furniture(meta.hydrants, hydrantGeo, HYDRANT_COLOR, false);
-  furniture(meta.bins, binGeo, BIN_COLOR, false);
+  furniture(props.signals, signalGeo, SIGNAL_COLOR, false);
+  furniture(props.lamps, poleGeo, POLE_COLOR, false);
+  furniture(props.lamps, luminaireGeo, POLE_COLOR, true);
+  furniture(props.hydrants, hydrantGeo, HYDRANT_COLOR, false);
+  furniture(props.bins, binGeo, BIN_COLOR, false);
   // Park furniture and play equipment: kits scaled by the build's size, baked with the lamps and bins.
-  const parkProps = meta.parkProps ?? [];
   for (let i = 0; i + 5 < parkProps.length; i += 6) {
     const [kind, x, y, z, r, size] = parkProps.slice(i, i + 6);
     const parts = parkPropParts(kind, size);

@@ -518,10 +518,9 @@ export class Challenges {
     this.progress = 0;
     this.wrong = false;
     this.wrongFor = 0;
-    const start = this.router.graph.nodes[built.startNode];
-    const finish = this.router.graph.nodes[built.finishNode];
-    this.startPin = { name: def.startLabel, x: start[0], z: start[2] };
-    this.finishPin = { name: def.finishLabel, x: finish[0], z: finish[2] };
+    const pos = this.router.graph.pos;
+    this.startPin = { name: def.startLabel, x: pos[built.startNode * 3], z: pos[built.startNode * 3 + 2] };
+    this.finishPin = { name: def.finishLabel, x: pos[built.finishNode * 3], z: pos[built.finishNode * 3 + 2] };
     this.buildMarkers(def, built);
     this.phase = 'staged';
     this.hud.hidden = false;
@@ -636,10 +635,11 @@ export class Challenges {
     if (route.length < 2) return null;
 
     const routeS: number[] = [0];
+    const pos = this.router.graph.pos;
     for (let i = 1; i < route.length; i++) {
-      const a = this.router.graph.nodes[route[i - 1]];
-      const b = this.router.graph.nodes[route[i]];
-      routeS.push(routeS[i - 1] + Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]));
+      const a = route[i - 1] * 3;
+      const b = route[i] * 3;
+      routeS.push(routeS[i - 1] + Math.hypot(pos[b] - pos[a], pos[b + 1] - pos[a + 1], pos[b + 2] - pos[a + 2]));
     }
     const total = routeS[routeS.length - 1];
     const gates: GateSpec[] = [{ node: startNode, s: 0, label: def.startLabel, kind: 'start' }];
@@ -687,11 +687,12 @@ export class Challenges {
       this.stageTimer = STAGE_NAV_STEP;
       this.refreshStageRoute();
     }
-    const p = this.router.graph.nodes[this.route[0]];
+    const pos = this.router.graph.pos;
+    const p = this.route[0] * 3;
     const car = this.car.mesh.position;
-    const d = Math.hypot(car.x - p[0], car.z - p[2]);
+    const d = Math.hypot(car.x - pos[p], car.z - pos[p + 2]);
     const speed = this.car.speed;
-    const inside = d <= START_RADIUS && Math.abs(car.y - p[1]) < GATE_HEIGHT;
+    const inside = d <= START_RADIUS && Math.abs(car.y - pos[p + 1]) < GATE_HEIGHT;
     this.startDwell = inside && speed < START_SPEED ? this.startDwell + dt : 0;
     if (this.startDwell >= START_DWELL) this.beginCountdown();
   }
@@ -737,11 +738,11 @@ export class Challenges {
 
   private trackWrongWay(dt: number) {
     if (!this.projOk || this.projSeg < 1) { this.wrongFor = 0; return; }
-    const nodes = this.router.graph.nodes;
-    const a = nodes[this.route[this.projSeg - 1]];
-    const b = nodes[this.route[this.projSeg]];
+    const pos = this.router.graph.pos;
+    const a = this.route[this.projSeg - 1] * 3;
+    const b = this.route[this.projSeg] * 3;
     const v = this.car.body.linvel();
-    const dot = v.x * (b[0] - a[0]) + v.z * (b[2] - a[2]);
+    const dot = v.x * (pos[b] - pos[a]) + v.z * (pos[b + 2] - pos[a + 2]);
     const speed = Math.hypot(v.x, v.z);
     this.wrongFor = speed > WRONG_WAY_SPEED && dot < 0 ? this.wrongFor + dt : 0;
     this.wrong = this.wrongFor > WRONG_WAY_SECONDS;
@@ -749,17 +750,17 @@ export class Challenges {
 
   private project() {
     const p = this.car.mesh.position;
-    const nodes = this.router.graph.nodes;
+    const pos = this.router.graph.pos;
     let best = Infinity;
     let seg = 1;
     let t = 0;
     for (let i = 1; i < this.route.length; i++) {
-      const a = nodes[this.route[i - 1]];
-      const b = nodes[this.route[i]];
-      const ex = b[0] - a[0], ez = b[2] - a[2];
+      const a = this.route[i - 1] * 3;
+      const b = this.route[i] * 3;
+      const ex = pos[b] - pos[a], ez = pos[b + 2] - pos[a + 2];
       const len2 = ex * ex + ez * ez || 1;
-      const k = THREE.MathUtils.clamp(((p.x - a[0]) * ex + (p.z - a[2]) * ez) / len2, 0, 1);
-      const dx = a[0] + ex * k - p.x, dz = a[2] + ez * k - p.z;
+      const k = THREE.MathUtils.clamp(((p.x - pos[a]) * ex + (p.z - pos[a + 2]) * ez) / len2, 0, 1);
+      const dx = pos[a] + ex * k - p.x, dz = pos[a + 2] + ez * k - p.z;
       const d = dx * dx + dz * dz;
       if (d >= best) continue;
       best = d;
@@ -770,9 +771,9 @@ export class Challenges {
     this.projT = t;
     this.projOk = Number.isFinite(best);
     this.projDist = Math.sqrt(best);
-    const a = nodes[this.route[seg - 1]];
-    const b = nodes[this.route[seg]];
-    this.progress = this.routeS[seg - 1] + Math.hypot(b[0] - a[0], b[2] - a[2]) * t;
+    const a = this.route[seg - 1] * 3;
+    const b = this.route[seg] * 3;
+    this.progress = this.routeS[seg - 1] + Math.hypot(pos[b] - pos[a], pos[b + 2] - pos[a + 2]) * t;
   }
 
   private checkGates() {
@@ -780,12 +781,13 @@ export class Challenges {
     if (!def) return;
     const gate = this.gates[this.nextGate];
     if (!gate) return;
-    const p = this.router.graph.nodes[gate.node];
+    const pos = this.router.graph.pos;
+    const p = gate.node * 3;
     const car = this.car.mesh.position;
     const radius = (def.wide ? WIDE_GATE_RADIUS : CITY_GATE_RADIUS) +
       (gate.kind === 'finish' ? FINISH_EXTRA_RADIUS : 0);
-    if (Math.abs(car.y - p[1]) > GATE_HEIGHT) return;
-    if (Math.hypot(car.x - p[0], car.z - p[2]) > radius) return;
+    if (Math.abs(car.y - pos[p + 1]) > GATE_HEIGHT) return;
+    if (Math.hypot(car.x - pos[p], car.z - pos[p + 2]) > radius) return;
     if (this.progress < gate.s - 35) return;
     const visual = this.markers[this.nextGate];
     if (visual) visual.passed = true;
@@ -795,7 +797,7 @@ export class Challenges {
       this.finishRun();
       return;
     }
-    this.hooks.pop(`GATE ${this.nextGate}`, new THREE.Vector3(p[0], p[1] + 4, p[2]), GATE_TEAL);
+    this.hooks.pop(`GATE ${this.nextGate}`, new THREE.Vector3(pos[p], pos[p + 1] + 4, pos[p + 2]), GATE_TEAL);
     this.nextGate++;
   }
 
@@ -865,13 +867,15 @@ export class Challenges {
     if (!this.active || !this.route.length) return;
     this.overlay.hidden = true;
     this.card.classList.remove('fresh');
-    const p = this.router.graph.nodes[this.route[0]];
-    let q = this.router.graph.nodes[this.route[1]] ?? p;
+    const pos = this.router.graph.pos;
+    const from = this.route[0];
+    let to = this.route[1] ?? from;
     // A route that begins with a duplicate node still has to point somewhere; find the first leg.
-    for (let i = 2; i < this.route.length && q === p; i++) q = this.router.graph.nodes[this.route[i]];
-    const yaw = Math.atan2(q[0] - p[0], q[2] - p[2]);
+    for (let i = 2; i < this.route.length && to === from; i++) to = this.route[i];
+    const p = from * 3, q = to * 3;
+    const yaw = Math.atan2(pos[q] - pos[p], pos[q + 2] - pos[p + 2]);
     const quat = new THREE.Quaternion().setFromAxisAngle(this.up, yaw);
-    this.car.body.setTranslation({ x: p[0], y: p[1] + 1.2, z: p[2] }, true);
+    this.car.body.setTranslation({ x: pos[p], y: pos[p + 1] + 1.2, z: pos[p + 2] }, true);
     this.car.body.setRotation(quat, true);
     this.car.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
     this.car.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
@@ -895,9 +899,9 @@ export class Challenges {
   }
 
   private createMarker(gate: GateSpec, top: string, main: string, tint: string): GateVisual {
-    const p = this.router.graph.nodes[gate.node];
+    const pos = this.router.graph.pos;
     const group = new THREE.Group();
-    group.position.set(p[0], p[1], p[2]);
+    group.position.set(pos[gate.node * 3], pos[gate.node * 3 + 1], pos[gate.node * 3 + 2]);
     const start = gate.kind === 'start';
     const finish = gate.kind === 'finish';
     const radius = start ? 12 : finish ? 10 : 8;
@@ -986,12 +990,12 @@ export class Challenges {
       return;
     }
     this.chevronPaint.uniforms.uTime.value = time;
-    const nodes = this.router.graph.nodes;
-    const a = nodes[this.route[this.projSeg - 1]];
-    const b = nodes[this.route[this.projSeg]];
-    let cx = a[0] + (b[0] - a[0]) * this.projT;
-    let cy = a[1] + (b[1] - a[1]) * this.projT;
-    let cz = a[2] + (b[2] - a[2]) * this.projT;
+    const pos = this.router.graph.pos;
+    const a = this.route[this.projSeg - 1] * 3;
+    const b = this.route[this.projSeg] * 3;
+    let cx = pos[a] + (pos[b] - pos[a]) * this.projT;
+    let cy = pos[a + 1] + (pos[b + 1] - pos[a + 1]) * this.projT;
+    let cz = pos[a + 2] + (pos[b + 2] - pos[a + 2]) * this.projT;
     let seg = this.projSeg;
     let travelled = 0;
     let count = 0;
@@ -1000,8 +1004,8 @@ export class Challenges {
       const want = CHEVRON_FIRST + k * CHEVRON_SPACING;
       let placed = false;
       while (seg < this.route.length) {
-        const q = nodes[this.route[seg]];
-        const ex = q[0] - cx, ey = q[1] - cy, ez = q[2] - cz;
+        const q = this.route[seg] * 3;
+        const ex = pos[q] - cx, ey = pos[q + 1] - cy, ez = pos[q + 2] - cz;
         const len = Math.hypot(ex, ez);
         if (len < 1e-3) { seg++; continue; }
         const need = want - travelled;
@@ -1014,7 +1018,7 @@ export class Challenges {
           break;
         }
         travelled += len;
-        cx = q[0]; cy = q[1]; cz = q[2];
+        cx = pos[q]; cy = pos[q + 1]; cz = pos[q + 2];
         seg++;
       }
       if (!placed) break;
@@ -1035,9 +1039,10 @@ export class Challenges {
     let gate = '';
     let note = '';
     if (this.phase === 'staged') {
-      const p = this.router.graph.nodes[this.route[0]];
+      const p = this.route[0] * 3;
+      const pos = this.router.graph.pos;
       const car = this.car.mesh.position;
-      const d = Math.hypot(car.x - p[0], car.z - p[2]);
+      const d = Math.hypot(car.x - pos[p], car.z - pos[p + 2]);
       clock = d >= 1000 ? `${(d / 1000).toFixed(1)} km` : `${Math.round(d)} m`;
       gate = d < START_RADIUS + 3 ? (this.car.speed < START_SPEED ? 'STOP IN THE RING' : 'SLOW DOWN TO START') : 'TO THE START';
       note = def.startLabel;

@@ -1,9 +1,9 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { HALF, type Car } from './car';
-import type { MapMeta } from './map';
 import type { StreetLookup } from './streets';
 import type { StuntContext } from './stunts';
+import { cellKey, POS_SCALE, PROP_CELL, type Props, type Streets } from './tables';
 
 /** Walls are felt out to this far beside the body (m). */
 const WALL_REACH = 1.6;
@@ -12,7 +12,8 @@ const RAY_STATIONS = [-1.5, 0, 1.5];
 /** Street furniture this close beside the body (m) is a near miss; closer than the floor is a clip. */
 const GRAZE_GAP = 0.9;
 const GRAZE_FLOOR = 0.05;
-const PROP_CELL = 8;
+/** Prop kinds in the order the build numbers them: the four post lists, then the trees. */
+const LABELS = ['lamp post', 'traffic signal', 'hydrant', 'trash can', 'street tree'];
 
 /**
  * What's around the taxi, for training-data detection: where it is, which lane it's in (and
@@ -20,33 +21,18 @@ const PROP_CELL = 8;
  * street furniture it just slipped past.
  */
 export class Surroundings {
-  private readonly props = new Map<number, number[]>(); // cell -> [x, z, kind, id, ...]
-  private readonly kinds: string[] = [];
+  /** Lamps, signals, hydrants and bins: x, y, z, yaw per post. */
+  private readonly posts: Float32Array[];
+  /** The `kind` index of service roads (alleys, parking aisles), or -1. */
+  private readonly service: number;
   private readonly ray = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 });
   private readonly fwd = new THREE.Vector3();
   private readonly right = new THREE.Vector3();
   private readonly ctx: StuntContext = { lane: 'ok', wallGap: Infinity, grazes: [], people: [], x: 0, y: 0, z: 0, alley: false };
 
-  constructor(private readonly meta: MapMeta, private readonly physics: RAPIER.World, private readonly streets: StreetLookup) {
-    let id = 0;
-    const add = (label: string, list: { x: number; z: number }[]) => {
-      const kind = this.kinds.push(label) - 1;
-      for (const p of list) {
-        const key = this.key(Math.floor(p.x / PROP_CELL), Math.floor(p.z / PROP_CELL));
-        const cell = this.props.get(key);
-        if (cell) cell.push(p.x, p.z, kind, id++);
-        else this.props.set(key, [p.x, p.z, kind, id++]);
-      }
-    };
-    add('lamp post', meta.lamps);
-    add('traffic signal', meta.signals);
-    add('hydrant', meta.hydrants);
-    add('trash can', meta.bins);
-    add('street tree', meta.trees);
-  }
-
-  private key(cx: number, cz: number) {
-    return (cx + 4096) * 8192 + (cz + 4096);
+  constructor(private readonly props: Props, private readonly net: Streets, private readonly physics: RAPIER.World, private readonly streets: StreetLookup) {
+    this.posts = [props.lamps, props.signals, props.hydrants, props.bins];
+    this.service = net.kinds.indexOf('service');
   }
 
   sense(car: Car): StuntContext {
@@ -58,7 +44,7 @@ export class Surroundings {
     ctx.x = p.x; ctx.y = p.y; ctx.z = p.z;
     // Service roads (alleys, parking aisles) are mapped streets the router never plans through.
     const road = ctx.lane === 'offRoad' ? -1 : this.streets.roadAt(p.x, p.z, fwd.x, fwd.z, 0);
-    ctx.alley = road >= 0 && this.meta.streets.roads[road].h === 'service';
+    ctx.alley = road >= 0 && this.net.kind[road] === this.service;
 
     // Walls: horizontal rays out of each side at three stations; terrain doesn't count.
     let gap = Infinity;
@@ -76,16 +62,23 @@ export class Surroundings {
 
     // Street furniture has no collider: a pass within GRAZE_GAP of the body (but not through it).
     ctx.grazes.length = 0;
+    const { grid, trees } = this.props;
     const cx = Math.floor(p.x / PROP_CELL), cz = Math.floor(p.z / PROP_CELL);
     for (let dz = -1; dz <= 1; dz++) {
       for (let dx = -1; dx <= 1; dx++) {
-        const cell = this.props.get(this.key(cx + dx, cz + dz));
-        if (!cell) continue;
-        for (let i = 0; i < cell.length; i += 4) {
-          const ox = cell[i] - p.x, oz = cell[i + 1] - p.z;
+        const c = grid.find(cellKey(cx + dx, cz + dz));
+        if (c < 0) continue;
+        for (let k = grid.start[c]; k < grid.start[c + 1]; k++) {
+          const id = grid.items[k];
+          let kind = 0;
+          let i = id;
+          while (kind < this.posts.length && i >= this.posts[kind].length / 4) i -= this.posts[kind++].length / 4;
+          const posts = kind < this.posts.length ? this.posts[kind] : null;
+          const ox = (posts ? posts[i * 4] : trees.x[i] / POS_SCALE) - p.x;
+          const oz = (posts ? posts[i * 4 + 2] : trees.z[i] / POS_SCALE) - p.z;
           if (Math.abs(ox * fwd.x + oz * fwd.z) > HALF.z + 0.3) continue;
           const lateral = Math.abs(ox * right.x + oz * right.z) - HALF.x;
-          if (lateral > GRAZE_FLOOR && lateral < GRAZE_GAP) ctx.grazes.push({ id: cell[i + 3], label: this.kinds[cell[i + 2]] });
+          if (lateral > GRAZE_FLOOR && lateral < GRAZE_GAP) ctx.grazes.push({ id, label: LABELS[kind] });
         }
       }
     }

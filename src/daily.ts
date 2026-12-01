@@ -6,7 +6,8 @@
  * leaderboard's client: handle rules and the /api/scores and /api/leaderboard calls.
  */
 import { DAILY_STARTS, DAILY_THEMES, DAILY_WEATHER, SCENARIOS, SLOTS, type DailyTheme, type DailyWeather, type Scenario, type Slot } from './lore';
-import type { Place, RouteGraph } from './routing';
+import type { Place } from './routing';
+import type { RouteGraph } from './tables';
 
 const ZONE = 'America/Los_Angeles';
 
@@ -114,10 +115,12 @@ export function dailyShift(date: string, places: readonly Place[], graph: RouteG
   const [yy, mm, dd] = date.split('-').map(Number);
   const day = Math.round(Date.UTC(yy, mm - 1, dd) / 86_400_000);
   const chosen = starts[rota(starts.length, 'starts', day)];
-  const [x, y, z] = graph.nodes[chosen.place.node];
-  const next = graph.edges.find(([a]) => a === chosen.place.node)?.[1];
-  const q = next === undefined ? null : graph.nodes[next];
-  const yaw = q ? Math.atan2(q[0] - x, q[2] - z) : 0;
+  const { pos, first, next } = graph;
+  const node = chosen.place.node;
+  const x = pos[node * 3], y = pos[node * 3 + 1], z = pos[node * 3 + 2];
+  // Face along the first hop out of the start node.
+  const q = first[node] < first[node + 1] ? next[first[node]] * 3 : -1;
+  const yaw = q >= 0 ? Math.atan2(pos[q] - x, pos[q + 2] - z) : 0;
 
   const slot = SLOTS[rota(SLOTS.length, 'slots', day)];
   const weather = weighted(DAILY_WEATHER, stream(seed, 'weather'));
