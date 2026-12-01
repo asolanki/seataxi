@@ -163,6 +163,13 @@ export interface MapView {
 /** A dot marker: world position, fill colour, radius and outline width in CSS pixels. */
 export interface MapDot { x: number; z: number; color: string; radius: number; stroke: number }
 
+/**
+ * Every map geometry carries this bounding sphere. The meshes are never frustum culled, but the
+ * renderer still sorts by bounding-sphere centre and computes a missing one from the positions,
+ * which uploadOnce has already released by then (the throw aborted the frame). Never mutated.
+ */
+const UNBOUNDED = new THREE.Sphere(new THREE.Vector3(), Infinity);
+
 /** Let three drop the CPU copy once the buffer is on the GPU (three's documented pattern for
  * static buffers; the attribute's own type does not admit the null). */
 function uploadOnce<T extends THREE.BufferAttribute>(attribute: T): T {
@@ -175,6 +182,7 @@ function quad(): THREE.InstancedBufferGeometry {
   const geometry = new THREE.InstancedBufferGeometry();
   geometry.setAttribute('corner', new THREE.Float32BufferAttribute([-1, -1, 1, -1, 1, 1, -1, 1], 2));
   geometry.setIndex([0, 1, 2, 0, 2, 3]);
+  geometry.boundingSphere = UNBOUNDED;
   return geometry;
 }
 
@@ -222,6 +230,7 @@ export class MapGL {
     const land = new THREE.BufferGeometry();
     land.setAttribute('position', new THREE.Int16BufferAttribute([-1, -1, 1, -1, 1, 1, -1, 1], 2));
     land.setIndex([0, 1, 2, 0, 2, 3]);
+    land.boundingSphere = UNBOUNDED;
     this.add(new THREE.Mesh(land, material(POLY_VS, FLAT_FS, {
       uView: { value: new THREE.Matrix3() }, uDepth: { value: DEPTH.land }, uColor: { value: rgb(COLOR.land) }, uOpacity: this.opacity, uCircle: this.circle,
     }, true)), 6);
@@ -260,6 +269,7 @@ export class MapGL {
       const geometry = new THREE.BufferGeometry();
       geometry.setAttribute('position', uploadOnce(new THREE.Int16BufferAttribute(positions, 2)));
       geometry.setIndex(uploadOnce(new THREE.Uint32BufferAttribute(index, 1)));
+      geometry.boundingSphere = UNBOUNDED;
       const mesh = new THREE.Mesh(geometry, [material(POLY_VS, FLAT_FS, {
         uView: this.viewMap, uDepth: { value: depths[l] }, uColor: { value: rgb(colors[l]) }, uOpacity: this.opacity, uCircle: this.circle,
       }, true)]);
