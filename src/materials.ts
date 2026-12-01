@@ -496,19 +496,23 @@ const STREET_GLSL = /* glsl */ `
     // Puddles: low-frequency patches stretched along the street, pooling in the gutter pan.
     // Contrast fades with distance (detail) so the noise cannot alias into sparkle.
     if (wetAmt > 0.001) {
-      float pool = sn(vec2(a * 0.37, b * 0.9)) * 0.62 + sn(vec2(a * 0.12 + 5.3, b * 0.26 - 2.7)) * 0.38;
-      pool += 0.22 * (1.0 - smoothstep(0.0, 1.4, -dRoad));
-      float puddle = smoothstep(0.58, 0.76, pool) * wetRoad * smoothstep(0.15, 0.6, wet) * mix(0.4, 1.0, detail);
       vec3 WET_V = normalize(cameraPosition - vWorld);
-      vec3 WET_N = normalize(vNormal);
       // Fake reflection: no env map or extra pass, just more sky light the more grazing the view.
-      float fres = pow(1.0 - clamp(dot(WET_N, WET_V), 0.0, 1.0), 4.0);
+      float fres = 1.0 - clamp(dot(normalize(vNormal), WET_V), 0.0, 1.0);
+      fres *= fres;
+      fres *= fres;
       float day = mix(1.0, 0.5, night);
       diffuseColor.rgb *= 1.0 - wetAmt * 0.42;
       diffuseColor.rgb += wetSky * day * fres * wetAmt * 0.7;
-      // Standing water mirrors the sky; steep views keep the asphalt showing through the water.
-      vec3 mirror = wetSky * day * (0.22 + 0.78 * fres) * 0.9;
-      diffuseColor.rgb = mix(diffuseColor.rgb, mirror, puddle * 0.75);
+      // Puddles only form on the roadway, so sidewalks and plazas skip the noise.
+      if (wetRoad > 0.01) {
+        float pool = sn(vec2(a * 0.37, b * 0.9)) * 0.62 + sn(vec2(a * 0.12 + 5.3, b * 0.26 - 2.7)) * 0.38;
+        pool += 0.22 * (1.0 - smoothstep(0.0, 1.4, -dRoad));
+        float puddle = smoothstep(0.58, 0.76, pool) * wetRoad * smoothstep(0.15, 0.6, wet) * mix(0.4, 1.0, detail);
+        // Standing water mirrors the sky; steep views keep the asphalt showing through the water.
+        vec3 mirror = wetSky * day * (0.22 + 0.78 * fres) * 0.9;
+        diffuseColor.rgb = mix(diffuseColor.rgb, mirror, puddle * 0.75);
+      }
     }
   }
 `;
@@ -538,6 +542,6 @@ export function terrainMaterial(gradient: THREE.Texture, street: StreetTextures)
     );
     shader.fragmentShader = `${STREET_HELPERS}\n${shader.fragmentShader}`.replace('#include <color_fragment>', `#include <color_fragment>\n${STREET_GLSL}`);
   };
-  material.customProgramCacheKey = () => 'seataxi-street-v4';
+  material.customProgramCacheKey = () => 'seataxi-street-v5';
   return material;
 }

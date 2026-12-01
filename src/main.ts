@@ -148,7 +148,7 @@ car.mesh.add(headlights, headlights.target);
 // Far enough for the 30 km horizon ring and the sea skirt behind it; depth precision at the near
 // city depends on the 0.3 m near plane, not on this.
 const camera = new THREE.PerspectiveCamera(62, innerWidth / innerHeight, 0.3, 60000);
-const weather = new Weather(scene, camera, sky);
+const weather = new Weather(scene, camera, sky, headlights);
 weather.set(FREE_DRIVE_WEATHER);
 const chase = new ChaseCamera(camera, physics, renderer.domElement);
 /** Screen shake, slow-mo, speed lines, boost FOV and streak pops. */
@@ -457,7 +457,7 @@ addEventListener('keydown', (e) => {
   audio.start();
   if (e.code === 'Enter' && !e.repeat && !(e.target instanceof HTMLButtonElement) && !menu.open &&
       !minimap.expanded && !challenges.racing && (game.phase === 'idle' || game.phase === 'ended')) goOnline();
-  if (e.code === 'Tab' && game.phase === 'pickup' && !menu.open) { e.preventDefault(); if (!e.repeat) game.cycleFocus(); }
+  if (e.code === 'Tab' && game.phase === 'pickup' && !menu.open) { e.preventDefault(); if (!e.repeat) { game.cycleFocus(); flashRiderKey(); } }
 });
 const placePins = map.meta.places.map((p) => ({ name: p.name, x: graph.pos[p.node * 3], z: graph.pos[p.node * 3 + 2] }));
 let mapRoute: typeof game.route | null = null;
@@ -639,6 +639,11 @@ function receiptHtml(r: RideReceipt) {
 
 /** Riders waiting: a ping each (ride-length color, portrait, fare, patience); the focused one shows their bio. */
 const offersEl = document.getElementById('offers')!;
+/** 'NEXT RIDER [Tab]' (or 'tap a rider' on touch) above the list while there is a choice to make. */
+const offersHint = document.getElementById('offers-hint')!;
+function flashRiderKey() {
+  if (game.offers.length > 1) restart(offersHint.querySelector('kbd')!, 'flash');
+}
 let offersKey = '';
 const offerDots: { x: number; z: number; color: string }[] = [];
 const seenOffers = new Set<number>();
@@ -674,6 +679,7 @@ function updateOffers() {
     minimap.setOffers(offerDots);
   }
   offersEl.hidden = game.phase !== 'pickup' || !game.offers.length;
+  offersHint.hidden = offersEl.hidden || game.offers.length < 2;
   game.offers.forEach((o, i) => {
     const li = offersEl.children[i] as HTMLElement | undefined;
     if (!li) return;
@@ -745,7 +751,7 @@ const OVERCAST_SUN_LOSS = 0.82;
  * legible: the old 4.8 km far plane swallowed it. The far field adds its own slower exponential
  * haze on top of this, pinned to it at half its reach, so the horizon ring survives to 30 km.
  */
-const FOG = { near: 600, far: 16000, overcastNear: 300, overcastFar: 8000 };
+const FOG = { near: 600, far: 16000, overcastNear: 300, overcastFar: 8000, rainNear: 120, rainFar: 1800 };
 let nightLevel = 0;
 const tint = new THREE.Color();
 const overcastTint = (pair: THREE.Color[]) => tint.lerpColors(pair[0], pair[1], nightLevel);
@@ -776,8 +782,13 @@ function applyLight() {
   // THREE.Fog copies its color, so it doesn't share HORIZON: keep it in step (the distant city
   // used to fade into daytime haze on night shifts).
   fog.color.copy(HORIZON);
-  fog.near = THREE.MathUtils.lerp(FOG.near, FOG.overcastNear, o);
-  fog.far = THREE.MathUtils.lerp(FOG.far, FOG.overcastFar, o);
+  // Rain adds mist: the far city goes soft first (drizzle ~4.5 km, a downpour under 2 km).
+  const mist = Math.sqrt(weather.rain);
+  fog.near = THREE.MathUtils.lerp(THREE.MathUtils.lerp(FOG.near, FOG.overcastNear, o), FOG.rainNear, mist);
+  fog.far = THREE.MathUtils.lerp(THREE.MathUtils.lerp(FOG.far, FOG.overcastFar, o), FOG.rainFar, mist);
+  // A full lid casts no hard shadows: they fade out, then the shadow pass stops rendering.
+  sun.shadow.intensity = 1 - THREE.MathUtils.smoothstep(o, 0.55, 0.95);
+  sun.shadow.autoUpdate = sun.shadow.intensity > 0.01 || !sun.shadow.map;
 }
 
 /** The meter rolls every frame; gains fly in from their line in the money feed, or from the receipt for fares. */
@@ -915,6 +926,7 @@ function applyTier(next: RenderTier) {
   shadowTexel = (2 * next.shadowHalf) / next.shadowMap;
   for (const part of carParts) part.mesh.castShadow = part.size >= next.shadowMinPart;
   world.setBudget(next);
+  weather.setDropBudget(next === PHONE_TIER ? 0.5 : 1);
   resolution.setTuning(next.governor);
 }
 /** A timed run clears the buses and most of the queueing traffic; free drive gets the weekday back. */
