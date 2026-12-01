@@ -5,11 +5,10 @@ import * as THREE from 'three';
 import { ChaseCamera } from './camera';
 import { Car, GRAVITY } from './car';
 import { Input } from './input';
-import { buildMap, loadMap, loadVectorMap } from './map';
+import { buildMap, fetchVectorChunk, loadMap } from './map';
 import { showLoading } from './loading';
 import { toonGradient } from './materials';
 import { Minimap } from './minimap';
-import type { VectorMap } from './vectormap';
 import { PostFX } from './post';
 import { createSky } from './sky';
 import { TireEffects } from './effects';
@@ -47,9 +46,6 @@ const MAX_STEPS_PER_FRAME = 5;
 const MS_TO_MPH = 2.23694;
 
 const loading = showLoading();
-// The maps' vector data is small and not needed for the first frame: it loads beside map.bin.
-// Dropped once handed over, so its arrays go as soon as the GPU has them.
-let vectorMap: Promise<VectorMap> | null = loadVectorMap();
 const [, map] = await Promise.all([RAPIER.init(), loadMap(loading.progress)]);
 
 const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
@@ -143,8 +139,8 @@ const post = new PostFX(renderer);
 const speedEl = document.getElementById('speed')!.firstChild as Text;
 const streets = new StreetLookup(world.districts, map.meta.neighborhoods);
 const minimap = new Minimap(document.getElementById('minimap') as HTMLCanvasElement, map.meta, renderer);
-vectorMap.then((v) => minimap.setVectorMap(v), (error) => console.warn('SeaTaxi: vector map failed to load', error));
-vectorMap = null;
+// The maps' vector data streams in 2 km chunks as the minimap and full map need them.
+minimap.setVectorSource(map.meta.vector, fetchVectorChunk);
 const streetName = document.getElementById('street-name')!;
 const streetSub = document.getElementById('street-sub')!;
 const streetNext = document.getElementById('street-next')!;

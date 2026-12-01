@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { decodeDeltas, decodeInt32, openContainer, viewOf, type BufferView } from './binview';
 import { buildingMaterial, flatMaterial, GROUND_COLORS, terrainMaterial } from './materials';
 import { PropLayer, type PropBuild } from './props';
-import type { SignData } from './signs';
+import type { SignAtlasRef, SignData } from './signs';
 
 /**
  * The core city streams in 500 m square tiles. Each tile is one small packed binary (see
@@ -100,6 +100,8 @@ interface TilePropsView {
   /** Flat [kind, x, y, z, yaw, size] tuples (PARK_PROPS), Float32. */
   parkProps?: BufferView;
   signs?: SignData[];
+  /** The district blade atlas the signs' slots point into. */
+  signAtlas?: SignAtlasRef;
 }
 
 /** The JSON header at the front of every stream tile binary. */
@@ -192,6 +194,7 @@ export interface TileProps {
   /** Flat [kind, x, y, z, yaw, size] tuples. */
   parkProps?: Float32Array;
   signs?: SignData[];
+  signAtlas?: SignAtlasRef;
 }
 
 /** One decoded stream tile. Field/kind arrive with the tile and dress its terrain chunk. */
@@ -442,6 +445,7 @@ export function decodeTileProps(opened: OpenedTile): TileProps | undefined {
   if (view.bins) props.bins = decodePosts(opened, view.bins);
   if (view.parkProps) props.parkProps = viewOf<Float32Array>(opened.buffer, view.parkProps, opened.base).slice();
   if (view.signs?.length) props.signs = view.signs;
+  if (view.signAtlas) props.signAtlas = view.signAtlas;
   return props;
 }
 

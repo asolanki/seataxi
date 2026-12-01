@@ -24,8 +24,8 @@ const DIST = join(ROOT, 'dist');
 /** Workers static asset limits (free plan): https://developers.cloudflare.com/workers/platform/limits/ */
 const MAX_FILE_BYTES = 25 * 1024 * 1024;
 const MAX_FILES = 20_000;
-/** Files the game can't start (or draw its maps) without. */
-const REQUIRED = ['index.html', 'map/map.json.gz', 'map/map.bin.gz', 'map/vector.bin.gz', 'map/signs.bin.gz'];
+/** Files (and streamed directories) the game can't start or draw its maps without. */
+const REQUIRED = ['index.html', 'map/map.json.gz', 'map/map.bin.gz', 'map/tiles', 'map/districts', 'map/vector', 'map/signs'];
 
 const args = new Set(process.argv.slice(2));
 const dryRun = args.has('--dry-run');

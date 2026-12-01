@@ -2,7 +2,22 @@ import type { WebGLRenderer } from 'three';
 import type { MapMeta } from './map';
 import { MapGL, type MapDot, type MapView } from './mapgl';
 import { isHome } from './lore';
-import type { VectorMap } from './vectormap';
+import { decodeVectorMap } from './vectormap';
+
+/** The vector map's 2 km chunks (public/map/vector/<id>.bin), as map.json lists them. */
+export interface VectorChunksMeta {
+  size: number;
+  x0: number;
+  z0: number;
+  list: { id: string; i: number; j: number; bytes: number }[];
+}
+/** Chunks kept beyond what the views need, least recently drawn dropped first. */
+const CHUNK_KEEP = 24;
+/** A chunk not in any view for this long (ms) may be dropped. */
+const CHUNK_IDLE_MS = 3000;
+const CHUNK_INFLIGHT = 4;
+/** Metres around the minimap's view also fetched, so turning and speeding up find them loaded. */
+const CHUNK_MARGIN = 600;
 
 /**
  * Heading-up circular minimap and the full map. Both are drawn by src/mapgl.ts straight into the
@@ -38,6 +53,13 @@ export class Minimap {
   private readonly mapFrame: Rect;
   private readonly gl: MapGL;
   private hasVectors = false;
+  private chunkMeta: VectorChunksMeta | null = null;
+  private fetchChunk: ((id: string) => Promise<ArrayBuffer>) | null = null;
+  private readonly chunkAt = new Map<string, string>();
+  /** When each chunk was last inside a view (or its margin), ms. */
+  private readonly chunkUsed = new Map<string, number>();
+  private readonly chunkInflight = new Set<string>();
+  private readonly chunkReady: { id: string; buffer: ArrayBuffer }[] = [];
   /** Full-map zoom, metres across its shorter side; persists for the session. */
   private span = MAP_SPAN;
   private fitAll = false;
@@ -155,10 +177,64 @@ export class Minimap {
 
   get expanded() { return !this.overlay.hidden; }
 
-  /** The vector map arrives after the first frame; until then both maps show plain land. */
-  setVectorMap(map: VectorMap) {
-    this.gl.setVectorMap(map);
-    this.hasVectors = true;
+  /**
+   * The vector map streams in 2 km chunks: the ones the minimap and (while open) the full map can
+   * see are fetched, one decoded and uploaded per frame, and the ones no view has needed for a
+   * while are dropped past CHUNK_KEEP. Until a chunk arrives its square shows plain land.
+   */
+  setVectorSource(meta: VectorChunksMeta, fetch: (id: string) => Promise<ArrayBuffer>) {
+    this.chunkMeta = meta;
+    this.fetchChunk = fetch;
+    for (const c of meta.list) this.chunkAt.set(`${c.i},${c.j}`, c.id);
+  }
+
+  /** Mark every chunk overlapping the rectangle as in view now. */
+  private wantChunks(x0: number, z0: number, x1: number, z1: number, now: number) {
+    const m = this.chunkMeta;
+    if (!m) return;
+    for (let j = Math.floor((z0 - m.z0) / m.size); j <= Math.floor((z1 - m.z0) / m.size); j++) {
+      for (let i = Math.floor((x0 - m.x0) / m.size); i <= Math.floor((x1 - m.x0) / m.size); i++) {
+        const id = this.chunkAt.get(`${i},${j}`);
+        if (id) this.chunkUsed.set(id, now);
+      }
+    }
+  }
+
+  /** Fetch the wanted chunks nearest (x, z) first, upload one arrival per frame, drop idle ones. */
+  private pumpChunks(x: number, z: number, now: number) {
+    const m = this.chunkMeta;
+    if (!m || !this.fetchChunk) return;
+    const arrived = this.chunkReady.shift();
+    if (arrived) {
+      if (now - (this.chunkUsed.get(arrived.id) ?? 0) < CHUNK_IDLE_MS) {
+        this.gl.addChunk(arrived.id, decodeVectorMap(arrived.buffer));
+        this.hasVectors = true;
+      }
+    }
+    const resident = new Set(this.gl.chunkIds());
+    if (this.chunkInflight.size < CHUNK_INFLIGHT) {
+      const wanted = [...this.chunkUsed].filter(([id, at]) => now - at < CHUNK_IDLE_MS && !resident.has(id) && !this.chunkInflight.has(id) && !this.chunkReady.some((r) => r.id === id));
+      const centre = (id: string) => {
+        const c = m.list.find((e) => e.id === id)!;
+        return Math.hypot(m.x0 + (c.i + 0.5) * m.size - x, m.z0 + (c.j + 0.5) * m.size - z);
+      };
+      wanted.sort((a, b) => centre(a[0]) - centre(b[0]));
+      for (const [id] of wanted.slice(0, CHUNK_INFLIGHT - this.chunkInflight.size)) {
+        this.chunkInflight.add(id);
+        this.fetchChunk(id)
+          .then((buffer) => this.chunkReady.push({ id, buffer }))
+          .catch((error) => console.warn(`SeaTaxi: map chunk ${id} failed to load`, error))
+          .finally(() => this.chunkInflight.delete(id));
+      }
+    }
+    if (resident.size > CHUNK_KEEP) {
+      const idle = [...resident].filter((id) => now - (this.chunkUsed.get(id) ?? 0) >= CHUNK_IDLE_MS)
+        .sort((a, b) => (this.chunkUsed.get(a) ?? 0) - (this.chunkUsed.get(b) ?? 0));
+      for (const id of idle.slice(0, resident.size - CHUNK_KEEP)) {
+        this.gl.removeChunk(id);
+        this.chunkUsed.delete(id);
+      }
+    }
   }
 
   /** Dev check (window.__game.minimap): canvas bytes the maps hold (none: they draw into the
@@ -270,7 +346,11 @@ export class Minimap {
       left: mini.left, top: mini.top, width: mini.width, height: mini.height,
       x, z, mpp: radiusMeters / radius, rotation: theta, circle: radius, opacity: 1,
     };
+    const now = performance.now();
+    const reach = radiusMeters * Math.SQRT2 + CHUNK_MARGIN;
+    this.wantChunks(x - reach, z - reach, x + reach, z + reach, now);
     this.gl.render(view);
+    this.pumpChunks(x, z, now);
     this.calls.minimap = this.gl.calls;
     // The N marker rides the ring at north; the compass turns, the letter stays upright.
     if (Math.abs(theta - this.compassAngle) > 0.002) {
@@ -300,6 +380,9 @@ export class Minimap {
     this.viewSpan = span;
     this.taxiX = x;
     this.taxiZ = z;
+    const halfW = (w / 2) / pxPerMeter;
+    const halfH = (h / 2) / pxPerMeter;
+    this.wantChunks(cx - halfW, cz - halfH, cx + halfW, cz + halfH, performance.now());
     this.gl.render({ left: rect.left, top: rect.top, width: w, height: h, x: cx, z: cz, mpp: 1 / pxPerMeter, rotation: 0, circle: 0, opacity: MAP_OPACITY });
     this.calls.full = this.gl.calls;
 

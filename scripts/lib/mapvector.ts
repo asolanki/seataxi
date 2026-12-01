@@ -1,5 +1,5 @@
 /**
- * The static vector map behind the minimap and the full map (public/map/vector.bin): land and
+ * The static vector map behind the minimap and the full map (public/map/vector/<chunk>.bin): land and
  * water, parks, building footprints and streets, as GPU-ready geometry. Polygons are
  * marching-squares contours of the build's own rasters, simplified (Douglas-Peucker), triangulated
  * (earcut, islands as holes), then cut to TILE m tiles plus a 1 m overlap so neighbouring tiles
@@ -322,62 +322,114 @@ function triangulate(rings: Pt[][]): [Pt, Pt, Pt][] {
   return tris;
 }
 
-/** Encode the vector map; `summary` is the build log line. */
-export function buildVectorMap(input: VectorMapInput): { bytes: Uint8Array; gzip: Uint8Array; summary: string } {
-  const t0 = performance.now();
-  const x0 = Math.floor(input.bounds.x0 / VECTOR_TILE) * VECTOR_TILE;
-  const z0 = Math.floor(input.bounds.z0 / VECTOR_TILE) * VECTOR_TILE;
-  const cols = Math.ceil((input.bounds.x1 - x0) / VECTOR_TILE);
-  const rows = Math.ceil((input.bounds.z1 - z0) / VECTOR_TILE);
-  // The runtime keeps coordinates as Int16 offsets from the origin.
-  if (cols * VECTOR_TILE + OVERLAP > 32767 || rows * VECTOR_TILE + OVERLAP > 32767) throw new Error('mapvector: map too large for Int16 coordinates');
+/** A road simplified once for the whole map (world metres), so every chunk cuts the same line. */
+interface MapRoad { cls: number; width: number; pts: Pt[] }
 
+/**
+ * The vector map as 2 km chunks on the metro lattice (scripts/lib/metro.ts): each chunk is an
+ * SMV2 file of its own 4x4 tiles with its origin at the chunk's corner, holding the polygons
+ * contoured there and every street segment whose midpoint lies inside it (a street crossing a
+ * chunk line is cut into a run per chunk). Chunks with nothing in them are not written. The
+ * runtime fetches the chunks its views need (src/minimap.ts), so nothing here grows with the map
+ * at boot.
+ */
+export function buildVectorChunks(input: VectorMapInput, lattice: { size: number; x0: number; z0: number }):
+  { chunks: { id: string; i: number; j: number; bytes: Uint8Array; gzip: Uint8Array }[]; summary: string } {
+  const t0 = performance.now();
+  if (lattice.size % VECTOR_TILE) throw new Error('mapvector: chunk size must be whole tiles');
+  const per = lattice.size / VECTOR_TILE;
+  // Roads in the minimap's draw order (stable sort by rank), simplified on whole-map coordinates.
+  const roads: MapRoad[] = input.roads.map((road, i) => ({ road, i })).sort((a, b) => a.road.k - b.road.k || a.i - b.i).map(({ road }) => {
+    const cls = roadClass(road.h, road.k);
+    const pts: Pt[] = [];
+    for (let i = 0; i < road.p.length; i += 2) pts.push([road.p[i], road.p[i + 1]]);
+    const q = simplifyLine(pts, ROAD_TOLERANCE).map(([x, z]) => [Math.round(x), Math.round(z)] as Pt)
+      .filter((p, i, a) => i === 0 || p[0] !== a[i - 1][0] || p[1] !== a[i - 1][1]);
+    if (q.length === 1) q.push(q[0]);
+    return { cls, width: Math.min(255, Math.round(Math.max(road.w, ROAD_MIN[cls]) * 4)), pts: q };
+  });
+  // Each road's segments, in runs of consecutive segments that fall in one chunk (by midpoint).
+  const runs = new Map<string, MapRoad[]>();
+  const chunkKey = (x: number, z: number) => `${Math.floor((x - lattice.x0) / lattice.size)},${Math.floor((z - lattice.z0) / lattice.size)}`;
+  for (const road of roads) {
+    let key = '';
+    let run: Pt[] = [];
+    const flush = () => {
+      if (run.length < 2) return;
+      const list = runs.get(key) ?? [];
+      list.push({ cls: road.cls, width: road.width, pts: run });
+      runs.set(key, list);
+    };
+    for (let k = 1; k < road.pts.length; k++) {
+      const [ax, az] = road.pts[k - 1];
+      const [bx, bz] = road.pts[k];
+      const here = chunkKey((ax + bx) / 2, (az + bz) / 2);
+      if (here !== key) {
+        flush();
+        key = here;
+        run = [road.pts[k - 1]];
+      }
+      run.push(road.pts[k]);
+    }
+    flush();
+  }
+  const b = input.bounds;
+  const i0 = Math.floor((b.x0 - lattice.x0) / lattice.size);
+  const i1 = Math.floor((b.x1 - lattice.x0) / lattice.size);
+  const j0 = Math.floor((b.z0 - lattice.z0) / lattice.size);
+  const j1 = Math.floor((b.z1 - lattice.z0) / lattice.size);
+  const chunks: { id: string; i: number; j: number; bytes: Uint8Array; gzip: Uint8Array }[] = [];
+  let raw = 0;
+  let packed = 0;
+  let maxGzip = 0;
+  for (let j = j0; j <= j1; j++) {
+    for (let i = i0; i <= i1; i++) {
+      const x0 = lattice.x0 + i * lattice.size;
+      const z0 = lattice.z0 + j * lattice.size;
+      const encoded = encodeChunk(input, x0, z0, per, runs.get(`${i},${j}`) ?? []);
+      if (!encoded) continue;
+      const gzip = gzipSync(encoded, { level: 9 });
+      chunks.push({ id: `v${i}_${j}`, i, j, bytes: encoded, gzip });
+      raw += encoded.length;
+      packed += gzip.length;
+      maxGzip = Math.max(maxGzip, gzip.length);
+    }
+  }
+  const kb = (n: number) => (n / 1024).toFixed(0);
+  const summary = `vector map: ${chunks.length} chunks of ${lattice.size} m (${per}x${per} tiles), ${kb(raw)} KB raw / ${kb(packed)} KB gzip ` +
+    `(largest ${kb(maxGzip)} KB), ${roads.length} roads in ${[...runs.values()].reduce((n, r) => n + r.length, 0)} runs, in ${((performance.now() - t0) / 1000).toFixed(1)}s`;
+  return { chunks, summary };
+}
+
+/** One chunk as an SMV2 file (format above), or null when it holds no polygon and no street. */
+function encodeChunk(input: VectorMapInput, x0: number, z0: number, per: number, roads: MapRoad[]): Uint8Array | null {
+  if (per * VECTOR_TILE + OVERLAP > 32767) throw new Error('mapvector: chunk too large for Int16 coordinates');
   const out = new Writer();
   for (const ch of 'SMV2') out.byte(ch.charCodeAt(0));
   out.s(x0);
   out.s(z0);
   out.u(VECTOR_TILE);
-  out.u(cols);
-  out.u(rows);
-
-  // Separate streams per section, only to report what each costs on the wire.
-  const sections = { roads: new Writer(), water: new Writer(), park: new Writer(), building: new Writer() };
-
-  // Roads, in the minimap's draw order: stable sort by rank.
-  const order = input.roads.map((road, i) => ({ road, i })).sort((a, b) => a.road.k - b.road.k || a.i - b.i);
-  let segments = 0;
-  const roadStart = out.length;
-  out.u(order.length);
-  for (const { road } of order) {
-    const cls = roadClass(road.h, road.k);
-    const pts: Pt[] = [];
-    for (let i = 0; i < road.p.length; i += 2) pts.push([road.p[i] - x0, road.p[i + 1] - z0]);
-    const q = simplifyLine(pts, ROAD_TOLERANCE).map(([x, z]) => [Math.round(x), Math.round(z)] as Pt)
-      .filter((p, i, a) => i === 0 || p[0] !== a[i - 1][0] || p[1] !== a[i - 1][1]);
-    if (q.length === 1) q.push(q[0]);
-    segments += q.length - 1;
-    const width = Math.min(255, Math.round(Math.max(road.w, ROAD_MIN[cls]) * 4));
-    for (const w of [out, sections.roads]) {
-      w.u(cls);
-      w.u(width);
-      w.u(q.length);
-      let px = 0;
-      let pz = 0;
-      for (const [x, z] of q) {
-        w.s(x - px);
-        w.s(z - pz);
-        px = x;
-        pz = z;
-      }
+  out.u(per);
+  out.u(per);
+  out.u(roads.length);
+  for (const road of roads) {
+    out.u(road.cls);
+    out.u(road.width);
+    out.u(road.pts.length);
+    let px = 0;
+    let pz = 0;
+    for (const [wx, wz] of road.pts) {
+      const x = wx - x0;
+      const z = wz - z0;
+      out.s(x - px);
+      out.s(z - pz);
+      px = x;
+      pz = z;
     }
   }
-  const roadBytes = out.length - roadStart;
-
-  const layerBytes: Record<string, number> = { water: 0, park: 0, building: 0 };
-  const vertexCounts: Record<string, number> = { water: 0, park: 0, building: 0 };
-  const triCounts: Record<string, number> = { water: 0, park: 0, building: 0 };
-  for (let tr = 0; tr < rows; tr++) {
-    for (let tc = 0; tc < cols; tc++) {
+  let triangles = 0;
+  for (let tr = 0; tr < per; tr++) {
+    for (let tc = 0; tc < per; tc++) {
       const tx0 = x0 + tc * VECTOR_TILE;
       const tz0 = z0 + tr * VECTOR_TILE;
       const tx1 = tx0 + VECTOR_TILE;
@@ -385,7 +437,7 @@ export function buildVectorMap(input: VectorMapInput): { bytes: Uint8Array; gzip
       for (const name of VECTOR_LAYERS) {
         const field = input.layers[name];
         const b = field.bounds;
-        // Shared, quantised vertices (local to the tile) and their triangles.
+        // Shared, quantised vertices (local to the chunk) and their triangles.
         const verts: Pt[] = [];
         const ids = new Map<string, number>();
         const index: number[] = [];
@@ -423,38 +475,24 @@ export function buildVectorMap(input: VectorMapInput): { bytes: Uint8Array; gzip
             }
           }
         }
-        const start = out.length;
-        for (const w of [out, sections[name]]) {
-          w.u(verts.length);
-          let px = tx0 - x0;
-          let pz = tz0 - z0;
-          for (const [x, z] of verts) {
-            w.s(x - px);
-            w.s(z - pz);
-            px = x;
-            pz = z;
-          }
-          w.u(index.length / 3);
-          let prev = 0;
-          for (const i of index) {
-            w.s(i - prev);
-            prev = i;
-          }
+        out.u(verts.length);
+        let px = tx0 - x0;
+        let pz = tz0 - z0;
+        for (const [x, z] of verts) {
+          out.s(x - px);
+          out.s(z - pz);
+          px = x;
+          pz = z;
         }
-        layerBytes[name] += out.length - start;
-        vertexCounts[name] += verts.length;
-        triCounts[name] += index.length / 3;
+        out.u(index.length / 3);
+        let prev = 0;
+        for (const i of index) {
+          out.s(i - prev);
+          prev = i;
+        }
+        triangles += index.length / 3;
       }
     }
   }
-
-  const bytes = out.slice();
-  const gzip = gzipSync(bytes, { level: 9 });
-  const kb = (n: number) => (n / 1024).toFixed(0);
-  const gz = (w: Writer) => kb(gzipSync(w.slice(), { level: 9 }).length);
-  const summary = `vector map: ${cols}x${rows} tiles of ${VECTOR_TILE} m, ${kb(bytes.length)} KB raw / ${kb(gzip.length)} KB gzip; `
-    + `roads ${order.length} (${segments} segments) ${kb(roadBytes)}/${gz(sections.roads)} KB, `
-    + VECTOR_LAYERS.map((name) => `${name} ${vertexCounts[name]} verts ${triCounts[name]} tris ${kb(layerBytes[name])}/${gz(sections[name])} KB`).join(', ')
-    + ` (raw/gzip each) in ${((performance.now() - t0) / 1000).toFixed(1)}s`;
-  return { bytes, gzip, summary };
+  return roads.length || triangles ? out.slice() : null;
 }

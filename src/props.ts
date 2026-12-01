@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { flatMaterial } from './materials';
 import { parkPropParts, parkPropScale } from './parkprops';
-import { SignKit, type SignAtlas, type SignData, type SignSet } from './signs';
+import { SignKit, type SignAtlasRef, type SignData, type SignSet } from './signs';
 import type { PropPoints, TileProps, TreePoints } from './streamtiles';
 
 /**
@@ -124,6 +124,7 @@ interface PropTile {
   group: THREE.Group;
   quads: PropQuad[];
   signs: SignData[] | null;
+  signAtlas: SignAtlasRef | null;
   signSet: SignSet | null;
   removed: boolean;
   draws: number;
@@ -397,7 +398,8 @@ export class PropLayer {
       half: size / 2,
       group: new THREE.Group(),
       quads: [],
-      signs: data.signs?.length ? data.signs : null,
+      signs: data.signs?.length && data.signAtlas ? data.signs : null,
+      signAtlas: data.signAtlas ?? null,
       signSet: null,
       removed: false,
       draws: 0,
@@ -482,9 +484,9 @@ export class PropLayer {
     this.glowLevel.value = n * LAMP_GLOW_INTENSITY;
   }
 
-  /** The build's blade atlas: its slot table now, its pixels when they arrive (see SignKit). */
-  setSignAtlas(table: SignAtlas, pixels: Promise<ArrayBuffer>) {
-    this.signs.setAtlas(table, pixels);
+  /** Where the district blade atlases come from (public/map/signs/<id>.bin, see SignKit). */
+  setSignSource(fetch: (id: string) => Promise<ArrayBuffer>) {
+    this.signs.setSource(fetch);
   }
 
   setShadowRange(m: number) {
@@ -497,7 +499,7 @@ export class PropLayer {
 
   private buildSigns(tile: PropTile) {
     if (tile.removed || tile.signSet || !tile.signs) return;
-    const set = this.signs.build(tile.signs);
+    const set = this.signs.build(tile.signs, tile.signAtlas!);
     tile.signSet = set;
     tile.group.add(set.group);
     this.totals.signTiles++;

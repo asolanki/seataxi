@@ -1,17 +1,18 @@
 /**
- * Turns data/cache/{osm.json,dem-*.tif} into the game's map: public/map/{map.json,map.bin,vector.bin,signs.bin}
- * plus gzip siblings for the wire, a streamed core city under public/map/tiles/, and a
- * deferred public/map/far.bin for the surroundings.
+ * Turns data/cache/{osm.json,dem-*.tif} into the game's map: public/map/{map.json,map.bin} plus gzip
+ * siblings for the wire, a streamed core city under public/map/tiles/, the streets and route graph
+ * in 2 km districts under districts/, the vector map under vector/ and the street-name blade atlases
+ * under signs/ (both per 2 km district), and a deferred public/map/far.bin for the surroundings.
  *
  * Layers, in build order: terrain (3DEP, blurred) → roads (OSM, smoothed, carved
  * into the terrain) → street strips (roadway + curbs + sidewalks + markings) →
  * buildings (styled by district, window grids in the shader) → parks → landmarks
  * → trees and props.
  *
- * map.bin keeps only whole-map rasters: 8 m terrain (global consumers and unloaded tiles), 4 m
- * ground class for unloaded tiles, 2 m shoreline heights for the water, and building footprints
- * for the encampments. The minimap and the full map draw from vector.bin (scripts/lib/mapvector.ts);
- * the street-name blades from signs.bin, an atlas rasterised here (scripts/lib/signatlas.ts).
+ * map.bin keeps only whole-map overview rasters (16 m terrain for global consumers and unloaded
+ * tiles, 16 m ground class and shore heights), the lake rings and the route backbone. The minimap
+ * and the full map draw from the vector chunks (scripts/lib/mapvector.ts); the street-name blades
+ * from the district atlases rasterised here (scripts/lib/signatlas.ts).
  * Everything the eye sees of the core city is split into 500 m stream tiles, each its own packed
  * binary with a small JSON header. Buildings, decks and landmarks carry their colliders (the same
  * triangles); each tile also carries its own 2 m heights (with a one-cell halo), ground class,
@@ -43,8 +44,8 @@ import { Prop } from './lib/parktypes.ts';
 import { buildHouseboats, buildSeawall, isFloatingStructure, PROMENADE } from './lib/waterfront.ts';
 import { buildFarField, FAR_CACHE_FILES, type FarBlock, type FarLayer } from './lib/farfield.ts';
 import { buildRegion, REG_X0, REG_X1, REG_Z0, REG_Z1, type RegionBuild } from './lib/highways.ts';
-import { buildVectorMap, type VectorField, type VectorMapInput } from './lib/mapvector.ts';
-import { buildSignAtlas } from './lib/signatlas.ts';
+import { buildVectorChunks, type VectorField, type VectorMapInput } from './lib/mapvector.ts';
+import { buildSignAtlas, type SignAtlas } from './lib/signatlas.ts';
 import { buildStadiums, type StadiumBuild } from './lib/stadiums.ts';
 import { meshEncoderReady, packMeshLayer, type SectionSink } from './lib/meshpack.ts';
 import { auditGrades } from './lib/grades.ts';
@@ -52,7 +53,7 @@ import type { SignData, StreetNetwork } from './lib/streets.ts';
 import type { Tree } from './lib/city.ts';
 import { BinWriter, bytePlanes, container, packBits, packDeltas, type Section } from './lib/binpack.ts';
 import { packDistrict, packLakes, partitionRoutes, planarPairs, planDistricts, splitStreets } from './lib/districts.ts';
-import { CELL_M } from './lib/metro.ts';
+import { CELL_M, cellOf, METRO_X0, METRO_Z0 } from './lib/metro.ts';
 import { cellSpawn, HEIGHT_RANGE, OWNER, owns } from './lib/tiling.ts';
 
 /**
@@ -574,6 +575,8 @@ interface TileProps {
   /** Flat [kind, x, y, z, yaw, size] tuples. */
   parkProps: number[];
   signs: SignData[];
+  /** The blade atlas of the district the tile lies in (public/map/signs/<id>.bin). */
+  signAtlas?: { id: string; atlas: SignAtlas };
 }
 interface Post { x: number; y: number; z: number; r: number }
 const emptyProps = (): TileProps => ({ trees: [], signals: [], lamps: [], hydrants: [], bins: [], parkProps: [], signs: [] });
@@ -620,10 +623,14 @@ function packProps(writer: BinWriter, i: number, j: number, props: TileProps): R
     out[name] = { ...view, r: writer.add(`${name}.r`, Int16Array.from(list, (p) => Math.round(p.r * 1000))) };
   }
   if (props.parkProps.length) out.parkProps = writer.add('parkProps', Float32Array.from(props.parkProps));
-  if (props.signs.length) {
+  if (props.signs.length && props.signAtlas) {
+    const { id, atlas } = props.signAtlas;
+    // Each blade carries its slot in the district's atlas, so the tile builds its quads before the
+    // atlas pixels arrive.
+    out.signAtlas = { id, width: atlas.width, height: atlas.height, slot: atlas.slot };
     out.signs = props.signs.map((s) => ({
       x: Math.round(s.x * 100) / 100, y: Math.round(s.y * 100) / 100, z: Math.round(s.z * 100) / 100,
-      blades: s.blades.map((b) => ({ text: b.text, yaw: Math.round(b.yaw * 1e4) / 1e4 })),
+      blades: s.blades.map((b) => ({ text: b.text, yaw: Math.round(b.yaw * 1e4) / 1e4, slot: atlas.slots[b.text] })),
     }));
   }
   return Object.keys(out).length ? out : undefined;
@@ -1029,7 +1036,7 @@ async function main() {
     }
   }
   core.add('shore', shore);
-  // Building footprints ride in each stream tile (the encampments); the maps draw vector.bin.
+  // Building footprints ride in each stream tile (the encampments); the maps draw the vector chunks.
   // ---------- deferred far field: own file, fetched after the first frame ----------
   // Both deferred files are draw units of meshopt-encoded streams (scripts/lib/meshpack.ts).
   await meshEncoderReady;
@@ -1175,6 +1182,24 @@ async function main() {
   }
   for (let k = 0; k + 5 < parkProps.length; k += 6) propsAt(parkProps[k + 1], parkProps[k + 3]).parkProps.push(...parkProps.slice(k, k + 6));
   for (const s of signs) propsAt(s.x, s.z).signs.push(s);
+  // Street-name blades: one atlas per 2 km district (public/map/signs/<id>.bin), rasterised from
+  // the texts of the signs standing in it; a tile's signs use the atlas of the district it lies in.
+  const signGroups = new Map<string, string[]>();
+  for (const s of signs) {
+    const { i, j } = cellOf(s.x, s.z);
+    const id = `d${i}_${j}`;
+    const texts = signGroups.get(id) ?? [];
+    texts.push(...s.blades.map((b) => b.text));
+    signGroups.set(id, texts);
+  }
+  const signAtlases = new Map([...signGroups].map(([id, texts]) => [id, buildSignAtlas([...new Set(texts)])]));
+  for (const [key, bucket] of tileProps) {
+    if (!bucket.signs.length) continue;
+    const [i, j] = key.split(',').map(Number);
+    const cell = cellOf((i + 0.5) * TILE, (j + 0.5) * TILE);
+    const id = `d${cell.i}_${cell.j}`;
+    bucket.signAtlas = { id, atlas: signAtlases.get(id)!.atlas };
+  }
   // A metro cell build writes only its own 4x4 tiles (props included: each stands in its tile);
   // the halo's tiles belong to its neighbours.
   const cellsSorted = [...cells].map((key) => key.split(',').map(Number)).filter(([i, j]) => owns(i * TILE, j * TILE)).sort((a, b) => a[1] - b[1] || a[0] - b[0]);
@@ -1204,8 +1229,8 @@ async function main() {
   const regionBytes = regionBin.buffer();
   // The region's sparse props and collider boxes ride with region.bin, fetched after the first frame.
   const regionExtra = region ? { signs: region.signs, lamps: region.lamps, blocks: far ? farBlocksClearOfRoads(far.blocks, region.roads) : [] } : null;
-  // Every blade text the tiles' signs carry, rasterised once into signs.bin (its slot table rides here).
-  const signAtlas = buildSignAtlas([...new Set(signs.flatMap((sign) => sign.blades.map((blade) => blade.text)))]);
+  // The minimap's and full map's vector data, in 2 km chunks fetched as the views need them.
+  const vector = buildVectorChunks(vectorInput(terrain, ground, footprintCells, region, streets), { size: CELL_M, x0: METRO_X0, z0: METRO_Z0 });
   const meta = {
     terrain: { cols: COLS, rows: ROWS, cell: CELL, x0: X0, z0: Z0, y0, yScale },
     // The whole-map overview grids in map.bin, all on world axes: coarse heights for unloaded
@@ -1243,7 +1268,7 @@ async function main() {
       },
       { x0: X0, z0: Z0, x1: X0 + (COLS - 1) * CELL, z1: Z0 + (ROWS - 1) * CELL },
     ),
-    signAtlas: signAtlas.atlas,
+    vector: { size: CELL_M, x0: METRO_X0, z0: METRO_Z0, list: vector.chunks.map(({ id, i, j, gzip }) => ({ id, i, j, bytes: gzip.length })) },
     neighborhoods: NEIGHBORHOODS,
     monorail: landmarks.monorail,
     // The deferred highway region's geometry layers; its props follow in region.json.
@@ -1279,13 +1304,25 @@ async function main() {
   } else {
     for (const name of ['region.bin', 'region.bin.gz', 'region.json', 'region.json.gz']) await rm(new URL(name, OUT_DIR), { force: true });
   }
-  const vector = buildVectorMap(vectorInput(terrain, ground, footprintCells, region, streets));
-  await writeFile(new URL('vector.bin', OUT_DIR), vector.bytes);
-  await writeFile(new URL('vector.bin.gz', OUT_DIR), vector.gzip);
+  for (const dir of ['vector/', 'signs/']) {
+    await rm(new URL(dir, OUT_DIR), { recursive: true, force: true });
+    await mkdir(new URL(dir, OUT_DIR), { recursive: true });
+  }
+  for (const name of ['vector.bin', 'vector.bin.gz', 'signs.bin', 'signs.bin.gz']) await rm(new URL(name, OUT_DIR), { force: true });
+  for (const chunk of vector.chunks) {
+    await writeFile(new URL(`vector/${chunk.id}.bin`, OUT_DIR), chunk.bytes);
+    await writeFile(new URL(`vector/${chunk.id}.bin.gz`, OUT_DIR), chunk.gzip);
+  }
   console.log(vector.summary);
-  await writeFile(new URL('signs.bin', OUT_DIR), signAtlas.bytes);
-  await writeFile(new URL('signs.bin.gz', OUT_DIR), signAtlas.gzip);
-  console.log(signAtlas.summary);
+  let signGz = 0;
+  let signMax = 0;
+  for (const [id, atlas] of signAtlases) {
+    await writeFile(new URL(`signs/${id}.bin`, OUT_DIR), atlas.bytes);
+    await writeFile(new URL(`signs/${id}.bin.gz`, OUT_DIR), atlas.gzip);
+    signGz += atlas.gzip.length;
+    signMax = Math.max(signMax, atlas.gzip.length);
+  }
+  console.log(`sign atlases: ${signAtlases.size} districts, ${(signGz / 1e6).toFixed(2)} MB gzip total (largest ${(signMax / 1e3).toFixed(0)} KB), ${new Set(signs.flatMap((s) => s.blades.map((b) => b.text))).size} distinct blade texts`);
 
   const mb = (n: number) => (n / 1e6).toFixed(2);
   const kb = (n: number) => (n / 1e3).toFixed(1);
@@ -1303,7 +1340,7 @@ async function main() {
   // Byte table: every map.json key and map.bin section, raw and gzip, and whether it grows with
   // the map's area. The fixed part does not; the rest is measured per km² of today's grid and
   // projected onto METRO.
-  const FIXED_KEYS = new Set(['terrain', 'coarse', 'ground', 'shore', 'shoreGrid', 'signAtlas', 'bytes', 'lakeLevel', 'buffers', 'route', 'far', 'spawn', 'neighborhoods', 'monorail', 'region', 'attribution']);
+  const FIXED_KEYS = new Set(['terrain', 'coarse', 'ground', 'shore', 'shoreGrid', 'bytes', 'lakeLevel', 'buffers', 'route', 'far', 'spawn', 'neighborhoods', 'monorail', 'region', 'attribution']);
   const proportionalJson: Record<string, unknown> = {};
   const fixedJson: Record<string, unknown> = {};
   console.log('bytes: section | raw KB | gzip KB | scales with area');
@@ -1343,9 +1380,9 @@ async function main() {
       `${districtRoads} road entries for ${streets.roads.length} roads; resident ${residentDistricts.map((d) => d.id).join(' ')} ${mb(residentDistrictBytes)} MB gzip`,
   );
   console.log(`deferred: far.bin ${mb(farGz.length)} MB gzip, region.bin ${mb(regionGz.length)} MB gzip (fetched after the near ring)`);
-  // Fetched beside map.bin but not awaited before the first frame; both are whole-map and grow with
-  // the area (vector.bin with every street and shore, signs.bin with the distinct street names).
-  console.log(`boot, not first drive: vector.bin ${mb(vector.gzip.length)} MB gzip (${(vector.gzip.length / 1e3 / areaKm2).toFixed(2)} KB/km²), signs.bin ${mb(signAtlas.gzip.length)} MB gzip`);
+  // Neither the vector map nor the sign atlases load at boot: their chunks follow the views and the tiles.
+  const vectorGz = vector.chunks.reduce((n, c) => n + c.gzip.length, 0);
+  console.log(`streamed, not at boot: vector chunks ${mb(vectorGz)} MB gzip (${(vectorGz / 1e3 / areaKm2).toFixed(2)} KB/km² of today's grid), sign atlases ${mb(signGz)} MB gzip`);
   console.log(
     `wrote map.bin ${mb(coreBytes.length)} MB raw / ${mb(coreGz.length)} MB gzip; map.json ${mb(json.length)} / ${mb(jsonGz.length)} gzip; ` +
       `first drive ${mb(firstDrive)} MB gzip (map.bin ${mb(coreGz.length)} + map.json ${mb(jsonGz.length)} + ${resident.length} resident tiles ${mb(residentBytes)} + ` +

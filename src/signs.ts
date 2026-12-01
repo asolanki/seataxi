@@ -5,20 +5,21 @@ export interface SignData {
   x: number;
   y: number;
   z: number;
-  blades: { text: string; yaw: number }[];
+  /** `slot`: the blade's pixel x, y (top) and width in its district's atlas. */
+  blades: { text: string; yaw: number; slot: [x: number, y: number, w: number] }[];
 }
 
 /**
- * The blade atlas the build rasterised (scripts/lib/signatlas.ts): public/map/signs.bin holds
- * `width * height` coverage bytes, row 0 at the top; this table, from map.json, places each text.
+ * A district's blade atlas as a stream tile names it (scripts/build-map.ts, scripts/lib/signatlas.ts):
+ * public/map/signs/<id>.bin holds `width * height` coverage bytes, row 0 at the top, and each
+ * blade carries its own slot in it.
  */
-export interface SignAtlas {
+export interface SignAtlasRef {
+  id: string;
   width: number;
   height: number;
   /** Slot height in texels: one blade. */
   slot: number;
-  /** Per blade text: pixel x, y (top) and width of its slot. */
-  slots: Record<string, [x: number, y: number, w: number]>;
 }
 
 // Seattle blades: white text on green, white border, stacked on one post.
@@ -53,59 +54,83 @@ function maskTexture(pixels: Uint8Array, width: number, height: number, anisotro
   return texture;
 }
 
-/** One tile's signs in the scene: the blades (one draw on the shared atlas) and the posts. */
+/** One tile's signs in the scene: the blades (one draw on its district's atlas) and the posts. */
 export interface SignSet {
   readonly group: THREE.Group;
   readonly poles: THREE.InstancedMesh;
   /** Geometry bytes the set holds (the atlas is shared), for the memory stats. */
   readonly bytes: number;
   readonly blades: THREE.Mesh;
+  readonly atlas: string;
+}
+
+/** A district atlas in use: its material (blank until the pixels arrive) and the sets drawing it. */
+interface AtlasUse {
+  material: THREE.MeshBasicMaterial;
+  users: number;
+  /** Released while the pixels were still on their way: drop them when they arrive. */
+  dropped: boolean;
 }
 
 /**
- * Street-name signs, a tile at a time. Every tile's blades sample the one atlas the build
- * rasterised (public/map/signs.bin, ~11 MB of R8 on the GPU, the bytes dropped once uploaded);
- * a tile owns only its blade quads and post instances, so streaming signs in and out allocates no
- * texture and never recompiles a shader. Until the atlas arrives the blades show plain green.
+ * Street-name signs, a tile at a time. A tile's blades sample its district's atlas, which the
+ * build rasterised (public/map/signs/<id>.bin) and which is fetched when the first tile of the
+ * district builds its signs and freed when the last one releases them; a tile owns only its blade
+ * quads and post instances. The blade shader is one program for every district. Until a
+ * district's atlas arrives its blades show plain green.
  */
 export class SignKit {
   private readonly poleGeometry = new THREE.CylinderGeometry(0.05, 0.05, POLE_HEIGHT, 6).translate(0, POLE_HEIGHT / 2, 0);
   private readonly poleMaterial = new THREE.MeshLambertMaterial({ color: '#9aa0a6' });
-  private readonly material: THREE.MeshBasicMaterial;
-  private table: SignAtlas | null = null;
+  private readonly atlases = new Map<string, AtlasUse>();
+  private fetch: ((id: string) => Promise<ArrayBuffer>) | null = null;
 
-  constructor(private readonly anisotropy: number) {
-    this.material = bladeMaterial(maskTexture(new Uint8Array(1), 1, 1, 1));
+  constructor(private readonly anisotropy: number) {}
+
+  setSource(fetch: (id: string) => Promise<ArrayBuffer>) {
+    this.fetch = fetch;
   }
 
-  /** The build's slot table now (before any tile builds its signs) and its pixels when they arrive. */
-  setAtlas(table: SignAtlas, pixels: Promise<ArrayBuffer>) {
-    this.table = table;
-    pixels
-      .then((buffer) => {
-        const texture = maskTexture(new Uint8Array(buffer), table.width, table.height, this.anisotropy);
-        // The GPU keeps the only copy: drop the bytes once they are uploaded.
-        texture.onUpdate = () => {
-          texture.image.data = null;
-        };
-        const blank = this.material.map;
-        this.material.map = texture;
-        blank?.dispose();
-      })
-      .catch((error) => console.warn('SeaTaxi: street sign atlas failed to load', error));
+  /** District atlases resident now. */
+  get atlasCount(): number {
+    return this.atlases.size;
   }
 
-  build(signs: SignData[]): SignSet {
-    const atlas = this.table;
+  private use(ref: SignAtlasRef): THREE.MeshBasicMaterial {
+    let use = this.atlases.get(ref.id);
+    if (!use) {
+      const entry: AtlasUse = { material: bladeMaterial(maskTexture(new Uint8Array(1), 1, 1, 1)), users: 0, dropped: false };
+      use = entry;
+      this.atlases.set(ref.id, entry);
+      this.fetch?.(ref.id)
+        .then((buffer) => {
+          if (entry.dropped) return;
+          const texture = maskTexture(new Uint8Array(buffer), ref.width, ref.height, this.anisotropy);
+          // The GPU keeps the only copy: drop the bytes once they are uploaded.
+          texture.onUpdate = () => {
+            texture.image.data = null;
+          };
+          const blank = entry.material.map;
+          entry.material.map = texture;
+          blank?.dispose();
+        })
+        .catch((error) => console.warn(`SeaTaxi: street sign atlas ${ref.id} failed to load`, error));
+    }
+    use.users++;
+    return use.material;
+  }
+
+  build(signs: SignData[], atlas: SignAtlasRef): SignSet {
+    const material = this.use(atlas);
     const pos: number[] = [];
     const uv: number[] = [];
     const idx: number[] = [];
     const up = new THREE.Vector3(0, 1, 0);
-    const pxPerM = atlas ? atlas.slot / BLADE_HEIGHT : 1;
+    const pxPerM = atlas.slot / BLADE_HEIGHT;
     for (const sign of signs) {
       sign.blades.forEach((blade, i) => {
-        const slot = atlas?.slots[blade.text];
-        if (!atlas || !slot) return;
+        const slot = blade.slot;
+        if (!slot) return;
         const [sx, sy, sw] = slot;
         // Row 0 of the data is v = 0 (no flip), so the slot's top edge has the smaller v.
         const u0 = sx / atlas.width;
@@ -135,7 +160,7 @@ export class SignKit {
     geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
     geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
     geo.setIndex(idx);
-    const blades = new THREE.Mesh(geo, this.material);
+    const blades = new THREE.Mesh(geo, material);
     blades.matrixAutoUpdate = false;
 
     const poles = new THREE.InstancedMesh(this.poleGeometry, this.poleMaterial, Math.max(1, signs.length));
@@ -148,12 +173,18 @@ export class SignKit {
 
     const group = new THREE.Group();
     group.add(blades, poles);
-    return { group, poles, blades, bytes: (pos.length + uv.length + idx.length) * 4 + signs.length * 64 };
+    return { group, poles, blades, bytes: (pos.length + uv.length + idx.length) * 4 + signs.length * 64, atlas: atlas.id };
   }
 
-  /** Free a set's geometry and instances (the atlas and materials are shared). */
+  /** Free a set's geometry and instances; the last set of a district frees its atlas. */
   release(set: SignSet) {
     set.blades.geometry.dispose();
     set.poles.dispose();
+    const use = this.atlases.get(set.atlas);
+    if (!use || --use.users > 0) return;
+    use.dropped = true;
+    use.material.map?.dispose();
+    use.material.dispose();
+    this.atlases.delete(set.atlas);
   }
 }

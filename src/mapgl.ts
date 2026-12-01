@@ -193,20 +193,39 @@ function material(vertexShader: string, fragmentShader: string, uniforms: Record
   });
 }
 
+/** One resident vector chunk: its rectangle, tile grid, meshes and its own view matrix. */
+interface Chunk {
+  x0: number;
+  z0: number;
+  x1: number;
+  z1: number;
+  tile: number;
+  cols: number;
+  rows: number;
+  tileStart: Uint32Array[];
+  /** Water, park, building (the per-tile-row groups are set on these). */
+  layers: THREE.Mesh[];
+  /** Every mesh of the chunk, streets included. */
+  meshes: THREE.Mesh[];
+  view: { value: THREE.Matrix3 };
+  origin: THREE.Matrix3;
+  gpu: number;
+  cpu: number;
+}
+
 export class MapGL {
   private readonly scene = new THREE.Scene();
   private readonly camera = new THREE.OrthographicCamera();
   /** Shared by every material: the clip circle and the map layers' opacity. */
   private readonly circle = { value: new THREE.Vector3() };
   private readonly opacity = { value: 1 };
-  /** World metres to clip space, with and without the vector map's origin folded in. */
+  /** World metres to clip space. Each vector chunk folds its own origin in (Chunk.view). */
   private readonly viewWorld = { value: new THREE.Matrix3() };
-  private readonly viewMap = { value: new THREE.Matrix3() };
   private readonly mpp = { value: 1 };
   private readonly viewport = { value: new THREE.Vector2() };
-  private readonly origin = new THREE.Matrix3();
   private readonly size = new THREE.Vector2();
-  private map: { x0: number; z0: number; tile: number; cols: number; rows: number; tileStart: Uint32Array[]; layers: THREE.Mesh[] } | null = null;
+  /** The resident vector chunks (one per 2 km district square), by id. */
+  private readonly chunks = new Map<string, Chunk>();
   private readonly route: THREE.Mesh[];
   private routeCopy = new Float64Array(0);
   private readonly dots: THREE.Mesh;
@@ -248,41 +267,72 @@ export class MapGL {
     return mesh;
   }
 
-  /** Upload the vector map: three polygon layers and the street segments, drawn twice (casing, fill). */
-  setVectorMap(map: VectorMap) {
+  /** Upload one vector chunk: three polygon layers and its street segments, drawn twice (casing, fill). */
+  addChunk(id: string, map: VectorMap) {
+    if (this.chunks.has(id)) return;
+    let gpu = 0;
+    const view = { value: new THREE.Matrix3() };
+    const meshes: THREE.Mesh[] = [];
     const layers: THREE.Mesh[] = [];
     const colors = [COLOR.water, COLOR.park, COLOR.building];
     const depths = [DEPTH.water, DEPTH.park, DEPTH.building];
     const orders = [3, 5, 4];
     for (const l of [WATER, PARK, BUILDING]) {
       const { positions, index } = map.layers[l];
-      this.gpuBytes += positions.byteLength + index.byteLength;
+      gpu += positions.byteLength + index.byteLength;
       const geometry = new THREE.BufferGeometry();
       geometry.setAttribute('position', uploadOnce(new THREE.Int16BufferAttribute(positions, 2)));
       geometry.setIndex(uploadOnce(new THREE.Uint32BufferAttribute(index, 1)));
       const mesh = new THREE.Mesh(geometry, [material(POLY_VS, FLAT_FS, {
-        uView: this.viewMap, uDepth: { value: depths[l] }, uColor: { value: rgb(colors[l]) }, uOpacity: this.opacity, uCircle: this.circle,
+        uView: view, uDepth: { value: depths[l] }, uColor: { value: rgb(colors[l]) }, uOpacity: this.opacity, uCircle: this.circle,
       }, true)]);
       layers.push(this.add(mesh, orders[l]));
+      meshes.push(mesh);
     }
     const streets = quad();
     const count = map.segmentStyle.length / 2;
     streets.instanceCount = count;
     streets.setAttribute('segment', uploadOnce(new THREE.InstancedBufferAttribute(map.segments, 4)));
     streets.setAttribute('style', uploadOnce(new THREE.InstancedBufferAttribute(map.segmentStyle, 2)));
-    this.gpuBytes += map.segments.byteLength + map.segmentStyle.byteLength + 8 * 4 + 6 * 2;
+    gpu += map.segments.byteLength + map.segmentStyle.byteLength + 8 * 4 + 6 * 2;
     for (const casing of [true, false]) {
-      this.add(new THREE.Mesh(streets, material(ROAD_VS, ROAD_FS, {
-        uView: this.viewMap, uMpp: this.mpp, uWidthScale: { value: 1 }, uExtra: { value: casing ? CASING_M : 0 },
+      meshes.push(this.add(new THREE.Mesh(streets, material(ROAD_VS, ROAD_FS, {
+        uView: view, uMpp: this.mpp, uWidthScale: { value: 1 }, uExtra: { value: casing ? CASING_M : 0 },
         uColors: { value: casing ? ROAD_CASING : ROAD_FILL }, uLand: { value: rgb(COLOR.land) },
         uDepth: { value: new THREE.Vector2(...(casing ? DEPTH.casing : DEPTH.fill)) }, uCount: { value: Math.max(1, count) },
         uOpacity: this.opacity, uCircle: this.circle,
-      }, true)), casing ? 2 : 1);
+      }, true)), casing ? 2 : 1));
     }
-    this.origin.set(1, 0, map.x0, 0, 1, map.z0, 0, 0, 1);
     const tileStart = map.layers.map((layer) => layer.tileStart);
-    this.cpuBytes += tileStart.reduce((sum, t) => sum + t.byteLength, 0);
-    this.map = { x0: map.x0, z0: map.z0, tile: map.tile, cols: map.cols, rows: map.rows, tileStart, layers };
+    const cpu = tileStart.reduce((sum, t) => sum + t.byteLength, 0);
+    this.gpuBytes += gpu;
+    this.cpuBytes += cpu;
+    this.chunks.set(id, {
+      x0: map.x0, z0: map.z0, x1: map.x0 + map.cols * map.tile, z1: map.z0 + map.rows * map.tile,
+      tile: map.tile, cols: map.cols, rows: map.rows, tileStart, layers, meshes,
+      view, origin: new THREE.Matrix3().set(1, 0, map.x0, 0, 1, map.z0, 0, 0, 1), gpu, cpu,
+    });
+  }
+
+  /** Free a chunk's GPU buffers and materials. */
+  removeChunk(id: string) {
+    const chunk = this.chunks.get(id);
+    if (!chunk) return;
+    const geometries = new Set<THREE.BufferGeometry>();
+    for (const mesh of chunk.meshes) {
+      this.scene.remove(mesh);
+      geometries.add(mesh.geometry);
+      for (const m of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) m.dispose();
+    }
+    for (const g of geometries) g.dispose();
+    this.gpuBytes -= chunk.gpu;
+    this.cpuBytes -= chunk.cpu;
+    this.chunks.delete(id);
+  }
+
+  /** Resident chunk ids. */
+  chunkIds(): IterableIterator<string> {
+    return this.chunks.keys();
   }
 
   /** The route polyline (world x, z pairs). The caller refills one array in place, so a change is
@@ -362,7 +412,6 @@ export class MapGL {
       -az * sin, -az * cos, az * (sin * view.x + cos * view.z),
       0, 0, 1,
     );
-    this.viewMap.value.multiplyMatrices(this.viewWorld.value, this.origin);
     this.mpp.value = view.mpp / ratio;
     this.opacity.value = view.opacity;
     // Dot sizes are CSS pixels, so the dots' clip offsets are too.
@@ -372,23 +421,27 @@ export class MapGL {
       (mesh.material as THREE.RawShaderMaterial).uniforms.uExtra.value = (mesh === this.route[0] ? 7 : 4) * view.mpp;
     }
 
-    // Only the tile rows the view's bounding box overlaps.
-    const map = this.map;
-    if (map) {
-      const reach = Math.hypot(view.width, view.height) / 2 * view.mpp;
-      const half = view.rotation ? [reach, reach] : [view.width / 2 * view.mpp, view.height / 2 * view.mpp];
-      const c0 = Math.max(0, Math.floor((view.x - half[0] - map.x0) / map.tile));
-      const c1 = Math.min(map.cols - 1, Math.floor((view.x + half[0] - map.x0) / map.tile));
-      const r0 = Math.max(0, Math.floor((view.z - half[1] - map.z0) / map.tile));
-      const r1 = Math.min(map.rows - 1, Math.floor((view.z + half[1] - map.z0) / map.tile));
-      map.layers.forEach((mesh, l) => {
+    // Only the chunks, and inside them the tile rows, the view's bounding box overlaps.
+    const reach = Math.hypot(view.width, view.height) / 2 * view.mpp;
+    const hx = view.rotation ? reach : view.width / 2 * view.mpp;
+    const hz = view.rotation ? reach : view.height / 2 * view.mpp;
+    for (const chunk of this.chunks.values()) {
+      const visible = view.x + hx > chunk.x0 && view.x - hx < chunk.x1 && view.z + hz > chunk.z0 && view.z - hz < chunk.z1;
+      for (const mesh of chunk.meshes) mesh.visible = visible;
+      if (!visible) continue;
+      chunk.view.value.multiplyMatrices(this.viewWorld.value, chunk.origin);
+      const c0 = Math.max(0, Math.floor((view.x - hx - chunk.x0) / chunk.tile));
+      const c1 = Math.min(chunk.cols - 1, Math.floor((view.x + hx - chunk.x0) / chunk.tile));
+      const r0 = Math.max(0, Math.floor((view.z - hz - chunk.z0) / chunk.tile));
+      const r1 = Math.min(chunk.rows - 1, Math.floor((view.z + hz - chunk.z0) / chunk.tile));
+      chunk.layers.forEach((mesh, l) => {
         const geometry = mesh.geometry;
         geometry.clearGroups();
         if (c0 > c1) return;
-        const starts = map.tileStart[l];
+        const starts = chunk.tileStart[l];
         for (let r = r0; r <= r1; r++) {
-          const from = starts[r * map.cols + c0];
-          const to = starts[r * map.cols + c1 + 1];
+          const from = starts[r * chunk.cols + c0];
+          const to = starts[r * chunk.cols + c1 + 1];
           if (to > from) geometry.addGroup(from, to - from, 0);
         }
       });

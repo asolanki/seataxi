@@ -1,7 +1,6 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { NIGHT } from './materials';
-import type { SignAtlas } from './signs';
 import type { Neighborhood } from './streets';
 import { createWater, type Water } from './water';
 import { createFarField } from './farfield';
@@ -14,14 +13,14 @@ import {
 import { Router, type Place, type RouteBackbone } from './routing';
 import { decodeBackbone, decodeDistrict, Districts, type DecodedDistrict, type DistrictMeta, type DistrictsMeta, type RouteMeta } from './districts';
 import { decodeDeltas, decodeInt32, viewOf, type BufferView } from './binview';
-import { decodeVectorMap, type VectorMap } from './vectormap';
+import type { VectorChunksMeta } from './minimap';
 
 /**
  * The packed map index. Everything that grows with the map's area streams: the core city's
  * geometry, its 2 m terrain and rasters and its props as 500 m tiles (streamtiles.ts), the
  * streets and the local route graph as 2 km districts (districts.ts). The first drive carries
  * only the whole-map overview rasters, the route backbone and this index; the maps' vector data
- * (vector.bin) and the sign atlas (signs.bin) load beside it without holding up the first frame.
+ * (vector/<id>.bin) and the street-sign atlases (signs/<id>.bin) stream per district as well.
  */
 export interface MapMeta {
   /** The full 2 m grid the core was built on; heights are `y0 + u16 * yScale`. */
@@ -56,8 +55,8 @@ export interface MapMeta {
   /** The deferred highway region outside AREA: its layers; props and collider boxes come with region.json. */
   region: Pick<RegionMeta, 'layers'> | null;
   spawn: { x: number; z: number; yaw: number };
-  /** Slot table of the prebaked blade atlas, public/map/signs.bin; the posts ride in the stream tiles. */
-  signAtlas: SignAtlas;
+  /** The vector map's 2 km chunks (minimap and full map), fetched as the views need them. */
+  vector: VectorChunksMeta;
   /** The core grid and every street's extent: what the full map fits at its widest. */
   streetBounds: { x0: number; z0: number; x1: number; z1: number };
   places: Place[];
@@ -245,9 +244,9 @@ export async function loadMap(report?: LoadReport): Promise<MapPayload> {
   return { meta, data, tiles, districts, loadedAt: performance.now() };
 }
 
-/** Download and decode the minimap's and full map's vector data (public/map/vector.bin). */
-export async function loadVectorMap(): Promise<VectorMap> {
-  return decodeVectorMap(await fetchPacked('/map/vector.bin.gz', '/map/vector.bin'));
+/** Download one 2 km chunk of the minimap's and full map's vector data (public/map/vector/<id>.bin). */
+export function fetchVectorChunk(id: string): Promise<ArrayBuffer> {
+  return fetchPacked(`/map/vector/${id}.bin.gz`, `/map/vector/${id}.bin`);
 }
 
 /** Read a response body, reporting byte progress as chunks arrive. */
@@ -384,9 +383,9 @@ export function buildMap(
   const water = createWater(data.shore, meta.shoreGrid, meta.terrain, meta.shore, stream, renderer, meta.spawn, sunDir, horizon, meta.lakes, meta.lakeLevel);
   scene.add(water.mesh);
   if (water.lake) scene.add(water.lake);
-  // Street signs are built per stream tile; their blades share the build's atlas (about 1 MB
-  // gzip), which arrives on its own while the posts already stand.
-  stream.props.setSignAtlas(meta.signAtlas, fetchPacked('/map/signs.bin.gz', '/map/signs.bin'));
+  // Street signs are built per stream tile; their blades sample their district's atlas, fetched
+  // with the first tile of the district that builds signs and freed with the last.
+  stream.props.setSignSource((id) => fetchPacked(`/map/signs/${id}.bin.gz`, `/map/signs/${id}.bin`));
   performance.mark('seataxi-scene-ready');
 
   // Low-detail land and building masses around the playable map arrive after the first frame.
