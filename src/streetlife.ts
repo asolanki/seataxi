@@ -1104,22 +1104,27 @@ export class StreetLife {
     if (this.sidewalk[a.road] <= 0 && this.mask[a.road] & (1 << Kind.Ped)) return a.onWalk && this.inCarriageway(x, z) ? 'crosswalk' : 'plaza';
     if (!a.onWalk) return 'road';
     const lat = -(x - a.ax) * a.dz + (z - a.az) * a.dx;
-    if (Math.abs(lat) < this.roads[a.road].w / 2) return a.jay ? 'jaywalk' : 'crosswalk';
+    if (Math.abs(lat) < this.net.width[a.road] / 2) return a.jay ? 'jaywalk' : 'crosswalk';
     return this.inCarriageway(x, z) ? 'crosswalk' : 'sidewalk';
   }
 
   /** (x, z) is on the carriageway of a street with sidewalks. Only asked when an encounter resolves. */
   private inCarriageway(x: number, z: number): boolean {
+    const { start, items } = this.tables.grid;
+    const p = this.net.pts;
+    const gx = Math.floor(x / LIFE_CELL), gz = Math.floor(z / LIFE_CELL);
     for (let cz = -1; cz <= 1; cz++) {
       for (let cx = -1; cx <= 1; cx++) {
-        for (const seg of this.segGrid.get(this.cellKey(x + cx * GRID_CELL, z + cz * GRID_CELL)) ?? []) {
-          const road = this.segRoad[seg];
+        const c = this.tables.grid.find(cellKey(gx + cx, gz + cz));
+        if (c < 0) continue;
+        for (let i = start[c]; i < start[c + 1]; i++) {
+          const seg = items[i];
+          const road = this.net.point[seg];
           if (this.sidewalk[road] <= 0) continue;
-          const p = this.roads[road].p;
-          const j = this.segIndex[seg] * 2;
+          const j = seg * 2;
           const vx = p[j + 2] - p[j], vz = p[j + 3] - p[j + 1];
           const t = THREE.MathUtils.clamp(((x - p[j]) * vx + (z - p[j + 1]) * vz) / (vx * vx + vz * vz || 1), 0, 1);
-          if (Math.hypot(x - p[j] - vx * t, z - p[j + 1] - vz * t) < this.roads[road].w / 2) return true;
+          if (Math.hypot(x - p[j] - vx * t, z - p[j + 1] - vz * t) < this.net.width[road] / 2) return true;
         }
       }
     }
