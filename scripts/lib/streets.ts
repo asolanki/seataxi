@@ -1343,6 +1343,8 @@ function carriageways(roads: Road[]): Map<Road, number> {
  * face down to the low side with a jersey barrier on top, the high side driving on a slab beside it.
  */
 const MEDIAN_STEP = 0.5;
+/** …and it carries on, retaining the step, until the step is down to this (m). */
+const MEDIAN_FADED = 0.05;
 /** A median wall's end flares away from the traffic that meets it: this many metres along per metre across. */
 const MEDIAN_FLARE = 12;
 /** The high side's slab beside a median wall has a vertex at least this often (m) across. */
@@ -1352,6 +1354,9 @@ const MEDIAN_FOOT_OUT = 0.6;
 const MEDIAN_FOOT_DEPTH = 1;
 /** Half the jersey barrier's foot (m). */
 const JERSEY_FOOT = JERSEY_PROFILE[0][1];
+/** The jersey barrier's height (m), and the length (m) over which a flared end turns down into the ground. */
+const JERSEY_TOP = JERSEY_PROFILE[JERSEY_PROFILE.length - 1][0];
+const MEDIAN_TURNDOWN = 10;
 
 /** One station of a median wall. */
 export interface MedianStation {
@@ -1509,10 +1514,14 @@ function planMedians(
       });
       for (let i0 = 0; i0 < at.length; i0++) {
         if (!at[i0] || at[i0]!.rise <= MEDIAN_STEP) continue;
+        // The step runs on, retained, until it has faded to nothing: a cap across the high side's
+        // lanes where it starts would be a kerb as high as the step.
+        let s0 = i0;
+        while (s0 > 0 && at[s0 - 1] && at[s0 - 1]!.rise > MEDIAN_FADED) s0--;
         let i1 = i0;
-        while (i1 + 1 < at.length && at[i1 + 1] && at[i1 + 1]!.rise > MEDIAN_STEP) i1++;
-        const zone = at.slice(i0, i1 + 1) as NonNullable<(typeof at)[number]>[];
-        const first = at[i0 - 1] ? i0 - 1 : i0;
+        while (i1 + 1 < at.length && at[i1 + 1] && at[i1 + 1]!.rise > MEDIAN_FADED) i1++;
+        const zone = at.slice(s0, i1 + 1) as NonNullable<(typeof at)[number]>[];
+        const first = at[s0 - 1] ? s0 - 1 : s0;
         const last = at[i1 + 1] ? i1 + 1 : i1;
         i0 = i1;
         if (zone.length < 2) continue;
@@ -1603,11 +1612,19 @@ function raiseMedians(plans: readonly MedianPlan[], lanes: ReadonlyMap<Road, num
   let flared = 0;
   for (const plan of plans) {
     const over = high.get(plan.lane)!;
-    const stations = plan.stations.map((s): MedianStation => {
+    // A flared end is turned down into the ground over its last MEDIAN_TURNDOWN: a car the flare
+    // has pushed aside slides off its end instead of catching an end cap.
+    const along = cumulativeLengths(plan.stations.map((s): [number, number] => [s.x, s.z]));
+    const total = along[along.length - 1];
+    const sunk = (i: number) => {
+      const from = [plan.stations[0].step ? Infinity : along[i], plan.stations[plan.stations.length - 1].step ? Infinity : total - along[i]];
+      return JERSEY_TOP * Math.max(0, 1 - Math.min(...from) / MEDIAN_TURNDOWN);
+    };
+    const stations = plan.stations.map((s, i): MedianStation => {
       const shift = s.delta - JERSEY_FOOT;
       const cx = s.x + s.mx * shift;
       const cz = s.z + s.mz * shift;
-      if (!s.step) return { x: s.x, z: s.z, mx: s.mx, mz: s.mz, shift, base: sampleGrid(terrain, cx, cz), step: null };
+      if (!s.step) return { x: s.x, z: s.z, mx: s.mx, mz: s.mz, shift, base: sampleGrid(terrain, cx, cz) - sunk(i), step: null };
       const n = Math.max(1, Math.ceil(s.width / MEDIAN_SLAB_STEP));
       const slab = Array.from({ length: n + 1 }, (_, k) => sampleOver(terrain, over, s.x - (s.mx * s.width * k) / n, s.z - (s.mz * s.width * k) / n) + 0.01);
       const foot = sampleGrid(terrain, s.x + s.mx * MEDIAN_FOOT_OUT, s.z + s.mz * MEDIAN_FOOT_OUT) - MEDIAN_FOOT_DEPTH;
@@ -4732,7 +4749,6 @@ function layMedians(roads: Road[], soup: BarrierSoup, decks: MeshData) {
   roads.forEach((road, i) => {
     if (road.bridge) covers.add(road, i);
   });
-  const top = JERSEY_PROFILE[JERSEY_PROFILE.length - 1][0];
   /** One quad, wound to face `out`. */
   const quad = (mesh: WallSink, v: [number, number, number][], color: THREE.Color, out: [number, number, number]) => {
     const ux = v[1][0] - v[0][0], uy = v[1][1] - v[0][1], uz = v[1][2] - v[0][2];
@@ -4752,7 +4768,9 @@ function layMedians(roads: Road[], soup: BarrierSoup, decks: MeshData) {
   for (const road of roads) {
     for (const { stations } of road.median ?? []) {
       const jersey = stations.map((s) => ({ x: s.x + s.mx * s.shift, z: s.z + s.mz * s.shift, h: s.base, nx: s.mx, nz: s.mz }));
-      const open = jersey.map((j) => covers.hits(j.x, j.z, -1).some((hit) => hit.h > j.h - 0.3 && hit.h < j.h + top + 0.1));
+      // Open only where a deck's lanes (the lane audit's box) cross the line: a ramp merging onto
+      // the high side across it. A deck edge merely overhanging the line keeps its jersey.
+      const open = jersey.map((j) => covers.near(j.x, j.z, -1, 12).some((o) => o.distance < o.half - 1.4 && o.h > j.h - 0.3 && o.h < j.h + JERSEY_TOP + 0.1));
       let run: WallStation[] = [];
       jersey.forEach((j, i) => {
         if (!open[i]) run.push(j);
