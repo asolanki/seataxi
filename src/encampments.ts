@@ -1,7 +1,7 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import type { HeightSampler } from './streamtiles';
-import type { StreetNetwork } from './streets';
+import { cellKey, LOOKUP_CELL, type CellGrid, type Streets } from './tables';
 
 /**
  * Where people live outside: tents and tarps on the sidewalks under I-5, by City Hall Park and on
@@ -101,7 +101,6 @@ export class Encampments {
   /** Blocks each site has been swept down its street (0 = where it started). */
   private readonly moved = SITES.map(() => 0);
   private readonly centers = SITES.map(() => new THREE.Vector3());
-  private readonly segs: { x1: number; z1: number; x2: number; z2: number; road: number }[] = [];
   private readonly random = mulberry32(1792);
   private readonly dummy = new THREE.Object3D();
   private vanSite = 0;
@@ -109,15 +108,13 @@ export class Encampments {
   constructor(
     scene: THREE.Scene,
     private readonly physics: RAPIER.World,
-    private readonly streets: StreetNetwork,
+    private readonly net: Streets,
+    /** StreetLookup's segment grid: a point on a roadway lies in a cell its segment is registered in. */
+    private readonly grid: CellGrid,
     private readonly terrain: HeightSampler,
     private readonly footprints: Uint8Array,
     gradient: THREE.Texture,
   ) {
-    streets.roads.forEach((road, r) => {
-      if (road.k < MIN_RANK || road.k > MAX_RANK || road.b) return;
-      for (let i = 2; i < road.p.length; i += 2) this.segs.push({ x1: road.p[i - 2], z1: road.p[i - 1], x2: road.p[i], z2: road.p[i + 1], road: r });
-    });
     const capacity: Record<Kind, number> = { tent: 0, tarp: 0, cart: 0, rv: 0, van: 1, machine: 1 };
     for (const s of SITES) { capacity.tent += s.tents; capacity.tarp += s.tarps; capacity.cart += Math.ceil(s.tents / 4); capacity.rv += s.rvs; }
     const material = new THREE.MeshToonMaterial({ gradientMap: gradient });
@@ -206,9 +203,10 @@ export class Encampments {
   private placeSite(site: Site, i: number, items: Item[]) {
     const rnd = mulberry32(i * 7919 + 13);
     const seg = this.nearestSegment(site.x, site.z);
-    if (!seg) return;
+    if (seg < 0) return;
+    const pts = this.net.pts;
     // Slide the anchor along the street by the blocks this site has been swept.
-    const dx = seg.x2 - seg.x1, dz = seg.z2 - seg.z1;
+    const dx = pts[seg * 2 + 2] - pts[seg * 2], dz = pts[seg * 2 + 3] - pts[seg * 2 + 1];
     const len = Math.hypot(dx, dz) || 1;
     const ux = dx / len, uz = dz / len;
     const ax = site.x + ux * SWEEP_BLOCK * this.moved[i];
@@ -230,21 +228,23 @@ export class Encampments {
   private alongSidewalk(x: number, z: number, n: number, spacing: number, rnd: () => number) {
     const out: { x: number; y: number; z: number; yaw: number }[] = [];
     const seg = this.nearestSegment(x, z);
-    if (!seg) return out;
-    const road = this.streets.roads[seg.road];
-    const dx = seg.x2 - seg.x1, dz = seg.z2 - seg.z1;
+    if (seg < 0) return out;
+    const pts = this.net.pts;
+    const road = this.net.point[seg];
+    const x1 = pts[seg * 2], z1 = pts[seg * 2 + 1];
+    const dx = pts[seg * 2 + 2] - x1, dz = pts[seg * 2 + 3] - z1;
     const len = Math.hypot(dx, dz) || 1;
     const ux = dx / len, uz = dz / len;
-    const t = THREE.MathUtils.clamp((x - seg.x1) * ux + (z - seg.z1) * uz, 0, len);
-    const cx = seg.x1 + ux * t, cz = seg.z1 + uz * t;
+    const t = THREE.MathUtils.clamp((x - x1) * ux + (z - z1) * uz, 0, len);
+    const cx = x1 + ux * t, cz = z1 + uz * t;
     // The side of the street the site is on (or the left, if it sits on the centerline).
     const side = (x - cx) * -uz + (z - cz) * ux >= 0 ? 1 : -1;
-    const off = road.w / 2 + SIDEWALK_OFFSET;
+    const off = this.net.width[road] / 2 + SIDEWALK_OFFSET;
     for (let k = 0, tries = 0; out.length < n && tries < n * 3; tries++, k++) {
       const along = (k % 2 === 0 ? 1 : -1) * Math.ceil(k / 2) * spacing + (rnd() - 0.5) * 0.8;
       const px = cx + ux * along + -uz * off * side;
       const pz = cz + uz * along + ux * off * side;
-      if (this.isBuilding(px, pz) || this.inRoadway(px, pz, seg.road)) continue;
+      if (this.isBuilding(px, pz) || this.inRoadway(px, pz, road)) continue;
       out.push({ x: px, y: this.terrain.heightAt(px, pz), z: pz, yaw: Math.atan2(ux, uz) + (rnd() - 0.5) * 0.4 });
     }
     return out;
@@ -253,33 +253,51 @@ export class Encampments {
   /** Vehicles parked inside the curb of the street nearest (x, z), nose to tail. */
   private alongCurb(x: number, z: number, n: number, spacing: number, kind: 'rv' | 'van', color: () => THREE.Color): Item[] {
     const seg = this.nearestSegment(x, z);
-    if (!seg) return [];
-    const road = this.streets.roads[seg.road];
-    const dx = seg.x2 - seg.x1, dz = seg.z2 - seg.z1;
+    if (seg < 0) return [];
+    const pts = this.net.pts;
+    const road = this.net.point[seg];
+    const x1 = pts[seg * 2], z1 = pts[seg * 2 + 1];
+    const dx = pts[seg * 2 + 2] - x1, dz = pts[seg * 2 + 3] - z1;
     const len = Math.hypot(dx, dz) || 1;
     const ux = dx / len, uz = dz / len;
-    const t = THREE.MathUtils.clamp((x - seg.x1) * ux + (z - seg.z1) * uz, 0, len);
-    const off = road.w / 2 - CURB_INSET;
+    const t = THREE.MathUtils.clamp((x - x1) * ux + (z - z1) * uz, 0, len);
+    const off = this.net.width[road] / 2 - CURB_INSET;
     const out: Item[] = [];
     for (let k = 0, tries = 0; out.length < n && tries < n * 4; tries++, k++) {
       const along = t + (k % 2 === 0 ? 1 : -1) * Math.ceil(k / 2) * spacing;
-      const px = seg.x1 + ux * along + -uz * off;
-      const pz = seg.z1 + uz * along + ux * off;
-      if (this.inRoadway(px, pz, seg.road)) continue; // never parked across a junction
+      const px = x1 + ux * along + -uz * off;
+      const pz = z1 + uz * along + ux * off;
+      if (this.inRoadway(px, pz, road)) continue; // never parked across a junction
       out.push({ kind, x: px, y: this.terrain.heightAt(px, pz), z: pz, yaw: Math.atan2(ux, uz), color: color(), scale: 1 });
     }
     return out;
   }
 
-  /** (x, z) lies on the roadway of a street other than `except` (a cross street or junction). */
+  /** Camps line ordinary city streets: ranks MIN_RANK..MAX_RANK, never a bridge. */
+  private campStreet(road: number) {
+    const rank = this.net.rank[road];
+    return rank >= MIN_RANK && rank <= MAX_RANK && !this.net.bridge[road];
+  }
+
+  /**
+   * (x, z) lies on the roadway of a street other than `except` (a cross street or junction).
+   * Roadway plus 1.5 m is inside the grid's padding (half the roadway plus 4 m), so the one cell
+   * under the point holds every segment that can match.
+   */
   private inRoadway(x: number, z: number, except: number) {
-    for (const s of this.segs) {
-      if (s.road === except) continue;
-      const dx = s.x2 - s.x1, dz = s.z2 - s.z1;
+    const c = this.grid.find(cellKey(Math.floor(x / LOOKUP_CELL), Math.floor(z / LOOKUP_CELL)));
+    if (c < 0) return false;
+    const { pts, point } = this.net;
+    for (let k = this.grid.start[c]; k < this.grid.start[c + 1]; k++) {
+      const s = this.grid.items[k];
+      const road = point[s];
+      if (road === except || !this.campStreet(road)) continue;
+      const x1 = pts[s * 2], z1 = pts[s * 2 + 1];
+      const dx = pts[s * 2 + 2] - x1, dz = pts[s * 2 + 3] - z1;
       const l2 = dx * dx + dz * dz || 1;
-      const t = THREE.MathUtils.clamp(((x - s.x1) * dx + (z - s.z1) * dz) / l2, 0, 1);
-      const half = this.streets.roads[s.road].w / 2 + 1.5;
-      if ((x - s.x1 - dx * t) ** 2 + (z - s.z1 - dz * t) ** 2 < half * half) return true;
+      const t = THREE.MathUtils.clamp(((x - x1) * dx + (z - z1) * dz) / l2, 0, 1);
+      const half = this.net.width[road] / 2 + 1.5;
+      if ((x - x1 - dx * t) ** 2 + (z - z1 - dz * t) ** 2 < half * half) return true;
     }
     return false;
   }
@@ -288,15 +306,32 @@ export class Encampments {
     return this.alongSidewalk(x, z, 1, 0, () => 0.5)[0] ?? null;
   }
 
-  private nearestSegment(x: number, z: number) {
-    let best: (typeof this.segs)[number] | null = null;
+  /**
+   * The camp street segment (its first point) nearest (x, z) within SEARCH, or -1. A tie goes to
+   * the first segment in street order, as when every segment was scanned in order.
+   */
+  private nearestSegment(x: number, z: number): number {
+    let best = -1;
     let bestD = SEARCH * SEARCH;
-    for (const s of this.segs) {
-      const dx = s.x2 - s.x1, dz = s.z2 - s.z1;
-      const l2 = dx * dx + dz * dz || 1;
-      const t = THREE.MathUtils.clamp(((x - s.x1) * dx + (z - s.z1) * dz) / l2, 0, 1);
-      const d = (x - s.x1 - dx * t) ** 2 + (z - s.z1 - dz * t) ** 2;
-      if (d < bestD) { bestD = d; best = s; }
+    const { pts, point } = this.net;
+    const { start, items } = this.grid;
+    const c0 = Math.floor((x - SEARCH) / LOOKUP_CELL), c1 = Math.floor((x + SEARCH) / LOOKUP_CELL);
+    const r0 = Math.floor((z - SEARCH) / LOOKUP_CELL), r1 = Math.floor((z + SEARCH) / LOOKUP_CELL);
+    for (let cz = r0; cz <= r1; cz++) {
+      for (let cx = c0; cx <= c1; cx++) {
+        const c = this.grid.find(cellKey(cx, cz));
+        if (c < 0) continue;
+        for (let k = start[c]; k < start[c + 1]; k++) {
+          const s = items[k];
+          if (!this.campStreet(point[s])) continue;
+          const x1 = pts[s * 2], z1 = pts[s * 2 + 1];
+          const dx = pts[s * 2 + 2] - x1, dz = pts[s * 2 + 3] - z1;
+          const l2 = dx * dx + dz * dz || 1;
+          const t = THREE.MathUtils.clamp(((x - x1) * dx + (z - z1) * dz) / l2, 0, 1);
+          const d = (x - x1 - dx * t) ** 2 + (z - z1 - dz * t) ** 2;
+          if (d < bestD || (d === bestD && s < best)) { bestD = d; best = s; }
+        }
+      }
     }
     return best;
   }

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { STOP_RADIUS, type FareGame, type Offer, type Tier } from './fares';
-import type { RouteGraph } from './routing';
+import type { RouteGraph } from './tables';
 
 /** Curb offset of the waiting rider from the stop node, to the right of the approach. */
 const CURB_OFFSET = 6;
@@ -167,8 +167,6 @@ export class Navigation {
   private lastTarget: unknown = null;
   private readonly markers: Marker[] = [];
   private readonly place = new THREE.Matrix4();
-  /** One neighbour per graph node, to face a waiting rider along their street (built on first use). */
-  private neighbour: Int32Array | null = null;
 
   constructor(scene: THREE.Scene) {
     const gold = new THREE.MeshBasicMaterial({ color: GOLD, transparent: true, opacity: 0.85, depthWrite: false });
@@ -282,8 +280,9 @@ export class Navigation {
       this.projOk = false;
       return;
     }
-    const p = graph.nodes[target.node];
-    this.beacon.position.set(p[0], p[1], p[2]);
+    const pos = graph.pos;
+    const p = target.node * 3;
+    this.beacon.position.set(pos[p], pos[p + 1], pos[p + 2]);
     this.ring.material.opacity = 0.6 + Math.sin(time * 3) * 0.2;
     const progress = game.stopProgress;
     this.fill.visible = progress > 0;
@@ -293,8 +292,8 @@ export class Navigation {
     this.ring.material.color.set(game.inZone ? '#1fb5a8' : tierColor);
 
     // The waiting rider faces the street and waves once the taxi is close.
-    this.waiting.lookAt(p[0], this.waiting.position.y, p[2]);
-    const near = Math.hypot(car.x - p[0], car.z - p[2]);
+    this.waiting.lookAt(pos[p], this.waiting.position.y, pos[p + 2]);
+    const near = Math.hypot(car.x - pos[p], car.z - pos[p + 2]);
     const arm = this.waiting.getObjectByName('arm')!;
     arm.rotation.z = near < 80 ? 0.45 + Math.sin(time * 9) * 0.45 : ARM_DOWN;
 
@@ -305,17 +304,18 @@ export class Navigation {
   }
 
   private placeCurb(game: FareGame, graph: RouteGraph) {
-    const p = graph.nodes[game.target!.node];
+    const pos = graph.pos;
+    const p = game.target!.node * 3;
     const r = game.route;
     let dx = 0, dz = 1;
     if (r.length >= 2) {
-      const a = graph.nodes[r[r.length - 2]];
-      dx = p[0] - a[0]; dz = p[2] - a[2];
+      const a = r[r.length - 2] * 3;
+      dx = pos[p] - pos[a]; dz = pos[p + 2] - pos[a + 2];
       const len = Math.hypot(dx, dz) || 1;
       dx /= len; dz /= len;
     }
     // Right of travel in map space (+x east, +z south): (-dz, dx).
-    this.curb.set(p[0] - dz * CURB_OFFSET, p[1] + 0.15, p[2] + dx * CURB_OFFSET);
+    this.curb.set(pos[p] - dz * CURB_OFFSET, pos[p + 1] + 0.15, pos[p + 2] + dx * CURB_OFFSET);
     this.waiting.position.copy(this.curb);
   }
 
@@ -347,8 +347,9 @@ export class Navigation {
       const o: Offer | undefined = game.offers[next++];
       m.group.visible = !!o && show;
       if (!o || !show) return;
-      const p = graph.nodes[o.place.node];
-      m.group.position.set(p[0], p[1], p[2]);
+      const pos = graph.pos;
+      const p = o.place.node * 3;
+      m.group.position.set(pos[p], pos[p + 1], pos[p + 2]);
       const color = TIER_COLORS[o.tier];
       m.ring.material.color.set(color);
       m.beam.material.color.set(color);
@@ -356,37 +357,28 @@ export class Navigation {
       m.ring.material.opacity = (aboard ? 0.3 : 0.75) * blink;
       m.beam.material.opacity = (aboard ? 0.08 : 0.22) * blink;
       // The rider stands on the curb beside the stop, facing the street, waving when you're close.
-      const n = this.neighbourOf(o.place.node, graph);
-      const q = graph.nodes[n];
-      let dx = q[0] - p[0], dz = q[2] - p[2];
+      const q = o.place.face * 3;
+      let dx = pos[q] - pos[p], dz = pos[q + 2] - pos[p + 2];
       const len = Math.hypot(dx, dz) || 1;
       dx /= len; dz /= len;
       m.rider.position.set(-dz * CURB_OFFSET, 0.15, dx * CURB_OFFSET);
-      m.rider.lookAt(p[0], p[1] + 0.15, p[2]);
-      const near = Math.hypot(car.x - p[0], car.z - p[2]);
+      m.rider.lookAt(pos[p], pos[p + 1] + 0.15, pos[p + 2]);
+      const near = Math.hypot(car.x - pos[p], car.z - pos[p + 2]);
       m.rider.getObjectByName('arm')!.rotation.z = !aboard && near < 80 ? 0.45 + Math.sin(time * 9 + i) * 0.45 : ARM_DOWN;
     });
-  }
-
-  private neighbourOf(node: number, graph: RouteGraph): number {
-    if (!this.neighbour) {
-      this.neighbour = new Int32Array(graph.nodes.length).fill(-1);
-      for (const [a, b] of graph.edges) { if (this.neighbour[a] < 0) this.neighbour[a] = b; if (this.neighbour[b] < 0) this.neighbour[b] = a; }
-    }
-    const n = this.neighbour[node];
-    return n < 0 ? node : n;
   }
 
   /** Nearest point on the route polyline: which segment the car is beside, and how far along it. */
   private projectOnRoute(car: THREE.Vector3, route: readonly number[], graph: RouteGraph) {
     this.projOk = false;
     this.projDist = Infinity;
+    const pos = graph.pos;
     for (let i = 1; i < route.length; i++) {
-      const a = graph.nodes[route[i - 1]], b = graph.nodes[route[i]];
-      const ex = b[0] - a[0], ez = b[2] - a[2];
+      const a = route[i - 1] * 3, b = route[i] * 3;
+      const ex = pos[b] - pos[a], ez = pos[b + 2] - pos[a + 2];
       const len2 = ex * ex + ez * ez || 1;
-      const t = THREE.MathUtils.clamp(((car.x - a[0]) * ex + (car.z - a[2]) * ez) / len2, 0, 1);
-      const dx = a[0] + ex * t - car.x, dz = a[2] + ez * t - car.z;
+      const t = THREE.MathUtils.clamp(((car.x - pos[a]) * ex + (car.z - pos[a + 2]) * ez) / len2, 0, 1);
+      const dx = pos[a] + ex * t - car.x, dz = pos[a + 2] + ez * t - car.z;
       const d = dx * dx + dz * dz;
       if (d >= this.projDist) continue;
       this.projDist = d;
@@ -407,10 +399,11 @@ export class Navigation {
     this.chevronPaint.uniforms.uTime.value = time;
     // Walk the polyline forward from the car's nearest point, dropping a chevron every few
     // meters; the road's own node heights are interpolated so they lie on the surface.
-    const a = graph.nodes[route[this.projSeg - 1]], b = graph.nodes[route[this.projSeg]];
-    let cx = a[0] + (b[0] - a[0]) * this.projT;
-    let cy = a[1] + (b[1] - a[1]) * this.projT;
-    let cz = a[2] + (b[2] - a[2]) * this.projT;
+    const pos = graph.pos;
+    const a = route[this.projSeg - 1] * 3, b = route[this.projSeg] * 3;
+    let cx = pos[a] + (pos[b] - pos[a]) * this.projT;
+    let cy = pos[a + 1] + (pos[b + 1] - pos[a + 1]) * this.projT;
+    let cz = pos[a + 2] + (pos[b + 2] - pos[a + 2]) * this.projT;
     let seg = this.projSeg;
     let travelled = 0;
     let count = 0;
@@ -419,8 +412,8 @@ export class Navigation {
       const want = CHEVRON_FIRST + k * CHEVRON_SPACING;
       let placed = false;
       while (seg < route.length) {
-        const q = graph.nodes[route[seg]];
-        const ex = q[0] - cx, ey = q[1] - cy, ez = q[2] - cz;
+        const q = route[seg] * 3;
+        const ex = pos[q] - cx, ey = pos[q + 1] - cy, ez = pos[q + 2] - cz;
         const len = Math.hypot(ex, ez);
         if (len < 1e-3) { seg++; continue; }
         const need = want - travelled;
@@ -433,7 +426,7 @@ export class Navigation {
           break;
         }
         travelled += len;
-        cx = q[0]; cy = q[1]; cz = q[2];
+        cx = pos[q]; cy = pos[q + 1]; cz = pos[q + 2];
         seg++;
       }
       if (!placed) break;
@@ -460,10 +453,11 @@ export class Navigation {
     }
     if (this.turnNode !== this.lastTurnNode) { this.lastTurnNode = this.turnNode; this.punch = 0; }
     else this.punch += dt;
-    const p = graph.nodes[this.turnNode];
-    this.turnSign.position.set(p[0], p[1] + TURN_LIFT + Math.sin(time * 2.2) * 0.12, p[2]);
+    const pos = graph.pos;
+    const p = this.turnNode * 3;
+    this.turnSign.position.set(pos[p], pos[p + 1] + TURN_LIFT + Math.sin(time * 2.2) * 0.12, pos[p + 2]);
     // Billboard about Y only, so it always shows its face and never leans over the road.
-    this.turnSign.rotation.y = Math.atan2(camera.x - p[0], camera.z - p[2]);
+    this.turnSign.rotation.y = Math.atan2(camera.x - pos[p], camera.z - pos[p + 2]);
     const s = 1 + 0.32 * Math.exp(-7 * this.punch) * Math.cos(10 * this.punch);
     // Mirrored about x for the other hand: the bent band already draws the right-hand arrow.
     this.turnSign.scale.set(kind === 'left' || kind === 'uturn-left' ? -s : s, s, s);
@@ -476,18 +470,19 @@ export class Navigation {
     this.turnNode = -1;
     this.turnDist = Infinity;
     if (!ok || route.length < 3) return;
-    const a = graph.nodes[route[this.projSeg - 1]], b = graph.nodes[route[this.projSeg]];
-    let px = a[0] + (b[0] - a[0]) * this.projT;
-    let pz = a[2] + (b[2] - a[2]) * this.projT;
+    const pos = graph.pos;
+    const a = route[this.projSeg - 1] * 3, b = route[this.projSeg] * 3;
+    let px = pos[a] + (pos[b] - pos[a]) * this.projT;
+    let pz = pos[a + 2] + (pos[b + 2] - pos[a + 2]) * this.projT;
     let dist = 0;
     for (let i = this.projSeg; i < route.length - 1; i++) {
-      const c = graph.nodes[route[i]];
-      dist += Math.hypot(c[0] - px, c[2] - pz);
-      px = c[0]; pz = c[2];
+      const c = route[i] * 3;
+      dist += Math.hypot(pos[c] - px, pos[c + 2] - pz);
+      px = pos[c]; pz = pos[c + 2];
       if (dist > TURN_RANGE) return;
-      const prev = graph.nodes[route[i - 1]], next = graph.nodes[route[i + 1]];
-      const heading = Math.atan2(c[0] - prev[0], c[2] - prev[2]);
-      const onward = Math.atan2(next[0] - c[0], next[2] - c[2]);
+      const prev = route[i - 1] * 3, next = route[i + 1] * 3;
+      const heading = Math.atan2(pos[c] - pos[prev], pos[c + 2] - pos[prev + 2]);
+      const onward = Math.atan2(pos[next] - pos[c], pos[next + 2] - pos[c + 2]);
       const turn = Math.atan2(Math.sin(onward - heading), Math.cos(onward - heading));
       const size = Math.abs(turn);
       if (size < TURN_MIN) continue;

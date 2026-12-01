@@ -142,7 +142,8 @@ const juice = new Juice(camera);
 const input = new Input(window);
 const post = new PostFX(renderer);
 const speedEl = document.getElementById('speed')!.firstChild as Text;
-const streets = new StreetLookup(map.meta.streets, map.meta.neighborhoods);
+const { graph, streets: streetTables } = map.tables;
+const streets = new StreetLookup(streetTables, map.tables.lookup, map.meta.neighborhoods);
 const minimap = new Minimap(document.getElementById('minimap') as HTMLCanvasElement, map.meta, renderer);
 vectorMap.then((v) => minimap.setVectorMap(v), (error) => console.warn('SeaTaxi: vector map failed to load', error));
 vectorMap = null;
@@ -151,18 +152,18 @@ const streetSub = document.getElementById('street-sub')!;
 const streetNext = document.getElementById('street-next')!;
 const heading = new THREE.Vector3();
 const effects = new TireEffects(scene);
-const router = new Router(map.meta.graph);
+const router = new Router(graph);
 const game = new FareGame(router, map.meta.places);
 const navigation = new Navigation(scene);
 const monorailTrains = new MonorailTrains(scene, map.meta.monorail ?? [], gradient);
 const ferries = new Ferries(scene, gradient);
-const streetLife = new StreetLife(scene, map.meta.streets, world.terrain, gradient);
+const streetLife = new StreetLife(scene, streetTables, map.tables.life, world.terrain, gradient);
 /** Free drive (no shift): an ordinary weekday afternoon. */
 streetLife.setMix({ pedestrians: 130, scooters: 14, cyclists: 12, robots: 6, night: 0 });
-const traffic = new Traffic(scene, physics, map.meta.streets, world.terrain, map.meta.signals, gradient);
+const traffic = new Traffic(scene, physics, streetTables, map.tables.traffic, world.terrain, gradient);
 /** Traffic near misses pay like prop near misses; offset ids so they never share a prop's cooldown. */
 const TRAFFIC_ID_OFFSET = 1e7;
-const encampments = new Encampments(scene, physics, map.meta.streets, world.terrain, world.footprints, gradient);
+const encampments = new Encampments(scene, physics, streetTables, map.tables.lookup, world.terrain, world.footprints, gradient);
 /** The feed notes a camp the taxi passes at most this often (s), per camp. */
 const OOD_REPEAT = 30;
 const oodShownAt = new Map<number, number>();
@@ -225,7 +226,7 @@ game.onEvent = (kind) => {
 let today: DailyShift | null = null;
 const todayShift = () => {
   const date = seattleDate();
-  if (today?.date !== date) today = dailyShift(date, map.meta.places, map.meta.graph);
+  if (today?.date !== date) today = dailyShift(date, map.meta.places, graph);
   return today;
 };
 /** The daily the current (or last) shift is playing; null for a free shift. Retry replays it. */
@@ -265,7 +266,7 @@ results.onSign = (raw) => {
 };
 const stunts = new StuntTracker();
 const override = new Override();
-const surroundings = new Surroundings(map.meta, physics, streets);
+const surroundings = new Surroundings(map.tables.props, streetTables, physics, streets);
 /** Every dollar (and second) in or out, one line each: see ledger.ts. */
 const moneyFeed = new LedgerFeed(document.getElementById('ledger')!);
 /** Route optimizations sold this shift, for the statement. */
@@ -424,10 +425,7 @@ addEventListener('keydown', (e) => {
       !minimap.expanded && !challenges.racing && (game.phase === 'idle' || game.phase === 'ended')) startShift();
   if (e.code === 'Tab' && game.phase === 'pickup' && !menu.open) { e.preventDefault(); if (!e.repeat) game.cycleFocus(); }
 });
-const placePins = map.meta.places.map((p) => {
-  const [x, , z] = map.meta.graph.nodes[p.node];
-  return { name: p.name, x, z };
-});
+const placePins = map.meta.places.map((p) => ({ name: p.name, x: graph.pos[p.node * 3], z: graph.pos[p.node * 3 + 2] }));
 let mapRoute: typeof game.route | null = null;
 /** The route that route optimization is watching (the ride's, by identity), or null with nobody aboard. */
 let shortcutRoute: typeof game.route | null = null;
@@ -587,7 +585,7 @@ function updateFareHud(dt: number) {
   } else {
     if (mapRoute !== game.route) {
       mapRoute = game.route; routePoints.length = 0;
-      for (const id of game.route) { const p = map.meta.graph.nodes[id]; routePoints.push(p[0], p[2]); }
+      for (const id of game.route) routePoints.push(graph.pos[id * 3], graph.pos[id * 3 + 2]);
     }
     const pin = game.target ? placePins[map.meta.places.indexOf(game.target)] : null;
     minimap.setNavigation(routePoints, placePins, pin);
@@ -636,8 +634,7 @@ function updateOffers() {
     }));
     offerDots.length = 0;
     for (const o of game.offers) {
-      const [x, , z] = map.meta.graph.nodes[o.place.node];
-      offerDots.push({ x, z, color: TIER_COLORS[o.tier] });
+      offerDots.push({ x: graph.pos[o.place.node * 3], z: graph.pos[o.place.node * 3 + 2], color: TIER_COLORS[o.tier] });
     }
     minimap.setOffers(offerDots);
   }
@@ -944,20 +941,23 @@ if (fly) {
   // (whichever way is closer to where you look). The stream hold keeps it parked until that
   // street's tiles and colliders are resident.
   fly.onDrop = (x, z, yaw) => {
-    const { nodes, edges } = map.meta.graph;
+    const { pos, first, next, count } = graph;
     const id = router.nearest(x, z);
-    const n = nodes[id];
+    const n = id * 3;
     let heading = yaw;
     let best = -Infinity;
-    for (const [a, b] of edges) {
-      const other = a === id ? b : b === id ? a : -1;
-      if (other < 0) continue;
-      const dx = nodes[other][0] - n[0];
-      const dz = nodes[other][2] - n[2];
-      const along = (dx * Math.sin(yaw) + dz * Math.cos(yaw)) / (Math.hypot(dx, dz) || 1);
-      if (along > best) { best = along; heading = Math.atan2(dx, dz); }
+    // Every hop touching the node, either way (a one-way street's way in counts too).
+    for (let a = 0; a < count; a++) {
+      for (let e = first[a]; e < first[a + 1]; e++) {
+        const other = a === id ? next[e] : next[e] === id ? a : -1;
+        if (other < 0) continue;
+        const dx = pos[other * 3] - pos[n];
+        const dz = pos[other * 3 + 2] - pos[n + 2];
+        const along = (dx * Math.sin(yaw) + dz * Math.cos(yaw)) / (Math.hypot(dx, dz) || 1);
+        if (along > best) { best = along; heading = Math.atan2(dx, dz); }
+      }
     }
-    car.body.setTranslation({ x: n[0], y: n[1] + 1.2, z: n[2] }, true);
+    car.body.setTranslation({ x: pos[n], y: pos[n + 1] + 1.2, z: pos[n + 2] }, true);
     car.body.setRotation(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), heading), true);
     car.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
     car.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
@@ -1083,7 +1083,7 @@ renderer.setAnimationLoop((now) => {
   const rideRoute = game.phase === 'dropoff' ? game.route : null;
   if (rideRoute !== shortcutRoute) {
     shortcutRoute = rideRoute;
-    stunts.setRoute(rideRoute && rideRoute.flatMap((id) => map.meta.graph.nodes[id]));
+    stunts.setRoute(rideRoute && rideRoute.flatMap((id) => [graph.pos[id * 3], graph.pos[id * 3 + 1], graph.pos[id * 3 + 2]]));
   }
   if (dt > 0 && !freeCam && !flying) {
     const around = surroundings.sense(car);
@@ -1111,7 +1111,7 @@ renderer.setAnimationLoop((now) => {
   updateFareHud(frameDt);
   ticker.update(frameDt);
   profiler.section('navigation');
-  navigation.update(car.mesh.position, camera.position, game, map.meta.graph, effectTime, dt);
+  navigation.update(car.mesh.position, camera.position, game, graph, effectTime, dt);
   profiler.section('render');
   profiler.gpuBegin();
   post.render(scene, camera);

@@ -1,4 +1,4 @@
-import { Router, type Place, type RouteGraph } from '../../src/routing.ts';
+import type { GraphBuild } from './tables.ts';
 import { project, type OsmData } from './mapdata.ts';
 import { signText, type Road } from './streets.ts';
 
@@ -493,7 +493,7 @@ function routeStations(pts: [number, number][]): number[] {
 }
 
 export function buildRoutes(roads: Road[], osm: OsmData, spawn: { x: number; z: number }, regionRoads: readonly RegionRoad[] = []) {
-  const graph: RouteGraph = { nodes: [], edges: [] };
+  const graph: Pick<GraphBuild, 'nodes' | 'edges'> = { nodes: [], edges: [] };
   const speed: number[] = [];
   const shared = new Map<number, number>();
   const pickupNodes = new Set<number>();
@@ -608,8 +608,11 @@ export function buildRoutes(roads: Road[], osm: OsmData, spawn: { x: number; z: 
     graph.edges.push([end.node, best], [best, end.node]);
     joined++;
   }
-  const router = new Router(graph);
-  const root = router.nearest(spawn.x, spawn.z);
+  let root = -1;
+  for (let i = 0, nearest = Infinity; i < graph.nodes.length; i++) {
+    const d = (graph.nodes[i][0] - spawn.x) ** 2 + (graph.nodes[i][2] - spawn.z) ** 2;
+    if (d < nearest) { nearest = d; root = i; }
+  }
   const adjacency = graph.nodes.map(() => [] as number[]);
   for (const [a, b] of graph.edges) adjacency[a].push(b);
   const reached = new Set<number>([root]);
@@ -622,10 +625,10 @@ export function buildRoutes(roads: Road[], osm: OsmData, spawn: { x: number; z: 
   const connectedNodes: [number, number, number][] = [];
   const connectedSpeed: number[] = [];
   for (const id of reached) { remap.set(id, connectedNodes.length); connectedNodes.push(graph.nodes[id]); connectedSpeed.push(speed[id]); }
-  const connected: RouteGraph = { nodes: connectedNodes, edges: [], speed: connectedSpeed };
+  const connected: GraphBuild = { nodes: connectedNodes, edges: [], speed: connectedSpeed };
   for (const [a, b] of graph.edges) if (reached.has(a) && reached.has(b)) connected.edges.push([remap.get(a)!, remap.get(b)!]);
   const candidates = placeCandidates(osm);
-  const places: Place[] = [];
+  const places: { name: string; node: number }[] = [];
   const taken = new Set<number>();
   // Stub ends are the only spots out there a rider can stand: just inside a ROAD CLOSED barricade.
   const stubEnds: { node: number; x: number; z: number; street: string }[] = [];

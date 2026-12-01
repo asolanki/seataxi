@@ -2,6 +2,7 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { buildingMaterial, flatMaterial, GROUND_COLORS, terrainMaterial } from './materials';
 import { COLLISION_WORDS, colliderDesc } from './meshpack';
+import { decodeDeltas, viewOf } from './tables';
 
 /**
  * The core city streams in 500 m square tiles. Each tile is one small packed binary (see
@@ -18,11 +19,11 @@ import { COLLISION_WORDS, colliderDesc } from './meshpack';
  * stays bounded while the city can keep growing.
  */
 
-/** One typed-array slice inside a packed binary (map.bin, a stream tile, far.bin, region.bin). */
+/** One typed-array slice inside a packed binary (map.bin, tables.bin, a stream tile, far.bin, region.bin). */
 export interface BufferView {
   offset: number;
   length: number;
-  type: 'Int16Array' | 'Uint16Array' | 'Uint8Array' | 'Int32Array' | 'Uint32Array' | 'Float32Array';
+  type: 'Int8Array' | 'Int16Array' | 'Uint16Array' | 'Uint8Array' | 'Int32Array' | 'Uint32Array' | 'Float32Array';
   /** The payload is byte planes of cumulative 16/32-bit deltas, not the typed array itself. */
   packed?: { width: 2 | 4; count: number; signed: boolean };
 }
@@ -219,35 +220,6 @@ const QUEUE_SLACK = 1.25;
 
 const LAYER_ORDER: CoreLayerName[] = ['buildings', 'marks', 'decks', 'landmarks'];
 const CASTS: Record<CoreLayerName, boolean> = { buildings: true, marks: false, decks: true, landmarks: true };
-
-/** Typed-array view of a section at `base` bytes into the buffer. */
-function viewOf<T extends Int16Array | Uint16Array | Uint8Array | Int32Array | Uint32Array | Float32Array>(bin: ArrayBuffer, base: number, b: BufferView): T {
-  const at = base + b.offset;
-  switch (b.type) {
-    case 'Int16Array': return new Int16Array(bin, at, b.length) as T;
-    case 'Uint16Array': return new Uint16Array(bin, at, b.length) as T;
-    case 'Int32Array': return new Int32Array(bin, at, b.length) as T;
-    case 'Uint32Array': return new Uint32Array(bin, at, b.length) as T;
-    case 'Float32Array': return new Float32Array(bin, at, b.length) as T;
-    default: return new Uint8Array(bin, at, b.length) as T;
-  }
-}
-
-/** Undo the build's byte planes of cumulative deltas. */
-function decodeDeltas(bin: ArrayBuffer, base: number, b: BufferView): Int16Array | Uint16Array | Uint32Array {
-  const { width, count, signed } = b.packed!;
-  const bytes = viewOf<Uint8Array>(bin, base, b);
-  const mask = width === 2 ? 0xffff : 0xffffffff;
-  const out = signed ? new Int16Array(count) : width === 2 ? new Uint16Array(count) : new Uint32Array(count);
-  let previous = 0;
-  for (let i = 0; i < count; i++) {
-    let delta = 0;
-    for (let k = 0; k < width; k++) delta |= bytes[k * count + i] << (8 * k);
-    previous = (previous + delta) & mask;
-    out[i] = previous;
-  }
-  return out as Int16Array | Uint16Array | Uint32Array;
-}
 
 /** Decode one layer of a tile (positions are planar x, then y, then z). */
 function decodeLayer(bin: ArrayBuffer, base: number, layer: TileLayerView): MeshTileData {

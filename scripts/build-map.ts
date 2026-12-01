@@ -1,7 +1,7 @@
 /**
- * Turns data/cache/{osm.json,dem-*.tif} into the game's map: public/map/{map.json,map.bin,vector.bin,signs.bin}
- * plus gzip siblings for the wire, a streamed core city under public/map/tiles/, and a
- * deferred public/map/far.bin for the surroundings.
+ * Turns data/cache/{osm.json,dem-*.tif} into the game's map: public/map/{map.json,map.bin,tables.bin,
+ * vector.bin,signs.bin} plus gzip siblings for the wire, a streamed core city under
+ * public/map/tiles/, and a deferred public/map/far.bin for the surroundings.
  *
  * Layers, in build order: terrain (3DEP, blurred) → roads (OSM, smoothed, carved
  * into the terrain) → street strips (roadway + curbs + sidewalks + markings) →
@@ -10,7 +10,9 @@
  *
  * map.bin keeps only whole-map rasters: 8 m terrain (global consumers and unloaded tiles), 4 m
  * ground class for unloaded tiles, 2 m shoreline heights for the water, and building footprints
- * for the encampments. The minimap and the full map draw from vector.bin (scripts/lib/mapvector.ts);
+ * for the encampments. tables.bin carries the lookup tables the game used to rebuild at load: the
+ * route graph, street polylines, traffic and street-life graphs, segment and prop grids
+ * (scripts/lib/tables.ts). The minimap and the full map draw from vector.bin (scripts/lib/mapvector.ts);
  * the street-name blades from signs.bin, an atlas rasterised here (scripts/lib/signatlas.ts).
  * Everything the eye sees of the core city is split into 500 m stream tiles, each its own packed
  * binary with a small JSON header. Each tile carries its collision mesh separately from what it
@@ -51,7 +53,9 @@ import { meshEncoderReady, packMeshLayer, type SectionSink } from './lib/meshpac
 import { buildCollision, COLLISION_BUILDING, COLLISION_GROUND, COLLISION_ROAD, COLLISION_SOLID, COLLISION_WALL, collisionReady, writeColliders, type CollisionBound, type CollisionBuild, type CollisionPiece } from './lib/collision.ts';
 import { auditGrades } from './lib/grades.ts';
 import { seatRegionI90 } from './lib/i90cut.ts';
+import { BinWriter, packDeltas, type Section } from './lib/binpack.ts';
 import type { StreetNetwork } from './lib/streets.ts';
+import { buildTables } from './lib/tables.ts';
 
 /**
  * Terrain ground classes, 2 bits per cell in map.bin (src/materials.ts GROUND_COLORS paints them).
@@ -175,41 +179,6 @@ function spawnPoint(roads: Road[], pike: PikeCorner) {
   const target = { x: pike.x + pike.dx * 80, z: pike.z + pike.dz * 80 };
   const best = pts.reduce((a, b) => (Math.hypot(b[0] - target.x, b[1] - target.z) < Math.hypot(a[0] - target.x, a[1] - target.z) ? b : a));
   return { x: best[0], z: best[1], yaw: Math.atan2(pike.x - best[0], pike.z - best[1]) };
-}
-
-/** Byte planes of cumulative integer deltas: gzip sees smooth high bytes instead of noise. */
-interface PackedDelta {
-  width: 2 | 4;
-  count: number;
-  signed: boolean;
-}
-
-interface Section {
-  offset: number;
-  length: number;
-  type: string;
-  packed?: PackedDelta;
-}
-
-/** Collects named typed-array sections into one binary, 4-byte aligned. */
-class BinWriter {
-  readonly sections: Record<string, Section> = {};
-  private readonly chunks: Buffer[] = [];
-  private offset = 0;
-
-  add(name: string, array: Float32Array | Int32Array | Int16Array | Uint32Array | Uint16Array | Uint8Array, packed?: PackedDelta): Section {
-    const bytes = Buffer.from(array.buffer, array.byteOffset, array.byteLength);
-    const pad = (4 - (bytes.length % 4)) % 4;
-    const section = { offset: this.offset, length: array.length, type: array.constructor.name, ...(packed ? { packed } : {}) };
-    this.sections[name] = section;
-    this.chunks.push(bytes, Buffer.alloc(pad));
-    this.offset += bytes.length + pad;
-    return section;
-  }
-
-  buffer(): Buffer {
-    return Buffer.concat(this.chunks);
-  }
 }
 
 /** Pack 0/1 or 0..3 cell rasters at 1 or 2 bits per cell. */
@@ -416,26 +385,6 @@ function packLayer(m: MeshData, facade: boolean): PackedLayer {
     tiles,
     total: vbase,
   };
-}
-
-/**
- * Byte-plane the cumulative deltas of an integer array: each output plane holds one byte of
- * the difference from the previous element. Position and index arrays are locally continuous,
- * so their high bytes become almost constant and gzip shrinks the core roughly by a third.
- */
-function packDeltas(values: Int16Array | Uint16Array | Uint32Array): { data: Uint8Array; packed: PackedDelta } {
-  const width = values instanceof Uint32Array ? 4 : 2;
-  const mask = width === 2 ? 0xffff : 0xffffffff;
-  const count = values.length;
-  const data = new Uint8Array(count * width);
-  let previous = 0;
-  for (let i = 0; i < count; i++) {
-    const raw = (width === 2 ? values[i] & 0xffff : values[i] >>> 0) >>> 0;
-    const delta = (raw - previous) & mask;
-    previous = raw;
-    for (let b = 0; b < width; b++) data[b * count + i] = (delta >>> (8 * b)) & 0xff;
-  }
-  return { data, packed: { width, count, signed: values instanceof Int16Array } };
 }
 
 /** Core and region street networks in one table, with the region's name indices shifted. */
@@ -1042,15 +991,15 @@ async function main() {
   // The region's roads are not in `roads` (they are built and packed separately); the route graph
   // reads them so the freeways, ramps and exit stubs join the city at the 11 joinCore ends.
   const routes = buildRoutes(roads, osm, spawn, region?.roads ?? []);
-  // Three decimals on graph heights and tree sizes is finer than anything procedural uses, and
-  // whole-centimetre coordinates stop JSON.stringify from writing 16 digits per road node.
+  // Whole centimetres on route nodes and trees, tenths on node speeds and thousandths on tree sizes
+  // and yaws are finer than anything procedural uses; tables.bin stores them as exact integers.
   const round = (v: number, places: number) => Math.round(v * places) / places;
   for (const node of routes.graph.nodes) {
     node[0] = round(node[0], 100);
     node[1] = round(node[1], 100);
     node[2] = round(node[2], 100);
   }
-  if (routes.graph.speed) routes.graph.speed = routes.graph.speed.map((v) => round(v, 10));
+  routes.graph.speed = routes.graph.speed.map((v) => round(v, 10));
   for (const tree of trees) {
     tree.x = round(tree.x, 100);
     tree.y = round(tree.y, 100);
@@ -1099,6 +1048,12 @@ async function main() {
   const allLakes = [...lakes, ...(region?.lakes ?? [])];
   const streets = region ? mergeStreets(exportStreets(roads), region.streets) : exportStreets(roads);
   const signAtlas = buildSignAtlas([...new Set(signs.flatMap((sign) => sign.blades.map((blade) => blade.text)))]);
+  const tablesBin = new BinWriter();
+  const tables = buildTables({
+    graph: routes.graph, places: routes.places, streets, trees, signals, lamps, hydrants, bins,
+    terrain: { cols: COLS, rows: ROWS, cell: CELL, x0: X0, z0: Z0 },
+  }, tablesBin);
+  const tablesBytes = tablesBin.buffer();
   const meta = {
     terrain: { cols: COLS, rows: ROWS, cell: CELL, x0: X0, z0: Z0, y0, yScale },
     // The whole-map grids shipped in map.bin: coarse heights for unloaded tiles and the global
@@ -1115,16 +1070,12 @@ async function main() {
     tiles: { size: TILE, list: tileList },
     far: farLayers.length ? farLayers : null,
     spawn,
-    ...routes,
+    places: tables.places,
+    // The route graph, streets, traffic and street-life graphs, their grids and the street props.
+    tables: { ...tables.meta, sections: tablesBin.sections, bytes: tablesBytes.length },
     signs,
     signAtlas: signAtlas.atlas,
-    trees,
-    signals,
-    lamps,
-    hydrants,
-    bins,
     parkProps,
-    streets,
     neighborhoods: NEIGHBORHOODS,
     monorail: landmarks.monorail,
     // The deferred highway region: geometry layers, the collision mesh, and the sparse props and
@@ -1140,6 +1091,7 @@ async function main() {
   const json = Buffer.from(JSON.stringify(meta));
   const coreGz = gzipSync(coreBytes, { level: 9 });
   const jsonGz = gzipSync(json, { level: 9 });
+  const tablesGz = gzipSync(tablesBytes, { level: 9 });
   const farGz = gzipSync(farBytes, { level: 9 });
   const regionGz = gzipSync(regionBytes, { level: 9 });
   await mkdir(OUT_DIR, { recursive: true });
@@ -1147,6 +1099,8 @@ async function main() {
   await writeFile(new URL('map.bin.gz', OUT_DIR), coreGz);
   await writeFile(new URL('map.json', OUT_DIR), json);
   await writeFile(new URL('map.json.gz', OUT_DIR), jsonGz);
+  await writeFile(new URL('tables.bin', OUT_DIR), tablesBytes);
+  await writeFile(new URL('tables.bin.gz', OUT_DIR), tablesGz);
   if (farLayers.length) {
     await writeFile(new URL('far.bin', OUT_DIR), farBytes);
     await writeFile(new URL('far.bin.gz', OUT_DIR), farGz);
@@ -1175,13 +1129,13 @@ async function main() {
     return (section.length * bytes) / 1e6;
   };
   // The first drive is what must be on screen before the loading screen lifts: the index, the
-  // heightfield/rasters, and the 500 m tiles within RESIDENT_RADIUS of the spawn (same rule
-  // src/streamtiles.ts applies at runtime).
+  // heightfield/rasters, the lookup tables, and the 500 m tiles within RESIDENT_RADIUS of the
+  // spawn (same rule src/streamtiles.ts applies at runtime).
   const tileDistance = (tile: { x: number; z: number }, x: number, z: number) =>
     Math.hypot(Math.max(tile.x - x, 0, x - (tile.x + TILE)), Math.max(tile.z - z, 0, z - (tile.z + TILE)));
   const resident = tileList.filter((tile) => tileDistance(tile, spawn.x, spawn.z) <= RESIDENT_RADIUS);
   const residentBytes = resident.reduce((sum, tile) => sum + tile.bytes, 0);
-  const firstDrive = coreGz.length + jsonGz.length + residentBytes;
+  const firstDrive = coreGz.length + jsonGz.length + tablesGz.length + residentBytes;
   const coarseGz = gzipSync(coarsePacked.data, { level: 9 }).length;
   console.log(`sizes core ${Object.entries(core.sections).map(([name, section]) => `${name}:${sectionMb(section).toFixed(2)}`).join(' ')}`);
   console.log(
@@ -1200,7 +1154,8 @@ async function main() {
   console.log(`collision: core ${collisionLine(coreCollision, tileCollisionBytes)}; region ${collisionLine(regionCollision, regionCollisionBytes)}`);
   console.log(
     `wrote map.bin ${mb(coreBytes.length)} MB raw / ${mb(coreGz.length)} MB gzip; map.json ${mb(json.length)} / ${mb(jsonGz.length)} gzip; ` +
-      `first drive ${mb(firstDrive)} MB gzip (map.bin ${mb(coreGz.length)} + map.json ${mb(jsonGz.length)} + ${resident.length} resident tiles ${mb(residentBytes)}) ` +
+      `tables.bin ${mb(tablesBytes.length)} / ${mb(tablesGz.length)} gzip; ` +
+      `first drive ${mb(firstDrive)} MB gzip (map.bin ${mb(coreGz.length)} + map.json ${mb(jsonGz.length)} + tables.bin ${mb(tablesGz.length)} + ${resident.length} resident tiles ${mb(residentBytes)}) ` +
       `in ${((performance.now() - t0) / 1000).toFixed(1)}s`,
   );
 }

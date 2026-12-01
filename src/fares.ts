@@ -263,8 +263,8 @@ export class FareGame {
 
   /** Plan position of a place's street node. */
   private at(place: Place): [number, number] {
-    const p = this.router.graph.nodes[place.node];
-    return [p[0], p[2]];
+    const pos = this.router.graph.pos;
+    return [pos[place.node * 3], pos[place.node * 3 + 2]];
   }
 
   /** Weighted draw; null for an empty or weightless list. */
@@ -492,7 +492,7 @@ export class FareGame {
    */
   private fillOffers(from: number) {
     if (this.offers.length >= OFFER_COUNT) return;
-    const [hx, , hz] = this.router.graph.nodes[from];
+    const hx = this.router.graph.pos[from * 3], hz = this.router.graph.pos[from * 3 + 2];
     const recent = new Set(this.recent);
     const candidates: { scenario: Scenario; place: Place; crow: number; weight: number }[] = [];
     for (const scenario of SCENARIOS) {
@@ -677,12 +677,13 @@ export class FareGame {
         this.refocus();
       } else if (moved && this.target) this.route = this.router.route(from, this.target.node);
     }
+    const pos = this.router.graph.pos;
     if (this.phase === 'pickup') {
       // Any waiting rider can be picked up, not just the one the route leads to.
       let at: Offer | null = null;
       for (const o of this.offers) {
-        const p = this.router.graph.nodes[o.place.node];
-        if (Math.hypot(x - p[0], z - p[2]) <= STOP_RADIUS && Math.abs(y - p[1]) < 3) { at = o; break; }
+        const p = o.place.node * 3;
+        if (Math.hypot(x - pos[p], z - pos[p + 2]) <= STOP_RADIUS && Math.abs(y - pos[p + 1]) < 3) { at = o; break; }
       }
       this.inZone = at !== null;
       if (at && at !== this.focused) this.setFocus(at);
@@ -691,8 +692,8 @@ export class FareGame {
       return;
     }
     if (!this.target || !this.route.length) { this.dwell = 0; this.inZone = false; return; }
-    const p = this.router.graph.nodes[this.target.node];
-    this.inZone = Math.hypot(x - p[0], z - p[2]) <= STOP_RADIUS && Math.abs(y - p[1]) < 3;
+    const p = this.target.node * 3;
+    this.inZone = Math.hypot(x - pos[p], z - pos[p + 2]) <= STOP_RADIUS && Math.abs(y - pos[p + 1]) < 3;
     const arrived = this.inZone && t.speed < STOP_SPEED && t.grounded >= 2;
     this.dwell = arrived ? this.dwell + dt : 0;
     if (this.dwell >= STOP_DWELL) this.dropoff(x, z);
