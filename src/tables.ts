@@ -42,7 +42,7 @@ export interface TablesMeta {
 }
 
 /** Typed-array view of a section at `base` bytes into the buffer. */
-export function viewOf<T extends Int8Array | Int16Array | Uint16Array | Uint8Array | Int32Array | Uint32Array | Float32Array>(bin: ArrayBuffer, base: number, b: BufferView): T {
+export function viewOf<T extends Int8Array | Int16Array | Uint16Array | Uint8Array | Int32Array | Uint32Array | Float32Array | Float64Array>(bin: ArrayBuffer, base: number, b: BufferView): T {
   const at = base + b.offset;
   switch (b.type) {
     case 'Int8Array': return new Int8Array(bin, at, b.length) as T;
@@ -51,6 +51,7 @@ export function viewOf<T extends Int8Array | Int16Array | Uint16Array | Uint8Arr
     case 'Int32Array': return new Int32Array(bin, at, b.length) as T;
     case 'Uint32Array': return new Uint32Array(bin, at, b.length) as T;
     case 'Float32Array': return new Float32Array(bin, at, b.length) as T;
+    case 'Float64Array': return new Float64Array(bin, at, b.length) as T;
     default: return new Uint8Array(bin, at, b.length) as T;
   }
 }
@@ -171,7 +172,8 @@ export interface TrafficTables {
   linkRoad: Uint16Array | Uint32Array;
   linkI0: Uint16Array | Uint32Array;
   linkDir: Int8Array;
-  linkS: Float32Array;
+  /** Exact doubles: a car enters mid-segment exactly where the junction projects onto the road. */
+  linkS: Float64Array;
   /** Per point: distance along its road (m). */
   cum: Float32Array;
   /** Drivable segments by TRAFFIC_CELL cell, and which cells hold a freeway segment. */
@@ -250,7 +252,7 @@ function exact(q: ArrayLike<number>, scale: number, stride = 1): Float64Array {
  * into `bin`, which is consumed: the route graph's relative hop targets are made absolute in place.
  */
 export function decodeTables(meta: TablesMeta, bin: ArrayBuffer): MapTables {
-  const read = <T extends Int8Array | Int16Array | Uint16Array | Uint8Array | Int32Array | Uint32Array | Float32Array>(name: string): T => {
+  const read = <T extends Int8Array | Int16Array | Uint16Array | Uint8Array | Int32Array | Uint32Array | Float32Array | Float64Array>(name: string): T => {
     const section = meta.sections[name];
     if (!section) throw new Error(`SeaTaxi: tables.bin has no ${name}`);
     return (section.packed ? unpack32(bin, section) : viewOf(bin, 0, section)) as T;
