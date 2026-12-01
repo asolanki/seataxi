@@ -1,5 +1,5 @@
 /**
- * Turns data/cache/{osm.json,dem-*.tif} into the game's map: public/map/{map.json,map.bin}
+ * Turns data/cache/{osm.json,dem-*.tif} into the game's map: public/map/{map.json,map.bin,vector.bin}
  * plus gzip siblings for the wire, a streamed core city under public/map/tiles/, and a
  * deferred public/map/far.bin for the surroundings.
  *
@@ -9,7 +9,8 @@
  * → trees and props.
  *
  * map.bin keeps only whole-map rasters: 8 m terrain (global consumers and unloaded tiles), 4 m
- * ground class, 2 m shoreline heights for the water and minimap, and minimap footprints.
+ * ground class for unloaded tiles, 2 m shoreline heights for the water, and building footprints
+ * for the encampments. The minimap and the full map draw from vector.bin (scripts/lib/mapvector.ts).
  * Everything the eye sees of the core city is split into 500 m stream tiles, each its own packed
  * binary with a small JSON header. Buildings, decks and landmarks carry their colliders (the same
  * triangles); each tile also carries its own 2 m heights (with a one-cell halo), ground class,
@@ -27,7 +28,7 @@ import * as THREE from 'three';
 import { existsSync } from 'node:fs';
 import { CACHE_DIR, OUT_DIR } from './area.ts';
 import {
-  buildTerrain, CELL, COLS, DEPTH, LAKE_LEVEL, lakeLevelRings, MeshData, pointInRing, project, rawDem, ringMask, ROWS, sampleGrid, SEABED, waterHoles, WIDTH, wayRing, X0, Z0, loadOsm,
+  buildTerrain, CELL, COLS, DEPTH, LAKE_LEVEL, lakeLevelRings, MeshData, pointInRing, project, rawDem, ringMask, ROWS, sampleGrid, SEABED, waterHoles, WIDTH, wayRing, X0, X1, Z0, Z1, loadOsm,
   type Ring,
 } from './lib/mapdata.ts';
 import { BUILDINGS_FILE, BuildingIndex, decodeBuildings } from './lib/buildingdata.ts';
@@ -40,7 +41,8 @@ import { buildParks } from './lib/parks.ts';
 import { Prop } from './lib/parktypes.ts';
 import { buildHouseboats, buildSeawall, isFloatingStructure, PROMENADE } from './lib/waterfront.ts';
 import { buildFarField, FAR_CACHE_FILES, type FarBlock, type FarLayer } from './lib/farfield.ts';
-import { buildRegion, type RegionBuild } from './lib/highways.ts';
+import { buildRegion, REG_X0, REG_X1, REG_Z0, REG_Z1, type RegionBuild } from './lib/highways.ts';
+import { buildVectorMap, type VectorField, type VectorMapInput } from './lib/mapvector.ts';
 import { buildStadiums, type StadiumBuild } from './lib/stadiums.ts';
 import { auditGrades } from './lib/grades.ts';
 import type { StreetNetwork } from './lib/streets.ts';
@@ -246,11 +248,12 @@ const RESIDENT_RADIUS = 800;
  */
 const COARSE_CELL = 8;
 const DETAIL_PER_COARSE = COARSE_CELL / CELL;
-/** Whole-map ground class: 4 m keeps the minimap's park edges within a pixel at its 1.5 m/px. */
+/** Whole-map ground class: unloaded tiles' vertex colours, and the vector map's park outlines. */
 const GROUND_CELL = 4;
 const GROUND_STEP = GROUND_CELL / CELL;
 /**
- * Whole-map shoreline heights: the water shader's foam and depth tint and the minimap's coast.
+ * Whole-map shoreline heights: the water shader's foam and depth tint (the vector map's coast is
+ * contoured from the same terrain at the same level, MAP_WATER_LEVEL).
  * One byte per 2 m cell, SHORE_STEP metres from SHORE_BASE, clamped above 27.9 m (everything
  * higher is land and gzips away). Mirrored by src/map.ts.
  */
@@ -431,6 +434,79 @@ function mergeStreets(core: StreetNetwork, region: StreetNetwork): StreetNetwork
   return {
     names: [...core.names, ...region.names],
     roads: [...core.roads, ...region.roads.map((road) => (road.n < 0 ? road : { ...road, n: road.n + offset }))],
+  };
+}
+
+/** Terrain below this (m) is water on the maps: the 2 m shore cells the water shader also reads. */
+const MAP_WATER_LEVEL = 0.8;
+/** Past the region, the full map's widest view (a wide screen fitting the region's height) still
+ * shows this much more; it repeats the region's edge land and water, as the map always has. */
+const MAP_EXTEND = 6000;
+/**
+ * Map buildings are merged per block: footprints closed by this many 2 m cells (8 m) before they
+ * are outlined. Single footprints cost ~450 KB gzip; merged blocks fit the ~300 KB map budget.
+ */
+const MAP_BUILDING_CLOSE = 4;
+
+/** Morphological closing (square, `r` cells) of a 0/1 raster on the core grid. */
+function closeCells(raw: Uint8Array, r: number): Uint8Array {
+  const pass = (src: Uint8Array, dilate: boolean, step: number, n: number, lines: number, stride: number) => {
+    const out = new Uint8Array(src.length);
+    for (let line = 0; line < lines; line++) {
+      for (let i = 0; i < n; i++) {
+        let v = dilate ? 0 : 1;
+        for (let d = -r; d <= r && v === (dilate ? 0 : 1); d++) {
+          const k = i + d;
+          const s = k < 0 || k >= n ? 0 : src[line * stride + k * step];
+          v = dilate ? s : s & v;
+        }
+        out[line * stride + i * step] = v;
+      }
+    }
+    return out;
+  };
+  // Rows (step 1 along a row of COLS), then columns (step COLS along a column of ROWS).
+  const morph = (src: Uint8Array, dilate: boolean) => pass(pass(src, dilate, 1, COLS, ROWS, COLS), dilate, COLS, ROWS, COLS, 1);
+  return morph(morph(raw, true), false);
+}
+
+/**
+ * The vector map's sources: water from the core's 2 m terrain and the region's ground (its
+ * seabed: the Sound, and the lakes with their islands left out), parks from the ground class,
+ * buildings from the undilated footprints merged per block, and the merged street network.
+ */
+function vectorInput(terrain: Float32Array, ground: Uint8Array, footprints: Uint8Array, region: RegionBuild | null, streets: StreetNetwork): VectorMapInput {
+  const core = { x0: X0, z0: Z0, x1: X1, z1: Z1 };
+  const area = region
+    ? { x0: Math.min(X0, REG_X0), z0: Math.min(Z0, REG_Z0), x1: Math.max(X1, REG_X1), z1: Math.max(Z1, REG_Z1) }
+    : core;
+  const bounds = { x0: area.x0 - MAP_EXTEND, z0: area.z0 - MAP_EXTEND, x1: area.x1 + MAP_EXTEND, z1: area.z1 + MAP_EXTEND };
+  const clampTo = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+  // Both rasters below share the terrain's 2 m node lattice; the 4 m fields read every other node.
+  const water: VectorField = {
+    cell: 4, x0: X0, z0: Z0, tolerance: 3, minArea: 40, bounds,
+    at(i, j) {
+      const x = X0 + i * 4;
+      const z = Z0 + j * 4;
+      // Clamped to ±2 m so a contour crossing sits between its nodes, not hard against the seabed one.
+      if (x >= X0 && x <= X1 && z >= Z0 && z <= Z1) return clampTo(MAP_WATER_LEVEL - terrain[j * 2 * COLS + i * 2], -2, 2);
+      if (!region) return -1;
+      return clampTo(SEABED + 0.3 - region.groundAt(clampTo(x, area.x0, area.x1), clampTo(z, area.z0, area.z1)), -2, 2);
+    },
+  };
+  const coreCell = (raw: Uint8Array, value: number, step: number): VectorField['at'] => (i, j) => {
+    const c = i * step;
+    const r = j * step;
+    return c >= 0 && r >= 0 && c < COLS && r < ROWS && raw[r * COLS + c] === value ? 1 : -1;
+  };
+  return {
+    bounds,
+    layers: {
+      water,
+      park: { cell: 4, x0: X0, z0: Z0, tolerance: 4, minArea: 150, bounds: core, at: coreCell(ground, Ground.Park, 2) },
+      building: { cell: CELL, x0: X0, z0: Z0, tolerance: 4, minArea: 150, bounds: core, at: coreCell(closeCells(footprints, MAP_BUILDING_CLOSE), 1, 1) },
+    },
+    roads: streets.roads,
   };
 }
 
@@ -898,7 +974,7 @@ async function main() {
   for (let i = 0; i < terrain.length; i++) heights[i] = Math.round((terrain[i] - y0) / yScale);
   // Whole-map coarse terrain: exact 8 m samples of the detail grid (a detailed tile's crop edges
   // sit on this lattice, so coarse and detail chunks share their boundary vertex heights), and
-  // 4 m ground class for the minimap. Both are all the unloaded city needs to draw.
+  // 4 m ground class. Both are all the unloaded city needs to draw.
   const CCOLS = Math.floor((COLS - 1) / DETAIL_PER_COARSE) + 2;
   const CROWS = Math.floor((ROWS - 1) / DETAIL_PER_COARSE) + 2;
   const coarse = new Uint16Array(CCOLS * CROWS);
@@ -917,15 +993,15 @@ async function main() {
   }
   core.add('ground', packBits(coarseGround, 2));
   // Shoreline heights at the full 2 m resolution: the water shader's depth tint and foam follow
-  // the real seawall, and the minimap draws its coast from the same cells. Everything above the
-  // highest water surface clamps to one value, so most of the map gzips to a constant.
+  // the real seawall. Everything above the highest water surface clamps to one value, so most of
+  // the map gzips to a constant.
   const shore = new Uint8Array(terrain.length);
   for (let i = 0; i < terrain.length; i++) {
     const v = Math.round((terrain[i] - SHORE_BASE) / SHORE_STEP);
     shore[i] = v < 0 ? 0 : v > 255 ? 255 : v;
   }
   core.add('shore', shore);
-  // Undilated building footprints, for the minimap: one bit per cell.
+  // Undilated building footprints, for the encampments: one bit per cell.
   core.add('footprints', packBits(footprintCells, 1));
   // ---------- deferred far field: own file, fetched after the first frame ----------
   const farBin = new BinWriter();
@@ -1031,10 +1107,11 @@ async function main() {
   const regionBytes = regionBin.buffer();
   // Lake Union and Portage Bay from the core, then Lake Washington, the ship canal and the cut.
   const allLakes = [...lakes, ...(region?.lakes ?? [])];
+  const streets = region ? mergeStreets(exportStreets(roads), region.streets) : exportStreets(roads);
   const meta = {
     terrain: { cols: COLS, rows: ROWS, cell: CELL, x0: X0, z0: Z0, y0, yScale },
     // The whole-map grids shipped in map.bin: coarse heights for unloaded tiles and the global
-    // height sampler, ground class and shore heights for the minimap and water, all on world axes.
+    // height sampler, ground class for unloaded tiles and shore heights for the water, all on world axes.
     coarse: { cols: CCOLS, rows: CROWS, cell: COARSE_CELL, x0: X0, z0: Z0 },
     ground: { cols: GCOLS, rows: GROWS, cell: GROUND_CELL, x0: X0, z0: Z0 },
     shore: { base: SHORE_BASE, step: SHORE_STEP },
@@ -1055,7 +1132,7 @@ async function main() {
     hydrants,
     bins,
     parkProps,
-    streets: region ? mergeStreets(exportStreets(roads), region.streets) : exportStreets(roads),
+    streets,
     neighborhoods: NEIGHBORHOODS,
     monorail: landmarks.monorail,
     // The deferred highway region: geometry layers plus the sparse props and collider boxes.
@@ -1091,6 +1168,10 @@ async function main() {
     await rm(new URL('region.bin', OUT_DIR), { force: true });
     await rm(new URL('region.bin.gz', OUT_DIR), { force: true });
   }
+  const vector = buildVectorMap(vectorInput(terrain, ground, footprintCells, region, streets));
+  await writeFile(new URL('vector.bin', OUT_DIR), vector.bytes);
+  await writeFile(new URL('vector.bin.gz', OUT_DIR), vector.gzip);
+  console.log(vector.summary);
 
   const mb = (n: number) => (n / 1e6).toFixed(2);
   const sectionMb = (section: Section) => {
