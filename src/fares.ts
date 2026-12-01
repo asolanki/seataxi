@@ -95,7 +95,7 @@ const INCIDENT_LINES: Record<'crosswalk' | 'walk', string[]> = {
 };
 /** How the notices and the money feed say where it happened. */
 export const FOOTING_TEXT: Record<Footing, string> = {
-  crosswalk: 'in a crosswalk', jaywalk: 'mid-block', sidewalk: 'on the sidewalk', plaza: 'on a pedestrian street', road: 'in the roadway',
+  crosswalk: 'in a crosswalk', jaywalk: 'mid-block', kerb: 'stepping off the kerb', sidewalk: 'on the sidewalk', plaza: 'on a pedestrian street', road: 'in the roadway',
 };
 const THRILL_COMFORT_SHARE = 0.55;
 

@@ -241,11 +241,11 @@ export class StuntTracker {
     }
     // A leap sells its clip to SeaTaxi either way. The driver is at fault only for a taxi that
     // would have hit them in a crosswalk or on a sidewalk or plaza: not a rider in the roadway,
-    // not someone who stepped out mid-block. Nobody is ever actually hit.
+    // not someone who stepped out mid-block or off the kerb into it. Nobody is ever actually hit.
     for (const p of ctx.people) {
       if (p.event === 'pass') continue;
       const dataValue = Math.round(INCIDENT_DATA_VALUE * risk(Math.max(t.speed, MIN_SPEED)) * 100) / 100;
-      if (p.event === 'jump' || p.where === 'road' || p.where === 'jaywalk') {
+      if (p.event === 'jump' || p.where === 'road' || p.where === 'jaywalk' || p.where === 'kerb') {
         this.onScare?.(p.label, p.where, dataValue);
         continue;
       }
