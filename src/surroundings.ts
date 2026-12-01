@@ -68,7 +68,7 @@ export class Surroundings {
         Object.assign(this.ray.origin, { x: body.x + fwd.x * along, y: body.y, z: body.z + fwd.z * along });
         Object.assign(this.ray.dir, { x: right.x * side, y: 0, z: right.z * side });
         const hit = this.physics.castRay(this.ray, HALF.x + WALL_REACH, true, undefined, undefined, undefined, car.body,
-          (c) => c.shape.type !== RAPIER.ShapeType.HeightField);
+          (c) => c.shapeType() !== RAPIER.ShapeType.HeightField);
         if (hit) gap = Math.min(gap, hit.timeOfImpact - HALF.x);
       }
     }

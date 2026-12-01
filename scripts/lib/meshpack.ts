@@ -26,8 +26,6 @@ export interface PackOptions {
   normals: boolean;
   /** Tiles sharing a key become one draw unit; by default every tile is its own. */
   unitKey?: (x0: number, z0: number, x1: number, z1: number) => string;
-  /** Tile indices that get a trimesh collider. */
-  collideTiles?: number[];
 }
 
 /** Appends one section to the output binary and returns where it landed (byte offset, element count). */
@@ -36,12 +34,6 @@ export type SectionSink = (name: string, data: Uint8Array | Uint32Array | Float3
 const TILE_STRIDE = 9;
 /** Octahedral normal precision: 8 bits per component decode to Int8 xyz. */
 const NORMAL_BITS = 8;
-/**
- * Triangles per trimesh collider at most: Rapier builds each collider's BVH in one call, so a big
- * tile (a stadium bowl) is split to keep that call short on a phone. The seams this adds are on
- * walls and shells, not on road decks, whose tiles are smaller.
- */
-const COLLIDER_TRIANGLES = 4096;
 
 export const meshEncoderReady: Promise<void> = MeshoptEncoder.ready;
 
@@ -98,8 +90,8 @@ function smoothNormals(q: Int16Array, min: number[], scale: number[], idx: Uint3
 /**
  * Split a layer into draw units and write their encoded streams through `add`. Within a unit each
  * tile keeps a contiguous run of indices and of vertices (vertices a tile shares with another are
- * duplicated), so a collider reads exactly its tile's triangles; the run is reordered for the
- * vertex cache and fetch locality, which is also what makes the meshopt codecs effective.
+ * duplicated); the run is reordered for the vertex cache and fetch locality, which is also what
+ * makes the meshopt codecs effective.
  */
 export function packMeshLayer(mesh: TiledMesh, options: PackOptions, add: SectionSink): PackedLayerMeta {
   const { q, min, scale } = quantize(mesh.pos);
@@ -113,11 +105,9 @@ export function packMeshLayer(mesh: TiledMesh, options: PackOptions, add: Sectio
     if (group) group.push(t);
     else groups.set(key, [t]);
   }
-  const collides = new Set(options.collideTiles ?? []);
   const local = new Int32Array(q.length / 3).fill(-1);
   const units: number[] = [];
   const bounds: number[] = [];
-  const colliders: number[] = [];
   let u = 0;
   for (const tiles of groups.values()) {
     const vertexRuns: number[][] = [];
@@ -150,19 +140,6 @@ export function packMeshLayer(mesh: TiledMesh, options: PackOptions, add: Sectio
       const [remap] = MeshoptEncoder.reorderMesh(run, true, true);
       const order = new Array<number>(used.length);
       for (let j = 0; j < used.length; j++) order[remap[j]] = used[j];
-      if (collides.has(t)) {
-        // Vertices follow first use, so a run of triangles references a narrow vertex window.
-        for (let s = 0; s < run.length; s += COLLIDER_TRIANGLES * 3) {
-          const piece = run.subarray(s, Math.min(s + COLLIDER_TRIANGLES * 3, run.length));
-          let first = Infinity;
-          let last = -1;
-          for (const v of piece) {
-            first = Math.min(first, v);
-            last = Math.max(last, v);
-          }
-          colliders.push(u, indices + s, piece.length, vertices + first, last - first + 1);
-        }
-      }
       for (let i = 0; i < run.length; i++) run[i] += vertices;
       vertexRuns.push(order);
       indexRuns.push(run);
@@ -208,6 +185,5 @@ export function packMeshLayer(mesh: TiledMesh, options: PackOptions, add: Sectio
     scale,
     units: add(`${options.name}.units`, new Uint32Array(units)),
     bounds: add(`${options.name}.bounds`, new Float32Array(bounds)),
-    colliders: add(`${options.name}.colliders`, new Uint32Array(colliders)),
   };
 }
