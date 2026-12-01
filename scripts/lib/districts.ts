@@ -412,39 +412,6 @@ export function simplifyFlat(p: number[], tol: number): number[] {
   return out;
 }
 
-/**
- * The full map's road overview away from the taxi: secondary and up (region roads carry no rank,
- * so their class decides), simplified to 2 m and shipped as whole metres in map.bin: per road its
- * rank, width, class and point count, then every point's x and z as delta-packed Int16 planes.
- */
-export function packOverview(streets: StreetNetwork, writer: BinWriter) {
-  const major = /^(motorway|trunk|primary|secondary)(_link)?$/;
-  const roads = streets.roads.filter((r) => r.k >= 4 || major.test(r.h));
-  const classes = [...new Set(roads.map((r) => r.h))];
-  const attrs = new Uint8Array(roads.length * 3);
-  const counts = new Uint16Array(roads.length);
-  const xs: number[] = [];
-  const zs: number[] = [];
-  roads.forEach((r, k) => {
-    const p = simplifyFlat(r.p, 2);
-    attrs[k * 3] = r.k;
-    attrs[k * 3 + 1] = Math.min(255, Math.round(r.w * 4));
-    attrs[k * 3 + 2] = classes.indexOf(r.h);
-    counts[k] = p.length / 2;
-    for (let i = 0; i < p.length; i += 2) {
-      xs.push(Math.round(p[i]));
-      zs.push(Math.round(p[i + 1]));
-    }
-  });
-  return {
-    classes,
-    attrs: writer.add('overview.attrs', attrs),
-    counts: writer.add('overview.counts', counts),
-    x: writer.addDeltas('overview.x', Int16Array.from(xs)),
-    z: writer.addDeltas('overview.z', Int16Array.from(zs)),
-  };
-}
-
 /** Lake rings simplified to 0.5 m, whole decimetres, planar delta-packed Int32 (the planes are flat). */
 export function packLakes(rings: [number, number][][], writer: BinWriter) {
   const counts: number[] = [];

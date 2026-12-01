@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { flatMaterial } from './materials';
 import { parkPropParts, parkPropScale } from './parkprops';
-import { SignKit, type SignData, type SignSet } from './signs';
+import { SignKit, type SignAtlas, type SignData, type SignSet } from './signs';
 import type { PropPoints, TileProps, TreePoints } from './streamtiles';
 
 /**
@@ -480,6 +480,11 @@ export class PropLayer {
 
   setNight(n: number) {
     this.glowLevel.value = n * LAMP_GLOW_INTENSITY;
+  }
+
+  /** The build's blade atlas: its slot table now, its pixels when they arrive (see SignKit). */
+  setSignAtlas(table: SignAtlas, pixels: Promise<ArrayBuffer>) {
+    this.signs.setAtlas(table, pixels);
   }
 
   setShadowRange(m: number) {

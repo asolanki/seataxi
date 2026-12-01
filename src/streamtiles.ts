@@ -541,6 +541,8 @@ const COVERAGE_STEP = 100;
 const SKIRT_DEPTH = 4;
 /** Vertices filled per loader step; a detail chunk (64k vertices) takes eight steps. */
 const TERRAIN_VERT_SLICE = 8192;
+/** GROUND_COLORS as linear RGB triples, so a vertex colour is three array copies. */
+const GROUND_RGB = Float32Array.from(GROUND_COLORS.flatMap((color) => [color.r, color.g, color.b]));
 
 /** A ground-class raster with its grid, for the terrain chunks' vertex colours. */
 interface GroundGrid extends TerrainGrid {
@@ -666,6 +668,7 @@ class TerrainBuild {
   /** Positions, colours and normals for rows [filled, end), then the skirt ring on the last. */
   private fillRows(end: number) {
     const { nc, grid, c0, r0, heights, scale, base, ground, pos, col, normal } = this;
+    const groundData = ground.data;
     const { cols, rows, cell, x0, z0 } = grid;
     for (let r = this.filled; r < end; r++) {
       const rc = r0 + this.rowAt[r];
@@ -684,14 +687,18 @@ class TerrainBuild {
         pos[v + 2] = z;
         if (y < this.yMin) this.yMin = y;
         if (y > this.yMax) this.yMax = y;
-        GROUND_COLORS[ground.data[groundRow + this.groundCol[c]]].toArray(col, v);
+        const g = groundData[groundRow + this.groundCol[c]] * 3;
+        col[v] = GROUND_RGB[g];
+        col[v + 1] = GROUND_RGB[g + 1];
+        col[v + 2] = GROUND_RGB[g + 2];
         // Central differences in the parent grid: a detail crop's halo makes the value the same
         // on both sides of a tile boundary, and a coarse chunk clamps at its own edge.
         const left = cc > 0 ? cc - 1 : 0;
         const right = cc < cols - 1 ? cc + 1 : cols - 1;
         const nx = -((heights[rc * cols + right] - heights[rc * cols + left]) * scale) / ((right - left) * cell);
         const nz = -((heights[rDown * cols + cc] - heights[rUp * cols + cc]) * scale) / dz;
-        const inv = 1 / Math.hypot(nx, 1, nz);
+        // Math.sqrt, not Math.hypot: hypot's overflow guard is a slow generic path in V8.
+        const inv = 1 / Math.sqrt(nx * nx + 1 + nz * nz);
         normal[v] = nx * inv;
         normal[v + 1] = inv;
         normal[v + 2] = nz * inv;

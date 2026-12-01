@@ -125,8 +125,14 @@
       @keyframes ledger-out { to { opacity: 0; transform: translateX(-24px); } }
       .wallet-chip { position: fixed; z-index: 4; pointer-events: none; font: italic 900 calc(26px * var(--ui)) var(--arcade-font); color: var(--arcade); -webkit-text-stroke: calc(6px * var(--ui)) #000; paint-order: stroke fill; white-space: nowrap; }
 
-      /* Minimap, with Map and Menu keycaps beside it. */
-      #minimap { position: absolute; right: 16px; top: 16px; width: var(--map); height: var(--map); border-radius: 50%; box-shadow: 0 0 0 5px var(--ink), 0 7px 0 5px #0007; }
+      /* Minimap, with Map and Menu keycaps beside it. The map itself is drawn into the game's
+         WebGL canvas under this frame (src/mapgl.ts); the marks are the ring, north and the taxi. */
+      #minimap, #minimap-marks { position: absolute; right: 16px; top: 16px; width: var(--map); height: var(--map); border-radius: 50%; }
+      #minimap { box-shadow: 0 0 0 5px var(--ink), 0 7px 0 5px #0007; }
+      #minimap-marks { pointer-events: none; box-shadow: inset 0 0 0 3.5px rgba(16, 22, 28, 0.75); }
+      #minimap-compass { position: absolute; inset: 0; }
+      #minimap-north { position: absolute; left: 50%; top: 4px; width: 18px; height: 18px; margin-left: -9px; border-radius: 50%; background: rgba(20, 28, 36, 0.85); color: #fff; font: bold 11px/18px system-ui, sans-serif; text-align: center; }
+      #minimap-car { position: absolute; left: 50%; top: 50%; width: 18px; height: 22px; margin: -12px 0 0 -9px; overflow: visible; fill: #1fb5a8; stroke: #fff; stroke-width: 2; }
       #corner { position: absolute; right: calc(16px + var(--map) + 14px); top: 16px; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
       #corner button kbd { margin-left: 6px; }
 
@@ -300,6 +306,14 @@
       #map-overlay p { margin: 6px 0 0; font: 700 12px/1.3 var(--sign-font); zoom: var(--ui); text-shadow: 0 1px 3px #000; }
       #full-map { width: 100%; flex: 1; min-height: 0; pointer-events: auto; cursor: grab; touch-action: none; }
       #full-map:active { cursor: grabbing; }
+      /* Full-map place labels, taxi and off-screen destination arrow, over the WebGL map. */
+      #map-labels { position: fixed; overflow: hidden; pointer-events: none; }
+      #map-labels > * { position: absolute; left: 0; top: 0; will-change: transform; }
+      #map-labels .map-dot { width: 6px; height: 6px; margin: -3px 0 0 -3px; border-radius: 50%; background: #26333c; }
+      #map-labels .map-name { height: 18px; margin-top: -9px; padding: 0 6px; background: rgba(255, 255, 255, 0.9); color: #26333c; font: 600 12px/18px system-ui; white-space: nowrap; }
+      #map-taxi { width: 24px; height: 26px; margin: -13px 0 0 -12px; overflow: visible; fill: #087e83; stroke: #fff; stroke-width: 2; }
+      #map-dest { width: 24px; height: 24px; margin: -12px 0 0 -12px; overflow: visible; fill: #efb43b; stroke: #26333c; stroke-width: 2; }
+      #map-dest-name { height: 16px; margin-top: -8px; padding: 0 5px; background: rgba(255, 255, 255, 0.92); color: #26333c; font: 700 11px/16px system-ui; white-space: nowrap; }
 
       /* Pause menu: a short arcade list in the meter housing; each item opens one panel. */
       #menu { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); zoom: var(--ui); width: min(400px, calc((100vw - 32px) / var(--ui))); max-height: calc((100vh - 48px) / var(--ui)); display: flex; flex-direction: column; padding: 18px 20px 14px; box-sizing: border-box; border-radius: 16px; background: linear-gradient(#232327, #0e0e11); box-shadow: 0 10px 0 #000b, inset 0 0 0 2px #38383d; color: #eceae4; font: 600 14px/1.5 var(--sign-font); z-index: 5; }
@@ -497,7 +511,7 @@
         body.touch #status-text { font-size: 14px; letter-spacing: 0.03em; }
         body.touch #street { top: 52px; left: 12px; gap: 5px; }
         body.touch #street-name { font-size: 22px; padding: 6px 12px 3px; }
-        body.touch #minimap { right: 12px; top: 8px; }
+        body.touch #minimap, body.touch #minimap-marks { right: 12px; top: 8px; }
         body.touch #corner { right: 12px; top: 120px; flex-direction: row; gap: 6px; }
         body.touch #corner button { padding: 7px 10px 5px; font-size: 12px; }
         body.touch #dash { left: 12px; right: 12px; top: 158px; bottom: auto; transform: none; }
@@ -530,6 +544,10 @@
       <ol id="ledger" aria-live="polite" aria-label="Money in and out"></ol>
       <div id="challenge-count" hidden><span id="challenge-count-text">3</span></div>
       <canvas id="minimap"></canvas>
+      <div id="minimap-marks" aria-hidden="true">
+        <div id="minimap-compass"><b id="minimap-north">N</b></div>
+        <svg id="minimap-car" viewBox="-9 -12 18 22"><path d="M0 -10 L7 8 L0 4 L-7 8 Z" /></svg>
+      </div>
       <div id="corner">
         <button id="map-toggle" aria-controls="map-overlay" aria-expanded="false">MAP<kbd>M</kbd></button>
         <button id="menu-toggle" aria-controls="menu" aria-expanded="false">MENU<kbd>Esc</kbd></button>
@@ -588,6 +606,11 @@
     <div id="map-overlay" hidden>
       <h2>Seattle · North ↑</h2>
       <canvas id="full-map" aria-label="Seattle street map with your location and current route"></canvas>
+      <div id="map-labels" aria-hidden="true">
+        <svg id="map-taxi" viewBox="-12 -13 24 26"><path d="M0 -11 L8 9 L0 5 L-8 9 Z" /></svg>
+        <svg id="map-dest" viewBox="-12 -12 24 24" style="display: none"><path d="M11 0 L-7 -7 L-3 0 L-7 7 Z" /></svg>
+        <span id="map-dest-name" hidden></span>
+      </div>
       <p>Teal route · Gold destination · Wheel / +− zoom · Drag pan · F fit · M / Shift toggle, Esc close</p>
     </div>
     <div id="challenge-overlay" hidden>

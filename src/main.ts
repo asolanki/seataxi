@@ -5,10 +5,11 @@ import * as THREE from 'three';
 import { ChaseCamera } from './camera';
 import { Car, GRAVITY } from './car';
 import { Input } from './input';
-import { buildMap, loadMap } from './map';
+import { buildMap, loadMap, loadVectorMap } from './map';
 import { showLoading } from './loading';
 import { toonGradient } from './materials';
 import { Minimap } from './minimap';
+import type { VectorMap } from './vectormap';
 import { PostFX } from './post';
 import { createSky } from './sky';
 import { TireEffects } from './effects';
@@ -46,6 +47,9 @@ const MAX_STEPS_PER_FRAME = 5;
 const MS_TO_MPH = 2.23694;
 
 const loading = showLoading();
+// The maps' vector data is small and not needed for the first frame: it loads beside map.bin.
+// Dropped once handed over, so its arrays go as soon as the GPU has them.
+let vectorMap: Promise<VectorMap> | null = loadVectorMap();
 const [, map] = await Promise.all([RAPIER.init(), loadMap(loading.progress)]);
 
 const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
@@ -138,7 +142,9 @@ const input = new Input(window);
 const post = new PostFX(renderer);
 const speedEl = document.getElementById('speed')!.firstChild as Text;
 const streets = new StreetLookup(world.districts, map.meta.neighborhoods);
-const minimap = new Minimap(document.getElementById('minimap') as HTMLCanvasElement, map.meta, map.data, world.stream, world.districts, scene);
+const minimap = new Minimap(document.getElementById('minimap') as HTMLCanvasElement, map.meta, renderer);
+vectorMap.then((v) => minimap.setVectorMap(v), (error) => console.warn('SeaTaxi: vector map failed to load', error));
+vectorMap = null;
 const streetName = document.getElementById('street-name')!;
 const streetSub = document.getElementById('street-sub')!;
 const streetNext = document.getElementById('street-next')!;
@@ -868,7 +874,6 @@ let accumulator = 0;
 /** The first frame has been drawn: the loading screen is gone and the far field streams in. */
 let started = false;
 let effectTime = 0;
-let minimapFrame = 0;
 
 /**
  * The graphics presets: a render tier (pixels, passes, shadows, far detail, streaming: see RenderTier
@@ -1139,12 +1144,13 @@ renderer.setAnimationLoop((now) => {
   ticker.update(frameDt);
   profiler.section('navigation');
   navigation.update(car.mesh.position, camera.position, game, router, effectTime, dt);
-  profiler.section('minimap');
-  if (!flying && ++minimapFrame % tier.minimapEvery === 0) minimap.draw(car.mesh.position.x, car.mesh.position.z, heading.x, heading.z, car.speed);
   profiler.section('render');
   profiler.gpuBegin();
   post.render(scene, camera);
   profiler.gpuEnd();
+  // The maps draw into the finished frame, over the game and under the HUD.
+  profiler.section('minimap');
+  if (!flying) minimap.render(car.mesh.position.x, car.mesh.position.z, heading.x, heading.z, car.speed);
   profiler.endFrame();
   if (!started) {
     started = true;
