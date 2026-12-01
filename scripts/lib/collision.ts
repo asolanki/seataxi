@@ -46,6 +46,12 @@ export const COLLISION_BUILDING: CollisionBound = { vertical: 0.05, horizontal: 
  * road, so it never rises into a lane), 40 cm horizontal; no skirts.
  */
 export const COLLISION_GROUND: CollisionBound = { vertical: 0.1, horizontal: 0.4, smooth: true, dropVertical: true };
+/**
+ * The core's 2 m ground where a heightfield cannot stand in (a tile with tunnel mouths cut out):
+ * the streets carved into it are driven, and its slopes are steep beside them, so it is held to
+ * 1 cm vertical and 5 cm horizontal (a vertex sliding 15 cm along a 1:2 bank is 7 cm of height).
+ */
+export const COLLISION_TERRAIN: CollisionBound = { vertical: 0.01, horizontal: 0.05, smooth: true };
 
 /** A colliding triangle soup and the triangles of it that collide. */
 export interface CollisionSource {
@@ -54,6 +60,8 @@ export interface CollisionSource {
   /** [first index, index count] runs of `idx` that collide; the whole soup when absent. */
   runs?: [number, number][];
   bound: CollisionBound;
+  /** Source vertices simplification must keep where they are: a seam with a surface built elsewhere. */
+  lockVertex?: (i: number) => boolean;
 }
 
 /** One collider: world-space vertices on the collision grid and its triangles. */
@@ -113,6 +121,7 @@ export function buildCollision(sources: CollisionSource[], pieceOf: (x: number, 
   const boundIds = new Map<CollisionBound, number>();
   const seen = new Set<string>();
   let sourceTriangles = 0;
+  const pinned = new Set<number>();
   let skirts = 0;
   for (const source of sources) {
     const { pos, idx, bound } = source;
@@ -150,6 +159,7 @@ export function buildCollision(sources: CollisionSource[], pieceOf: (x: number, 
         }
         comboList[combo].tris.push(tris.length);
         tris.push(v[0], v[1], v[2]);
+        for (let k = 0; k < 3; k++) if (source.lockVertex?.(corner[k])) pinned.add(v[k]);
       }
     }
   }
@@ -166,6 +176,7 @@ export function buildCollision(sources: CollisionSource[], pieceOf: (x: number, 
       }
     }
   });
+  for (const v of pinned) locked[v] = 1;
   // ---- simplify each piece's surfaces within their bounds ----
   const local = new Int32Array(vertexCount).fill(-1);
   const pieceTris = new Map<string, { smooth: number[]; plain: number[] }>();

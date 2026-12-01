@@ -94,6 +94,8 @@ interface TileHeader {
   ground?: CropView;
   /** Cells (row-major over the chunk's (cols-1) x (rows-1) quads) cut out of chunk and collider. */
   holes?: number[];
+  /** With holes: the ground's collision mesh, built at map build in place of the heightfield. */
+  groundCollision?: BufferView;
 }
 
 /** Decoded geometry for one layer of one tile, ready for three.js and Rapier. */
@@ -157,6 +159,8 @@ export interface StreamTileData {
   z: number;
   layers: Partial<Record<CoreLayerName, MeshTileData>>;
   collision?: TileCollision;
+  /** The ground's collision mesh of a tile with holes (TileHeader.groundCollision). */
+  groundCollision?: TileCollision;
   field?: RasterData;
   kind?: RasterData;
   heights?: HeightCrop;
@@ -291,8 +295,8 @@ export function decodeTileLayer(opened: OpenedTile, name: CoreLayerName): MeshTi
   return layer ? decodeLayer(opened.buffer, opened.base, layer) : undefined;
 }
 
-export function tileCollision(opened: OpenedTile): TileCollision | undefined {
-  const view = opened.header.collision;
+export function tileCollision(opened: OpenedTile, name: 'collision' | 'groundCollision' = 'collision'): TileCollision | undefined {
+  const view = opened.header[name];
   return view ? { bin: opened.buffer, base: opened.base, table: viewOf<Int32Array>(opened.buffer, opened.base, view) } : undefined;
 }
 
@@ -343,6 +347,7 @@ export function decodeStreamTile(buffer: ArrayBuffer, meta: StreamTileMeta): Str
     z: meta.z,
     layers,
     collision: tileCollision(opened),
+    groundCollision: tileCollision(opened, 'groundCollision'),
     field: decodeTileRaster(opened, 'field'),
     kind: decodeTileRaster(opened, 'kind'),
     heights: decodeTileHeights(opened),
@@ -796,7 +801,7 @@ export class StreamWorld implements HeightSampler {
   private readonly textures: THREE.Texture[] = [];
   /** Resident 2 m crops by tile key, and the colliders built from them. */
   private readonly crops = new Map<number, HeightCrop>();
-  private readonly groundColliders = new Map<number, RAPIER.Collider>();
+  private readonly groundColliders = new Map<number, RAPIER.Collider[]>();
   /** Street-raster material per tile, kept when a chunk swaps between detail and coarse. */
   private readonly fieldMaterials = new Map<string, THREE.Material>();
   /** Detail column/row -> tile index, so heightAt finds the resident crop without string keys. */
@@ -923,55 +928,39 @@ export class StreamWorld implements HeightSampler {
   }
 
   /**
-   * The tile's Rapier heightfield, over its crop's geometry rect. Neighbours share their edge
-   * row exactly (both crops sample the same heightfield), so a car crossing a border meets a
-   * continuous surface; FIX_INTERNAL_EDGES keeps the seam itself from producing ghost contacts.
+   * The tile's ground colliders. Normally a Rapier heightfield over its crop's geometry rect:
+   * neighbours share their edge row exactly (both crops sample the same heightfield), so a car
+   * crossing a border meets a continuous surface; FIX_INTERNAL_EDGES keeps the seam itself from
+   * producing ghost contacts. A heightfield cannot leave a cell out, so a tile with tunnel mouths
+   * cut into it (the region's I-90 bores) collides with the mesh the map build made of the same
+   * ground minus those cells (`ground`), its edges on the same vertices.
    */
-  private addGroundCollider(meta: StreamTileMeta, crop: HeightCrop) {
-    const { cell, y0, yScale } = this.map.terrain;
-    const nc = crop.cols - 2;
-    const nr = crop.rows - 2;
-    let desc: RAPIER.ColliderDesc;
-    if (crop.holes) {
-      // A heightfield cannot leave a cell out, so a tile with tunnel mouths cut into it (the
-      // region's I-90 bores) collides as a trimesh of the same vertices minus those quads.
-      const verts = new Float32Array(nc * nr * 3);
-      for (let r = 0; r < nr; r++) {
-        const row = (r + 1) * crop.cols + 1;
-        for (let c = 0; c < nc; c++) {
-          const v = (r * nc + c) * 3;
-          verts[v] = crop.x0 + (c + 1) * cell;
-          verts[v + 1] = y0 + crop.q[row + c] * yScale;
-          verts[v + 2] = crop.z0 + (r + 1) * cell;
-        }
+  private addGroundCollider(meta: StreamTileMeta, crop: HeightCrop, ground: TileCollision | undefined) {
+    const colliders: RAPIER.Collider[] = [];
+    if (ground) {
+      for (let c = 0; c < ground.table.length / COLLISION_WORDS; c++) {
+        colliders.push(this.physics.createCollider(colliderDesc(ground.bin, ground.base, ground.table, c).setFriction(0.85), this.staticBody));
       }
-      const tris: number[] = [];
-      for (let r = 0; r < nr - 1; r++) {
-        for (let c = 0; c < nc - 1; c++) {
-          if (crop.holes[r * (nc - 1) + c]) continue;
-          const a = r * nc + c;
-          tris.push(a, a + nc, a + 1, a + 1, a + nc, a + nc + 1);
-        }
-      }
-      desc = RAPIER.ColliderDesc.trimesh(verts, new Uint32Array(tris), RAPIER.TriMeshFlags.FIX_INTERNAL_EDGES);
     } else {
       // Rapier heightfields are column-major with rows along z and columns along x, centred on
       // their position; the inner cells are the geometry rect (crop index 1 is its first vertex).
+      const { cell, y0, yScale } = this.map.terrain;
+      const nc = crop.cols - 2;
+      const nr = crop.rows - 2;
       const hf = new Float32Array(nc * nr);
       for (let r = 0; r < nr; r++) {
         const row = (r + 1) * crop.cols + 1;
         for (let c = 0; c < nc; c++) hf[c * nr + r] = y0 + crop.q[row + c] * yScale;
       }
-      desc = RAPIER.ColliderDesc.heightfield(nr - 1, nc - 1, hf, { x: (nc - 1) * cell, y: 1, z: (nr - 1) * cell }, RAPIER.HeightFieldFlags.FIX_INTERNAL_EDGES)
+      const desc = RAPIER.ColliderDesc.heightfield(nr - 1, nc - 1, hf, { x: (nc - 1) * cell, y: 1, z: (nr - 1) * cell }, RAPIER.HeightFieldFlags.FIX_INTERNAL_EDGES)
         .setTranslation(crop.x0 + cell + ((nc - 1) * cell) / 2, 0, crop.z0 + cell + ((nr - 1) * cell) / 2);
+      colliders.push(this.physics.createCollider(desc.setFriction(0.85), this.staticBody));
     }
-    const collider = this.physics.createCollider(desc.setFriction(0.85), this.staticBody);
     // Rapier holds the ground; the JS shape cache would keep a second copy per resident tile.
-    collider.clearShapeCache();
+    for (const collider of colliders) collider.clearShapeCache();
     const key = this.keyOf(meta);
-    const old = this.groundColliders.get(key);
-    if (old) this.physics.removeCollider(old, false);
-    this.groundColliders.set(key, collider);
+    for (const old of this.groundColliders.get(key) ?? []) this.physics.removeCollider(old, false);
+    this.groundColliders.set(key, colliders);
   }
 
   /** Start a tile's detail chunk: its crop's inner cells, the halo for normals, its ground class. */
@@ -1019,9 +1008,9 @@ export class StreamWorld implements HeightSampler {
       }
     }
     const key = this.keyOf(meta);
-    const collider = this.groundColliders.get(key);
-    if (collider) {
-      this.physics.removeCollider(collider, false);
+    const colliders = this.groundColliders.get(key);
+    if (colliders) {
+      for (const collider of colliders) this.physics.removeCollider(collider, false);
       this.groundColliders.delete(key);
     }
     this.crops.delete(key);
@@ -1269,7 +1258,7 @@ export class StreamWorld implements HeightSampler {
       const crop = decodeTileHeights(opened);
       if (!crop) return;
       this.crops.set(this.keyOf(meta), crop);
-      this.addGroundCollider(meta, crop);
+      this.addGroundCollider(meta, crop, tileCollision(opened, 'groundCollision'));
       terrain = this.startDetail(crop, decodeTileGround(opened));
     });
     advanceTerrain();
@@ -1373,7 +1362,7 @@ export class StreamWorld implements HeightSampler {
   private attachNow(tile: StreamTileData, meta: StreamTileMeta) {
     if (tile.heights) {
       this.crops.set(this.keyOf(meta), tile.heights);
-      this.addGroundCollider(meta, tile.heights);
+      this.addGroundCollider(meta, tile.heights, tile.groundCollision);
       // Behind the loading screen a whole chunk can be built back to back.
       const build = this.startDetail(tile.heights, tile.ground);
       while (build.step()) { /* keep slicing */ }
