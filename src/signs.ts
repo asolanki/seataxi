@@ -8,82 +8,70 @@ export interface SignData {
   blades: { text: string; yaw: number }[];
 }
 
+/**
+ * The blade atlas the build rasterised (scripts/lib/signatlas.ts): public/map/signs.bin holds
+ * `width * height` coverage bytes, row 0 at the top; this table, from map.json, places each text.
+ */
+export interface SignAtlas {
+  width: number;
+  height: number;
+  /** Slot height in texels: one blade. */
+  slot: number;
+  /** Per blade text: pixel x, y (top) and width of its slot. */
+  slots: Record<string, [x: number, y: number, w: number]>;
+}
+
 // Seattle blades: white text on green, white border, stacked on one post.
-const SIGN_GREEN = '#0f6b45';
+const SIGN_GREEN_SRGB = 'vec3(0.0588, 0.4196, 0.2706)'; // #0f6b45
 const BLADE_HEIGHT = 0.3; // m
-const SLOT_PX = 64;
-const PX_PER_M = SLOT_PX / BLADE_HEIGHT;
-const ATLAS_WIDTH = 2048;
 const FIRST_BLADE_Y = 3.1;
 const BLADE_GAP = 0.36;
 const POLE_HEIGHT = FIRST_BLADE_Y - BLADE_HEIGHT / 2; // blades sit on top of the post
 
-interface Slot { u0: number; u1: number; v0: number; v1: number; length: number }
-
-function drawAtlas(texts: string[]): { canvas: HTMLCanvasElement; slots: Map<string, Slot> } {
-  const canvas = document.createElement('canvas');
-  const ctx = canvas.getContext('2d')!;
-  const font = `bold ${Math.round(SLOT_PX * 0.62)}px "Arial Narrow", "Helvetica Neue", Arial, sans-serif`;
-  ctx.font = font;
-  const pad = SLOT_PX * 0.35;
-  const widths = texts.map((t) => Math.ceil(ctx.measureText(t).width + pad * 2));
-
-  // Shelf-pack blades into rows of SLOT_PX.
-  const placed: { x: number; y: number; w: number }[] = [];
-  let x = 0;
-  let y = 0;
-  for (const w of widths) {
-    if (x + w > ATLAS_WIDTH) { x = 0; y += SLOT_PX; }
-    placed.push({ x, y, w });
-    x += w;
-  }
-  canvas.width = ATLAS_WIDTH;
-  canvas.height = THREE.MathUtils.ceilPowerOfTwo(y + SLOT_PX);
-
-  ctx.font = font; // resizing the canvas resets context state
-  ctx.textBaseline = 'middle';
-  ctx.textAlign = 'center';
-  const slots = new Map<string, Slot>();
-  texts.forEach((text, i) => {
-    const p = placed[i];
-    ctx.fillStyle = SIGN_GREEN;
-    ctx.fillRect(p.x, p.y, p.w, SLOT_PX);
-    ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = 3;
-    ctx.strokeRect(p.x + 4, p.y + 4, p.w - 8, SLOT_PX - 8);
-    ctx.fillStyle = '#ffffff';
-    ctx.fillText(text, p.x + p.w / 2, p.y + SLOT_PX / 2 + 2);
-    slots.set(text, {
-      u0: p.x / canvas.width,
-      u1: (p.x + p.w) / canvas.width,
-      v0: 1 - (p.y + SLOT_PX) / canvas.height,
-      v1: 1 - p.y / canvas.height,
-      length: p.w / PX_PER_M,
-    });
-  });
-  return { canvas, slots };
+/** Unlit blades: the atlas byte mixes green and white in sRGB (as a canvas would), then decodes. */
+function bladeMaterial(texture: THREE.Texture): THREE.MeshBasicMaterial {
+  const material = new THREE.MeshBasicMaterial({ map: texture });
+  material.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <map_fragment>',
+      `diffuseColor.rgb *= sRGBTransferEOTF(vec4(mix(${SIGN_GREEN_SRGB}, vec3(1.0), texture2D(map, vMapUv).r), 1.0)).rgb;`,
+    );
+  };
+  material.customProgramCacheKey = () => 'street-sign-mask';
+  return material;
 }
 
-export function buildSigns(signs: SignData[], anisotropy: number): THREE.Group {
-  const group = new THREE.Group();
-  const texts = [...new Set(signs.flatMap((s) => s.blades.map((b) => b.text)))];
-  const { canvas, slots } = drawAtlas(texts);
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.colorSpace = THREE.SRGBColorSpace;
+function bladeMesh(signs: SignData[], atlas: SignAtlas, pixels: Uint8Array, anisotropy: number): THREE.Mesh {
+  const texture = new THREE.DataTexture(pixels, atlas.width, atlas.height, THREE.RedFormat, THREE.UnsignedByteType);
+  texture.internalFormat = 'R8';
+  texture.generateMipmaps = true;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.magFilter = THREE.LinearFilter;
   texture.anisotropy = anisotropy;
+  texture.needsUpdate = true;
+  // The GPU keeps the only copy: drop the 11 MB of bytes once they are uploaded.
+  texture.onUpdate = () => {
+    texture.image.data = null;
+  };
 
+  const pxPerM = atlas.slot / BLADE_HEIGHT;
   const pos: number[] = [];
   const uv: number[] = [];
   const idx: number[] = [];
-
   const up = new THREE.Vector3(0, 1, 0);
   for (const sign of signs) {
     sign.blades.forEach((blade, i) => {
-      const slot = slots.get(blade.text)!;
+      const [sx, sy, sw] = atlas.slots[blade.text];
+      // Row 0 of the data is v = 0 (no flip), so the slot's top edge has the smaller v.
+      const u0 = sx / atlas.width;
+      const u1 = (sx + sw) / atlas.width;
+      const vBottom = (sy + atlas.slot) / atlas.height;
+      const vTop = sy / atlas.height;
+      const length = sw / pxPerM;
       const d = new THREE.Vector3(Math.sin(blade.yaw), 0, Math.cos(blade.yaw));
       const n = new THREE.Vector3(d.z, 0, -d.x);
       const c = new THREE.Vector3(sign.x, sign.y + FIRST_BLADE_Y + i * BLADE_GAP, sign.z);
-      const half = d.clone().multiplyScalar(slot.length / 2);
+      const half = d.clone().multiplyScalar(length / 2);
       const h = up.clone().multiplyScalar(BLADE_HEIGHT / 2);
       // Two single-sided faces so the text reads left-to-right from either side of the street.
       for (const side of [1, -1]) {
@@ -93,7 +81,7 @@ export function buildSigns(signs: SignData[], anisotropy: number): THREE.Group {
         for (const p of [o.clone().add(along).sub(h), o.clone().sub(along).sub(h), o.clone().sub(along).add(h), o.clone().add(along).add(h)]) {
           pos.push(p.x, p.y, p.z);
         }
-        uv.push(slot.u0, slot.v0, slot.u1, slot.v0, slot.u1, slot.v1, slot.u0, slot.v1);
+        uv.push(u0, vBottom, u1, vBottom, u1, vTop, u0, vTop);
         idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
       }
     });
@@ -102,7 +90,15 @@ export function buildSigns(signs: SignData[], anisotropy: number): THREE.Group {
   geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
   geo.setIndex(idx);
-  group.add(new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ map: texture })));
+  return new THREE.Mesh(geo, bladeMaterial(texture));
+}
+
+/** Posts now; the blades join the group once the atlas bytes arrive. */
+export function buildSigns(signs: SignData[], atlas: SignAtlas, pixels: Promise<ArrayBuffer>, anisotropy: number): THREE.Group {
+  const group = new THREE.Group();
+  pixels
+    .then((buffer) => group.add(bladeMesh(signs, atlas, new Uint8Array(buffer), anisotropy)))
+    .catch((error) => console.warn('SeaTaxi: street sign atlas failed to load', error));
 
   const poles = new THREE.InstancedMesh(
     new THREE.CylinderGeometry(0.05, 0.05, POLE_HEIGHT, 6).translate(0, POLE_HEIGHT / 2, 0),
