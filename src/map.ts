@@ -96,6 +96,8 @@ export interface WorldBudget {
   loadRadius: number;
   unloadRadius: number;
   decodeMs: number;
+  /** Time per frame (ms) for building the deferred far field and region, in tasks of at most TASK_MS. */
+  deferMs: number;
   /** Far-field reach (m) of the house tier and the block tier. */
   houseRange: number;
   blockRange: number;
@@ -156,33 +158,17 @@ async function nextFrame(): Promise<void> {
 }
 
 /**
- * The deferred far field and region are built between frames: half the frame interval (within
- * these bounds, ms) in tasks of at most TASK_MS, so input is never held up long. A desktop at
- * 60 fps gives it 8 ms a frame; a phone drawing 8 fps reaches the 60 ms cap, in three tasks.
+ * Run a build's steps in one task of `perFrame()` ms after every frame, timed here with
+ * performance.now, until they are done; a step overruns its task by at most one step. (More,
+ * shorter tasks per frame gain nothing: the browser draws a frame between any two of them.)
  */
-const SLICE_SHARE = 0.5;
-const SLICE_MIN_MS = 4;
-const SLICE_MAX_MS = 60;
-const TASK_MS = 20;
-
-/** Run a build's steps a share of every frame until they are done. */
-async function runSliced(steps: Iterator<void>): Promise<void> {
-  let last = performance.now();
+async function runSliced(steps: Iterator<void>, perFrame: () => number): Promise<void> {
   for (;;) {
     await nextFrame();
-    const start = performance.now();
-    let left = Math.min(Math.max((start - last) * SLICE_SHARE, SLICE_MIN_MS), SLICE_MAX_MS);
-    last = start;
-    for (;;) {
-      const t0 = performance.now();
-      const until = t0 + Math.min(left, TASK_MS);
-      do {
-        if (steps.next().done) return;
-      } while (performance.now() < until);
-      left -= performance.now() - t0;
-      if (left <= 0) break;
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    }
+    const until = performance.now() + perFrame();
+    do {
+      if (steps.next().done) return;
+    } while (performance.now() < until);
   }
 }
 
@@ -406,28 +392,30 @@ export function buildMap(
   const far: { group: THREE.Group; update(camera: THREE.Vector3): void; setRanges?(house: number, block: number): void }[] = [];
   let budget: WorldBudget | null = null;
   let farLoad: Promise<void> | null = null;
+  const deferMs = () => budget?.deferMs ?? 10;
   const loadFarField = () => {
     if (!meta.far && !meta.region) return Promise.resolve();
     farLoad ??= (async () => {
       // The far field is 10 MB of wire and would starve the core tiles, whose colliders the taxi
-      // needs. Let the near ring settle first, then fetch both deferred worlds side by side.
+      // needs. Let the near ring settle first, then fetch the deferred worlds.
       try {
         await stream.waitForArea(meta.spawn.x, meta.spawn.z);
       } catch {
         // A failed wait only delays the far field; it must never block the core city.
       }
       performance.mark('seataxi-deferred-start');
-      const farBin = meta.far ? fetchPacked('/map/far.bin.gz', '/map/far.bin') : Promise.resolve(null);
+      // The region first: its colliders carry the freeways out of the core. The far field's
+      // download waits for it, so the two do not split the wire, and arrives while the region builds.
       const regionBin = meta.region ? fetchPacked('/map/region.bin.gz', '/map/region.bin') : Promise.resolve(null);
-      // The region first: its colliders carry the freeways out of the core. Each part decodes a
-      // draw unit (or builds a collider) per step, a slice of steps per frame.
+      const farBin = regionBin.catch(() => null).then(() => (meta.far ? fetchPacked('/map/far.bin.gz', '/map/far.bin') : null));
+      // Each part decodes a draw unit (or builds a collider) per step, a share of every frame.
       try {
         const bin = await regionBin;
         if (bin && meta.region) {
           await meshDecoderReady;
           const part = createRegion(scene, physics, gradient, meta.region, bin, renderer.capabilities.getMaxAnisotropy());
           far.push(part);
-          await runSliced(part.steps);
+          await runSliced(part.steps, deferMs);
         }
       } catch (error) {
         console.warn('SeaTaxi: highway region failed to load', error);
@@ -442,7 +430,7 @@ export function buildMap(
             scene.add(part.group);
             if (budget) part.setRanges(budget.houseRange, budget.blockRange);
             far.push(part);
-            await runSliced(part.steps);
+            await runSliced(part.steps, deferMs);
           }
         }
       } catch (error) {
