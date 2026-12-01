@@ -11,10 +11,12 @@ import { cellKey, LIFE_CELL, type LifeTables, type Streets } from './tables';
 export type Encounter = 'pass' | 'jump' | 'hit';
 /**
  * Where they were when it happened, from the street they walk: a crossing that started at a
- * corner (`crosswalk`) or mid-block (`jaywalk`), their sidewalk, a pedestrian or living street
- * (`plaza`), or riding in the roadway (`road`: scooters and bikes at the road edge).
+ * corner (`crosswalk`) or mid-block (`jaywalk`), stepping off the kerb into the roadway as the
+ * taxi came (`kerb`: on the sidewalk or plaza when they saw it, in the roadway where it would
+ * have hit them), their sidewalk, a pedestrian or living street (`plaza`), or riding in the
+ * roadway (`road`: scooters and bikes at the road edge).
  */
-export type Footing = 'crosswalk' | 'jaywalk' | 'sidewalk' | 'plaza' | 'road';
+export type Footing = 'crosswalk' | 'jaywalk' | 'kerb' | 'sidewalk' | 'plaza' | 'road';
 export interface PersonEvent { id: number; label: string; event: Encounter; where: Footing }
 
 export interface StreetLifeMix {
@@ -254,6 +256,8 @@ class Agent {
   gT = 0;
   /** The taxi went by within PASS_GAP while the ghost was still being watched. */
   gPass = false;
+  /** They were off the roadway (sidewalk or plaza) when the leap started. */
+  gKerb = false;
   // Looks: colours are sRGB 0xRRGGBB, the outfit word is packLook (see streetlife-rig.ts).
   phase = 0;
   legAmp = 0;
@@ -973,6 +977,8 @@ export class StreetLife {
             a.gvx = a.vx;
             a.gvz = a.vz;
             a.gPass = false;
+            const from = this.footing(a, a.x, a.z);
+            a.gKerb = from === 'sidewalk' || from === 'plaza';
           }
           a.gT = GHOST_TIME;
         }
@@ -1040,13 +1046,12 @@ export class StreetLife {
       const blon = bx * hx + bz * hz;
       const gap = Math.abs(-bx * hz + bz * hx) - CAR_HALF_WIDTH - radius;
       if (Math.abs(blon) < CAR_HALF_LENGTH + radius && gap > HIT_MARGIN && gap < PASS_GAP) {
+        a.lastMiss = time;
         const where = this.footing(a, a.x, a.z);
-        if (where === 'road' || where === 'crosswalk' || where === 'jaywalk') {
-          a.lastMiss = time;
-          // While a leap is being judged, the pass waits for the verdict: a hit pays nothing.
-          if (a.gT > 0) a.gPass = true;
-          else this.pushPass(a, where);
-        }
+        if (where !== 'road' && where !== 'crosswalk' && where !== 'jaywalk') return;
+        // While a leap is being judged, the pass waits for the verdict: a hit pays nothing.
+        if (a.gT > 0) a.gPass = true;
+        else this.pushPass(a, where);
       }
     }
   }
@@ -1072,7 +1077,8 @@ export class StreetLife {
     const e = a.leapEvent;
     e.id = a.id;
     e.event = hit ? 'hit' : 'jump';
-    e.where = this.footing(a, a.gx, a.gz);
+    const where = this.footing(a, a.gx, a.gz);
+    e.where = a.gKerb && (where === 'crosswalk' || where === 'jaywalk') ? 'kerb' : where;
     this.encounters.push(e);
     if (hit) a.lastMiss = time;
     else if (a.gPass) this.pushPass(a, this.footing(a, a.x, a.z));
@@ -1088,17 +1094,36 @@ export class StreetLife {
   }
 
   /**
-   * Where (x, z) on this agent's street is: riders are in the roadway; walkers are on a plaza
-   * (a street with no sidewalks: pedestrian and living streets), on their sidewalk (beyond the
-   * carriageway's half width from its centerline), or crossing it (inside), at a crosswalk if
-   * the crossing began at a corner and jaywalking if it began mid-block.
+   * Where (x, z) on this agent's street is. Pedestrian and living streets (no sidewalks) are a
+   * plaza for everyone on them. Otherwise riders are in the roadway. A walker inside their own
+   * street's carriageway is crossing it, at a crosswalk if the crossing began at a corner and
+   * jaywalking if mid-block; beyond it they are on their sidewalk, unless that line has carried
+   * them into another street's carriageway (walking on across a junction: a crosswalk).
    */
   private footing(a: Agent, x: number, z: number): Footing {
+    if (this.sidewalk[a.road] <= 0 && this.mask[a.road] & (1 << Kind.Ped)) return a.onWalk && this.inCarriageway(x, z) ? 'crosswalk' : 'plaza';
     if (!a.onWalk) return 'road';
-    if (this.sidewalk[a.road] <= 0) return 'plaza';
     const lat = -(x - a.ax) * a.dz + (z - a.az) * a.dx;
-    if (Math.abs(lat) >= this.roads[a.road].w / 2) return 'sidewalk';
-    return a.jay ? 'jaywalk' : 'crosswalk';
+    if (Math.abs(lat) < this.roads[a.road].w / 2) return a.jay ? 'jaywalk' : 'crosswalk';
+    return this.inCarriageway(x, z) ? 'crosswalk' : 'sidewalk';
+  }
+
+  /** (x, z) is on the carriageway of a street with sidewalks. Only asked when an encounter resolves. */
+  private inCarriageway(x: number, z: number): boolean {
+    for (let cz = -1; cz <= 1; cz++) {
+      for (let cx = -1; cx <= 1; cx++) {
+        for (const seg of this.segGrid.get(this.cellKey(x + cx * GRID_CELL, z + cz * GRID_CELL)) ?? []) {
+          const road = this.segRoad[seg];
+          if (this.sidewalk[road] <= 0) continue;
+          const p = this.roads[road].p;
+          const j = this.segIndex[seg] * 2;
+          const vx = p[j + 2] - p[j], vz = p[j + 3] - p[j + 1];
+          const t = THREE.MathUtils.clamp(((x - p[j]) * vx + (z - p[j + 1]) * vz) / (vx * vx + vz * vz || 1), 0, 1);
+          if (Math.hypot(x - p[j] - vx * t, z - p[j + 1] - vz * t) < this.roads[road].w / 2) return true;
+        }
+      }
+    }
+    return false;
   }
 
   private animate(a: Agent, dt: number) {

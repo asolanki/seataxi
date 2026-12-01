@@ -84,10 +84,11 @@ export interface RowView {
 export function rowView(row: LedgerRow): RowView {
   const listed = row.details.length > MAX_DETAILS ? [...row.details.slice(-MAX_DETAILS), '…'] : row.details;
   const detail = [
+    // The satire first: the line is cut to fit, and this part must survive.
+    row.sold >= 0.01 ? `SeaTaxi sold the footage: $${row.sold.toFixed(2)}` : '',
     listed.join(', '),
     ...row.notes,
     row.tip >= 0.01 ? `rider tip +$${row.tip.toFixed(2)} at drop-off` : '',
-    row.sold >= 0.01 ? `SeaTaxi sold the footage for $${row.sold.toFixed(2)}` : '',
   ].filter(Boolean).join(' · ');
   const streak = row.streakMax < 2 ? '' : row.streakMin === row.streakMax || row.streakMin < 2
     ? `STREAK ×${row.streakMax}` : `STREAK ×${row.streakMin}–${row.streakMax}`;

@@ -192,7 +192,7 @@ export class Menu {
     const c = DRIVER_COSTS;
     const costs = [
       row('Crash damage', 'The autopilot always disengages first, so every crash is yours.', `$${c.DAMAGE_PER_IMPACT} per m/s`),
-      row('Licence strike', 'Someone jumps clear of a taxi that would have hit them in a crosswalk or on a sidewalk or plaza (a rider in the roadway or someone stepping out mid-block is not on you). ' +
+      row('Licence strike', 'Someone jumps clear of a taxi that would have hit them in a crosswalk or on a sidewalk or plaza (a rider in the roadway, or someone stepping off the kerb or out mid-block into your path, is not on you). ' +
         `Ends your streak, costs the ride a star; a sidewalk strike also voids the sidewalk clip and any shortcut under way. From strike ${c.RETRAINING_STRIKE} on, dispatch pauses ${c.RETRAINING_SECONDS} s ` +
         'for a mandatory retraining module. Strikes reset every shift.',
         c.STRIKE_FINES.map((f) => `$${f}`).join(' → ')),

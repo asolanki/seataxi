@@ -355,7 +355,7 @@ stunts.onIncident = (label, where, dataValue, lostStreak, voided) => {
 // A person leapt clear but you weren't at fault: SeaTaxi sells the footage anyway, you get nothing.
 stunts.onScare = (label, where, dataValue) => {
   game.scare(dataValue);
-  moneyFeed.ledger.add({ key: 'footage', amount: 0, tone: 'note', reason: 'Person jumped clear', detail: `${label} ${FOOTING_TEXT[where]}`, notes: ['not your fault'], sold: dataValue });
+  moneyFeed.ledger.add({ key: 'footage', amount: 0, tone: 'note', reason: 'Jumped clear · not your fault', detail: `${label} ${FOOTING_TEXT[where]}`, sold: dataValue });
 };
 const VOID_REASONS: Record<VoidCause, string> = { crash: 'you crashed', person: 'you nearly hit someone on the sidewalk', reset: 'you hit reset' };
 // A shortcut cut short: what it would have paid, struck through, and why.
@@ -578,7 +578,7 @@ function updateFareHud(dt: number) {
   }
   retrainingEl.hidden = !(active && game.retraining > 0);
   if (!retrainingEl.hidden) {
-    retrainingText.textContent = `Dispatch paused · 0:${String(Math.ceil(game.retraining)).padStart(2, '0')}`;
+    retrainingText.textContent = `0:${String(Math.ceil(game.retraining)).padStart(2, '0')}`;
     retrainingEl.style.setProperty('--left', `${(game.retraining / DRIVER_COSTS.RETRAINING_SECONDS) * 100}%`);
   }
   startButton.hidden = active || challenges.racing;
