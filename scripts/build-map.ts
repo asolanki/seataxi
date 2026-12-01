@@ -52,6 +52,7 @@ import type { Tree } from './lib/city.ts';
 import { BinWriter, bytePlanes, container, packBits, packDeltas, type Section } from './lib/binpack.ts';
 import { packDistrict, packLakes, partitionRoutes, planarPairs, planDistricts, splitStreets } from './lib/districts.ts';
 import { CELL_M } from './lib/metro.ts';
+import { cellSpawn, HEIGHT_RANGE, OWNER, owns } from './lib/tiling.ts';
 
 /**
  * Terrain ground classes, 2 bits per cell in map.bin (src/materials.ts GROUND_COLORS paints them).
@@ -891,7 +892,8 @@ async function main() {
   const houseboats = buildHouseboats(floating, marks);
   if (floating.length) console.log(`floating homes: ${houseboats} structures at the lake surface (${floating.filter((f) => !!f.tags.building).length} houseboats)`);
 
-  const pike = pikeCorner(roads, osm.nodes);
+  // A metro cell build (lib/tiling.ts OWNER) has no Pike Place corner; it spawns in its own cell.
+  const pike = OWNER ? null : pikeCorner(roads, osm.nodes);
   const monorailLines = osm.ways
     .filter((w) => w.tags.railway === 'monorail')
     .map((w) => w.nodes.map((id) => osm.nodes.get(id)).filter((p): p is [number, number] => !!p));
@@ -937,16 +939,17 @@ async function main() {
   }
   // The highway region outside AREA: roads, bridges, the tunnel, the lakes and their ground.
   // Built before the far field so far buildings inside REGION can stand on the region ground.
-  const regionReady = existsSync(new URL('region-osm.json', CACHE_DIR)) && existsSync(new URL('region-dem.json', CACHE_DIR));
+  // A metro cell build skips both: they are global passes over today's map edge, not cell work.
+  const regionReady = !OWNER && existsSync(new URL('region-osm.json', CACHE_DIR)) && existsSync(new URL('region-dem.json', CACHE_DIR));
   const region: RegionBuild | null = regionReady ? await buildRegion(terrain, roads, lakes, ground) : null;
-  console.log(region ? region.summary : 'region: SKIPPED, its data is not fetched (MAP_FETCH=region pnpm map:fetch)');
+  console.log(region ? region.summary : OWNER ? 'region: skipped (cell build)' : 'region: SKIPPED, its data is not fetched (MAP_FETCH=region pnpm map:fetch)');
   // Lumen Field and T-Mobile Park stand in the region; the far field skips the OSM blocks on their sites.
   const stadiums = region ? buildStadiums(region.groundAt, region.roads) : null;
   if (stadiums) console.log(stadiums.summary);
   // Low-detail land and building masses around the playable map, so no direction shows open sea.
-  const farReady = FAR_CACHE_FILES.every((f) => existsSync(new URL(f, CACHE_DIR)));
+  const farReady = !OWNER && FAR_CACHE_FILES.every((f) => existsSync(new URL(f, CACHE_DIR)));
   const far = farReady ? await buildFarField(terrain, ground, region ?? undefined, measured ?? undefined) : null;
-  console.log(far ? far.summary : 'far field: SKIPPED, its data is not fetched (MAP_FETCH=far pnpm map:fetch)');
+  console.log(far ? far.summary : OWNER ? 'far field: skipped (cell build)' : 'far field: SKIPPED, its data is not fetched (MAP_FETCH=far pnpm map:fetch)');
   const occupied = footprintRaster([...outlines, ...parts], true);
   for (const { ring } of poolRings) blockRing(occupied, ring);
   const trees = placeTrees(osm, byId, roads, ground, occupied, streetIndex, terrain, land, parkPass.blocked);
@@ -986,6 +989,11 @@ async function main() {
   for (const h of terrain) {
     if (h < y0) y0 = h;
     if (h > y1) y1 = h;
+  }
+  // Metro cell builds share one fixed scale (lib/tiling.ts HEIGHT_RANGE) so their tiles decode together.
+  if (HEIGHT_RANGE) {
+    if (y0 < HEIGHT_RANGE.y0 || y1 > HEIGHT_RANGE.y1) throw new Error(`terrain ${y0.toFixed(1)}..${y1.toFixed(1)} m is outside MAP_HEIGHT_RANGE`);
+    ({ y0, y1 } = HEIGHT_RANGE);
   }
   const yScale = y1 > y0 ? (y1 - y0) / 65535 : 1;
   const heights = new Uint16Array(terrain.length);
@@ -1075,7 +1083,9 @@ async function main() {
   }
 
 
-  const spawn = spawnPoint(roads, pike);
+  const spawn = pike
+    ? spawnPoint(roads, pike)
+    : cellSpawn(OWNER!, roads.filter((r) => r.rank >= 1 && !r.bridge && r.way.tags.highway !== 'pedestrian').map((r) => r.pts));
   // The region's roads are not in `roads` (they are built and packed separately); the route graph
   // reads them so the freeways, ramps and exit stubs join the city at the 11 joinCore ends.
   const routes = buildRoutes(roads, osm, spawn, region?.roads ?? []);
@@ -1097,7 +1107,10 @@ async function main() {
   }
 
   // ---------- districts: the street network and the route graph, cut into 2 km cells ----------
-  const streets = region ? mergeStreets(exportStreets(roads), region.streets) : exportStreets(roads);
+  // A metro cell build exports only the streets it owns (by their first point; lib/tiling.ts `owns`,
+  // always true for today's map); scripts/metro-build.ts joins the cells' graphs.
+  const ownStreets = exportStreets(roads.filter((r) => !r.pts.length || owns(r.pts[0][0], r.pts[0][1])));
+  const streets = region ? mergeStreets(ownStreets, region.streets) : ownStreets;
   const plan = planDistricts(routes.graph, streets);
   const split = partitionRoutes(routes.graph, routes.places, plan);
   console.log(split.summary);
@@ -1181,7 +1194,9 @@ async function main() {
   }
   for (let k = 0; k + 5 < parkProps.length; k += 6) propsAt(parkProps[k + 1], parkProps[k + 3]).parkProps.push(...parkProps.slice(k, k + 6));
   for (const s of signs) propsAt(s.x, s.z).signs.push(s);
-  const cellsSorted = [...cells].map((key) => key.split(',').map(Number)).sort((a, b) => a[1] - b[1] || a[0] - b[0]);
+  // A metro cell build writes only its own 4x4 tiles (props included: each stands in its tile);
+  // the halo's tiles belong to its neighbours.
+  const cellsSorted = [...cells].map((key) => key.split(',').map(Number)).filter(([i, j]) => owns(i * TILE, j * TILE)).sort((a, b) => a[1] - b[1] || a[0] - b[0]);
   const tileList: { id: string; x: number; z: number; bytes: number; terrain?: { x: number; z: number; cols: number; rows: number } }[] = [];
   let tileGzTotal = 0;
   let tileTerrainRaw = 0;

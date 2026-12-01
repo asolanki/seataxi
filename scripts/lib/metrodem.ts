@@ -31,3 +31,31 @@ export function sampleRaster(r: Raster, lon: number, lat: number): number {
   const i = y0 * r.w + x0;
   return (r.data[i] * (1 - tx) + r.data[i + 1] * tx) * (1 - ty) + (r.data[i + r.w] * (1 - tx) + r.data[i + r.w + 1] * tx) * ty;
 }
+
+/**
+ * The metro DEM as one lon/lat sampler over the tiles that meet [west, south, east, north]. Each
+ * point reads the single tile whose box holds it (the tiles abut exactly, see fetch-metro.ts), so a
+ * sample is a pure function of its position: two cell builds that read the same point get the
+ * same height whichever tiles they loaded. Points outside every loaded tile read the nearest one.
+ */
+export async function metroDem(west: number, south: number, east: number, north: number): Promise<(lon: number, lat: number) => number> {
+  const { tiles } = JSON.parse(await readFile(new URL('metro-dem.json', METRO_CACHE), 'utf8')) as { tiles: { file: string; bbox: [number, number, number, number] }[] };
+  const hit = tiles.filter(({ bbox: [w, s, e, n] }) => w <= east && e >= west && s <= north && n >= south);
+  if (!hit.length) throw new Error(`metro DEM: no tile meets ${west},${south},${east},${north} (MAP_METRO=dem pnpm exec tsx scripts/fetch-metro.ts)`);
+  const rasters = await Promise.all(hit.map((t) => loadRaster(METRO_CACHE, t.file)));
+  return (lon, lat) => {
+    let best = rasters[0];
+    let bestOut = Infinity;
+    for (const r of rasters) {
+      const [w, s, e, n] = r.bbox;
+      const out = Math.max(w - lon, lon - e, 0) + Math.max(s - lat, lat - n, 0);
+      // Half-open boxes: a point on a shared edge belongs to the east/south tile, never to both.
+      if (out === 0 && lon < e && lat > s) return sampleRaster(r, lon, lat);
+      if (out < bestOut) {
+        bestOut = out;
+        best = r;
+      }
+    }
+    return sampleRaster(best, lon, lat);
+  };
+}

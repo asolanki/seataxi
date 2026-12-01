@@ -27,6 +27,87 @@ export function readRect(cell: Cell, haloM = HALO_M) {
   return { x0: cell.x0 - haloM, z0: cell.z0 - haloM, x1: cell.x1 + haloM, z1: cell.z1 + haloM };
 }
 
+/** A rectangle in game metres: [x0, x1) × [z0, z1). */
+export interface Rect { x0: number; z0: number; x1: number; z1: number }
+
+/**
+ * The lattice a cell grid's origin sits on, counted from today's grid origin. Several rasters are
+ * binned from the grid origin rather than from world 0: build-map.ts crops tiles on the 8 m coarse
+ * lattice, city.ts bins the residential-land statistics in 24 m cells (LAND_CELL) and the
+ * mapped-tree clearance in 14 m cells (MAPPED_TREE_CLEARANCE). A cell whose origin is off any of
+ * them bins differently from its neighbour and from the core (measured: 12k ground cells flipped
+ * lawn/urban in cell 3,2 with an 8 m-only lattice), so the origin sits on lcm(8, 24, 14) = 168 m.
+ * Anchoring those rasters at world 0 instead would let the halo shrink back to HALO_M.
+ */
+export const GRID_LATTICE = 168;
+
+/**
+ * The terrain grid a cell build runs on: the read rect grown out so its origin lands on
+ * GRID_LATTICE counted from `anchor` (today's grid origin), and its far edges on the 8 m coarse
+ * lattice. Every cell grid, and the core, then bins and crops a given point identically; the
+ * halo is HALO_M on the far sides and up to HALO_M + 166 m on the near ones.
+ */
+export function cellGrid(rect: Rect, anchor: { x: number; z: number }, haloM = HALO_M): Rect {
+  const down = (v: number, a: number) => a + Math.floor((v - a) / GRID_LATTICE) * GRID_LATTICE;
+  const up = (v: number, a: number) => a + Math.ceil((v - a) / 8) * 8;
+  return { x0: down(rect.x0 - haloM, anchor.x), z0: down(rect.z0 - haloM, anchor.z), x1: up(rect.x1 + haloM, anchor.x), z1: up(rect.z1 + haloM, anchor.z) };
+}
+
+function envNumbers(name: string, count: number): number[] | null {
+  const v = process.env[name]?.split(',').map(Number);
+  if (!v) return null;
+  if (v.length !== count || v.some((n) => !Number.isFinite(n))) throw new Error(`${name} needs ${count} numbers (got "${process.env[name]}")`);
+  return v;
+}
+
+/**
+ * The rectangle this process emits, MAP_OWNER="x0,z0,x1,z1" (set by scripts/metro-build.ts for a
+ * cell build; null for today's whole map). Everything else the process builds is halo context:
+ * it shapes what the owner emits and is then dropped, so two cells never both emit a primitive.
+ */
+export const OWNER: Rect | null = (() => {
+  const v = envNumbers('MAP_OWNER', 4);
+  if (!v) return null;
+  const [x0, z0, x1, z1] = v;
+  if (x0 % STREAM_TILE_M || z0 % STREAM_TILE_M || x1 % STREAM_TILE_M || z1 % STREAM_TILE_M || x0 >= x1 || z0 >= z1) {
+    throw new Error(`MAP_OWNER must be whole ${STREAM_TILE_M} m stream tiles (got "${process.env.MAP_OWNER}")`);
+  }
+  return { x0, z0, x1, z1 };
+})();
+
+/** Whether this process emits a primitive anchored at (x, z): always, unless it is a cell build. */
+export const owns = (x: number, z: number) => !OWNER || (x >= OWNER.x0 && x < OWNER.x1 && z >= OWNER.z0 && z < OWNER.z1);
+
+/**
+ * A fixed terrain quantization for tile heights, MAP_HEIGHT_RANGE="y0,y1" (metres). Today's map
+ * scales its Uint16 heights to its own min..max, which is fine for one build; tiles from separate
+ * cell builds only decode with one map.json if every cell uses the same scale.
+ */
+export const HEIGHT_RANGE: { y0: number; y1: number } | null = (() => {
+  const v = envNumbers('MAP_HEIGHT_RANGE', 2);
+  return v ? { y0: v[0], y1: v[1] } : null;
+})();
+
+/**
+ * Where a cell build puts the taxi (today's spawn is the Pike Place corner, which a cell lacks):
+ * the drivable centreline point nearest MAP_SPAWN="x,z", or the owner's centre, facing along it.
+ */
+export function cellSpawn(owner: Rect, lines: [number, number][][]): { x: number; z: number; yaw: number } {
+  const [cx, cz] = envNumbers('MAP_SPAWN', 2) ?? [(owner.x0 + owner.x1) / 2, (owner.z0 + owner.z1) / 2];
+  let best = { x: cx, z: cz, yaw: 0 };
+  let distance = Infinity;
+  for (const pts of lines) {
+    for (let i = 1; i < pts.length; i++) {
+      const d = Math.hypot(pts[i][0] - cx, pts[i][1] - cz);
+      if (d < distance) {
+        distance = d;
+        best = { x: pts[i][0], z: pts[i][1], yaw: Math.atan2(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]) };
+      }
+    }
+  }
+  return best;
+}
+
 /**
  * The 500 m stream tiles that nest inside one cell. CELL_M is a multiple of the stream tile size,
  * so a tile never straddles a cell boundary: the cell worker packs its own tiles and incremental

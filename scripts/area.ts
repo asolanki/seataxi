@@ -1,3 +1,6 @@
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
 /**
  * The playable slice of Seattle: Pike Place and the waterfront, downtown,
  * First Hill, Pike/Pine up to 15th Ave and Cal Anderson — plus the northwest
@@ -15,13 +18,24 @@
  * shops, Leschi Park and marina, Colman Park and the Lake Washington Blvd
  * shoreline. The east edge sits a little way into the lake so the water meets
  * the core at the same level the highway region already uses.
+ *
+ * A metro cell build replaces it with its cell plus halo: MAP_AREA="south,west,north,east"
+ * (scripts/metro-build.ts sets it together with MAP_GRID, the same rectangle in game metres).
  */
-export const AREA = {
+export const AREA = envArea() ?? {
   south: 47.6008,
   west: -122.357,
   north: 47.668,
   east: -122.278,
 };
+
+function envArea() {
+  const v = process.env.MAP_AREA?.split(',').map(Number);
+  if (!v) return null;
+  const [south, west, north, east] = v;
+  if (v.length !== 4 || v.some((n) => !Number.isFinite(n)) || south >= north || west >= east) throw new Error(`MAP_AREA must be south,west,north,east (got "${process.env.MAP_AREA}")`);
+  return { south, west, north, east };
+}
 
 /**
  * The highway region around the playable city: I-90 from I-5 through the Mount Baker Ridge tunnel
@@ -57,5 +71,16 @@ export const REGION_EAST = {
 /** Every rectangle of the highway region; its ground is their union. */
 export const REGION_RECTS = [REGION, REGION_EAST] as const;
 
-export const CACHE_DIR = new URL('../data/cache/', import.meta.url);
-export const OUT_DIR = new URL('../public/map/', import.meta.url);
+/**
+ * Metro cell builds (scripts/metro-build.ts) run this pipeline once per 2 km cell, each in its own
+ * process: MAP_CACHE points it at the cell's cache directory (its own buildings.bin; no region or
+ * far-field inputs there, so those stages skip) and MAP_OUT at the cell's output directory. The
+ * grid's extent and the OSM/DEM sources are switched in lib/mapdata.ts (MAP_GRID, MAP_OSM_PBF,
+ * MAP_DEM). Unset, everything is today's map.
+ */
+const envDir = (name: string, fallback: string) => {
+  const dir = process.env[name];
+  return dir ? pathToFileURL(`${resolve(dir)}/`) : new URL(fallback, import.meta.url);
+};
+export const CACHE_DIR = envDir('MAP_CACHE', '../data/cache/');
+export const OUT_DIR = envDir('MAP_OUT', '../public/map/');

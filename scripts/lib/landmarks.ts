@@ -630,6 +630,9 @@ function nearestOn(pts: THREE.Vector3[], p: THREE.Vector3): { q: THREE.Vector3; 
   return best;
 }
 
+/** lon, lat of the Seattle Center monorail station: a build whose bounds miss it has no monorail. */
+const MONORAIL_SITE: [number, number] = [-122.3497, 47.6215];
+
 /**
  * Seattle Center Monorail along its real OSM alignment, from Westlake Center through MoPOP to the
  * Seattle Center station. Each track is its own slender beam; columns stand every ~21 m where they're
@@ -639,6 +642,12 @@ function nearestOn(pts: THREE.Vector3[], p: THREE.Vector3): { q: THREE.Vector3; 
  */
 function monorail(mesh: MeshData, lines: [number, number][][], terrain: Float32Array, canStand: (x: number, z: number) => boolean): THREE.Vector3[][] {
   const tracks = joinTracks(lines).map((l) => beamProfile(l, terrain)).filter((t) => t.length >= 2);
+  // A metro cell build away from Seattle Center has no monorail; inside the bounds a missing track
+  // is a broken fetch.
+  if (!tracks.length) {
+    if (inArea(...at(...MONORAIL_SITE))) throw new Error('Seattle Center Monorail: no OSM railway=monorail way inside the map');
+    return tracks;
+  }
   for (const pts of tracks) {
     for (let i = 1; i < pts.length; i++) {
       const a = pts[i - 1];
@@ -864,6 +873,8 @@ export const SPHERES = {
   name: 'Amazon Spheres',
   source: 'https://en.wikipedia.org/wiki/Amazon_Spheres, https://www.nbbj.com/work/amazon-spheres',
   way: 868099742,
+  /** lon, lat: a build whose bounds miss this skips the spheres (lib/city.ts). */
+  site: [-122.3395, 47.6156] as [number, number],
   domes: [
     { part: 491817111, radius: 20, height: 28 },
     { part: 398816077, radius: 14.5, height: 24.5 },
@@ -881,6 +892,8 @@ export const ARENA = {
   name: 'Climate Pledge Arena',
   source: 'https://en.wikipedia.org/wiki/Climate_Pledge_Arena',
   way: 25123756,
+  /** lon, lat: a build whose bounds miss this skips the roof (lib/city.ts). */
+  site: [-122.354, 47.6221] as [number, number],
   roofPart: 411521517,
   /** Roof height above ground at the N/S edge peaks, the four corners, and the E/W low points. */
   peak: 35,
@@ -1046,7 +1059,8 @@ const AREA_BOX = (() => {
   const [e, s] = project(AREA.east, AREA.south);
   return { x0: Math.min(w, e), x1: Math.max(w, e), z0: Math.min(n, s), z1: Math.max(n, s) };
 })();
-const inArea = (x: number, z: number) => x >= AREA_BOX.x0 && x <= AREA_BOX.x1 && z >= AREA_BOX.z0 && z <= AREA_BOX.z1;
+/** Whether game-metre (x, z) lies inside this build's AREA (today's map, or a metro cell plus its halo). */
+export const inArea = (x: number, z: number) => x >= AREA_BOX.x0 && x <= AREA_BOX.x1 && z >= AREA_BOX.z0 && z <= AREA_BOX.z1;
 
 /** A bascule bridge's deck at its two piers, enough to stand towers on the piers. */
 export interface BridgeSite {

@@ -1,6 +1,7 @@
 import type { RouteGraphData } from '../../src/routing.ts';
 import { project, type OsmData } from './mapdata.ts';
-import { signText, type Road } from './streets.ts';
+import { alongStart, signText, type Road } from './streets.ts';
+import { OWNER, owns } from './tiling.ts';
 
 /** OSM name → the name riders use. Everything here is a pickup or drop-off point. */
 const DESTINATIONS = new Map([
@@ -409,8 +410,12 @@ export function homeAddresses(osm: OsmData): PlaceCandidate[] {
     else cells.set(key, [entry]);
   }
   const homes: PlaceCandidate[] = [];
-  for (const list of cells.values()) {
+  for (const [key, list] of cells) {
     if (list.length < HOME_MIN) continue;
+    // A metro cell build picks the homes of the squares whose centre it owns: a square reaches
+    // HOME_CELL/2 = HALO_M past that centre, so the owner sees all of it.
+    const [i, j] = key.split(',').map(Number);
+    if (!owns((i + 0.5) * HOME_CELL, (j + 0.5) * HOME_CELL)) continue;
     homes.push(list.reduce((a, b) => (b.rank < a.rank ? b : a)).home);
   }
   return homes;
@@ -498,10 +503,13 @@ export function buildRoutes(roads: Road[], osm: OsmData, spawn: { x: number; z: 
       if (p) originals.set(key(...p), id);
     }
     let previous = -1;
+    // Every 4th station counted along the whole way (a metro cell's run may start mid-way), so two
+    // cells keep the same nodes where they meet; today's map has base 0.
+    const { base } = alongStart(road, Infinity);
     for (let i = 0; i < road.pts.length; i++) {
       const [x, z] = road.pts[i];
       const osmId = originals.get(key(x, z));
-      if (osmId === undefined && i % 4 !== 0 && i !== road.pts.length - 1) continue;
+      if (osmId === undefined && (i + base) % 4 !== 0 && i !== 0 && i !== road.pts.length - 1) continue;
       let id = osmId === undefined ? undefined : shared.get(osmId);
       if (id === undefined) {
         id = addNode(x, road.heights[i], z, typical);
@@ -594,7 +602,10 @@ export function buildRoutes(roads: Road[], osm: OsmData, spawn: { x: number; z: 
   }
   const adjacency = graph.nodes.map(() => [] as number[]);
   for (const [a, b] of graph.edges) adjacency[a].push(b);
-  const reached = new Set<number>([root]);
+  // A metro cell build keeps every node: a street that looks like an island from this cell (Ballard
+  // seen from a spawn on the Magnolia shore) joins through its neighbour, and scripts/metro-build.ts
+  // drops the real islands once the cells' graphs are joined.
+  const reached = new Set<number>(OWNER ? graph.nodes.keys() : [root]);
   const queue = [root];
   for (let i = 0; i < queue.length; i++) for (const next of adjacency[queue[i]]) {
     if (!reached.has(next)) { reached.add(next); queue.push(next); }
@@ -606,7 +617,9 @@ export function buildRoutes(roads: Road[], osm: OsmData, spawn: { x: number; z: 
   for (const id of reached) { remap.set(id, connectedNodes.length); connectedNodes.push(graph.nodes[id]); connectedSpeed.push(speed[id]); }
   const connected: RouteGraphData = { nodes: connectedNodes, edges: [], speed: connectedSpeed };
   for (const [a, b] of graph.edges) if (reached.has(a) && reached.has(b)) connected.edges.push([remap.get(a)!, remap.get(b)!]);
-  const candidates = placeCandidates(osm);
+  // A metro cell build snaps only the places it owns (a home by its square, homeAddresses; any other
+  // place by its own position); scripts/metro-build.ts joins the cells' places after their graphs.
+  const candidates = placeCandidates(osm).filter((c) => c.street !== undefined || owns(c.x, c.z));
   const places: { name: string; node: number }[] = [];
   const taken = new Set<number>();
   // Stub ends are the only spots out there a rider can stand: just inside a ROAD CLOSED barricade.
