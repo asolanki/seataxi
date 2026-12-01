@@ -455,9 +455,9 @@ results.onDaily = playToday;
 // The statement tallies like an arcade score: a blip per earning, a thud per cost, a slam at the end.
 results.onTick = (kind) => {
   if (kind === 'income') audio.bounty(2);
-  else if (kind === 'cost') audio.impact(0.35);
+  else if (kind === 'cost') audio.impact(0.35, 'land');
   else if (kind === 'total') audio.chime('dropoff');
-  else audio.impact(0.9);
+  else audio.impact(0.9, 'land');
 };
 startButton.addEventListener('click', goOnline);
 muteButton.addEventListener('click', () => {
@@ -1005,6 +1005,8 @@ const applySettings = (s: Settings) => {
   if (preset.tier !== tier) applyTier(preset.tier);
   resolution.setFixed(preset.scale);
   audio.setVolume(s.volume);
+  // A new motor voice auditions itself through the pause menu (the menu mutes the drive).
+  if (s.voice !== audio.voice) { audio.setVoice(s.voice); audio.previewVoice(); }
 };
 menu.onChange = applySettings;
 applySettings(menu.settings);
@@ -1104,7 +1106,7 @@ renderer.setAnimationLoop((now) => {
   sound.speed = t.speed; sound.slipSpeed = t.slipSpeed; sound.torque = t.torque;
   sound.drifting = t.drifting; sound.grounded = t.grounded > 0;
   sound.rain = weather.rain; sound.wet = weather.wet;
-  sound.boosting = t.boosting;
+  sound.boosting = t.boosting; sound.throttle = t.throttle;
   Object.assign(sound, { airborne: t.grounded === 0, wheelSpin: t.wheelSpin, scrape: t.scrape });
   boostFX.update(dt, t.boosting, t.speed);
   car.setBoost(t.boosting);
@@ -1116,7 +1118,7 @@ renderer.setAnimationLoop((now) => {
   audio.update(dt, sound);
   // Every hit carries its strength (0..1) and kind: a curb tap ≈0.1, a wall at speed 1.
   if (!paused && jolts.hit > 0.06) {
-    audio.impact(jolts.hit);
+    audio.impact(jolts.hit, jolts.kind ?? 'wall');
     input.rumble(Math.min(1, jolts.hit * 1.25), 180);
     juice.kick(jolts.kind === 'land' ? Math.min(0.8, jolts.hit * 1.25) : jolts.hit);
   }

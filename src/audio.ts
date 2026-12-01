@@ -58,7 +58,7 @@ const MUTE_TIME = 0.08; // setTargetAtTime time constant for mute/unmute
 // It reads its input at half scale, so it never hard-clips below 2× full scale.
 const CLIP_KNEE = 0.7;
 const CLIP_CEIL = 0.97;
-const MOTOR_BUS = 0.2;
+const MOTOR_BUS = 0.25;
 const ROAD_BUS = 0.22;
 const FX_BUS = 0.4;
 const BOOST_DUCK = 0.75; // road while boosting, so the boost and the motor own the mix
@@ -68,7 +68,7 @@ const PREVIEW_SECONDS = 1.9;
 const HONK_HZ = 392; // G4, with a B♭4 partner
 const HONK_GAIN = 0.06;
 const HONK_MIN_INTERVAL = 1.2; // s: a block of angry drivers still reads as a few horns
-const CHIME_GAIN = 0.22;
+const CHIME_GAIN = 0.3;
 
 export class CarAudio {
   private ctx: AudioContext | null = null;
