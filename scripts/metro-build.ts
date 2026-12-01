@@ -588,8 +588,10 @@ async function assemble(): Promise<void> {
       throw new Error(`${p.name}: grid origin off the ${base.meta.coarse.cell} m overview lattice (lib/tiling.ts GRID_LATTICE)`);
     }
   }
+  // The gzip copy is what ships; the plain sibling exists only in a local build's output.
   const copy = async (from: URL, to: URL) => {
-    for (const ext of ['.bin', '.bin.gz']) await cp(`${fileURLToPath(from)}${ext}`, `${fileURLToPath(to)}${ext}`);
+    await cp(`${fileURLToPath(from)}.bin.gz`, `${fileURLToPath(to)}.bin.gz`);
+    if (existsSync(`${fileURLToPath(from)}.bin`)) await cp(`${fileURLToPath(from)}.bin`, `${fileURLToPath(to)}.bin`);
   };
 
   // Tiles, vector chunks and sign atlases: each from the piece that owns its square.
