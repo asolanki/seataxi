@@ -60,7 +60,7 @@ interface TileLayerView {
   idx: BufferView;
   min: [number, number, number];
   scale: [number, number, number];
-  /** Collider layers: contiguous index ranges, each at most 2,500 triangles (build order). */
+  /** Collider layers: contiguous index ranges, each at most ~1,200 triangles (build order). */
   groups?: { i: number; c: number }[];
 }
 
@@ -1742,7 +1742,7 @@ export class StreamWorld implements HeightSampler, TilePropsSource {
    * The loader, a frame's budget at a time: terrain coverage around the focus (a coarse chunk or
    * far block per step, at most half the budget while tiles wait), then the nearest wanted tile's
    * street signs (one tile a frame), then the tiles' decode/attach jobs (header, one layer's
-   * arrays, one mesh slice, collider groups of at most 2,500 triangles, props a quarter at a time)
+   * arrays, one mesh slice, collider groups of at most ~1,200 triangles, props a quarter at a time)
    * and the next fetched tile, nearest first. Spreading the work keeps every frame under the
    * budget while a 6 MB ring comes in.
    */
@@ -1898,9 +1898,12 @@ export class StreamWorld implements HeightSampler, TilePropsSource {
       const advanceProps = () => {
         push('props', () => {
           if (!build) {
+            // Decode and sort into quarters as one job; building starts on the next.
             stage.props = decodeTileProps(opened);
             if (!stage.props) return;
             build = this.props.begin(stage.props, meta.x, meta.z, this.map.tiles.size);
+            advanceProps();
+            return;
           }
           if (build.step()) advanceProps();
         });

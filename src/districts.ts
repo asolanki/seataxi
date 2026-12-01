@@ -206,6 +206,8 @@ export class Districts {
   private readonly loaded = new Map<number, Loaded>();
   private readonly inflight = new Set<number>();
   private readonly ready: { index: number; buffer: ArrayBuffer }[] = [];
+  /** The district being attached a step per frame (see update). */
+  private staged: { district: DecodedDistrict; routed: boolean } | null = null;
   private readonly failedAt = new Map<number, number>();
   private readonly listeners = new Set<RoadListener>();
   private readonly pins = new Map<string, Set<number>>();
@@ -308,7 +310,7 @@ export class Districts {
     // Fetch the nearest wanted districts first (the taxi's own before its neighbours').
     const wanted: { k: number; dist: number }[] = [];
     this.meta.list.forEach((d, k) => {
-      if (this.loaded.has(k) || this.inflight.has(k) || this.ready.some((r) => r.index === k)) return;
+      if (this.loaded.has(k) || this.inflight.has(k) || this.staged?.district.index === k || this.ready.some((r) => r.index === k)) return;
       const failed = this.failedAt.get(k);
       if (failed !== undefined && now - failed < RETRY_MS) return;
       const dist = Math.min(rectDistance(this.meta, d, this.fx, this.fz), rectDistance(this.meta, d, x, z));
@@ -329,12 +331,21 @@ export class Districts {
         })
         .finally(() => this.inflight.delete(k));
     }
-    // One district per frame: decode + router attach + street consumers' indexing.
-    if (this.ready.length) {
-      this.ready.sort((a, b) => rectDistance(this.meta, this.meta.list[a.index], x, z) - rectDistance(this.meta, this.meta.list[b.index], x, z));
-      const item = this.ready.shift()!;
+    // One district step per frame, so no frame carries more than one of them: decode, then the
+    // router's overlay, then the roads (the street consumers index theirs in their own slices).
+    if (this.staged || this.ready.length) {
       const t0 = performance.now();
-      this.attach(decodeDistrict(item.buffer, item.index));
+      if (!this.staged) {
+        this.ready.sort((a, b) => rectDistance(this.meta, this.meta.list[a.index], x, z) - rectDistance(this.meta, this.meta.list[b.index], x, z));
+        const item = this.ready.shift()!;
+        this.staged = { district: decodeDistrict(item.buffer, item.index), routed: false };
+      } else if (!this.staged.routed) {
+        this.router.attach(this.staged.district.route);
+        this.staged.routed = true;
+      } else {
+        this.attach(this.staged.district);
+        this.staged = null;
+      }
       this.worstStep = Math.max(this.worstStep, performance.now() - t0);
       return;
     }

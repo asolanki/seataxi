@@ -223,11 +223,12 @@ const SHORE_BASE = -4;
 const SHORE_STEP = 0.125;
 /**
  * Collider triangles per trimesh. Rapier builds a BVH when a trimesh collider is created; a
- * 35k-triangle tile took tens of milliseconds and hitched the stream, while a 2.5k group takes
- * ~3 ms. Groups are connected components (one building each where possible), so no seam ever
- * splits a solid's walls.
+ * 35k-triangle tile took tens of milliseconds and hitched the stream, and a 2.5k group still took
+ * 10-15 ms on a busy machine while flying at Shift speed (worst loader job, both before and after
+ * the metro streaming work), so groups stay near 1.2k. Groups are connected components (one
+ * building each where possible), so no seam ever splits a solid's walls.
  */
-const COLLIDER_TRIS = 2500;
+const COLLIDER_TRIS = 1200;
 /** One tile payload: header JSON describing the sections, then the 4-byte aligned binary. */
 interface TileHeader {
   id: string;
