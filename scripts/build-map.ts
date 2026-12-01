@@ -50,7 +50,7 @@ import { buildVectorMap, type VectorField, type VectorMapInput } from './lib/map
 import { buildSignAtlas } from './lib/signatlas.ts';
 import { buildStadiums, onStadiumSite, type StadiumBuild } from './lib/stadiums.ts';
 import { meshEncoderReady, packMeshLayer, type SectionSink } from './lib/meshpack.ts';
-import { buildCollision, COLLISION_BUILDING, COLLISION_GROUND, COLLISION_ROAD, COLLISION_SOLID, COLLISION_WALL, collisionReady, writeColliders, type CollisionBound, type CollisionBuild, type CollisionPiece } from './lib/collision.ts';
+import { buildCollision, COLLISION_BUILDING, COLLISION_GROUND, COLLISION_ROAD, COLLISION_SOLID, COLLISION_TERRAIN, COLLISION_WALL, collisionReady, writeColliders, type CollisionBound, type CollisionBuild, type CollisionPiece } from './lib/collision.ts';
 import { auditGrades } from './lib/grades.ts';
 import { seatRegionI90 } from './lib/i90cut.ts';
 import { BinWriter, packDeltas, type Section } from './lib/binpack.ts';
@@ -257,6 +257,11 @@ interface TileHeader {
   ground?: Section & { cols: number; rows: number; x0: number; z0: number };
   /** Crop cells cut out of the chunk and its collider (the region's I-90 tunnel mouths). */
   holes?: number[];
+  /**
+   * With holes, the tile's ground collision mesh in place of a heightfield (which cannot leave a
+   * cell out): COLLISION_WORDS Int32 per trimesh collider, like `collision`.
+   */
+  groundCollision?: Section;
 }
 
 /** One tile's 2 m terrain crop, in detail-grid cells plus its world origin. */
@@ -277,6 +282,42 @@ function tileCrop(i: number, j: number): TileCrop | null {
   const r1 = clampR(Math.round(((j + 1) * TILE - Z0) / COARSE_CELL) * DETAIL_PER_COARSE);
   if (c1 <= c0 || r1 <= r0) return null;
   return { c0, r0, c1, r1, cols: c1 - c0 + 1, rows: r1 - r0 + 1, x: X0 + c0 * CELL, z: Z0 + r0 * CELL };
+}
+
+/**
+ * The collision mesh of a crop with holes: the 2 m ground the runtime's heightfield would be,
+ * quantized the same way, minus the hole cells, simplified within COLLISION_TERRAIN. The crop's
+ * edge and every hole's rim stay where they are, so the mesh meets its neighbours' heightfields
+ * and the region's portal headwalls exactly.
+ */
+function holedGround(crop: TileCrop, heights: Uint16Array, holes: Uint8Array, y0: number, yScale: number): CollisionPiece {
+  const { c0, r0, cols, rows } = crop;
+  const pos = new Float32Array(cols * rows * 3);
+  const pin = new Uint8Array(cols * rows);
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const v = r * cols + c;
+      pos[v * 3] = X0 + (c0 + c) * CELL;
+      pos[v * 3 + 1] = y0 + heights[(r0 + r) * COLS + c0 + c] * yScale;
+      pos[v * 3 + 2] = Z0 + (r0 + r) * CELL;
+      if (r === 0 || c === 0 || r === rows - 1 || c === cols - 1) pin[v] = 1;
+    }
+  }
+  const idx: number[] = [];
+  for (let r = 0; r < rows - 1; r++) {
+    for (let c = 0; c < cols - 1; c++) {
+      const a = r * cols + c;
+      if (holes[(r0 + r) * COLS + c0 + c]) {
+        pin[a] = pin[a + 1] = pin[a + cols] = pin[a + cols + 1] = 1;
+        continue;
+      }
+      idx.push(a, a + cols, a + 1, a + 1, a + cols, a + cols + 1);
+    }
+  }
+  const built = buildCollision([{ pos, idx, bound: COLLISION_TERRAIN, lockVertex: (v) => pin[v] === 1 }], () => 'ground', COLLIDER_TRIS);
+  const piece = built.pieces[0];
+  console.log(`holed ground @ ${crop.x},${crop.z}: ${built.sourceTriangles} tris -> ${piece.triangles} in ${piece.colliders.length} colliders`);
+  return piece;
 }
 const tileKey = (x: number, z: number) => `${Math.floor(x / TILE)},${Math.floor(z / TILE)}`;
 const clampI16 = (v: number) => Math.max(-32768, Math.min(32767, v));
@@ -532,6 +573,7 @@ function packTile(
   collision: CollisionPiece | undefined,
   streetField: { field: Uint8Array; kind: Uint8Array },
   heights: Uint16Array,
+  quant: { y0: number; yScale: number },
   ground: Uint8Array,
   holes: Uint8Array | null,
 ): { payload: Buffer; collisionBytes: number } {
@@ -593,13 +635,23 @@ function packTile(
     }
     header.ground = { ...writer.add('ground', classes), cols, rows, x0: crop.x, z0: crop.z };
     // Cells cut out under the region's I-90 tunnel mouths (i90cut.ts), indexed over the crop's
-    // (cols - 1) x (rows - 1) cells: the runtime leaves them out of the chunk and its collider.
+    // (cols - 1) x (rows - 1) cells: the runtime leaves them out of the chunk, and its ground
+    // collides as the mesh built here instead of a heightfield.
     if (holes) {
       const list: number[] = [];
       for (let r = 0; r < rows - 1; r++) {
         for (let c = 0; c < cols - 1; c++) if (holes[(r0 + r) * COLS + c0 + c]) list.push(r * (cols - 1) + c);
       }
-      if (list.length) header.holes = list;
+      if (list.length) {
+        header.holes = list;
+        const piece = holedGround(crop, heights, holes, quant.y0, quant.yScale);
+        const table = writeColliders('ground', piece.colliders, (name, data) => {
+          collisionBytes += data.length;
+          return writer.add(name, data).offset;
+        });
+        header.groundCollision = writer.add('groundCollision', table);
+        collisionBytes += table.byteLength;
+      }
     }
   }
   // The terrain shader's street surface, as the interleaved RGBA sampler input, cut to the same
@@ -1027,7 +1079,7 @@ async function main() {
   let tileCollisionBytes = 0;
   for (const [i, j] of cellsSorted) {
     const id = `x${i}z${j}`;
-    const { payload, collisionBytes } = packTile(id, i, j, layerPacks, corePieces.get(`${i},${j}`), streetField, heights, ground, i90?.holes ?? null);
+    const { payload, collisionBytes } = packTile(id, i, j, layerPacks, corePieces.get(`${i},${j}`), streetField, heights, { y0, yScale }, ground, i90?.holes ?? null);
     tileCollisionBytes += collisionBytes;
     const gz = gzipSync(payload, { level: 9 });
     await writeFile(new URL(`${id}.bin`, tileDir), payload);

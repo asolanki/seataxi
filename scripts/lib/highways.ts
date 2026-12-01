@@ -77,6 +77,15 @@ const SR520_FREEBOARD = 6.1;
 const SR520_EAST_X = project(-122.2469, 47.639)[0];
 /** AREA's east edge: the core's west approach meets the floating span here. */
 const SR520_WEST_X = project(-122.278, 47.6437)[0];
+/**
+ * I-90's floating spans start well out in the lake: a fixed west approach carries both bridges
+ * down from the Mount Baker portals to their pontoons. OSM ends the Homer M. Hadley's approach
+ * (layer 2) and starts its pontoons (layer 1) here, 300 m offshore; it tags the Lacey V. Murrow
+ * floating from the shoreline, which left its approach 188 m to fall 25 m from the portal (a 50%
+ * drop off the end of the deck). The Murrow's 6,620 ft (2,018 m) floating span (WSDOT), measured
+ * west from its east end in OSM, also ends within 35 m of this point. Both spans start here.
+ */
+const I90_FLOAT_WEST_X = project(-122.28202, 47.59028)[0];
 /** The 2016 east high-rise clears the east navigation channel by 70 ft (21.3 m): WSDOT FEIS. */
 const SR520_EAST_CLEARANCE = 21.3;
 /** Girders and slab above that clearance, so the deck top can be audited against the 70 ft. */
@@ -776,12 +785,14 @@ function selectRoads(osm: RegOsm, core: Road[]): RegRoad[] {
   const builtWays = new Set<RegWay>();
   for (const way of selected) {
     const kind: RoadKind = isLink(way.tags) ? 'ramp' : HW.test(way.tags.highway ?? '') ? 'freeway' : 'street';
-    const mainline = sr520Mainline.has(way);
-    const splits = mainline && !!way.tags.bridge && way.tags.bridge !== 'no';
+    const bridge = !!way.tags.bridge && way.tags.bridge !== 'no';
+    // SR 520's mainline bridge way is cut where the floating span meets the east high-rise; the
+    // Murrow's where its fixed west approach meets the pontoons (I90_FLOAT_WEST_X).
+    const splitX = !bridge ? null : sr520Mainline.has(way) ? SR520_EAST_X : kind === 'freeway' && /Murrow/.test(way.tags.name ?? '') ? I90_FLOAT_WEST_X : null;
     // Ramps get the core's corner rounding, pinned at the same shared nodes, so a ramp built by both lines up.
     const line = kind === 'ramp' ? roundCorners(way.pts, (i) => (byNode.get(way.nodes[i]) ?? []).some((w) => w !== way)) : way.pts;
     for (const run of clipRuns(resample(line, 3), way.tags)) {
-      for (const part of splits ? splitAtX(run, SR520_EAST_X) : [run]) {
+      for (const part of splitX === null ? [run] : splitAtX(run, splitX)) {
         const road = makeRoad(way, part, kind);
         if (isSr520Bridge(road)) road.width = SR520_ROAD_WIDTH;
         built.push(road);
@@ -2099,7 +2110,9 @@ function solveDecks(grid: RegionGrid, roads: RegRoad[]): number {
   // ground under it. solveEnds then equalizes shared unpinned ends up the ladder of OSM ways.
   // A joint only tunnel runs share is inside the hill: the ground there is the ridge above the
   // bore, which stood I-90's Mount Baker joints 9-12 m over its portals (a 27% climb 35 m in
-  // from the west portal, and the taxi left the road at its crest). Those joints are free.
+  // from the west portal, and the taxi left the road at its crest). Those joints are free. So is
+  // a joint only bridge runs share, a branch in mid-air: the ground under the I-90 approaches'
+  // merge is the lakeshore, which held it 24 m below the portal 188 m away.
   const decks = roads.filter((r) => (r.bridge || r.tunnel) && !r.floating);
   const atKey = new Map<string, RegRoad[]>();
   for (const road of decks) {
@@ -2110,11 +2123,13 @@ function solveDecks(grid: RegionGrid, roads: RegRoad[]): number {
       else atKey.set(k, [road]);
     }
   }
-  const insideBore = (k: string) => {
+  const inAir = (k: string) => {
     const runs = atKey.get(k) ?? [];
-    return runs.length >= 2 && runs.every((r) => r.tunnel);
+    return runs.length >= 2 && (runs.every((r) => r.tunnel) || runs.every((r) => !r.tunnel));
   };
-  const ends = solveEnds(decks, (x, z) => sampleRegion(grid, x, z), (k) => fixed.get(k) ?? (insideBore(k) ? undefined : groundAtKey(k)));
+  const airJoints = [...atKey.keys()].filter((k) => !fixed.has(k) && inAir(k) && !atKey.get(k)!.every((r) => r.tunnel));
+  console.log(`region deck joints in mid-air (free): ${airJoints.length}${airJoints.length ? ` @ ${airJoints.map((k) => k.split(',').map((v) => Math.round(Number(v))).join(',')).join('; ')}` : ''}`);
+  const ends = solveEnds(decks, (x, z) => sampleRegion(grid, x, z), (k) => fixed.get(k) ?? (inAir(k) ? undefined : groundAtKey(k)));
   function groundAtKey(k: string): number {
     const [xs, zs] = k.split(',');
     return sampleRegion(grid, Number(xs), Number(zs));
@@ -3981,9 +3996,10 @@ export async function buildRegion(coreTerrain: Float32Array, coreRoads: Road[], 
 
   const roads = selectRoads(osm, coreRoads);
   // The floating span is the part of the named floating bridges whose whole run sits over the
-  // lake mask. I-90's approach viaducts share the names but climb to the tunnel portals, so they
-  // stay ordinary bridges pinned to the floating level at their lake end. SR 520 is split at
-  // the east transition, so only the true floating span (west of it) rides the lake.
+  // lake mask. I-90's approach viaducts share the names but descend from the tunnel portals out
+  // over the lake to I90_FLOAT_WEST_X, so they stay ordinary bridges pinned to the floating level
+  // at their lake end. SR 520 is split at the east transition, so only the true floating span
+  // (west of it) rides the lake.
   for (const road of roads) {
     if (!road.bridge) continue;
     const i90 = /Murrow|Hadley/.test(road.name);
@@ -3993,6 +4009,7 @@ export async function buildRegion(coreTerrain: Float32Array, coreRoads: Road[], 
     for (const [x, z] of road.pts) if (grid.water[cellIndex(x, z)]) wet++;
     if (wet < road.pts.length * 0.85) continue;
     if (sr520 && roadMid(road)[0] > SR520_EAST_X - 0.5) continue;
+    if (i90 && roadMid(road)[0] < I90_FLOAT_WEST_X) continue;
     road.floating = true;
   }
   const joined = joinCore(roads, coreRoads);
