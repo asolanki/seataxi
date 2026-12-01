@@ -1,0 +1,99 @@
+/**
+ * The packed binary containers the runtime reads (map.bin, stream tiles, district blobs, far.bin,
+ * region.bin): named typed-array sections, 4-byte aligned, optionally delta byte-planed.
+ * Mirrored by the decoders in src/map.ts, src/streamtiles.ts and src/districts.ts.
+ */
+
+/** Byte planes of cumulative integer deltas: gzip sees smooth high bytes instead of noise. */
+export interface PackedDelta {
+  width: 2 | 4;
+  count: number;
+  signed: boolean;
+}
+
+export interface Section {
+  offset: number;
+  length: number;
+  type: string;
+  packed?: PackedDelta;
+}
+
+/** Collects named typed-array sections into one binary, 4-byte aligned. */
+export class BinWriter {
+  readonly sections: Record<string, Section> = {};
+  private readonly chunks: Buffer[] = [];
+  private offset = 0;
+
+  add(name: string, array: Float32Array | Int32Array | Int16Array | Uint32Array | Uint16Array | Uint8Array, packed?: PackedDelta): Section {
+    const bytes = Buffer.from(array.buffer, array.byteOffset, array.byteLength);
+    const pad = (4 - (bytes.length % 4)) % 4;
+    const section = { offset: this.offset, length: array.length, type: array.constructor.name, ...(packed ? { packed } : {}) };
+    this.sections[name] = section;
+    this.chunks.push(bytes, Buffer.alloc(pad));
+    this.offset += bytes.length + pad;
+    return section;
+  }
+
+  /** Delta byte-plane an integer array and add it (Int32 rides as its Uint32 bit pattern). */
+  addDeltas(name: string, values: Int16Array | Uint16Array | Uint32Array | Int32Array): Section {
+    const { data, packed } = packDeltas(values instanceof Int32Array ? new Uint32Array(values.buffer, values.byteOffset, values.length) : values);
+    return this.add(name, data, packed);
+  }
+
+  buffer(): Buffer {
+    return Buffer.concat(this.chunks);
+  }
+}
+
+/** One self-describing payload: a little-endian u32 header length, the JSON header, padding to 4, then the sections. */
+export function container(header: unknown, writer: BinWriter): Buffer {
+  const head = Buffer.from(JSON.stringify(header));
+  const prefix = Buffer.alloc(4);
+  prefix.writeUInt32LE(head.length, 0);
+  const pad = Buffer.alloc((4 - ((4 + head.length) % 4)) % 4);
+  return Buffer.concat([prefix, head, pad, writer.buffer()]);
+}
+
+/** Pack 0/1 or 0..3 cell rasters at 1 or 2 bits per cell. */
+export function packBits(values: Uint8Array, bits: 1 | 2): Uint8Array {
+  if (bits === 1) {
+    const out = new Uint8Array(Math.ceil(values.length / 8));
+    for (let i = 0; i < values.length; i++) out[i >> 3] |= (values[i] & 1) << (i & 7);
+    return out;
+  }
+  const out = new Uint8Array(Math.ceil(values.length / 4));
+  for (let i = 0; i < values.length; i++) out[i >> 2] |= (values[i] & 3) << ((i & 3) * 2);
+  return out;
+}
+
+/** 16-bit values as two byte planes (all low bytes, then all high bytes): gzip sees the high bytes' runs. */
+export function bytePlanes(values: Uint16Array | Int16Array): Uint8Array {
+  const n = values.length;
+  const out = new Uint8Array(n * 2);
+  for (let i = 0; i < n; i++) {
+    const v = values[i] & 0xffff;
+    out[i] = v & 0xff;
+    out[n + i] = v >> 8;
+  }
+  return out;
+}
+
+/**
+ * Byte-plane the cumulative deltas of an integer array: each output plane holds one byte of
+ * the difference from the previous element. Position and index arrays are locally continuous,
+ * so their high bytes become almost constant and gzip shrinks the core roughly by a third.
+ */
+export function packDeltas(values: Int16Array | Uint16Array | Uint32Array): { data: Uint8Array; packed: PackedDelta } {
+  const width = values instanceof Uint32Array ? 4 : 2;
+  const mask = width === 2 ? 0xffff : 0xffffffff;
+  const count = values.length;
+  const data = new Uint8Array(count * width);
+  let previous = 0;
+  for (let i = 0; i < count; i++) {
+    const raw = (width === 2 ? values[i] & 0xffff : values[i] >>> 0) >>> 0;
+    const delta = (raw - previous) & mask;
+    previous = raw;
+    for (let b = 0; b < width; b++) data[b * count + i] = (delta >>> (8 * b)) & 0xff;
+  }
+  return { data, packed: { width, count, signed: values instanceof Int16Array } };
+}

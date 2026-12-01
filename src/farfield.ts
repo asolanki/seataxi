@@ -1,16 +1,6 @@
 import * as THREE from 'three';
 import { flatMaterial } from './materials';
-
-/** One far-field layer as written by scripts/lib/farfield.ts. */
-export interface FarLayer {
-  pos: Float32Array;
-  col: Uint8Array;
-  idx: Uint32Array;
-  /** Per tile: index start, index count, bounds min xyz, bounds max xyz, draw distance. */
-  tiles: Float32Array;
-}
-
-const TILE_STRIDE = 9;
+import { UNIT_BOUNDS, UnitMeshes, decodeUnit, dequantize, unitBounds, unitGeometry, unitWords, type PackedLayerMeta } from './meshpack';
 
 /**
  * Draw distances of the two building tiers the build writes (SMALL_RANGE and BIG_RANGE in
@@ -54,11 +44,11 @@ const FAR_HAZE = /* glsl */ `
 const SEA_PLANE_HALF = 12000;
 const SKIRT_HALF = 60000;
 const SKIRT_Y = 0.75;
-/** A layer whose tiles reach past 20 km is the horizon ring (the far ground stops ~15 km). */
+/** A layer whose units reach past 20 km is the horizon ring (the far ground stops ~15 km). */
 const SEA_SKIRT_REACH = 20000;
-const carriesSeaSkirt = (layer: FarLayer) => {
-  for (let t = 0; t < layer.tiles.length; t += TILE_STRIDE) {
-    if (Math.max(Math.abs(layer.tiles[t + 2]), Math.abs(layer.tiles[t + 5]), Math.abs(layer.tiles[t + 4]), Math.abs(layer.tiles[t + 7])) > SEA_SKIRT_REACH) return true;
+const carriesSeaSkirt = (bounds: Float32Array) => {
+  for (let b = 0; b < bounds.length; b += UNIT_BOUNDS) {
+    if (Math.max(Math.abs(bounds[b]), Math.abs(bounds[b + 3]), Math.abs(bounds[b + 2]), Math.abs(bounds[b + 5])) > SEA_SKIRT_REACH) return true;
   }
   return false;
 };
@@ -87,59 +77,55 @@ function seaSkirt(): THREE.Mesh {
 }
 
 /**
- * The low-detail land and building masses around the playable map. Each layer keeps one set of
- * vertex buffers; its tiles are index ranges into them, so the GPU holds every vertex once while
- * each tile is frustum-culled and switched off past its draw distance. The material uses this
- * module's haze instead of the scene fog, so distance stays readable all the way to the horizon.
+ * One layer of the low-detail land and building masses around the playable map: a mesh per far
+ * tile, frustum-culled and switched off past its draw distance. `steps` decodes the tiles one per
+ * step, so the caller spreads the layer over frames. The material uses this module's haze instead
+ * of the scene fog, so distance stays readable all the way to the horizon; the ground ships smooth
+ * normals, the buildings are flat-shaded.
  */
-export function createFarField(layers: { layer: FarLayer; receiveShadow: boolean }[], gradient: THREE.Texture) {
+export function createFarField(layer: PackedLayerMeta, bin: ArrayBuffer, gradient: THREE.Texture) {
   const group = new THREE.Group();
   group.name = 'farfield';
-  const tiles: { mesh: THREE.Mesh; box: THREE.Box3; range: number; limit: number }[] = [];
-  const material = flatMaterial(gradient, { fog: false });
+  // three honours flatShading on any lit material; MeshToonMaterial's parameter type omits it.
+  const material = Object.assign(flatMaterial(gradient, { fog: false }), { flatShading: !layer.normals });
   material.onBeforeCompile = (shader) => {
+    dequantize(shader, layer);
     shader.uniforms.hazeColor = haze.color;
     shader.uniforms.hazeScale = haze.scale;
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <fog_pars_fragment>', FAR_HAZE_PARS)
       .replace('#include <fog_fragment>', FAR_HAZE);
   };
+  const words = unitWords(bin, layer);
+  const bounds = unitBounds(bin, layer);
+  const units = new UnitMeshes();
   let skirt: THREE.Mesh | null = null;
-  for (const { layer, receiveShadow } of layers) {
-    const position = new THREE.BufferAttribute(layer.pos, 3);
-    const color = new THREE.BufferAttribute(layer.col, 3, true);
-    // Normals from the whole layer, so lighting runs smoothly across tile edges.
-    const whole = new THREE.BufferGeometry();
-    whole.setAttribute('position', position);
-    whole.setIndex(new THREE.BufferAttribute(layer.idx, 1));
-    whole.computeVertexNormals();
-    const normal = whole.getAttribute('normal');
-    for (let t = 0; t < layer.tiles.length; t += TILE_STRIDE) {
-      const [start, count, x0, y0, z0, x1, y1, z1, range] = layer.tiles.subarray(t, t + TILE_STRIDE);
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', position);
-      geo.setAttribute('normal', normal);
-      geo.setAttribute('color', color);
-      geo.setIndex(new THREE.BufferAttribute(layer.idx.subarray(start, start + count), 1));
+  if (carriesSeaSkirt(bounds)) {
+    skirt = seaSkirt();
+    group.add(skirt);
+  }
+  let house = HOUSE_RANGE;
+  let block = BLOCK_RANGE;
+  /** Cap the house and block tiers (a phone does not need 4.5 km of rooftops); taller buildings and the land keep their full reach. */
+  const limit = (range: number) => (range === HOUSE_RANGE ? Math.min(range, house) : range === BLOCK_RANGE ? Math.min(range, block) : range);
+  function* steps(): Generator<void> {
+    for (let u = 0; u < bounds.length / UNIT_BOUNDS; u++) {
+      const [x0, y0, z0, x1, y1, z1, range] = bounds.subarray(u * UNIT_BOUNDS, (u + 1) * UNIT_BOUNDS);
       const box = new THREE.Box3(new THREE.Vector3(x0, y0, z0), new THREE.Vector3(x1, y1, z1));
-      geo.boundingBox = box;
-      geo.boundingSphere = box.getBoundingSphere(new THREE.Sphere());
-      const mesh = new THREE.Mesh(geo, material);
-      mesh.receiveShadow = receiveShadow;
-      mesh.matrixAutoUpdate = false;
+      const mesh = new THREE.Mesh(unitGeometry(decodeUnit(bin, words, u), box), material);
+      mesh.receiveShadow = layer.receiveShadow;
       group.add(mesh);
-      tiles.push({ mesh, box, range, limit: range });
-    }
-    if (carriesSeaSkirt(layer)) {
-      skirt = seaSkirt();
-      group.add(skirt);
+      units.add(mesh, box, range, limit(range));
+      yield;
     }
   }
   return {
     group,
-    /** Cap how far the house and block tiers draw (a phone does not need 4.5 km of rooftops); taller buildings and the land keep their full reach. */
-    setRanges(house: number, block: number) {
-      for (const t of tiles) t.limit = t.range === HOUSE_RANGE ? Math.min(t.range, house) : t.range === BLOCK_RANGE ? Math.min(t.range, block) : t.range;
+    steps: steps(),
+    setRanges(nextHouse: number, nextBlock: number) {
+      house = nextHouse;
+      block = nextBlock;
+      for (const u of units.units) u.limit = limit(u.range);
     },
     update(camera: THREE.Vector3) {
       // The scene fog follows the hour and the weather; the far haze tracks it, just slower.
@@ -149,7 +135,7 @@ export function createFarField(layers: { layer: FarLayer; receiveShadow: boolean
         haze.color.value.copy(fog.color);
         haze.scale.value = (fog.near + (fog.far - fog.near) * HAZE_MATCH) / HAZE_FIT;
       }
-      for (const t of tiles) t.mesh.visible = t.box.distanceToPoint(camera) < t.limit;
+      units.update(camera);
       if (skirt) (skirt.material as THREE.MeshBasicMaterial).color.copy(haze.color.value);
     },
   };

@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { ChaseCamera } from './camera';
 import { Car, GRAVITY } from './car';
 import { Input } from './input';
-import { buildMap, loadMap } from './map';
+import { buildMap, fetchVectorChunk, loadMap } from './map';
 import { showLoading } from './loading';
 import { toonGradient } from './materials';
 import { Minimap } from './minimap';
@@ -16,7 +16,6 @@ import { compass, StreetLookup } from './streets';
 import { CarAudio, type DriveSound } from './audio';
 import { FareGame, type RideReceipt } from './fares';
 import { Navigation, TIER_COLORS } from './navigation';
-import { Router } from './routing';
 import { CAMP_PASSED, DISPATCH, DRIVER_CUT, loadAutonomy, RETRAIN_RATING, SEATTLE_MINIMUM_WAGE, SWEEP_NOTICES, type SlotId } from './lore';
 import { BOUNTIES, StuntTracker, STREAK_WINDOW } from './stunts';
 import { LedgerFeed } from './ledger';
@@ -138,25 +137,27 @@ const juice = new Juice(camera);
 const input = new Input(window);
 const post = new PostFX(renderer);
 const speedEl = document.getElementById('speed')!.firstChild as Text;
-const streets = new StreetLookup(map.meta.streets, map.meta.neighborhoods);
-const minimap = new Minimap(document.getElementById('minimap') as HTMLCanvasElement, map.meta, world.shore, world.ground, world.footprints, scene);
+const streets = new StreetLookup(world.districts, map.meta.neighborhoods);
+const minimap = new Minimap(document.getElementById('minimap') as HTMLCanvasElement, map.meta, renderer);
+// The maps' vector data streams in 2 km chunks as the minimap and full map need them.
+minimap.setVectorSource(map.meta.vector, fetchVectorChunk);
 const streetName = document.getElementById('street-name')!;
 const streetSub = document.getElementById('street-sub')!;
 const streetNext = document.getElementById('street-next')!;
 const heading = new THREE.Vector3();
 const effects = new TireEffects(scene);
-const router = new Router(map.meta.graph);
+const router = world.router;
 const game = new FareGame(router, map.meta.places);
 const navigation = new Navigation(scene);
 const monorailTrains = new MonorailTrains(scene, map.meta.monorail ?? [], gradient);
 const ferries = new Ferries(scene, gradient);
-const streetLife = new StreetLife(scene, map.meta.streets, world.terrain, gradient);
+const streetLife = new StreetLife(scene, world.districts, world.terrain, gradient);
 /** Free drive (no shift): an ordinary weekday afternoon. */
 streetLife.setMix({ pedestrians: 130, scooters: 14, cyclists: 12, robots: 6, night: 0 });
-const traffic = new Traffic(scene, physics, map.meta.streets, world.terrain, map.meta.signals, gradient);
+const traffic = new Traffic(scene, physics, world.districts, world.terrain, gradient);
 /** Traffic near misses pay like prop near misses; offset ids so they never share a prop's cooldown. */
 const TRAFFIC_ID_OFFSET = 1e7;
-const encampments = new Encampments(scene, physics, map.meta.streets, world.terrain, world.footprints, gradient);
+const encampments = new Encampments(scene, physics, world.districts, world, gradient);
 /** The feed notes a camp the taxi passes at most this often (s), per camp. */
 const OOD_REPEAT = 30;
 const oodShownAt = new Map<number, number>();
@@ -219,7 +220,7 @@ game.onEvent = (kind) => {
 let today: DailyShift | null = null;
 const todayShift = () => {
   const date = seattleDate();
-  if (today?.date !== date) today = dailyShift(date, map.meta.places, map.meta.graph);
+  if (today?.date !== date) today = dailyShift(date, map.meta.places, router);
   return today;
 };
 /** The daily the current (or last) shift is playing; null for a free shift. Retry replays it. */
@@ -259,7 +260,7 @@ results.onSign = (raw) => {
 };
 const stunts = new StuntTracker();
 const override = new Override();
-const surroundings = new Surroundings(map.meta, physics, streets);
+const surroundings = new Surroundings(physics, streets, world.stream);
 /** Every dollar (and second) in or out, one line each: see ledger.ts. */
 const moneyFeed = new LedgerFeed(document.getElementById('ledger')!);
 /** Route optimizations sold this shift, for the statement. */
@@ -419,13 +420,23 @@ addEventListener('keydown', (e) => {
   if (e.code === 'Tab' && game.phase === 'pickup' && !menu.open) { e.preventDefault(); if (!e.repeat) game.cycleFocus(); }
 });
 const placePins = map.meta.places.map((p) => {
-  const [x, , z] = map.meta.graph.nodes[p.node];
+  const [x, , z] = router.node(p.node)!;
   return { name: p.name, x, z };
 });
-let mapRoute: typeof game.route | null = null;
+let mapRoute: readonly number[] | null = null;
+/** Router version the minimap's route points were resolved on. */
+let mapVersion = -1;
 /** The route that route optimization is watching (the ride's, by identity), or null with nobody aboard. */
 let shortcutRoute: typeof game.route | null = null;
 const routePoints: number[] = [];
+/** A route's resident nodes as flat x, z pairs (a node whose district left is skipped until the re-plan). */
+function routeXZ(route: readonly number[], out: number[]) {
+  out.length = 0;
+  for (const id of route) {
+    const p = router.node(id);
+    if (p) out.push(p[0], p[2]);
+  }
+}
 let hudTimer = 0;
 /** Seconds between HUD text refreshes. */
 const HUD_STEP = 0.1;
@@ -577,11 +588,23 @@ function updateFareHud(dt: number) {
   dataBest.textContent = game.bestStreak > 1 ? `BEST ×${game.bestStreak}` : '';
   const challengeNav = challenges.minimapNav;
   if (challengeNav) {
-    minimap.setNavigation(challengeNav.route, placePins, challengeNav.target);
+    if (mapRoute !== challengeNav.route || mapVersion !== router.version) {
+      mapRoute = challengeNav.route;
+      mapVersion = router.version;
+      routeXZ(challengeNav.route, routePoints);
+    }
+    minimap.setNavigation(routePoints, placePins, challengeNav.target);
   } else {
-    if (mapRoute !== game.route) {
-      mapRoute = game.route; routePoints.length = 0;
-      for (const id of game.route) { const p = map.meta.graph.nodes[id]; routePoints.push(p[0], p[2]); }
+    if (mapRoute !== game.route || mapVersion !== router.version) {
+      mapRoute = game.route;
+      mapVersion = router.version;
+      routeXZ(game.route, routePoints);
+      // Keep the districts this fare runs through (and its destination's) loaded: the route stops
+      // jumping across them as they arrive, and none of its nodes can vanish under the navigation.
+      const held = new Set<number>();
+      for (const id of game.route) held.add(router.districtOf(id));
+      if (game.target) held.add(router.districtOf(game.target.node));
+      world.districts.pin('fare', held);
     }
     const pin = game.target ? placePins[map.meta.places.indexOf(game.target)] : null;
     minimap.setNavigation(routePoints, placePins, pin);
@@ -630,7 +653,7 @@ function updateOffers() {
     }));
     offerDots.length = 0;
     for (const o of game.offers) {
-      const [x, , z] = map.meta.graph.nodes[o.place.node];
+      const [x, , z] = router.node(o.place.node)!;
       offerDots.push({ x, z, color: TIER_COLORS[o.tier] });
     }
     minimap.setOffers(offerDots);
@@ -847,7 +870,6 @@ let accumulator = 0;
 /** The first frame has been drawn: the loading screen is gone and the far field streams in. */
 let started = false;
 let effectTime = 0;
-let minimapFrame = 0;
 
 /**
  * The graphics presets: a render tier (pixels, passes, shadows, far detail, streaming: see RenderTier
@@ -889,6 +911,14 @@ const challenges = new Challenges(scene, router, map.meta.places, game, car, {
   pop: (text, at, color) => juice.pop(text, at, color),
   chargeOverride: () => { override.charge = 1; },
   readyAt: (x, z) => world.readyAt(x, z),
+  holdCourse: (nodes, points) => {
+    const held = new Set<number>();
+    for (const id of nodes) held.add(router.districtOf(id));
+    for (const p of points) held.add(world.districts.indexAt(p.x, p.z));
+    held.delete(-1);
+    world.districts.pin('challenge', held);
+    return world.districts.whenLoaded(held);
+  },
   setTraffic: (racing) => traffic.setMix({ ...(racing ? CHALLENGE_TRAFFIC_MIX : FREE_TRAFFIC_MIX), night: nightLevel }),
 });
 const menu = new Menu(() => minimap.expanded || challenges.modal);
@@ -939,16 +969,15 @@ if (fly) {
   // (whichever way is closer to where you look). The stream hold keeps it parked until that
   // street's tiles and colliders are resident.
   fly.onDrop = (x, z, yaw) => {
-    const { nodes, edges } = map.meta.graph;
+    // The camera's own district is loaded (districts follow the camera), so this is a street node.
     const id = router.nearest(x, z);
-    const n = nodes[id];
+    const n = router.node(id)!;
     let heading = yaw;
     let best = -Infinity;
-    for (const [a, b] of edges) {
-      const other = a === id ? b : b === id ? a : -1;
-      if (other < 0) continue;
-      const dx = nodes[other][0] - n[0];
-      const dz = nodes[other][2] - n[2];
+    for (const other of router.neighbours(id)) {
+      const q = router.node(other)!;
+      const dx = q[0] - n[0];
+      const dz = q[2] - n[2];
       const along = (dx * Math.sin(yaw) + dz * Math.cos(yaw)) / (Math.hypot(dx, dz) || 1);
       if (along > best) { best = along; heading = Math.atan2(dx, dz); }
     }
@@ -1052,10 +1081,14 @@ renderer.setAnimationLoop((now) => {
   sun.position.copy(shadowFocus).addScaledVector(SUN_DIR, SUN_DISTANCE);
   profiler.section('world');
   sky.update(camera, now / 1000);
-  world.water.update(now / 1000);
+  world.water.update(now / 1000, camera.position.x, camera.position.z);
   monorailTrains.update(dt);
   ferries.update(dt);
   world.updateProps(camera.position);
+  world.districts.update(camera.position.x, camera.position.z);
+  // Index newly arrived roads and place or take down camps, a few milliseconds' budget per frame.
+  streets.update();
+  encampments.update();
 
   profiler.section('hud');
   speedEl.data = String(Math.round(car.speed * MS_TO_MPH));
@@ -1078,7 +1111,7 @@ renderer.setAnimationLoop((now) => {
   const rideRoute = game.phase === 'dropoff' ? game.route : null;
   if (rideRoute !== shortcutRoute) {
     shortcutRoute = rideRoute;
-    stunts.setRoute(rideRoute && rideRoute.flatMap((id) => map.meta.graph.nodes[id]));
+    stunts.setRoute(rideRoute && rideRoute.flatMap((id) => router.node(id) ?? []));
   }
   if (dt > 0 && !freeCam && !flying) {
     const around = surroundings.sense(car);
@@ -1106,13 +1139,14 @@ renderer.setAnimationLoop((now) => {
   updateFareHud(frameDt);
   ticker.update(frameDt);
   profiler.section('navigation');
-  navigation.update(car.mesh.position, camera.position, game, map.meta.graph, effectTime, dt);
-  profiler.section('minimap');
-  if (!flying && ++minimapFrame % tier.minimapEvery === 0) minimap.draw(car.mesh.position.x, car.mesh.position.z, heading.x, heading.z, car.speed);
+  navigation.update(car.mesh.position, camera.position, game, router, effectTime, dt);
   profiler.section('render');
   profiler.gpuBegin();
   post.render(scene, camera);
   profiler.gpuEnd();
+  // The maps draw into the finished frame, over the game and under the HUD.
+  profiler.section('minimap');
+  if (!flying) minimap.render(car.mesh.position.x, car.mesh.position.z, heading.x, heading.z, car.speed);
   profiler.endFrame();
   if (!started) {
     started = true;

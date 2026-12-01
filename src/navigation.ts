@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { STOP_RADIUS, type FareGame, type Offer, type Tier } from './fares';
-import type { RouteGraph } from './routing';
+import type { NodePos, Router } from './routing';
 
 /** Curb offset of the waiting rider from the stop node, to the right of the approach. */
 const CURB_OFFSET = 6;
@@ -151,6 +151,7 @@ export class Navigation {
   private readonly goldTint = new THREE.Color(GOLD);
   private turnKind: TurnKind = 'none';
   private turnNode = -1;
+  private turnPos: NodePos | null = null;
   private turnDist = Infinity;
   private lastTurnNode = -1;
   private punch = 99;
@@ -167,8 +168,11 @@ export class Navigation {
   private lastTarget: unknown = null;
   private readonly markers: Marker[] = [];
   private readonly place = new THREE.Matrix4();
-  /** One neighbour per graph node, to face a waiting rider along their street (built on first use). */
-  private neighbour: Int32Array | null = null;
+  /** The current route's resident points and their node ids (rebuilt when the route or the router changes). */
+  private pts: NodePos[] = [];
+  private ids: number[] = [];
+  private ptsRoute: readonly number[] | null = null;
+  private ptsVersion = -1;
 
   constructor(scene: THREE.Scene) {
     const gold = new THREE.MeshBasicMaterial({ color: GOLD, transparent: true, opacity: 0.85, depthWrite: false });
@@ -259,7 +263,8 @@ export class Navigation {
     this.beacon.visible = this.waiting.visible = this.walker.visible = false;
   }
 
-  update(car: THREE.Vector3, camera: THREE.Vector3, game: FareGame, graph: RouteGraph, time: number, dt: number) {
+  update(car: THREE.Vector3, camera: THREE.Vector3, game: FareGame, router: Router, time: number, dt: number) {
+    this.syncRoute(game.route, router);
     const target = game.target;
     if (game.phase !== this.lastPhase) {
       // Before the curb moves to the next target: pickup walks curb -> car, drop-off walks car -> curb.
@@ -269,20 +274,20 @@ export class Navigation {
     }
     if (target !== this.lastTarget) {
       this.lastTarget = target;
-      if (target) this.placeCurb(game, graph);
+      if (target) this.placeCurb(game, router);
     }
     this.animateWalker(dt, time);
 
     this.beacon.visible = target !== null;
     this.waiting.visible = target !== null && game.phase === 'pickup';
-    this.updateMarkers(car, game, graph, time);
+    this.updateMarkers(car, game, router, time);
     if (!target) {
       this.chevrons.visible = false;
       this.turnSign.visible = false;
       this.projOk = false;
       return;
     }
-    const p = graph.nodes[target.node];
+    const p = router.node(target.node)!;
     this.beacon.position.set(p[0], p[1], p[2]);
     this.ring.material.opacity = 0.6 + Math.sin(time * 3) * 0.2;
     const progress = game.stopProgress;
@@ -298,18 +303,36 @@ export class Navigation {
     const arm = this.waiting.getObjectByName('arm')!;
     arm.rotation.z = near < 80 ? 0.45 + Math.sin(time * 9) * 0.45 : ARM_DOWN;
 
-    this.projectOnRoute(car, game.route, graph);
+    this.projectOnRoute(car);
     const riding = game.phase === 'pickup' || game.phase === 'dropoff';
-    this.updateChevrons(game, graph, time, riding);
-    this.updateTurnSign(camera, game, graph, dt, time, riding);
+    this.updateChevrons(game, time, riding);
+    this.updateTurnSign(camera, dt, time, riding);
   }
 
-  private placeCurb(game: FareGame, graph: RouteGraph) {
-    const p = graph.nodes[game.target!.node];
-    const r = game.route;
+  /**
+   * Resolve the route's node ids to positions once per route (and whenever a district comes or
+   * goes). A node whose district has left is skipped: the fare re-plans within the second.
+   */
+  private syncRoute(route: readonly number[], router: Router) {
+    if (route === this.ptsRoute && router.version === this.ptsVersion) return;
+    this.ptsRoute = route;
+    this.ptsVersion = router.version;
+    this.pts = [];
+    this.ids = [];
+    for (const id of route) {
+      const p = router.node(id);
+      if (!p) continue;
+      this.pts.push(p);
+      this.ids.push(id);
+    }
+  }
+
+  private placeCurb(game: FareGame, router: Router) {
+    const p = router.node(game.target!.node)!;
+    const r = this.pts;
     let dx = 0, dz = 1;
     if (r.length >= 2) {
-      const a = graph.nodes[r[r.length - 2]];
+      const a = r[r.length - 2];
       dx = p[0] - a[0]; dz = p[2] - a[2];
       const len = Math.hypot(dx, dz) || 1;
       dx /= len; dz /= len;
@@ -338,7 +361,7 @@ export class Navigation {
   }
 
   /** Rings, beams and waiting riders for everyone else who wants a ride (dimmed while one is aboard). */
-  private updateMarkers(car: THREE.Vector3, game: FareGame, graph: RouteGraph, time: number) {
+  private updateMarkers(car: THREE.Vector3, game: FareGame, router: Router, time: number) {
     const aboard = game.phase === 'dropoff';
     const show = game.phase === 'pickup' || aboard;
     let next = 0;
@@ -347,7 +370,7 @@ export class Navigation {
       const o: Offer | undefined = game.offers[next++];
       m.group.visible = !!o && show;
       if (!o || !show) return;
-      const p = graph.nodes[o.place.node];
+      const p = router.node(o.place.node)!;
       m.group.position.set(p[0], p[1], p[2]);
       const color = TIER_COLORS[o.tier];
       m.ring.material.color.set(color);
@@ -356,8 +379,7 @@ export class Navigation {
       m.ring.material.opacity = (aboard ? 0.3 : 0.75) * blink;
       m.beam.material.opacity = (aboard ? 0.08 : 0.22) * blink;
       // The rider stands on the curb beside the stop, facing the street, waving when you're close.
-      const n = this.neighbourOf(o.place.node, graph);
-      const q = graph.nodes[n];
+      const q = o.place.face;
       let dx = q[0] - p[0], dz = q[2] - p[2];
       const len = Math.hypot(dx, dz) || 1;
       dx /= len; dz /= len;
@@ -368,21 +390,13 @@ export class Navigation {
     });
   }
 
-  private neighbourOf(node: number, graph: RouteGraph): number {
-    if (!this.neighbour) {
-      this.neighbour = new Int32Array(graph.nodes.length).fill(-1);
-      for (const [a, b] of graph.edges) { if (this.neighbour[a] < 0) this.neighbour[a] = b; if (this.neighbour[b] < 0) this.neighbour[b] = a; }
-    }
-    const n = this.neighbour[node];
-    return n < 0 ? node : n;
-  }
-
   /** Nearest point on the route polyline: which segment the car is beside, and how far along it. */
-  private projectOnRoute(car: THREE.Vector3, route: readonly number[], graph: RouteGraph) {
+  private projectOnRoute(car: THREE.Vector3) {
     this.projOk = false;
     this.projDist = Infinity;
+    const route = this.pts;
     for (let i = 1; i < route.length; i++) {
-      const a = graph.nodes[route[i - 1]], b = graph.nodes[route[i]];
+      const a = route[i - 1], b = route[i];
       const ex = b[0] - a[0], ez = b[2] - a[2];
       const len2 = ex * ex + ez * ez || 1;
       const t = THREE.MathUtils.clamp(((car.x - a[0]) * ex + (car.z - a[2]) * ez) / len2, 0, 1);
@@ -397,8 +411,8 @@ export class Navigation {
   }
 
   /** Paint the run of chevrons along the route ahead of the taxi, in the current target's color. */
-  private updateChevrons(game: FareGame, graph: RouteGraph, time: number, riding: boolean) {
-    const route = game.route;
+  private updateChevrons(game: FareGame, time: number, riding: boolean) {
+    const route = this.pts;
     if (!this.projOk || !riding || game.inZone || route.length < 2) {
       this.chevrons.visible = false;
       return;
@@ -407,7 +421,7 @@ export class Navigation {
     this.chevronPaint.uniforms.uTime.value = time;
     // Walk the polyline forward from the car's nearest point, dropping a chevron every few
     // meters; the road's own node heights are interpolated so they lie on the surface.
-    const a = graph.nodes[route[this.projSeg - 1]], b = graph.nodes[route[this.projSeg]];
+    const a = route[this.projSeg - 1], b = route[this.projSeg];
     let cx = a[0] + (b[0] - a[0]) * this.projT;
     let cy = a[1] + (b[1] - a[1]) * this.projT;
     let cz = a[2] + (b[2] - a[2]) * this.projT;
@@ -419,7 +433,7 @@ export class Navigation {
       const want = CHEVRON_FIRST + k * CHEVRON_SPACING;
       let placed = false;
       while (seg < route.length) {
-        const q = graph.nodes[route[seg]];
+        const q = route[seg];
         const ex = q[0] - cx, ey = q[1] - cy, ez = q[2] - cz;
         const len = Math.hypot(ex, ez);
         if (len < 1e-3) { seg++; continue; }
@@ -444,8 +458,8 @@ export class Navigation {
   }
 
   /** Upright arrow over the corner where the route turns next, punched in as it becomes next. */
-  private updateTurnSign(camera: THREE.Vector3, game: FareGame, graph: RouteGraph, dt: number, time: number, riding: boolean) {
-    this.scanTurn(game.route, graph, riding && this.projOk);
+  private updateTurnSign(camera: THREE.Vector3, dt: number, time: number, riding: boolean) {
+    this.scanTurn(riding && this.projOk);
     const kind = this.turnKind;
     if (kind === 'none' || this.turnDist < TURN_ARRIVED) {
       this.turnSign.visible = false;
@@ -460,7 +474,7 @@ export class Navigation {
     }
     if (this.turnNode !== this.lastTurnNode) { this.lastTurnNode = this.turnNode; this.punch = 0; }
     else this.punch += dt;
-    const p = graph.nodes[this.turnNode];
+    const p = this.turnPos!;
     this.turnSign.position.set(p[0], p[1] + TURN_LIFT + Math.sin(time * 2.2) * 0.12, p[2]);
     // Billboard about Y only, so it always shows its face and never leans over the road.
     this.turnSign.rotation.y = Math.atan2(camera.x - p[0], camera.z - p[2]);
@@ -471,27 +485,30 @@ export class Navigation {
   }
 
   /** First corner ahead where the heading really turns, and how far along the route it is. */
-  private scanTurn(route: readonly number[], graph: RouteGraph, ok: boolean) {
+  private scanTurn(ok: boolean) {
     this.turnKind = 'none';
     this.turnNode = -1;
+    this.turnPos = null;
     this.turnDist = Infinity;
+    const route = this.pts;
     if (!ok || route.length < 3) return;
-    const a = graph.nodes[route[this.projSeg - 1]], b = graph.nodes[route[this.projSeg]];
+    const a = route[this.projSeg - 1], b = route[this.projSeg];
     let px = a[0] + (b[0] - a[0]) * this.projT;
     let pz = a[2] + (b[2] - a[2]) * this.projT;
     let dist = 0;
     for (let i = this.projSeg; i < route.length - 1; i++) {
-      const c = graph.nodes[route[i]];
+      const c = route[i];
       dist += Math.hypot(c[0] - px, c[2] - pz);
       px = c[0]; pz = c[2];
       if (dist > TURN_RANGE) return;
-      const prev = graph.nodes[route[i - 1]], next = graph.nodes[route[i + 1]];
+      const prev = route[i - 1], next = route[i + 1];
       const heading = Math.atan2(c[0] - prev[0], c[2] - prev[2]);
       const onward = Math.atan2(next[0] - c[0], next[2] - c[2]);
       const turn = Math.atan2(Math.sin(onward - heading), Math.cos(onward - heading));
       const size = Math.abs(turn);
       if (size < TURN_MIN) continue;
-      this.turnNode = route[i];
+      this.turnNode = this.ids[i];
+      this.turnPos = c;
       this.turnDist = dist;
       // Yaw grows toward +x, and +x is the driver's left: a positive turn is a left-hander.
       this.turnKind = size > TURN_OPPOSITE ? (turn > 0 ? 'uturn-left' : 'uturn-right') : turn > 0 ? 'left' : 'right';
