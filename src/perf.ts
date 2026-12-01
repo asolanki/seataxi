@@ -180,8 +180,6 @@ export interface RenderTier {
   /** Contact-shading samples per pixel (of 12) and bloom blur rounds (of 2). */
   aoTaps: number;
   bloomRounds: number;
-  /** The minimap redraws every Nth frame. */
-  minimapEvery: number;
   /** Tile streaming: load and unload rings (m) and the decode time per frame (ms). */
   loadRadius: number;
   unloadRadius: number;
@@ -215,13 +213,13 @@ const DESKTOP_GOVERNOR: Governor = { gpuBudget: 6, gpuComfort: 4.2, frameBudget:
 const PHONE_GOVERNOR: Governor = { gpuBudget: 11, gpuComfort: 7.5, frameBudget: 21, frameComfort: 18, cpuBound: Infinity, upAfter: 8, ratchet: true };
 
 export const DESKTOP_TIER: RenderTier = {
-  maxPixelRatio: 1.5, msaa: 4, shadowMap: 2048, shadowHalf: 120, shadowMinPart: 0, aoTaps: 12, bloomRounds: 2, minimapEvery: 1,
+  maxPixelRatio: 1.5, msaa: 4, shadowMap: 2048, shadowHalf: 120, shadowMinPart: 0, aoTaps: 12, bloomRounds: 2,
   loadRadius: 2400, unloadRadius: 3200, decodeMs: 5, houseRange: 4500, blockRange: 8000, propShadowRange: 240,
   governor: DESKTOP_GOVERNOR,
 };
 
 export const PHONE_TIER: RenderTier = {
-  maxPixelRatio: 1.25, msaa: 2, shadowMap: 1024, shadowHalf: 90, shadowMinPart: 1, aoTaps: 8, bloomRounds: 1, minimapEvery: 2,
+  maxPixelRatio: 1.25, msaa: 2, shadowMap: 1024, shadowHalf: 90, shadowMinPart: 1, aoTaps: 8, bloomRounds: 1,
   loadRadius: 1700, unloadRadius: 2300, decodeMs: 3, houseRange: 2500, blockRange: 5000, propShadowRange: 110,
   governor: PHONE_GOVERNOR,
 };

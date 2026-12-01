@@ -13,18 +13,19 @@ import {
   type BufferView, type HeightSampler, type StreamStats, type StreamTileData, type StreamTileMeta,
 } from './streamtiles';
 import type { Place, RouteGraph } from './routing';
+import { decodeVectorMap, type VectorMap } from './vectormap';
 
 /**
  * The packed map index. The core city's geometry, its 2 m terrain and the street rasters are
  * streamed as 500 m tiles (see streamtiles.ts); only whole-map rasters ride in map.bin with the
- * first drive: the coarse terrain, ground class, shoreline heights and minimap footprints.
+ * first drive: the coarse terrain, ground class, shoreline heights and the encampments' footprints.
  */
 export interface MapMeta {
   /** The full 2 m grid the core was built on; heights are `y0 + u16 * yScale`. */
   terrain: { cols: number; rows: number; cell: number; x0: number; z0: number; y0: number; yScale: number };
   /** The whole-map 8 m terrain shipped in map.bin (unloaded chunks and the height fallback). */
   coarse: { cols: number; rows: number; cell: number; x0: number; z0: number };
-  /** The whole-map 4 m ground class, for the minimap and unloaded chunks' vertex colours. */
+  /** The whole-map 4 m ground class, for unloaded chunks' vertex colours. */
   ground: { cols: number; rows: number; cell: number; x0: number; z0: number };
   /** Shore heights are one byte per 2 m cell: `base + q * step` metres, clamped at the top. */
   shore: { base: number; step: number };
@@ -117,10 +118,8 @@ export interface MapRuntime {
   updateProps(camera: THREE.Vector3): void;
   /** 0 = day, 1 = night: lit windows and street lamps. */
   setNight(n: number): void;
-  /** Whole-map rasters, shared with the minimap and water (see MapData). */
+  /** Whole-map rasters (see MapData): coarse heights, and the footprints the encampments avoid. */
   heights: Float32Array;
-  ground: Uint8Array;
-  shore: Uint8Array;
   footprints: Uint8Array;
   /**
    * Terrain heights for traffic, people and camps: 2 m detail where a tile is resident, else the
@@ -210,6 +209,11 @@ export async function loadMap(report?: LoadReport): Promise<MapPayload> {
   report?.(lastLoaded, lastTotal, 'Warming up the lidar');
   performance.mark('seataxi-map-loaded');
   return { meta, data, tiles, loadedAt: performance.now() };
+}
+
+/** Download and decode the minimap's and full map's vector data (public/map/vector.bin). */
+export async function loadVectorMap(): Promise<VectorMap> {
+  return decodeVectorMap(await fetchPacked('/map/vector.bin.gz', '/map/vector.bin'));
 }
 
 /** Read a response body, reporting byte progress as chunks arrive. */
@@ -463,8 +467,6 @@ export function buildMap(
     updateProps,
     setNight,
     heights: data.heights,
-    ground: data.ground,
-    shore: data.shore,
     footprints: data.footprints,
     terrain: stream,
     loadFarField,
