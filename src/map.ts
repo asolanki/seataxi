@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { NIGHT, flatMaterial } from './materials';
 import { parkPropParts, parkPropScale } from './parkprops';
-import { buildSigns, type SignData } from './signs';
+import { buildSigns, type SignAtlas, type SignData } from './signs';
 import type { Neighborhood, StreetNetwork } from './streets';
 import { createWater, type Water } from './water';
 import { createFarField, type FarLayer } from './farfield';
@@ -46,6 +46,8 @@ export interface MapMeta {
   region: RegionMeta | null;
   spawn: { x: number; z: number; yaw: number };
   signs: SignData[];
+  /** Slot table of the prebaked blade atlas, public/map/signs.bin. */
+  signAtlas: SignAtlas;
   /** t: 0 broadleaf, 1 conifer, 2 shrub. c: colour class (LEAF_COLORS / NEEDLE_COLORS); absent = default. */
   trees: { x: number; y: number; z: number; s: number; t: number; r: number; c?: number }[];
   signals: { x: number; y: number; z: number; r: number }[];
@@ -395,7 +397,8 @@ export function buildMap(
   if (water.lake) scene.add(water.lake);
   const props = scenery(meta, gradient);
   scene.add(props.group);
-  scene.add(buildSigns(meta.signs, renderer.capabilities.getMaxAnisotropy()));
+  // The blade atlas (about 1 MB gzip) arrives on its own; the posts stand meanwhile.
+  scene.add(buildSigns(meta.signs, meta.signAtlas, fetchPacked('/map/signs.bin.gz', '/map/signs.bin'), renderer.capabilities.getMaxAnisotropy()));
   performance.mark('seataxi-scene-ready');
 
   // Low-detail land and building masses around the playable map arrive after the first frame.

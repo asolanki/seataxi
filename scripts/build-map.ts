@@ -1,5 +1,5 @@
 /**
- * Turns data/cache/{osm.json,dem-*.tif} into the game's map: public/map/{map.json,map.bin,vector.bin}
+ * Turns data/cache/{osm.json,dem-*.tif} into the game's map: public/map/{map.json,map.bin,vector.bin,signs.bin}
  * plus gzip siblings for the wire, a streamed core city under public/map/tiles/, and a
  * deferred public/map/far.bin for the surroundings.
  *
@@ -10,7 +10,8 @@
  *
  * map.bin keeps only whole-map rasters: 8 m terrain (global consumers and unloaded tiles), 4 m
  * ground class for unloaded tiles, 2 m shoreline heights for the water, and building footprints
- * for the encampments. The minimap and the full map draw from vector.bin (scripts/lib/mapvector.ts).
+ * for the encampments. The minimap and the full map draw from vector.bin (scripts/lib/mapvector.ts);
+ * the street-name blades from signs.bin, an atlas rasterised here (scripts/lib/signatlas.ts).
  * Everything the eye sees of the core city is split into 500 m stream tiles, each its own packed
  * binary with a small JSON header. Buildings, decks and landmarks carry their colliders (the same
  * triangles); each tile also carries its own 2 m heights (with a one-cell halo), ground class,
@@ -43,6 +44,7 @@ import { buildHouseboats, buildSeawall, isFloatingStructure, PROMENADE } from '.
 import { buildFarField, FAR_CACHE_FILES, type FarBlock, type FarLayer } from './lib/farfield.ts';
 import { buildRegion, REG_X0, REG_X1, REG_Z0, REG_Z1, type RegionBuild } from './lib/highways.ts';
 import { buildVectorMap, type VectorField, type VectorMapInput } from './lib/mapvector.ts';
+import { buildSignAtlas } from './lib/signatlas.ts';
 import { buildStadiums, type StadiumBuild } from './lib/stadiums.ts';
 import { auditGrades } from './lib/grades.ts';
 import type { StreetNetwork } from './lib/streets.ts';
@@ -1108,6 +1110,7 @@ async function main() {
   // Lake Union and Portage Bay from the core, then Lake Washington, the ship canal and the cut.
   const allLakes = [...lakes, ...(region?.lakes ?? [])];
   const streets = region ? mergeStreets(exportStreets(roads), region.streets) : exportStreets(roads);
+  const signAtlas = buildSignAtlas([...new Set(signs.flatMap((sign) => sign.blades.map((blade) => blade.text)))]);
   const meta = {
     terrain: { cols: COLS, rows: ROWS, cell: CELL, x0: X0, z0: Z0, y0, yScale },
     // The whole-map grids shipped in map.bin: coarse heights for unloaded tiles and the global
@@ -1126,6 +1129,7 @@ async function main() {
     spawn,
     ...routes,
     signs,
+    signAtlas: signAtlas.atlas,
     trees,
     signals,
     lamps,
@@ -1172,6 +1176,9 @@ async function main() {
   await writeFile(new URL('vector.bin', OUT_DIR), vector.bytes);
   await writeFile(new URL('vector.bin.gz', OUT_DIR), vector.gzip);
   console.log(vector.summary);
+  await writeFile(new URL('signs.bin', OUT_DIR), signAtlas.bytes);
+  await writeFile(new URL('signs.bin.gz', OUT_DIR), signAtlas.gzip);
+  console.log(signAtlas.summary);
 
   const mb = (n: number) => (n / 1e6).toFixed(2);
   const sectionMb = (section: Section) => {
