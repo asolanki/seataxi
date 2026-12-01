@@ -21,22 +21,32 @@
  *   pnpm -s exec tsx scripts/metro-build.ts buildings 1,2 2,2 [--union=yes]   lidar/NAIP/assessor heights
  *       for each cell's read rect, or the union's (buildings.bin; work files shared in
  *       data/cache/metro/build/buildings/)
- *   pnpm -s exec tsx scripts/metro-build.ts assemble <name> <union> <cell...>   a standalone map in
- *       scratch/metro/<name>/map/ from the cells' tiles and props (see `assemble`)
+ *   pnpm -s exec tsx scripts/metro-build.ts core   today's core (its own inputs and AREA) as a piece:
+ *       the cells' fixed height quantization and join inputs, in scratch/metro/core/
+ *   pnpm -s exec tsx scripts/metro-build.ts assemble <name> core <cell...>   one streamed map in
+ *       scratch/metro/<name>/map/ from the pieces (see `assemble`); serve it with
+ *       METRO_PUBLIC=scratch/metro/<name> pnpm exec vite --config scripts/vite.metro.mjs
  *
  * Every build writes <out>/cell.json: owner, grid, wall time, peak RSS, and content hashes of its
- * inputs and of each tile, so a cache can rebuild only cells whose inputs changed.
+ * inputs and of each tile, so a cache can rebuild only cells whose inputs changed; and join.bin
+ * (MAP_JOIN), the pre-split route graph, streets and overview rasters `assemble` joins.
  */
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
-import { cp, mkdir, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { platform } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { unproject, X0 as CORE_X0, Z0 as CORE_Z0 } from './lib/mapdata.ts';
+import { BinWriter } from './lib/binpack.ts';
+import { packLakes } from './lib/districts.ts';
+import { packOverview, writeDistricts } from './lib/mapindex.ts';
+import type { StreetNetwork } from './lib/streets.ts';
+import { openContainer, viewOf, type BufferView } from '../src/binview.ts';
+import type { RouteGraphData } from '../src/routing.ts';
 import { cellAt, CORRIDOR_HALO_M, HALO_M, type Cell } from './lib/metro.ts';
 import { loadOsmPbf } from './lib/osmpbf.ts';
 import { cellGrid, type Rect } from './lib/tiling.ts';
@@ -232,6 +242,8 @@ async function plan(name: string, owner: Rect, cellPbf: URL | null, spawnAt: str
     MAP_OUT: fileURLToPath(out),
     MAP_HEIGHT_RANGE: HEIGHT_RANGE,
     MAP_TREE_KEEP: TREE_KEEP,
+    // The join inputs (join.bin) assemble redoes the district split and overview from.
+    MAP_JOIN: '1',
     // Core inputs (--inputs=core): today's osm.json and DEM from data/cache, no buildings.bin.
     MAP_CACHE: osm ? fileURLToPath(cache) : fileURLToPath(new URL('data/cache/', REPO)),
     ...(osm ? { MAP_OSM_PBF: fileURLToPath(osm), MAP_DEM: 'metro' } : {}),
@@ -317,26 +329,75 @@ async function runBuildings(): Promise<void> {
   }
 }
 
+/**
+ * Today's core, rebuilt as a piece of a joined map: today's inputs and AREA, but the cells' fixed
+ * height quantization (their tiles decode with one y0/yScale) and the join inputs written beside
+ * the map (scratch/metro/core/).
+ */
+async function runCore(): Promise<void> {
+  const out = new URL('core/', OUT);
+  await mkdir(out, { recursive: true });
+  await withLock('core', async () => {
+    const env = { MAP_OUT: fileURLToPath(out), MAP_HEIGHT_RANGE: HEIGHT_RANGE, MAP_JOIN: '1' };
+    const t = await timed(process.execPath, ['--import', 'tsx', 'scripts/build-map.ts'], env, fileURLToPath(new URL('build.log', out)));
+    await writeFile(new URL('cell.json', out), JSON.stringify({ name: 'core', owner: null, wallS: t.wallS, rssMB: Math.round(t.rssMB) }, null, 1));
+    console.log(`core: ${t.wallS.toFixed(1)} s wall, ${t.rssMB.toFixed(0)} MB peak RSS (log ${t.log})`);
+  });
+}
+
 // ---------- assembly ----------
 type Vec3 = [number, number, number];
-interface MapMeta {
-  terrain: { y0: number; yScale: number };
-  tiles: { size: number; list: { id: string; x: number; z: number; bytes: number }[] };
-  graph: { nodes: Vec3[]; edges: [number, number][]; speed?: number[] };
-  places: { name: string; node: number }[];
-  lakes: number[][][];
-  streets: { names: string[]; roads: { n: number }[] };
+interface Grid { cols: number; rows: number; cell: number; x0: number; z0: number }
+interface TileEntry { id: string; x: number; z: number; bytes: number }
+interface ChunkEntry { id: string; i: number; j: number; bytes: number }
+/** The parts of a piece's map.json the join reads (the rest is the core's and copied as is). */
+interface PieceMeta {
+  terrain: Grid & { y0: number; yScale: number };
+  coarse: Grid;
+  ground: Grid;
+  shoreGrid: Grid;
+  tiles: { size: number; list: TileEntry[] };
+  vector: { size: number; x0: number; z0: number; list: ChunkEntry[] };
   spawn: { x: number; z: number; yaw: number };
-  [list: string]: unknown;
+  [key: string]: unknown;
 }
-interface Manifest { name: string; owner: Rect }
+/** build-map.ts writes join.bin under MAP_JOIN: the inputs of the split and the overview. */
+interface JoinHeader {
+  grid: Grid;
+  coarse: { cols: number; rows: number; view: BufferView };
+  ground: { cols: number; rows: number; view: BufferView };
+  shore: { cols: number; rows: number; view: BufferView };
+  graph: RouteGraphData;
+  places: { name: string; node: number }[];
+  streets: StreetNetwork;
+  signals: [number, number][];
+  lakes: [number, number][][];
+}
+interface Piece {
+  name: string;
+  dir: URL;
+  /** The cell square it owns; null for the core, which owns everything no cell does. */
+  owner: Rect | null;
+  meta: PieceMeta;
+  join: JoinHeader;
+  coarse: Uint16Array;
+  ground: Uint8Array;
+  shore: Uint8Array;
+}
 
-const PROP_LISTS = ['signs', 'trees', 'signals', 'lamps', 'hydrants', 'bins'] as const;
-
-async function readMap(dir: URL): Promise<{ meta: MapMeta; manifest: Manifest }> {
+async function readPiece(name: string): Promise<Piece> {
+  const dir = new URL(`${name}/`, OUT);
+  const manifest = JSON.parse(await readFile(new URL('cell.json', dir), 'utf8')) as { owner: Rect | null };
+  const meta = JSON.parse(await readFile(new URL('map.json', dir), 'utf8')) as PieceMeta;
+  const file = await readFile(new URL('join.bin', dir));
+  const bin = file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength) as ArrayBuffer;
+  const { header: join, base } = openContainer<JoinHeader>(bin);
+  const owner = manifest.owner ? { x0: manifest.owner.x0, z0: manifest.owner.z0, x1: manifest.owner.x1, z1: manifest.owner.z1 } : null;
   return {
-    meta: JSON.parse(await readFile(new URL('map.json', dir), 'utf8')) as MapMeta,
-    manifest: JSON.parse(await readFile(new URL('cell.json', dir), 'utf8')) as Manifest,
+    name, dir, owner, meta, join,
+    coarse: viewOf<Uint16Array>(bin, join.coarse.view, base),
+    ground: viewOf<Uint8Array>(bin, join.ground.view, base),
+    shore: viewOf<Uint8Array>(bin, join.shore.view, base),
   };
 }
 
@@ -344,49 +405,84 @@ const inRect = (r: Rect, x: number, z: number) => x >= r.x0 && x < r.x1 && z >= 
 
 /** How far (m) a fare stop may move onto the joined graph: routes.ts HOME_SNAP. */
 const PLACE_RESNAP_M = 80;
+/**
+ * How far (m, planar) the far end of a hop crossing a piece line may be from the neighbour's node
+ * it lands on. Junctions are OSM nodes at the same position in both builds; resampled centreline
+ * points are counted from a road's clipped start, which differs between builds, so they land up
+ * to half a ROUTE_STEP (8 m) apart.
+ */
+const RESOLVE_M = 6;
+/** ... and how far apart in height: a hop never lands on the road over or under it. */
+const RESOLVE_DY = 2.5;
 
 /**
- * Join the cells' route graphs into one. Each cell's graph covers its halo too; a node is taken
- * from the cell that owns its position, and an edge from the cell that owns its first node. The
- * far end of an edge that crosses a cell line is found in the neighbour by position (graph nodes
- * are OSM nodes or resampled centreline points rounded to the centimetre, the same in both builds).
- * Islands are dropped here, once the cells are joined (each cell keeps all of its nodes).
+ * Join the pieces' route graphs into one. Each piece's graph covers its halo too; a node is taken
+ * from the piece that owns its position, and an edge from the piece that owns its first node. The
+ * far end of an edge that crosses a piece line is found in the neighbour by position: exactly
+ * (OSM junctions, rounded to the centimetre) or else the nearest node within RESOLVE_M.
+ * Islands are dropped here, once the pieces are joined (each keeps all of its nodes).
  */
-export function joinGraphs(cells: { owner: Rect; meta: MapMeta }[], spawn: { x: number; z: number }) {
+export function joinGraphs(pieces: { owns: (x: number, z: number) => boolean; graph: RouteGraphData; places: { name: string; node: number }[] }[], spawn: { x: number; z: number }) {
   const key = (p: Vec3) => `${p[0]},${p[2]}`;
   const nodes: Vec3[] = [];
   const speed: number[] = [];
   const index = new Map<string, number>();
-  for (const { owner, meta } of cells) {
-    meta.graph.nodes.forEach((p, i) => {
-      if (!inRect(owner, p[0], p[2]) || index.has(key(p))) return;
+  const BUCKET = 8;
+  const buckets = new Map<string, number[]>();
+  const bucketKey = (x: number, z: number) => `${Math.floor(x / BUCKET)},${Math.floor(z / BUCKET)}`;
+  for (const { owns, graph } of pieces) {
+    graph.nodes.forEach((p, i) => {
+      if (!owns(p[0], p[2]) || index.has(key(p))) return;
       index.set(key(p), nodes.length);
+      const bk = bucketKey(p[0], p[2]);
+      const list = buckets.get(bk) ?? [];
+      list.push(nodes.length);
+      buckets.set(bk, list);
       nodes.push(p);
-      speed.push(meta.graph.speed?.[i] ?? 0);
+      speed.push(graph.speed?.[i] ?? 0);
     });
   }
+  const nearest = (p: Vec3) => {
+    let at = -1;
+    let best = RESOLVE_M;
+    const bx = Math.floor(p[0] / BUCKET);
+    const bz = Math.floor(p[2] / BUCKET);
+    for (let dz = -1; dz <= 1; dz++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        for (const n of buckets.get(`${bx + dx},${bz + dz}`) ?? []) {
+          const q = nodes[n];
+          const d = Math.hypot(q[0] - p[0], q[2] - p[2]);
+          if (d < best && Math.abs(q[1] - p[1]) < RESOLVE_DY) { best = d; at = n; }
+        }
+      }
+    }
+    return at;
+  };
   const edges = new Set<string>();
   let crossing = 0;
+  let snapped = 0;
   const unresolved: string[] = [];
-  let outside = 0;
-  for (const { owner, meta } of cells) {
-    for (const [a, b] of meta.graph.edges) {
-      const pa = meta.graph.nodes[a];
-      const pb = meta.graph.nodes[b];
-      if (!inRect(owner, pa[0], pa[2])) continue;
-      const ib = index.get(key(pb));
+  for (const { owns, graph } of pieces) {
+    for (const [a, b] of graph.edges) {
+      const pa = graph.nodes[a];
+      const pb = graph.nodes[b];
+      if (!owns(pa[0], pa[2])) continue;
+      let ib = index.get(key(pb));
       if (ib === undefined) {
-        if (cells.some((c) => inRect(c.owner, pb[0], pb[2]))) unresolved.push(`${pb[0].toFixed(1)},${pb[2].toFixed(1)}`);
-        else outside++;
-        continue;
+        ib = nearest(pb);
+        if (ib < 0) {
+          unresolved.push(`${pb[0].toFixed(1)},${pb[2].toFixed(1)}`);
+          continue;
+        }
+        snapped++;
       }
-      if (!inRect(owner, pb[0], pb[2])) crossing++;
-      edges.add(`${index.get(key(pa))!},${ib}`);
+      if (!owns(pb[0], pb[2])) crossing++;
+      const ia = index.get(key(pa))!;
+      if (ia !== ib) edges.add(`${ia},${ib}`);
     }
   }
-  // Islands are a global decision: the cells kept every node (routes.ts), the joined graph keeps
-  // its largest connected component, rooted at its node nearest the spawn (a one-cell map such as
-  // Golden Gardens can have its spawn on a park loop that joins the city only outside the cell).
+  // Islands are a global decision: the pieces kept every node (routes.ts), the joined graph keeps
+  // its largest connected component, rooted at its node nearest the spawn.
   const adjacency = nodes.map(() => [] as number[]);
   const edgeList = [...edges].map((e) => e.split(',').map(Number) as [number, number]);
   for (const [a, b] of edgeList) {
@@ -419,17 +515,15 @@ export function joinGraphs(cells: { owner: Rect; meta: MapMeta }[], spawn: { x: 
     const d = Math.hypot(p[0] - spawn.x, p[2] - spawn.z);
     if (d < best) { best = d; root = i; }
   });
-  const graph = { nodes: order.map((i) => nodes[i]), edges: [] as [number, number][], speed: order.map((i) => speed[i]) };
+  const graph: RouteGraphData = { nodes: order.map((i) => nodes[i]), edges: [], speed: order.map((i) => speed[i]) };
   for (const [a, b] of edgeList) if (remap.has(a) && remap.has(b)) graph.edges.push([remap.get(a)!, remap.get(b)!]);
-  // Places: each cell snapped only the places it owns (routes.ts buildRoutes), possibly to a node
-  // just across its line, which the neighbour owns at the same position. One stop per name and
-  // per node, as buildRoutes' `taken` keeps within one build.
+  // Places: one stop per name and per node, as buildRoutes' `taken` keeps within one build. A
+  // place whose node the joined graph dropped (another piece owns it, or a parking-lot island)
+  // moves to the nearest kept node within PLACE_RESNAP_M, as buildRoutes would have snapped it.
   const places: { name: string; node: number }[] = [];
   const names = new Set<string>();
   const taken = new Set<number>();
   let lost = 0;
-  // A place a cell snapped to a node the joined graph dropped (a parking-lot island) moves to the
-  // nearest kept node within PLACE_RESNAP_M, as buildRoutes would have snapped it after its own pruning.
   let moved = 0;
   const nearestKept = (p: Vec3) => {
     let at = -1;
@@ -440,84 +534,211 @@ export function joinGraphs(cells: { owner: Rect; meta: MapMeta }[], spawn: { x: 
     });
     return at;
   };
-  for (const { meta } of cells) {
-    for (const p of meta.places) {
-      const at = meta.graph.nodes[p.node];
+  for (const piece of pieces) {
+    for (const p of piece.places) {
+      if (names.has(p.name)) continue;
+      const at = piece.graph.nodes[p.node];
       let node = remap.get(index.get(key(at)) ?? -1);
-      if (node === undefined) {
+      if (node === undefined || taken.has(node)) {
         const near = nearestKept(at);
         if (near < 0) { lost++; continue; }
         node = near;
         moved++;
       }
-      if (names.has(p.name) || taken.has(node)) continue;
       names.add(p.name);
       taken.add(node);
       places.push({ name: p.name, node });
     }
   }
   const spawnAt = root >= 0 && best > 1 ? nodes[root] : null;
-  return { graph, places, spawnAt, audit: { nodes: nodes.length, kept: graph.nodes.length, edges: graph.edges.length, crossing, unresolved, outside, lostPlaces: lost, movedPlaces: moved } };
+  return { graph, places, spawnAt, audit: { nodes: nodes.length, kept: graph.nodes.length, edges: graph.edges.length, crossing, snapped, unresolved, lostPlaces: lost, movedPlaces: moved } };
 }
 
+/** Mirrors src/streamtiles.ts RESIDENT_RADIUS: the tiles and districts the first drive carries. */
+const RESIDENT_RADIUS = 800;
+
 /**
- * A standalone map from cell builds: every stream tile and every owned prop, street and route
- * node comes from the cell that owns it. The whole-map rasters in map.bin (8 m overview, ground,
- * shore, minimap footprints) and the terrain grid in map.json are global artifacts in the metro
- * design (plan §6: one overview of METRO built from all cells); here they come from the union
- * build of the same rectangle, whose own tiles are the seam audit's reference.
+ * A streamed map from pieces: today's core (`metro-build.ts core`) and any cells
+ * (`metro-build.ts cell`), in the same format a whole-map build writes. Each cell owns its 2 km
+ * square and the core owns everything else, so every stream tile, vector chunk, sign atlas, route
+ * node, street and signal pole comes from exactly one piece. What spans pieces is redone over the
+ * joined map: the route graph (joinGraphs), the district split and backbone, and the 16 m overview
+ * rasters (every piece samples them on the core's lattice: lib/tiling.ts GRID_LATTICE). The far
+ * field and the highway region are the core's; the far field is cut away over the cells
+ * (meta.farHoles, src/farfield.ts).
  */
 async function assemble(): Promise<void> {
-  const [, name, unionName, ...cellNames] = args.filter((a) => !a.startsWith('--'));
+  const [, name, ...pieceNames] = args.filter((a) => !a.startsWith('--'));
+  const t0 = performance.now();
   const out = new URL(`${name}/map/`, OUT);
   await rm(out, { recursive: true, force: true });
-  await mkdir(new URL('tiles/', out), { recursive: true });
-  const union = await readMap(new URL(`${unionName}/`, OUT));
-  const cells = await Promise.all(cellNames.map(async (n) => ({ dir: new URL(`${n}/`, OUT), ...(await readMap(new URL(`${n}/`, OUT))) })));
-  const meta: MapMeta = { ...union.meta };
-  // Tiles: copied verbatim from their owner; every reference tile must have exactly one.
-  const list: MapMeta['tiles']['list'] = [];
-  for (const c of cells) {
-    if (c.meta.terrain.y0 !== union.meta.terrain.y0 || c.meta.terrain.yScale !== union.meta.terrain.yScale) throw new Error(`${c.manifest.name}: height quantization differs from the union's (MAP_HEIGHT_RANGE)`);
-    for (const t of c.meta.tiles.list) {
-      if (list.some((x) => x.id === t.id)) throw new Error(`tile ${t.id} written by two cells`);
-      list.push(t);
-      for (const ext of ['.bin', '.bin.gz']) await cp(new URL(`tiles/${t.id}${ext}`, c.dir), new URL(`tiles/${t.id}${ext}`, out));
+  for (const dir of ['tiles/', 'vector/', 'signs/']) await mkdir(new URL(dir, out), { recursive: true });
+  const pieces = await Promise.all(pieceNames.map(readPiece));
+  const cells = pieces.filter((p) => p.owner);
+  const cores = pieces.filter((p) => !p.owner);
+  if (cores.length > 1) throw new Error('only one piece may be the core');
+  const core = cores[0] ?? null;
+  const base = core ?? pieces[0];
+  const pieceAt = (x: number, z: number) => cells.find((p) => inRect(p.owner!, x, z)) ?? core;
+  const owns = (piece: Piece) => (x: number, z: number) => pieceAt(x, z) === piece;
+  for (const p of pieces) {
+    const t = p.meta.terrain;
+    if (t.y0 !== base.meta.terrain.y0 || t.yScale !== base.meta.terrain.yScale) throw new Error(`${p.name}: height quantization differs from ${base.name}'s (MAP_HEIGHT_RANGE)`);
+    if ((p.join.grid.x0 - base.join.grid.x0) % base.meta.coarse.cell || (p.join.grid.z0 - base.join.grid.z0) % base.meta.coarse.cell) {
+      throw new Error(`${p.name}: grid origin off the ${base.meta.coarse.cell} m overview lattice (lib/tiling.ts GRID_LATTICE)`);
     }
   }
-  const missing = union.meta.tiles.list.filter((t) => !list.some((x) => x.id === t.id)).map((t) => t.id);
-  if (missing.length) throw new Error(`tiles no cell wrote: ${missing.join(' ')}`);
-  meta.tiles = { size: union.meta.tiles.size, list: union.meta.tiles.list.map((t) => list.find((x) => x.id === t.id)!) };
-  // Props and streets: each cell already wrote only what it owns.
-  for (const k of PROP_LISTS) meta[k] = cells.flatMap((c) => c.meta[k] as unknown[]);
-  meta.parkProps = cells.flatMap((c) => c.meta.parkProps as number[]);
-  const names: string[] = [];
-  const roads: MapMeta['streets']['roads'] = [];
-  for (const c of cells) {
-    const offset = names.length;
-    names.push(...c.meta.streets.names);
-    roads.push(...c.meta.streets.roads.map((r) => (r.n < 0 ? r : { ...r, n: r.n + offset })));
+  const copy = async (from: URL, to: URL) => {
+    for (const ext of ['.bin', '.bin.gz']) await cp(`${fileURLToPath(from)}${ext}`, `${fileURLToPath(to)}${ext}`);
+  };
+
+  // Tiles, vector chunks and sign atlases: each from the piece that owns its square.
+  const size = base.meta.tiles.size;
+  const tiles: TileEntry[] = [];
+  for (const p of pieces) {
+    for (const t of p.meta.tiles.list) {
+      if (pieceAt(t.x + size / 2, t.z + size / 2) !== p) continue;
+      tiles.push(t);
+      await copy(new URL(`tiles/${t.id}`, p.dir), new URL(`tiles/${t.id}`, out));
+    }
   }
-  meta.streets = { names, roads };
-  // Lakes: a lake ring is the same OSM polygon in every cell that sees it; keep one copy.
+  tiles.sort((a, b) => a.z - b.z || a.x - b.x);
+  const lattice = base.meta.vector;
+  const centre = (i: number, j: number) => [lattice.x0 + (i + 0.5) * lattice.size, lattice.z0 + (j + 0.5) * lattice.size] as const;
+  const chunks: ChunkEntry[] = [];
+  let signAtlases = 0;
+  for (const p of pieces) {
+    for (const c of p.meta.vector.list) {
+      if (pieceAt(...centre(c.i, c.j)) !== p) continue;
+      chunks.push(c);
+      await copy(new URL(`vector/${c.id}`, p.dir), new URL(`vector/${c.id}`, out));
+    }
+    if (!existsSync(new URL('signs/', p.dir))) continue;
+    for (const f of await readdir(new URL('signs/', p.dir))) {
+      const m = /^d(-?\d+)_(-?\d+)\.bin$/.exec(f);
+      if (!m || pieceAt(...centre(Number(m[1]), Number(m[2]))) !== p) continue;
+      await copy(new URL(`signs/${f.slice(0, -4)}`, p.dir), new URL(`signs/${f.slice(0, -4)}`, out));
+      signAtlases++;
+    }
+  }
+
+  // The joined 2 m grid: every piece's grid, on the core's lattice.
+  const cell = base.join.grid.cell;
+  const gx0 = Math.min(...pieces.map((p) => p.join.grid.x0));
+  const gz0 = Math.min(...pieces.map((p) => p.join.grid.z0));
+  const gx1 = Math.max(...pieces.map((p) => p.join.grid.x0 + (p.join.grid.cols - 1) * cell));
+  const gz1 = Math.max(...pieces.map((p) => p.join.grid.z0 + (p.join.grid.rows - 1) * cell));
+  const cols = (gx1 - gx0) / cell + 1;
+  const rows = (gz1 - gz0) / cell + 1;
+  // Overview rasters: each sample from the piece owning its point (clamped into that piece's
+  // raster, which reproduces the edge a whole-map build clamps to outside every piece).
+  const overview = <T extends Uint16Array | Uint8Array>(grid: Grid, extra: number, of: (p: Piece) => { values: T; cols: number; rows: number }, make: (n: number) => T) => {
+    const ocols = Math.floor(((cols - 1) * cell) / grid.cell) + extra;
+    const orows = Math.floor(((rows - 1) * cell) / grid.cell) + extra;
+    const values = make(ocols * orows);
+    for (let r = 0; r < orows; r++) {
+      const z = gz0 + r * grid.cell;
+      for (let c = 0; c < ocols; c++) {
+        const x = gx0 + c * grid.cell;
+        const p = pieceAt(x, z) ?? base;
+        const src = of(p);
+        const sc = Math.min(src.cols - 1, Math.max(0, Math.round((x - p.join.grid.x0) / grid.cell)));
+        const sr = Math.min(src.rows - 1, Math.max(0, Math.round((z - p.join.grid.z0) / grid.cell)));
+        values[r * ocols + c] = src.values[sr * src.cols + sc];
+      }
+    }
+    return { grid: { ...grid, cols: ocols, rows: orows, x0: gx0, z0: gz0 }, values };
+  };
+  const coarse = overview(base.meta.coarse, 2, (p) => ({ values: p.coarse, cols: p.join.coarse.cols, rows: p.join.coarse.rows }), (n) => new Uint16Array(n));
+  const ground = overview(base.meta.ground, 1, (p) => ({ values: p.ground, cols: p.join.ground.cols, rows: p.join.ground.rows }), (n) => new Uint8Array(n));
+  const shore = overview(base.meta.shoreGrid, 1, (p) => ({ values: p.shore, cols: p.join.shore.cols, rows: p.join.shore.rows }), (n) => new Uint8Array(n));
+
+  // Streets and signal poles: each piece's own (a street by its first point).
+  const names: string[] = [];
+  const roads: StreetNetwork['roads'] = [];
+  const signals: { x: number; z: number }[] = [];
+  for (const p of pieces) {
+    const own = owns(p);
+    const offset = names.length;
+    names.push(...p.join.streets.names);
+    for (const r of p.join.streets.roads) if (!r.p.length || own(r.p[0], r.p[1])) roads.push(r.n < 0 ? r : { ...r, n: r.n + offset });
+    for (const [x, z] of p.join.signals) if (own(x, z)) signals.push({ x, z });
+  }
+  const streets: StreetNetwork = { names, roads };
+  // Lakes: a lake is the same OSM polygon in every piece that sees it; keep one copy per extent.
+  const lakes: [number, number][][] = [];
   const lakeKeys = new Set<string>();
-  meta.lakes = [];
-  for (const c of cells) for (const ring of c.meta.lakes) if (!lakeKeys.has(JSON.stringify(ring))) { lakeKeys.add(JSON.stringify(ring)); meta.lakes.push(ring); }
-  const joined = joinGraphs(cells.map((c) => ({ owner: c.manifest.owner, meta: c.meta })), union.meta.spawn);
-  meta.graph = joined.graph;
-  meta.places = joined.places;
-  // The spawn moves onto the joined graph when its own street is an island in this map.
-  if (joined.spawnAt) meta.spawn = { ...meta.spawn, x: joined.spawnAt[0], z: joined.spawnAt[2] };
+  for (const p of pieces) {
+    for (const ring of p.join.lakes) {
+      const xs = ring.map((q) => q[0]);
+      const zs = ring.map((q) => q[1]);
+      const k = [Math.min(...xs), Math.min(...zs), Math.max(...xs), Math.max(...zs)].map((v) => Math.round(v / 50)).join(',');
+      if (lakeKeys.has(k)) continue;
+      lakeKeys.add(k);
+      lakes.push(ring);
+    }
+  }
+  const joined = joinGraphs(pieces.map((p) => ({ owns: owns(p), graph: p.join.graph, places: p.join.places })), base.meta.spawn);
+  const spawn = joined.spawnAt ? { ...base.meta.spawn, x: joined.spawnAt[0], z: joined.spawnAt[2] } : base.meta.spawn;
+
+  // map.bin and districts/: the same writers a whole-map build uses (lib/mapindex.ts).
+  const bin = new BinWriter();
+  packOverview(bin, { coarse: coarse.values, ground: ground.values, shore: shore.values });
+  const districts = await writeDistricts(new URL('districts/', out), bin, joined.graph, joined.places, streets, signals);
+  const lakeRings = packLakes(lakes, bin);
+  const binBytes = bin.buffer();
+  const bounds = { x0: gx0, z0: gz0, x1: gx1, z1: gz1 };
+  for (const road of roads) {
+    for (let i = 0; i < road.p.length; i += 2) {
+      bounds.x0 = Math.min(bounds.x0, road.p[i]);
+      bounds.x1 = Math.max(bounds.x1, road.p[i]);
+      bounds.z0 = Math.min(bounds.z0, road.p[i + 1]);
+      bounds.z1 = Math.max(bounds.z1, road.p[i + 1]);
+    }
+  }
+  const meta = {
+    ...base.meta,
+    terrain: { ...base.meta.terrain, cols, rows, x0: gx0, z0: gz0 },
+    coarse: coarse.grid,
+    ground: ground.grid,
+    shoreGrid: shore.grid,
+    bytes: binBytes.length,
+    lakeRings,
+    buffers: Object.fromEntries(Object.entries(bin.sections).filter(([n]) => !n.includes('.'))),
+    tiles: { size, list: tiles },
+    districts: districts.meta,
+    route: districts.route,
+    spawn,
+    places: districts.places,
+    streetBounds: bounds,
+    vector: { ...lattice, list: chunks },
+    // The core's far field draws the surroundings the core left out; the cells now stand there.
+    farHoles: cells.map((p) => p.owner!),
+  };
   const json = Buffer.from(JSON.stringify(meta));
+  const jsonGz = gzipSync(json, { level: 9 });
+  const binGz = gzipSync(binBytes, { level: 9 });
   await writeFile(new URL('map.json', out), json);
-  await writeFile(new URL('map.json.gz', out), gzipSync(json, { level: 9 }));
-  for (const f of ['map.bin', 'map.bin.gz']) await cp(new URL(`${unionName}/${f}`, OUT), new URL(f, out));
+  await writeFile(new URL('map.json.gz', out), jsonGz);
+  await writeFile(new URL('map.bin', out), binBytes);
+  await writeFile(new URL('map.bin.gz', out), binGz);
+  if (core) {
+    for (const f of ['far.bin', 'far.bin.gz', 'region.bin', 'region.bin.gz', 'region.json', 'region.json.gz']) {
+      if (existsSync(new URL(f, core.dir))) await cp(new URL(f, core.dir), new URL(f, out));
+    }
+  }
+  const near = (x0: number, z0: number, side: number) => Math.hypot(Math.max(x0 - spawn.x, 0, spawn.x - (x0 + side)), Math.max(z0 - spawn.z, 0, spawn.z - (z0 + side))) <= RESIDENT_RADIUS;
+  const residentTiles = tiles.filter((t) => near(t.x, t.z, size)).reduce((s, t) => s + t.bytes, 0);
+  const residentDistricts = districts.meta.list.filter((d) => near(districts.meta.x0 + d.i * districts.meta.size, districts.meta.z0 + d.j * districts.meta.size, districts.meta.size)).reduce((s, d) => s + d.bytes, 0);
+  const mb = (n: number) => (n / 1e6).toFixed(2);
   const a = joined.audit;
+  console.log(districts.summary);
   console.log(
-    `${name}: ${list.length} tiles from ${cells.length} cells; route graph ${a.kept}/${a.nodes} nodes reachable, ${a.edges} edges ` +
-      `(${a.crossing} cross a cell line, ${a.unresolved.length} unresolved${a.unresolved.length ? ` at ${a.unresolved.slice(0, 8).join(' ')}` : ''}, ${a.outside} leave the built cells); ` +
-      `${meta.places.length} places (union ${union.meta.places.length}; ${a.movedPlaces} moved onto the joined graph, ${a.lostPlaces} lost), ${meta.lakes.length} lakes (union ${union.meta.lakes.length}); ` +
-      `map.json ${(json.length / 1e6).toFixed(2)} MB (union ${((await stat(new URL(`${unionName}/map.json`, OUT))).size / 1e6).toFixed(2)})`,
+    `${name}: ${pieces.map((p) => p.name).join(' + ')}; ${tiles.length} tiles, ${chunks.length} vector chunks, ${signAtlases} sign atlases, ${districts.meta.list.length} districts ` +
+      `(${mb(districts.gzTotal)} MB gzip); route graph ${a.kept}/${a.nodes} nodes reachable, ${a.edges} edges (${a.crossing} cross a piece line, ${a.snapped} landed by position within ${RESOLVE_M} m, ` +
+      `${a.unresolved.length} unresolved${a.unresolved.length ? ` at ${a.unresolved.slice(0, 8).join(' ')}` : ''}); ${joined.places.length} places (${a.movedPlaces} moved onto the joined graph, ${a.lostPlaces} lost); ` +
+      `${lakes.length} lakes; first drive ${mb(binGz.length + jsonGz.length + residentTiles + residentDistricts)} MB gzip (map.bin ${mb(binGz.length)} + map.json ${mb(jsonGz.length)} + ` +
+      `resident tiles ${mb(residentTiles)} + districts ${mb(residentDistricts)}) in ${((performance.now() - t0) / 1000).toFixed(1)} s`,
   );
 }
 
@@ -525,8 +746,9 @@ const command = args[0];
 if (command === 'cell') await runCells();
 else if (command === 'union') await runUnion();
 else if (command === 'buildings') await runBuildings();
+else if (command === 'core') await runCore();
 else if (command === 'assemble') await assemble();
 else {
-  console.error('usage: metro-build.ts cell|union|buildings|assemble ... (see the header)');
+  console.error('usage: metro-build.ts cell|union|buildings|core|assemble ... (see the header)');
   process.exit(2);
 }

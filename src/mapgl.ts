@@ -283,6 +283,9 @@ export class MapGL {
       const geometry = new THREE.BufferGeometry();
       geometry.setAttribute('position', uploadOnce(new THREE.Int16BufferAttribute(positions, 2)));
       geometry.setIndex(uploadOnce(new THREE.Uint32BufferAttribute(index, 1)));
+      // three sorts transparent meshes by their bounding sphere, computed after the upload that
+      // drops the arrays: give it one up front (the maps never frustum-cull).
+      geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(), Infinity);
       const mesh = new THREE.Mesh(geometry, [material(POLY_VS, FLAT_FS, {
         uView: view, uDepth: { value: depths[l] }, uColor: { value: rgb(colors[l]) }, uOpacity: this.opacity, uCircle: this.circle,
       }, true)]);
