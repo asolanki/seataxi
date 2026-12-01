@@ -66,8 +66,11 @@ export interface SignSet {
 
 /** A district atlas in use: its material (blank until the pixels arrive) and the sets drawing it. */
 interface AtlasUse {
+  ref: SignAtlasRef;
   material: THREE.MeshBasicMaterial;
   users: number;
+  /** The pixels were requested (a source was set when the atlas was first used, or since). */
+  requested: boolean;
   /** Released while the pixels were still on their way: drop them when they arrive. */
   dropped: boolean;
 }
@@ -87,8 +90,29 @@ export class SignKit {
 
   constructor(private readonly anisotropy: number) {}
 
+  /** Where the atlases come from; atlases the spawn ring used before this are fetched now. */
   setSource(fetch: (id: string) => Promise<ArrayBuffer>) {
     this.fetch = fetch;
+    for (const use of this.atlases.values()) this.request(use);
+  }
+
+  private request(use: AtlasUse) {
+    if (use.requested || !this.fetch) return;
+    use.requested = true;
+    const { ref } = use;
+    this.fetch(ref.id)
+      .then((buffer) => {
+        if (use.dropped) return;
+        const texture = maskTexture(new Uint8Array(buffer), ref.width, ref.height, this.anisotropy);
+        // The GPU keeps the only copy: drop the bytes once they are uploaded.
+        texture.onUpdate = () => {
+          texture.image.data = null;
+        };
+        const blank = use.material.map;
+        use.material.map = texture;
+        blank?.dispose();
+      })
+      .catch((error) => console.warn(`SeaTaxi: street sign atlas ${ref.id} failed to load`, error));
   }
 
   /** District atlases resident now. */
@@ -99,22 +123,9 @@ export class SignKit {
   private use(ref: SignAtlasRef): THREE.MeshBasicMaterial {
     let use = this.atlases.get(ref.id);
     if (!use) {
-      const entry: AtlasUse = { material: bladeMaterial(maskTexture(new Uint8Array(1), 1, 1, 1)), users: 0, dropped: false };
-      use = entry;
-      this.atlases.set(ref.id, entry);
-      this.fetch?.(ref.id)
-        .then((buffer) => {
-          if (entry.dropped) return;
-          const texture = maskTexture(new Uint8Array(buffer), ref.width, ref.height, this.anisotropy);
-          // The GPU keeps the only copy: drop the bytes once they are uploaded.
-          texture.onUpdate = () => {
-            texture.image.data = null;
-          };
-          const blank = entry.material.map;
-          entry.material.map = texture;
-          blank?.dispose();
-        })
-        .catch((error) => console.warn(`SeaTaxi: street sign atlas ${ref.id} failed to load`, error));
+      use = { ref, material: bladeMaterial(maskTexture(new Uint8Array(1), 1, 1, 1)), users: 0, requested: false, dropped: false };
+      this.atlases.set(ref.id, use);
+      this.request(use);
     }
     use.users++;
     return use.material;
