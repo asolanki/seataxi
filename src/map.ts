@@ -59,6 +59,11 @@ export interface MapMeta {
   vector: VectorChunksMeta;
   /** The core grid and every street's extent: what the full map fits at its widest. */
   streetBounds: { x0: number; z0: number; x1: number; z1: number };
+  /**
+   * Squares the far field must not draw over (a metro join's cells, which stand where the core's
+   * far field was built; scripts/metro-build.ts `assemble`). Absent on a whole-map build.
+   */
+  farHoles?: { x0: number; z0: number; x1: number; z1: number }[];
   places: Place[];
   neighborhoods: Neighborhood[];
   /** Monorail beam tops (x, y, z per point), one polyline per track. */
@@ -430,7 +435,7 @@ export function buildMap(
         if (bin && meta.far) {
           await meshDecoderReady;
           for (const layer of meta.far) {
-            const part = createFarField(layer, bin, gradient);
+            const part = createFarField(layer, bin, gradient, meta.farHoles ?? []);
             scene.add(part.group);
             if (budget) part.setRanges(budget.houseRange, budget.blockRange);
             far.push(part);

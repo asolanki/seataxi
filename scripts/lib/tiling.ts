@@ -32,14 +32,16 @@ export interface Rect { x0: number; z0: number; x1: number; z1: number }
 
 /**
  * The lattice a cell grid's origin sits on, counted from today's grid origin. Several rasters are
- * binned from the grid origin rather than from world 0: build-map.ts crops tiles on the 8 m coarse
- * lattice, city.ts bins the residential-land statistics in 24 m cells (LAND_CELL) and the
- * mapped-tree clearance in 14 m cells (MAPPED_TREE_CLEARANCE). A cell whose origin is off any of
- * them bins differently from its neighbour and from the core (measured: 12k ground cells flipped
- * lawn/urban in cell 3,2 with an 8 m-only lattice), so the origin sits on lcm(8, 24, 14) = 168 m.
- * Anchoring those rasters at world 0 instead would let the halo shrink back to HALO_M.
+ * binned from the grid origin rather than from world 0: build-map.ts crops tiles and samples the
+ * whole-map overview rasters on the 16 m coarse lattice (COARSE_CELL; scripts/metro-build.ts
+ * `assemble` copies the cells' overview samples into the joined map's grid as they are), city.ts
+ * bins the residential-land statistics in 24 m cells (LAND_CELL) and the mapped-tree clearance in
+ * 14 m cells (MAPPED_TREE_CLEARANCE). A cell whose origin is off any of them bins differently from
+ * its neighbour and from the core (measured: 12k ground cells flipped lawn/urban in cell 3,2 with
+ * an 8 m-only lattice), so the origin sits on lcm(16, 24, 14) = 336 m. Anchoring those rasters at
+ * world 0 instead would let the halo shrink back to HALO_M.
  */
-export const GRID_LATTICE = 168;
+export const GRID_LATTICE = 336;
 
 /**
  * The terrain grid a cell build runs on: the read rect grown out so its origin lands on

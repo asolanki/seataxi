@@ -34,8 +34,34 @@ case "${1:-}" in
     rm -rf "$tmp"
     echo "published $tag; commit data/VERSION"
     ;;
+  metro-pull)
+    # The metro branch's prebuilt cells (scripts/metro-build.ts `cell` outputs: gzip tiles, vector
+    # chunks, sign atlases, join.bin), pinned by data/METRO_CELLS, into scratch/metro/.
+    tag=$(cat data/METRO_CELLS)
+    mkdir -p scratch/metro
+    gh release download "$tag" --pattern metro-cells.tar.gz --output - | tar -xzf - -C scratch/metro
+    echo "scratch/metro <- $tag: $(cd scratch/metro && ls -d c-*/ | tr -d / | tr '\n' ' ')"
+    ;;
+  metro-publish)
+    # scripts/data.sh metro-publish c-1-2 c-2-2 ...: upload those cell builds and pin them.
+    shift
+    [ $# -gt 0 ] || { echo "usage: scripts/data.sh metro-publish <cell dir>..." >&2; exit 2; }
+    tag="metro-cells-$(date -u +%Y%m%d-%H%M)"
+    tmp=$(mktemp -d)
+    (cd scratch/metro && tar -czf "$tmp/metro-cells.tar.gz" $(for d in "$@"; do
+      echo "$d/cell.json" "$d/map.json" "$d/join.bin"
+      find "$d/tiles" "$d/vector" "$d/signs" -name '*.gz'
+    done))
+    du -h "$tmp/metro-cells.tar.gz"
+    gh release create "$tag" "$tmp/metro-cells.tar.gz" --prerelease --latest=false \
+      --title "Metro cells $tag" \
+      --notes "Prebuilt metro cell builds ($*) for the metro branch's joined-map preview (scripts/metro-build.ts). OpenStreetMap © contributors (ODbL); USGS 3DEP elevation and lidar, USDA NAIP imagery, public domain; King County Assessor building records. Pinned by data/METRO_CELLS; fetched by \`scripts/data.sh metro-pull\`."
+    echo "$tag" > data/METRO_CELLS
+    rm -rf "$tmp"
+    echo "published $tag; commit data/METRO_CELLS"
+    ;;
   *)
-    echo "usage: scripts/data.sh pull|publish" >&2
+    echo "usage: scripts/data.sh pull|publish|metro-pull|metro-publish <cell>..." >&2
     exit 2
     ;;
 esac

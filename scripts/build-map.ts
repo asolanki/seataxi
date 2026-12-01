@@ -51,8 +51,9 @@ import { meshEncoderReady, packMeshLayer, type SectionSink } from './lib/meshpac
 import { auditGrades } from './lib/grades.ts';
 import type { SignData, StreetNetwork } from './lib/streets.ts';
 import type { Tree } from './lib/city.ts';
-import { BinWriter, bytePlanes, container, packBits, packDeltas, type Section } from './lib/binpack.ts';
-import { packDistrict, packLakes, partitionRoutes, planarPairs, planDistricts, splitStreets } from './lib/districts.ts';
+import { BinWriter, container, packBits, packDeltas, type Section } from './lib/binpack.ts';
+import { packLakes } from './lib/districts.ts';
+import { packOverview, writeDistricts } from './lib/mapindex.ts';
 import { CELL_M, cellOf, METRO_X0, METRO_Z0 } from './lib/metro.ts';
 import { cellSpawn, HEIGHT_RANGE, OWNER, owns } from './lib/tiling.ts';
 
@@ -1013,8 +1014,6 @@ async function main() {
     const sr = Math.min(r * DETAIL_PER_COARSE, ROWS - 1) * COLS;
     for (let c = 0; c < CCOLS; c++) coarse[r * CCOLS + c] = Math.round(heights[sr + Math.min(c * DETAIL_PER_COARSE, COLS - 1)] / COARSE_STEP);
   }
-  const coarsePacked = packDeltas(coarse);
-  core.add('heights', coarsePacked.data, coarsePacked.packed);
   const GCOLS = Math.floor(((COLS - 1) * CELL) / GROUND_CELL) + 1;
   const GROWS = Math.floor(((ROWS - 1) * CELL) / GROUND_CELL) + 1;
   const coarseGround = new Uint8Array(GCOLS * GROWS);
@@ -1022,7 +1021,6 @@ async function main() {
     const sr = Math.min(r * GROUND_STEP, ROWS - 1) * COLS;
     for (let c = 0; c < GCOLS; c++) coarseGround[r * GCOLS + c] = ground[sr + Math.min(c * GROUND_STEP, COLS - 1)];
   }
-  core.add('ground', packBits(coarseGround, 2));
   // Shoreline heights overview: the water's depth tint away from the taxi (resident tiles give the
   // 2 m truth near it). Exact samples, like the coarse heights.
   const SCOLS = Math.floor(((COLS - 1) * CELL) / SHORE_CELL) + 1;
@@ -1035,7 +1033,7 @@ async function main() {
       shore[r * SCOLS + c] = v < 0 ? 0 : v > 255 ? 255 : v;
     }
   }
-  core.add('shore', shore);
+  const { coarseBytes } = packOverview(core, { coarse, ground: coarseGround, shore });
   // Building footprints ride in each stream tile (the encampments); the maps draw the vector chunks.
   // ---------- deferred far field: own file, fetched after the first frame ----------
   // Both deferred files are draw units of meshopt-encoded streams (scripts/lib/meshpack.ts).
@@ -1096,61 +1094,31 @@ async function main() {
 
   // ---------- districts: the street network and the route graph, cut into 2 km cells ----------
   // A metro cell build exports only the streets it owns (by their first point; lib/tiling.ts `owns`,
-  // always true for today's map); scripts/metro-build.ts joins the cells' graphs.
+  // always true for today's map); scripts/metro-build.ts joins the cells' graphs and redoes this.
   const ownStreets = exportStreets(roads.filter((r) => !r.pts.length || owns(r.pts[0][0], r.pts[0][1])));
   const streets = region ? mergeStreets(ownStreets, region.streets) : ownStreets;
-  const plan = planDistricts(routes.graph, streets);
-  const split = partitionRoutes(routes.graph, routes.places, plan);
-  console.log(split.summary);
-  const districtStreets = splitStreets(streets, signals, plan);
-  const districtDir = new URL('districts/', OUT_DIR);
-  await rm(districtDir, { recursive: true, force: true });
-  await mkdir(districtDir, { recursive: true });
-  const districtList: { id: string; i: number; j: number; bytes: number; first: number; count: number }[] = [];
-  let districtGzTotal = 0;
-  let districtRoads = 0;
-  for (let k = 0; k < plan.list.length; k++) {
-    const { id, i, j } = plan.list[k];
-    const range = split.backbone.districts[k];
-    const payload = packDistrict(id, i, j, districtStreets[k], split.overlays[k], split.overlayCm[k], range);
-    const gz = gzipSync(payload, { level: 9 });
-    await writeFile(new URL(`${id}.bin`, districtDir), payload);
-    await writeFile(new URL(`${id}.bin.gz`, districtDir), gz);
-    districtList.push({ id, i, j, bytes: gz.length, first: range.first, count: range.count });
-    districtGzTotal += gz.length;
-    districtRoads += districtStreets[k].roads.length;
+  const districts = await writeDistricts(new URL('districts/', OUT_DIR), core, routes.graph, routes.places, streets, signals);
+  console.log(districts.summary);
+  const districtList = districts.meta.list;
+  // A metro build (scripts/metro-build.ts sets MAP_JOIN) also writes what its join needs to redo
+  // the split and the overview over the joined map: the pre-split graph, places, streets and
+  // signal poles, and the overview rasters on this build's grid.
+  if (process.env.MAP_JOIN) {
+    const join = new BinWriter();
+    const header = {
+      grid: { x0: X0, z0: Z0, cols: COLS, rows: ROWS, cell: CELL },
+      coarse: { cols: CCOLS, rows: CROWS, view: join.add('coarse', coarse) },
+      ground: { cols: GCOLS, rows: GROWS, view: join.add('ground', coarseGround) },
+      shore: { cols: SCOLS, rows: SROWS, view: join.add('shore', shore) },
+      graph: routes.graph,
+      places: routes.places,
+      streets,
+      signals: signals.map((s) => [Math.round(s.x * 100) / 100, Math.round(s.z * 100) / 100]),
+      lakes: [...lakes, ...(region?.lakes ?? [])],
+    };
+    await mkdir(OUT_DIR, { recursive: true });
+    await writeFile(new URL('join.bin', OUT_DIR), container(header, join));
   }
-  // The backbone rides in map.bin: transit positions (whole cm, planar), speeds, districts, the
-  // cross-district hops and every district's shortcut clique. Half the clique entries are pruned
-  // (a detour through another member beats them), so the cliques ship as a presence bitmask over
-  // the concatenated n x n matrices plus the kept entries: lengths, and costs as their difference
-  // from the length at street speed (round(length * 20 / 19) tenths), which is mostly small.
-  const { backbone } = split;
-  const kept: number[] = [];
-  const cliqueBits: number[] = [];
-  for (const c of backbone.cliques) {
-    for (let k = 0; k < c.cost.length; k++) {
-      const on = c.cost[k] !== 0xffff;
-      cliqueBits.push(on ? 1 : 0);
-      if (on) kept.push(c.cost[k], c.length[k]);
-    }
-  }
-  const cliqueLength = Uint16Array.from({ length: kept.length / 2 }, (_, k) => kept[2 * k + 1]);
-  const cliqueCost = Int16Array.from({ length: kept.length / 2 }, (_, k) => {
-    const residual = kept[2 * k] - Math.round((kept[2 * k + 1] * 20) / 19);
-    if (residual < -32768 || residual > 32767) throw new Error(`districts: clique cost residual ${residual} out of Int16`);
-    return residual;
-  });
-  const route = {
-    transit: backbone.speed.length,
-    pos: core.addDeltas('route.pos', split.transitCm),
-    speed: core.add('route.speed', backbone.speed),
-    district: core.add('route.district', backbone.district),
-    cross: core.addDeltas('route.cross', planarPairs(backbone.cross)),
-    mask: core.add('route.mask', packBits(Uint8Array.from(cliqueBits), 1)),
-    cost: core.add('route.cost', bytePlanes(cliqueCost)),
-    length: core.add('route.length', bytePlanes(cliqueLength)),
-  };
 
   // ---------- streamed core city: one small binary per 500 m tile ----------
   const tileDir = new URL('tiles/', OUT_DIR);
@@ -1250,11 +1218,11 @@ async function main() {
     tiles: { size: TILE, list: tileList },
     // Streets, signal poles and the local route graph live in map/districts/; the transit graph
     // and its cliques ride in map.bin.
-    districts: { size: CELL_M, x0: plan.x0, z0: plan.z0, list: districtList },
-    route,
+    districts: districts.meta,
+    route: districts.route,
     far: farLayers.length ? farLayers : null,
     spawn,
-    places: split.places,
+    places: districts.places,
     // The core grid and every street's extent: what the full map fits at its widest.
     streetBounds: streets.roads.reduce(
       (b, road) => {
@@ -1334,7 +1302,7 @@ async function main() {
     Math.hypot(Math.max(x0 - x, 0, x - (x0 + size)), Math.max(z0 - z, 0, z - (z0 + size)));
   const resident = tileList.filter((tile) => rectDistance(tile.x, tile.z, TILE, spawn.x, spawn.z) <= RESIDENT_RADIUS);
   const residentBytes = resident.reduce((sum, tile) => sum + tile.bytes, 0);
-  const residentDistricts = districtList.filter((d) => rectDistance(plan.x0 + d.i * CELL_M, plan.z0 + d.j * CELL_M, CELL_M, spawn.x, spawn.z) <= RESIDENT_RADIUS);
+  const residentDistricts = districtList.filter((d) => rectDistance(districts.meta.x0 + d.i * CELL_M, districts.meta.z0 + d.j * CELL_M, CELL_M, spawn.x, spawn.z) <= RESIDENT_RADIUS);
   const residentDistrictBytes = residentDistricts.reduce((sum, d) => sum + d.bytes, 0);
   const firstDrive = coreGz.length + jsonGz.length + residentBytes + residentDistrictBytes;
   // Byte table: every map.json key and map.bin section, raw and gzip, and whether it grows with
@@ -1365,9 +1333,9 @@ async function main() {
       `fixed first-drive part ${mb(fixedFirst)} MB (map.json fixed keys + ${resident.length} resident tiles + ${residentDistricts.length} resident districts); ` +
       `METRO ${METRO_KM2} km² projection ${mb(fixedFirst + perKm2 * METRO_KM2)} MB gzip (assumes METRO's per-km² overview, backbone and index bytes equal today's grid's)`,
   );
-  const coarseGz = gzLength(coarsePacked.data);
+  const coarseGz = gzLength(coarseBytes);
   console.log(
-    `terrain: ${mb(coarsePacked.data.length)} MB raw / ${mb(coarseGz)} MB gzip (whole ${CCOLS}x${CROWS} ${COARSE_CELL} m grid; ` +
+    `terrain: ${mb(coarseBytes.length)} MB raw / ${mb(coarseGz)} MB gzip (whole ${CCOLS}x${CROWS} ${COARSE_CELL} m grid; ` +
       `the ${COLS}x${ROWS} 2 m detail rides in the tiles, ${mb(tileTerrainRaw)} MB raw)`,
   );
   console.log(
@@ -1376,8 +1344,8 @@ async function main() {
       `resident ring ${resident.length} tiles ${mb(residentBytes)} MB gzip; deferred core ${mb(tileGzTotal - residentBytes)} MB gzip`,
   );
   console.log(
-    `districts: ${districtList.length} at ${CELL_M} m, ${mb(districtGzTotal)} MB gzip total (max ${kb(Math.max(...districtList.map((d) => d.bytes)))} KB), ` +
-      `${districtRoads} road entries for ${streets.roads.length} roads; resident ${residentDistricts.map((d) => d.id).join(' ')} ${mb(residentDistrictBytes)} MB gzip`,
+    `districts: ${districtList.length} at ${CELL_M} m, ${mb(districts.gzTotal)} MB gzip total (max ${kb(Math.max(...districtList.map((d) => d.bytes)))} KB), ` +
+      `${districts.roads} road entries for ${streets.roads.length} roads; resident ${residentDistricts.map((d) => d.id).join(' ')} ${mb(residentDistrictBytes)} MB gzip`,
   );
   console.log(`deferred: far.bin ${mb(farGz.length)} MB gzip, region.bin ${mb(regionGz.length)} MB gzip (fetched after the near ring)`);
   // Neither the vector map nor the sign atlases load at boot: their chunks follow the views and the tiles.

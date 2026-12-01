@@ -81,13 +81,16 @@ function seaSkirt(): THREE.Mesh {
  * tile, frustum-culled and switched off past its draw distance. `steps` decodes the tiles one per
  * step, so the caller spreads the layer over frames. The material uses this module's haze instead
  * of the scene fog, so distance stays readable all the way to the horizon; the ground ships smooth
- * normals, the buildings are flat-shaded.
+ * normals, the buildings are flat-shaded. `holes` are squares the streamed city now covers (a
+ * metro join's cells, MapMeta.farHoles): the layer's fragments there are discarded, to the pixel,
+ * whichever far tile they belong to.
  */
-export function createFarField(layer: PackedLayerMeta, bin: ArrayBuffer, gradient: THREE.Texture) {
+export function createFarField(layer: PackedLayerMeta, bin: ArrayBuffer, gradient: THREE.Texture, holes: readonly { x0: number; z0: number; x1: number; z1: number }[] = []) {
   const group = new THREE.Group();
   group.name = 'farfield';
   // three honours flatShading on any lit material; MeshToonMaterial's parameter type omits it.
   const material = Object.assign(flatMaterial(gradient, { fog: false }), { flatShading: !layer.normals });
+  const inHole = holes.map((h) => `(p.x >= ${h.x0.toFixed(1)} && p.x < ${h.x1.toFixed(1)} && p.y >= ${h.z0.toFixed(1)} && p.y < ${h.z1.toFixed(1)})`).join(' || ');
   material.onBeforeCompile = (shader) => {
     dequantize(shader, layer);
     shader.uniforms.hazeColor = haze.color;
@@ -95,7 +98,16 @@ export function createFarField(layer: PackedLayerMeta, bin: ArrayBuffer, gradien
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <fog_pars_fragment>', FAR_HAZE_PARS)
       .replace('#include <fog_fragment>', FAR_HAZE);
+    if (!inHole) return;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec2 vFarWorld;')
+      .replace('#include <project_vertex>', '#include <project_vertex>\n\tvFarWorld = (modelMatrix * vec4(transformed, 1.0)).xz;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>\nvarying vec2 vFarWorld;\nbool farHole(vec2 p) { return ${inHole}; }`)
+      .replace('#include <clipping_planes_fragment>', '#include <clipping_planes_fragment>\n\tif (farHole(vFarWorld)) discard;');
   };
+  // The holes are baked into the shader source: programs with different holes must not share.
+  if (inHole) material.customProgramCacheKey = () => `farfield-holes:${inHole}`;
   const words = unitWords(bin, layer);
   const bounds = unitBounds(bin, layer);
   const units = new UnitMeshes();
