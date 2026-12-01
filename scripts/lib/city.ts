@@ -18,7 +18,7 @@ import { ARENA, blockText, inArea, LANDMARK_CLEARINGS, LANDMARK_WAYS, MASSINGS, 
 import { downtownStructures, TOWER_WAYS, type Piece, type PieceFacade } from './downtown.ts';
 import { poiSigns } from './routes.ts';
 import { speciesOf } from './species.ts';
-import type { Road } from './streets.ts';
+import { alongStart, type Road } from './streets.ts';
 
 /** Hand-built massings by the OSM way they stand in for. */
 const MASSING = new Map(MASSINGS.map((m) => [m.way, m]));
@@ -2356,7 +2356,10 @@ export function placeTrees(
 
   for (const road of roads) {
     if (road.bridge || road.rank < 2 || road.rank > 4 || !road.name) continue;
-    let travelled = 0;
+    // A metro cell build counts from the way's first node and numbers stations along the whole
+    // way (alongStart); today's map starts each clipped run at 0.
+    const at = alongStart(road, 12);
+    let travelled = at.travelled;
     for (let i = 1; i < road.pts.length; i++) {
       const [ax, az] = road.pts[i - 1];
       const [bx, bz] = road.pts[i];
@@ -2369,7 +2372,7 @@ export function placeTrees(
       if (road.sidewalk === 0) continue;
       const off = road.width / 2 + Math.min(1.3, road.sidewalk * 0.4);
       for (const side of [1, -1]) {
-        reseed(road.way.id, i * 2 + (side > 0 ? 1 : 0), 1);
+        reseed(road.way.id, (i + at.base) * 2 + (side > 0 ? 1 : 0), 1);
         // ~1 street tree per 60 m per side on the arterials: OSM splits a street into many short
         // ways and each run used to restart the metre count, so the old 1-in-3 dice planted a
         // tree at almost every way joint and spent the whole city canopy budget on curbs. House
@@ -2379,7 +2382,7 @@ export function placeTrees(
         const z = bz + dx * off * side + dz * along;
         const yard = land.score(x, z) >= LAND_HOUSE_SHARE;
         if (rnd() > (yard ? 0.5 : 0.22)) continue;
-        push(x, z, road.way.id * 31 + i * 2 + side, 0.06, Math.atan2(dx, dz), yard ? 1.1 : 1);
+        push(x, z, road.way.id * 31 + (i + at.base) * 2 + side, 0.06, Math.atan2(dx, dz), yard ? 1.1 : 1);
       }
     }
   }

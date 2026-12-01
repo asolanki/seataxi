@@ -14,6 +14,7 @@
 import * as THREE from 'three';
 import { MeshData, X0, Z0, CELL, COLS, ROWS, LAKE_LEVEL, smoothstep, sampleGrid, type OsmWay, type Tags, type Ring, wayRing, pointInRing, ringBounds } from './mapdata.ts';
 import { AREA, REGION } from '../area.ts';
+import { OWNER } from './tiling.ts';
 import {
   auditLaneClearance, barrierRuns, BarrierRoadIndex, BarrierSoup, removeTrianglesByKind, stationNormal, sweepWall,
   type BarrierBan,
@@ -94,6 +95,12 @@ export interface Road {
   /** Resampled centerline (PROFILE_STEP apart) and its height. */
   pts: [number, number][];
   heights: number[];
+  /**
+   * Metro cell builds only (lib/tiling.ts OWNER): the way's resampled centreline before this run,
+   * cut off by the grid edge. Along-road spacing (alongStart) counts from the way's first OSM node,
+   * so a cell and its neighbour place the same lamps, street trees and route nodes.
+   */
+  lead?: [number, number][];
   /**
    * A deck's cross slope at each station (m of height per m toward its +n side), or absent for a
    * level deck. Only a deck junction sets it: two sloped roads cross on one plane, so each rides
@@ -226,18 +233,28 @@ const IN_X = (x: number) => x > X0 + 4 && x < X0 + (COLS - 1) * CELL - 4;
 const IN_Z = (z: number) => z > Z0 + 4 && z < Z0 + (ROWS - 1) * CELL - 4;
 
 /** Overpass returns whole ways, so long streets run far past the map: keep only in-bounds runs. */
-function clipRuns(pts: [number, number][]): [number, number][][] {
-  const runs: [number, number][][] = [];
+function clipRuns(pts: [number, number][]): { run: [number, number][]; start: number }[] {
+  const runs: { run: [number, number][]; start: number }[] = [];
   let run: [number, number][] = [];
-  for (const p of pts) {
-    if (IN_X(p[0]) && IN_Z(p[1])) run.push(p);
-    else if (run.length) {
-      runs.push(run);
-      run = [];
+  pts.forEach((p, i) => {
+    if (IN_X(p[0]) && IN_Z(p[1])) {
+      run.push(p);
+      return;
     }
-  }
-  if (run.length) runs.push(run);
-  return runs.filter((r) => r.length >= 2);
+    if (run.length) runs.push({ run, start: i - run.length });
+    run = [];
+  });
+  if (run.length) runs.push({ run, start: pts.length - run.length });
+  return runs.filter((r) => r.run.length >= 2);
+}
+
+/** A way's resampled centerline and its in-map runs with their first index in that line. */
+function wayRuns(way: OsmWay, nodes: Map<number, [number, number]>, shared?: ReadonlySet<number>) {
+  const ids = way.nodes.filter((id) => nodes.has(id));
+  const raw = ids.map((id) => nodes.get(id)!);
+  if (raw.length < 2) return { line: [], runs: [] };
+  const line = resample(shared && ROUNDED.test(way.tags.highway ?? '') ? roundCorners(raw, (i) => shared.has(ids[i])) : raw);
+  return { line, runs: clipRuns(line) };
 }
 
 /**
@@ -245,11 +262,27 @@ function clipRuns(pts: [number, number][]): [number, number][][] {
  * nodes more than one roadway uses), a ramp's corners are rounded around them (roundCorners).
  */
 export function centerlineRuns(way: OsmWay, nodes: Map<number, [number, number]>, shared?: ReadonlySet<number>): [number, number][][] {
-  const ids = way.nodes.filter((id) => nodes.has(id));
-  const raw = ids.map((id) => nodes.get(id)!);
-  if (raw.length < 2) return [];
-  const line = shared && ROUNDED.test(way.tags.highway ?? '') ? roundCorners(raw, (i) => shared.has(ids[i])) : raw;
-  return clipRuns(resample(line));
+  return wayRuns(way, nodes, shared).runs.map((r) => r.run);
+}
+
+/**
+ * Along-road spacing for a road: the counter value, the placements already made and the index
+ * offset at the road's first point. Today's map starts every run fresh (travelled = `initial`);
+ * a metro cell build replays the way's lead first, so the answer does not depend on where this
+ * build's grid cut the way.
+ */
+export function alongStart(road: Road, spacing: number, initial = 0): { travelled: number; placed: number; base: number } {
+  if (!road.lead?.length) return { travelled: initial, placed: 0, base: 0 };
+  const pts = [...road.lead, road.pts[0]];
+  let travelled = initial;
+  let placed = 0;
+  for (let i = 1; i < pts.length; i++) {
+    travelled += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]) || 1;
+    if (travelled < spacing) continue;
+    travelled = 0;
+    placed++;
+  }
+  return { travelled, placed, base: road.lead.length };
 }
 
 export const endKey = (x: number, z: number) => `${Math.round(x)},${Math.round(z)}`;
@@ -266,7 +299,8 @@ export function buildRoads(ways: OsmWay[], nodes: Map<number, [number, number]>)
   for (const way of ways) {
     if (!isDrivable(way.tags)) continue;
     const layer = Number.parseInt(way.tags.layer ?? '0', 10);
-    for (const run of centerlineRuns(way, nodes, shared)) {
+    const { line, runs } = wayRuns(way, nodes, shared);
+    for (const { run, start } of runs) {
       roads.push({
         way,
         name: way.tags.name ?? '',
@@ -278,6 +312,7 @@ export function buildRoads(ways: OsmWay[], nodes: Map<number, [number, number]>)
         sidewalk: SIDEWALK[way.tags.highway] ?? 3,
         bike: bikeSides(way.tags),
         pts: run,
+        ...(OWNER && start > 0 ? { lead: line.slice(0, start) } : {}),
         heights: [],
       });
     }
@@ -921,8 +956,8 @@ const OVERLAP_GRADE = 0.1;
  *    https://en.wikipedia.org/wiki/George_Washington_Memorial_Bridge
  *  - Ship Canal Bridge 182 ft (55.5 m) above the canal:
  *    https://en.wikipedia.org/wiki/Ship_Canal_Bridge
- *  - Fremont 30 ft (9.1 m), University 42.5 ft (13.0 m), Montlake 46 ft (14.0 m) vessel
- *    clearance under the closed span, so the deck top is one fascia above it:
+ *  - Fremont 30 ft (9.1 m), University 42.5 ft (13.0 m), Montlake 46 ft (14.0 m), Ballard 44 ft
+ *    (13.4 m) vessel clearance under the closed span, so the deck top is one fascia above it:
  *    https://seattle.gov/transportation/projects-and-programs/programs/bridges-stairs-and-other-structures/bridges
  *  - Portage Bay Bridge: 38.62 ft (11.77 m) minimum vertical clearance to the girder, normal high
  *    water 18.72 ft, top of roadway 57.34 ft NAVD88 (USCG Public Notice 2-23, new bridge):
@@ -935,6 +970,7 @@ const DECK_OVER_WATER: { match: RegExp; above: number }[] = [
   { match: /Fremont Bridge/, above: 9.1 + DECK_FASCIA },
   { match: /University Bridge/, above: 12.95 + DECK_FASCIA },
   { match: /Montlake Bridge/, above: 14.0 + DECK_FASCIA },
+  { match: /Ballard Bridge/, above: 13.4 + DECK_FASCIA },
   { match: /Portage Bay Viaduct/, above: 11.77 },
   { match: /Evergreen Point Floating Bridge/, above: 6.1 },
 ];
@@ -4138,8 +4174,9 @@ export function placeFurniture(
   const lamps: Post[] = [];
   for (const road of roads) {
     if (road.bridge || road.rank < 2 || road.sidewalk === 0) continue;
-    let travelled = 0;
-    let side = 1;
+    const at = alongStart(road, LAMP_SPACING);
+    let travelled = at.travelled;
+    let side = at.placed % 2 ? -1 : 1;
     for (let i = 1; i < road.pts.length; i++) {
       const [ax, az] = road.pts[i - 1];
       const [bx, bz] = road.pts[i];
@@ -4162,8 +4199,9 @@ export function placeFurniture(
   if (freeways) {
     for (const road of roads) {
       if (!freeways.has(road) || !road.heights.length) continue;
-      let travelled = 26;
-      let side = 1;
+      const at = alongStart(road, FREEWAY_LAMP_SPACING, 26);
+      let travelled = at.travelled;
+      let side = at.placed % 2 ? -1 : 1;
       for (let i = 1; i < road.pts.length; i++) {
         const [ax, az] = road.pts[i - 1];
         const [bx, bz] = road.pts[i];
