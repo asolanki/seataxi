@@ -37,7 +37,7 @@ const AIR_GRAVITY_EASE = 0.15; // s
 /** Player air control: a pitch lean (rad of offset from the flight path) and a yaw rate (rad/s). */
 const AIR_PITCH_LEAN = 0.45;
 const AIR_PITCH_RATE = 0.9; // rad/s the lean builds while the stick is held
-const AIR_YAW_RATE = 1.3;
+const AIR_YAW_RATE = 0.6;
 /** Roll into a yaw input, like a board leaning into a spin (rad at full steer). */
 const AIR_ROLL_LEAN = 0.18;
 /** Attitude limits in the air relative to the flight path: the car never tumbles on its own. */
@@ -246,7 +246,7 @@ export interface CarTelemetry {
   landings: number;
   landSpeed: number;
   /** Where the car will come down, predicted while airborne. */
-  landAt: THREE.Vector3;
+  landAt: { x: number; y: number; z: number };
 }
 
 /** Velocity jolts the car's own tires didn't cause, since the last takeJolts(). */
@@ -343,7 +343,7 @@ export class Car {
   readonly telemetry: CarTelemetry = {
     speed: 0, forwardSpeed: 0, throttle: 0, braking: false, boosting: false, drifting: false, slipSpeed: 0, slipAngle: 0, grounded: 0, torque: 0,
     rear: [{ x: 0, y: 0, z: 0, grounded: false }, { x: 0, y: 0, z: 0, grounded: false }],
-    airTime: 0, wheelSpin: 0, scrape: 0, landings: 0, landSpeed: 0, landAt: new THREE.Vector3(),
+    airTime: 0, wheelSpin: 0, scrape: 0, landings: 0, landSpeed: 0, landAt: { x: 0, y: 0, z: 0 },
   };
 
   // Scratch values reused every step.
@@ -952,20 +952,21 @@ export class Car {
     let px = this.pos.x;
     let py = this.pos.y - TOUCH_DROP;
     let pz = this.pos.z;
-    land.set(px + v.x, py, pz + v.z);
+    land.x = px + v.x; land.y = py; land.z = pz + v.z;
     for (let i = 1; i <= ARC_CHORDS; i++) {
       const t = i * ARC_DT;
       const qx = this.pos.x + v.x * t;
       const qy = this.pos.y - TOUCH_DROP + v.y * t - 0.5 * g * t * t;
       const qz = this.pos.z + v.z * t;
       const len = Math.hypot(qx - px, qy - py, qz - pz);
-      const dir = { x: (qx - px) / len + 0.0001, y: (qy - py) / len, z: (qz - pz) / len + 0.0001 };
-      this.ray.origin = { x: px, y: py, z: pz };
-      this.ray.dir = dir;
-      const hit = this.physics.castRayAndGetNormal(this.ray, len, true, undefined, SOLID_GROUPS, undefined, body);
+      const o = this.arcRay.origin;
+      const dir = this.arcRay.dir;
+      o.x = px; o.y = py; o.z = pz;
+      dir.x = (qx - px) / len + 0.0001; dir.y = (qy - py) / len; dir.z = (qz - pz) / len + 0.0001;
+      const hit = this.physics.castRayAndGetNormal(this.arcRay, len, true, undefined, SOLID_GROUPS, undefined, body);
       if (hit) {
         tLand = (i - 1 + hit.timeOfImpact / len) * ARC_DT;
-        land.set(px + dir.x * hit.timeOfImpact, py + dir.y * hit.timeOfImpact, pz + dir.z * hit.timeOfImpact);
+        land.x = px + dir.x * hit.timeOfImpact; land.y = py + dir.y * hit.timeOfImpact; land.z = pz + dir.z * hit.timeOfImpact;
         this.landNormal.set(hit.normal.x, hit.normal.y, hit.normal.z);
         break;
       }
@@ -1007,6 +1008,7 @@ export class Car {
     return tLand;
   }
   private readonly landNormal = new THREE.Vector3(0, 1, 0);
+  private readonly arcRay = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 });
 
   /** Remember the hardest hit since the last takeJolts(), for sound and shake. */
   private noteHit(strength: number, kind: HitKind) {
