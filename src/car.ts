@@ -15,10 +15,10 @@ export const GRAVITY = 20;
 // ---- Airtime: the three numbers to tune after playing ------------------------------------------
 /**
  * Gravity while all four wheels are off the ground, as a share of GRAVITY. The ground keeps the
- * full 20 m/s² (handling, bumps and kerbs are unchanged); only a real launch floats. 0.42 gives
- * ~1.8 s off Madison westbound at 40 m/s; lower is floatier, 1 is the old heavy hop.
+ * full 20 m/s² (handling, bumps and kerbs are unchanged); only a real launch floats. 0.6 gives
+ * ~1.5 s off Madison westbound at 40 m/s and ~2.5 s at 55; lower is floatier, 1 is the old hop.
  */
-export const AIR_GRAVITY = 0.42;
+export const AIR_GRAVITY = 0.6;
 /**
  * At lift-off the car keeps this share of the vertical speed the ramp it left was giving it,
  * so a crest throws the car instead of the springs swallowing the kick. 0 = whatever the
@@ -42,6 +42,8 @@ const AIR_YAW_RATE = 1.3;
 const AIR_ROLL_LEAN = 0.18;
 /** Attitude limits in the air relative to the flight path: the car never tumbles on its own. */
 const AIR_PITCH_LIMIT = 0.6;
+/** The nose follows the flight path only this far (rad): a slow drop off a ledge is no nose dive. */
+const AIR_PATH_LIMIT = 0.42;
 /** Rate gain of the air attitude controller (1/s): how hard it damps wobble around the target. */
 const AIR_RATE_GAIN = 7;
 /** The last stretch before touchdown blends the target attitude onto the landing surface. */
@@ -151,7 +153,7 @@ const WALL_ROLL_DAMP = 4; // 1/s
 const HIT_BOUNCE = 0.2; // share of the normal speed handed back
 const HIT_BOUNCE_MAX = 6; // m/s
 /** Friction on the tangent speed (× normal impulse), eased in from the glance limit to ~40°. */
-const HIT_FRICTION = 0.55;
+const HIT_FRICTION = 0.3;
 const HIT_FRICTION_FULL = 0.85; // normal ÷ tangent speed (tan 40°) where friction is full
 /** Seconds of extra pitch/roll damping after a hit, and the yaw rate a hit may leave behind. */
 const HIT_SETTLE = 0.45;
@@ -164,17 +166,26 @@ const HIT_MIN_NORMAL = 3;
  * tree, a pole), slide the car off it instead of stopping it: rays along the travel direction
  * measure how much of the bumper overlaps, and the car is pushed sideways and yawed away.
  */
-const CLIP_OVERLAP = 0.75; // m of bumper: more than this and it is a real head-on
+const CLIP_OVERLAP = 0.85; // m of bumper: more than this and it is a real head-on
+const CLIP_REPORT = 0.3; // share of the velocity change reported: a clip is a brush, not a crash
 const CLIP_KEEP = 0.8; // share of the forward speed kept
 const CLIP_PUSH = 9; // 1/s: sideways speed per metre of overlap
-const CLIP_YAW = 1.1; // rad/s away from the obstacle
+const CLIP_YAW = 0.5; // rad/s away from the obstacle (more swings the tail into the corner)
 const CLIP_TIME = 0.3; // s the clip owns the contact (no head-on response while it slides off)
 const CLIP_REACH = 0.8; // m past the bumper the rays look
-const CLIP_RAYS = [-1, -0.75, -0.5, -0.25, 0, 0.25, 0.5, 0.75, 1]; // × half the swept width
+/** Clip rays across the swept width (× half of it), a sixth of it apart. */
+const CLIP_RAYS = [-1, -5 / 6, -4 / 6, -3 / 6, -2 / 6, -1 / 6, 0, 1 / 6, 2 / 6, 3 / 6, 4 / 6, 5 / 6, 1];
 /** Street furniture knocks the nose away from the pole (rad/s of yaw). */
 const PROP_TWITCH = 0.25;
 /** Kinds of hit, for sound and shake. */
 export type HitKind = 'wall' | 'car' | 'prop' | 'land' | 'scrape';
+/**
+ * Collision groups (membership << 16 | filter). The taxi and every ray that stands in for it
+ * (wheels, flight path, cameras) are group 1; knocked-over street furniture is group 2, and the
+ * two ignore each other, so debris tumbles off buildings and the road but never jolts the taxi.
+ */
+export const SOLID_GROUPS = 0x0001_fffd;
+export const DEBRIS_GROUPS = 0x0002_fffe;
 
 /** The flight is marched in this many chords of ARC_DT seconds to find the landing. */
 const ARC_CHORDS = 10;
@@ -254,7 +265,7 @@ export interface Jolts {
   kind: HitKind | null;
 }
 
-/** Street furniture the taxi ran through this step (see Surroundings.strike). */
+/** Street furniture the taxi ran through this step (see Surroundings.step). */
 export interface PropStrike {
   /** Share of horizontal speed it cost (0.03-0.1). */
   cost: number;
@@ -266,8 +277,11 @@ export interface PropStrike {
 export interface CarHooks {
   /** A kinematic body the taxi touched: if it is a traffic car, make it a dynamic body and say so. */
   knock?(collider: RAPIER.Collider): boolean;
-  /** Street furniture overlapping the taxi's footprint this step (each prop pays once), or null. */
-  strike?(x: number, z: number, fx: number, fz: number, vx: number, vz: number): PropStrike | null;
+  /**
+   * Every step: the world around the taxi gets to react (trunks, knocked furniture), and returns
+   * the street furniture the taxi's footprint ran into, or null.
+   */
+  props?(dt: number, x: number, z: number, fx: number, fz: number, vx: number, vz: number): PropStrike | null;
 }
 
 interface Wheel {
@@ -356,7 +370,8 @@ export class Car {
       RAPIER.ColliderDesc.cuboid(HALF.x, HALF.y, HALF.z)
         .setMassProperties(MASS, { x: 0, y: -COM_DROP, z: 0 }, INERTIA, { x: 0, y: 0, z: 0, w: 1 })
         .setFriction(0.15)
-        .setFrictionCombineRule(RAPIER.CoefficientCombineRule.Min),
+        .setFrictionCombineRule(RAPIER.CoefficientCombineRule.Min)
+        .setCollisionGroups(SOLID_GROUPS),
       this.body,
     );
 
@@ -435,7 +450,7 @@ export class Car {
     if (landing > 4) this.noteHit((landing * 0.4) / 15, 'land');
 
     // Street furniture snaps off: a share of the speed and a twitch away from the pole.
-    const strike = this.hooks.strike?.(this.pos.x, this.pos.z, fwd.x, fwd.z, lv.x, lv.z);
+    const strike = this.hooks.props?.(dt, this.pos.x, this.pos.z, fwd.x, fwd.z, lv.x, lv.z);
     if (strike) {
       const keep = 1 - strike.cost;
       body.setLinvel({ x: lv.x * keep, y: lv.y, z: lv.z * keep }, true);
@@ -500,7 +515,7 @@ export class Car {
       this.ray.origin = origin;
       // Rapier's heightfield misses perfectly vertical rays, so every ground ray leans slightly.
       this.ray.dir = { x: -up.x + 0.006, y: -up.y, z: -up.z + 0.006 };
-      const hit = this.physics.castRayAndGetNormal(this.ray, RAY_LENGTH, true, undefined, undefined, undefined, body);
+      const hit = this.physics.castRayAndGetNormal(this.ray, RAY_LENGTH, true, undefined, SOLID_GROUPS, undefined, body);
       const prev = w.compression;
       w.grounded = hit !== null;
       if (!hit) {
@@ -634,7 +649,8 @@ export class Car {
       this.wallTorque.copy(right).multiplyScalar(-pitchRate * INERTIA.x * k).addScaledVector(fwd, -rollRate * INERTIA.z * k);
       body.applyTorqueImpulse(this.wallTorque, true);
       const v = body.linvel();
-      if (v.y > WALL_PLANT * 3) body.applyImpulse({ x: 0, y: (WALL_PLANT * 3 - v.y) * MASS, z: 0 }, true);
+      const lift = this.plantedLift(v.x, v.z) + WALL_PLANT * 2;
+      if (v.y > lift) body.applyImpulse({ x: 0, y: (lift - v.y) * MASS, z: 0 }, true);
     }
 
     // Telemetry for effects, audio and scoring.
@@ -706,12 +722,12 @@ export class Car {
     if (steepness < WALL_SHALLOW && prevTangent > 1 && (ptx * this.fwd.x + ptz * this.fwd.z) / prevTangent > 0.5) {
       return this.slide(dt, steer, nx, nz, ptx / prevTangent, ptz / prevTangent, prevTangent, report);
     }
-    // A slow lean on the wall, or a clip still sliding off its corner, stays with the solver.
-    if (-pvn < HIT_MIN_NORMAL || this.clipTime > 0) {
-      return Math.hypot(lv.x, lv.z) > prevSpeed * 0.72 ? report : null;
-    }
+    // A slow lean on the wall stays with the solver.
+    if (-pvn < HIT_MIN_NORMAL) return Math.hypot(lv.x, lv.z) > prevSpeed * 0.72 ? report : null;
+    // A clip keeps sliding off its corner; while it does, anything else is the solver's.
     const clip = this.measureClip(wall, prev.x / prevSpeed, prev.z / prevSpeed);
     if (clip !== 0) return this.clipOff(clip, prev.x / prevSpeed, prev.z / prevSpeed, prevSpeed);
+    if (this.clipTime > 0) return Math.hypot(lv.x, lv.z) > prevSpeed * 0.72 ? report : null;
 
     // Rebound: the face hands back a share of the normal speed and friction eats tangent speed,
     // more the squarer the hit. Flat and planted: pitch and roll are killed, no lift survives.
@@ -721,7 +737,7 @@ export class Car {
     const keep = prevTangent > 1e-3 ? Math.max(0, prevTangent - friction * (vin + out)) / prevTangent : 0;
     const vx = nx * out + ptx * keep;
     const vz = nz * out + ptz * keep;
-    this.body.setLinvel({ x: vx, y: Math.min(lv.y, prev.y, WALL_PLANT), z: vz }, true);
+    this.body.setLinvel({ x: vx, y: Math.min(lv.y, prev.y, this.plantedLift(vx, vz)), z: vz }, true);
     this.keepYawOnly(HIT_MAX_YAW);
     this.hitSettle = HIT_SETTLE;
     return Math.hypot(vx - prev.x, vz - prev.z);
@@ -784,8 +800,9 @@ export class Car {
     // taxi is riding the barrier. Nudge off the face and kill the lift, but leave roll to the
     // suspension — an extra righting torque here was enough to flip the car over the wall.
     if (this.telemetry.grounded > 0) {
-      const lift = body.linvel().y;
-      if (lift > WALL_PLANT) body.applyImpulse({ x: 0, y: (WALL_PLANT - lift) * MASS, z: 0 }, true);
+      const v = body.linvel();
+      const most = this.plantedLift(v.x, v.z);
+      if (v.y > most) body.applyImpulse({ x: 0, y: (most - v.y) * MASS, z: 0 }, true);
       body.applyImpulse({ x: nx * WALL_PUSH * MASS, y: 0, z: nz * WALL_PUSH * MASS }, true);
       const av = body.angvel();
       const rollRate = av.x * this.fwd.x + av.y * this.fwd.y + av.z * this.fwd.z;
@@ -838,28 +855,42 @@ export class Car {
       inner = Math.min(inner, Math.abs(o));
     }
     if (side === 0) return 0;
-    const overlap = width - inner + 0.15;
+    // The obstacle's edge is somewhere in the half-gap inside the innermost ray that hit it.
+    const overlap = width - inner + width / 12 + 0.05;
     return overlap > CLIP_OVERLAP ? 0 : side * overlap;
   }
   private clipTarget = -1;
   private readonly onlyClipTarget = (c: RAPIER.Collider) => c.handle === this.clipTarget;
 
-  /** Corner clip: slide off sideways, yaw away, keep most of the forward speed (see collide). */
+  /**
+   * Corner clip: step the car sideways off the corner (by the measured overlap, so the solver
+   * has nothing left to stop), keep most of the forward speed with a shove away from it, and
+   * yaw the nose away (see collide).
+   */
   private clipOff(clip: number, dx: number, dz: number, prevSpeed: number): number {
     const prev = this.lastVel;
     const side = Math.sign(clip);
     const rx = -dz;
     const rz = dx;
+    const t = this.body.translation();
+    this.body.setTranslation({ x: t.x - rx * clip, y: t.y, z: t.z - rz * clip }, true);
     const push = THREE.MathUtils.clamp(Math.abs(clip) * CLIP_PUSH, 2, 6);
-    const along = prevSpeed * CLIP_KEEP;
+    // A second bite at the same corner (the clip is still running) costs no more speed.
+    const along = prevSpeed * (this.clipTime > 0 ? 1 : CLIP_KEEP);
     const vx = dx * along - rx * side * push;
     const vz = dz * along - rz * side * push;
-    this.body.setLinvel({ x: vx, y: Math.min(this.body.linvel().y, prev.y, WALL_PLANT), z: vz }, true);
+    this.body.setLinvel({ x: vx, y: Math.min(this.body.linvel().y, prev.y, this.plantedLift(vx, vz)), z: vz }, true);
     // An obstacle on the right turns the nose left (positive yaw), and vice versa.
     this.body.setAngvel({ x: 0, y: side * CLIP_YAW, z: 0 }, true);
     this.clipTime = CLIP_TIME;
     this.hitSettle = HIT_SETTLE * 0.6;
-    return Math.hypot(vx - prev.x, vz - prev.z) * 0.5;
+    return Math.hypot(vx - prev.x, vz - prev.z) * CLIP_REPORT;
+  }
+
+  /** Most upward speed (m/s) a hit may leave at (vx, vz): the climb of the road under the wheels, plus WALL_PLANT. */
+  private plantedLift(vx: number, vz: number): number {
+    const g = this.groundNormal;
+    return Math.max(0, -(g.x * vx + g.z * vz) / g.y) + WALL_PLANT;
   }
 
   /** Keep only the yaw part of the spin (capped): an impact must not pitch or roll the car. */
@@ -873,21 +904,21 @@ export class Car {
   /**
    * A kinematic traffic car we are touching becomes a dynamic body (traffic owns that), so the
    * crash is settled by the solver between two real masses. True if one was knocked this step.
+   * The body changes type outside the contact query: Rapier's world is borrowed inside it.
    */
   private knockTraffic(): boolean {
     if (!this.hooks.knock) return false;
-    this.knocked = false;
+    this.knockTarget = null;
     this.physics.contactPairsWith(this.collider, this.visitKnock);
-    return this.knocked;
+    return this.knockTarget !== null && this.hooks.knock(this.knockTarget);
   }
-  private knocked = false;
+  private knockTarget: RAPIER.Collider | null = null;
   private knockOther: RAPIER.Collider | null = null;
   private readonly visitKnockManifold = (m: RAPIER.TempContactManifold) => {
-    if (this.knocked || m.numContacts() === 0) return;
-    if (this.hooks.knock!(this.knockOther!)) this.knocked = true;
+    if (m.numContacts() > 0) this.knockTarget = this.knockOther;
   };
   private readonly visitKnock = (other: RAPIER.Collider) => {
-    if (this.knocked || !other.parent()?.isKinematic()) return;
+    if (this.knockTarget || !other.parent()?.isKinematic()) return;
     this.knockOther = other;
     this.physics.contactPair(this.collider, other, this.visitKnockManifold);
   };
@@ -931,7 +962,7 @@ export class Car {
       const dir = { x: (qx - px) / len + 0.0001, y: (qy - py) / len, z: (qz - pz) / len + 0.0001 };
       this.ray.origin = { x: px, y: py, z: pz };
       this.ray.dir = dir;
-      const hit = this.physics.castRayAndGetNormal(this.ray, len, true, undefined, undefined, undefined, body);
+      const hit = this.physics.castRayAndGetNormal(this.ray, len, true, undefined, SOLID_GROUPS, undefined, body);
       if (hit) {
         tLand = (i - 1 + hit.timeOfImpact / len) * ARC_DT;
         land.set(px + dir.x * hit.timeOfImpact, py + dir.y * hit.timeOfImpact, pz + dir.z * hit.timeOfImpact);
@@ -945,11 +976,12 @@ export class Car {
 
     // Flight path angle along the heading; a car falling straight down just stays level.
     const along = v.x * fwd.x + v.z * fwd.z;
-    const path = Math.abs(along) < 4 ? 0 : along > 0 ? Math.atan2(v.y, along) : -Math.atan2(v.y, -along);
+    const path = THREE.MathUtils.clamp(Math.abs(along) < 4 ? 0 : along > 0 ? Math.atan2(v.y, along) : -Math.atan2(v.y, -along), -AIR_PATH_LIMIT, AIR_PATH_LIMIT);
     this.airLean = THREE.MathUtils.clamp(this.airLean + (input.brake - input.throttle) * AIR_PITCH_RATE * dt, -AIR_PITCH_LEAN, AIR_PITCH_LEAN);
     let pitchTarget = THREE.MathUtils.clamp(path + this.airLean, path - AIR_PITCH_LIMIT, path + AIR_PITCH_LIMIT);
     let rollTarget = input.steer * AIR_ROLL_LEAN;
-    const near = 1 - THREE.MathUtils.smoothstep(tLand, 0.06, AIR_LAND_BLEND);
+    // A wall or a building ahead is not a landing: only drivable ground sets the touchdown attitude.
+    const near = this.landNormal.y > 0.7 ? 1 - THREE.MathUtils.smoothstep(tLand, 0.06, AIR_LAND_BLEND) : 0;
     if (near > 0) {
       const n = this.landNormal;
       const fl = Math.hypot(fwd.x, fwd.z) || 1;
@@ -1059,7 +1091,7 @@ export class Car {
     const p = this.safe.position;
     this.ray.origin = { x: p.x, y: p.y + 3, z: p.z };
     this.ray.dir = { x: 0.006, y: -1, z: 0.006 };
-    const hit = this.physics.castRay(this.ray, 1200, true, undefined, undefined, undefined, this.body);
+    const hit = this.physics.castRay(this.ray, 1200, true, undefined, SOLID_GROUPS, undefined, this.body);
     const y = (hit ? p.y + 3 - hit.timeOfImpact : p.y) + 1.2;
     const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), this.safe.yaw);
     this.body.setTranslation({ x: p.x, y, z: p.z }, true);

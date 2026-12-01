@@ -266,7 +266,8 @@ results.onSign = (raw) => {
 };
 const stunts = new StuntTracker();
 const override = new Override();
-const surroundings = new Surroundings(map.tables.props, streetTables, physics, streets);
+const surroundings = new Surroundings(map.tables.props, streetTables, physics, streets, map.meta.signs, scene);
+car.hooks = { knock: (c) => traffic.knock(c), props: (...a) => surroundings.step(...a) };
 /** Every dollar (and second) in or out, one line each: see ledger.ts. */
 const moneyFeed = new LedgerFeed(document.getElementById('ledger')!);
 /** Route optimizations sold this shift, for the statement. */
@@ -1020,6 +1021,7 @@ renderer.setAnimationLoop((now) => {
   sound.drifting = t.drifting; sound.grounded = t.grounded > 0;
   sound.rain = weather.rain; sound.wet = weather.wet;
   sound.boosting = t.boosting;
+  Object.assign(sound, { airborne: t.grounded === 0, wheelSpin: t.wheelSpin, scrape: t.scrape });
   boostFX.update(dt, t.boosting, t.speed);
   car.setBoost(t.boosting);
   if (t.boosting && !wasBoosting) juice.kick(0.25); // ignition shove
@@ -1028,12 +1030,12 @@ renderer.setAnimationLoop((now) => {
   reversing = reversing ? t.forwardSpeed < REVERSE_OFF : t.forwardSpeed < REVERSE_ON;
   input.setCues({ reversing, charge: override.charge, boosting: t.boosting });
   audio.update(dt, sound);
-  if (!paused && (jolts.impact > 1 || jolts.landing > 4)) audio.impact(Math.max(jolts.impact, jolts.landing * 0.4) / 15);
-  if (!paused && (jolts.impact > 1 || jolts.landing > 4)) {
-    input.rumble(Math.min(1, Math.max(jolts.impact, jolts.landing * 0.4) / 12), 180);
+  // Every hit carries its strength (0..1) and kind: a curb tap ≈0.1, a wall at speed 1.
+  if (!paused && jolts.hit > 0.06) {
+    audio.impact(jolts.hit);
+    input.rumble(Math.min(1, jolts.hit * 1.25), 180);
+    juice.kick(jolts.kind === 'land' ? Math.min(0.8, jolts.hit * 1.25) : jolts.hit);
   }
-  if (!paused && jolts.impact > 1) juice.kick(Math.min(1, jolts.impact / 15)); // curb tap ≈0.15, wall = 1
-  if (!paused && jolts.landing > 4) juice.kick(Math.min(0.8, jolts.landing / 30));
   effectTime += dt;
   profiler.section('challenges');
   challenges.update(flying ? 0 : dt, camera.position, effectTime);
