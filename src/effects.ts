@@ -222,6 +222,19 @@ class Smoke {
     this.offset.needsUpdate = true;
     this.data.needsUpdate = true;
   }
+
+  /** A touchdown: a ring of dust kicked out sideways from both rear tires. */
+  puff(t: CarTelemetry, count: number) {
+    for (let k = 0; k < count; k++) {
+      const i = this.next;
+      this.next = (i + 1) % SMOKE_PARTICLES;
+      const w = t.rear[k % 2];
+      const a = Math.random() * Math.PI * 2;
+      this.offset.setXYZ(i, w.x + Math.cos(a) * 0.4, w.y + 0.15, w.z + Math.sin(a) * 0.4);
+      this.vel.set([Math.cos(a) * (2 + Math.random() * 2.5), 0.4 + Math.random() * 0.8, Math.sin(a) * (2 + Math.random() * 2.5)], i * 3);
+      this.age[i] = SMOKE_LIFE * 0.25; // starts a little grown: a puff, not a trickle
+    }
+  }
 }
 
 /**
@@ -309,10 +322,16 @@ class StreetGlow {
   }
 }
 
+/** Landing dust: puffs per m/s of landing speed, and the smallest landing that kicks any up. */
+const DUST_PER_SPEED = 1.6;
+const DUST_MIN_SPEED = 3;
+const DUST_MAX = 28;
+
 export class TireEffects {
   private readonly skids = new SkidMarks();
   private readonly smoke = new Smoke();
   private readonly glow: StreetGlow;
+  private landings = 0;
 
   constructor(scene: THREE.Scene) {
     scene.add(this.skids.mesh, this.smoke.mesh);
@@ -320,6 +339,10 @@ export class TireEffects {
   }
 
   update(dt: number, telemetry: CarTelemetry, now: number) {
+    if (telemetry.landings !== this.landings) {
+      this.landings = telemetry.landings;
+      if (telemetry.landSpeed > DUST_MIN_SPEED) this.smoke.puff(telemetry, Math.min(DUST_MAX, Math.round(telemetry.landSpeed * DUST_PER_SPEED)));
+    }
     this.skids.update(telemetry, now);
     this.smoke.update(dt, telemetry);
     this.glow.update();
