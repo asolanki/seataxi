@@ -51,6 +51,12 @@ const LOCK = '/tmp/seataxi-build.lock';
  * beach to the Eastside ridges is -5..150 m; the margin covers the seabed and Cougar Mountain.
  */
 const HEIGHT_RANGE = '-50,450';
+/**
+ * Tree keep fractions (fixed, yard, canopy, general) every cell build uses: today's map's own, as
+ * `TREE_KEEP_LOG=1 pnpm map:build` printed them on 2026-11-30 (30409/21357/13702/18892 candidates
+ * against the 25k/20.5k/52k whole-map budgets). A cell cannot derive them from its own count.
+ */
+const TREE_KEEP = '0.822125,0.959873,0.471099,0.004711';
 
 interface Built { name: string; owner: Rect; grid: Rect; wallS: number; rssMB: number; log: string }
 
@@ -94,7 +100,8 @@ async function timed(cmd: string, argv: string[], env: Record<string, string>, l
   if (code !== 0) throw new Error(`${cmd} ${argv.join(' ')} exited ${code}; log ${logFile}:\n${log.split('\n').slice(-25).join('\n')}`);
   // macOS: "  12.34 real ..." and "123456789  maximum resident set size" (bytes);
   // GNU time -v: "Elapsed (wall clock) time (h:mm:ss or m:ss): 1:02.03", "Maximum resident set size (kbytes): 123".
-  const wallS = mac ? Number(/([\d.]+) real/.exec(log)?.[1]) : (/Elapsed \(wall clock\) time .*: ([\d:.]+)/.exec(log)?.[1] ?? '0').split(':').reduce((s, v) => s * 60 + Number(v), 0);
+  // (anchored: the build log's bridge audit prints "deck 24.4 real -" too).
+  const wallS = mac ? Number(/^\s*([\d.]+) real\s+[\d.]+ user/m.exec(log)?.[1]) : (/Elapsed \(wall clock\) time .*: ([\d:.]+)/.exec(log)?.[1] ?? '0').split(':').reduce((s, v) => s * 60 + Number(v), 0);
   const rssMB = mac ? Number(/(\d+)\s+maximum resident set size/.exec(log)?.[1]) / 1e6 : Number(/Maximum resident set size \(kbytes\): (\d+)/.exec(log)?.[1]) / 1e3;
   return { wallS, rssMB, log: logFile };
 }
@@ -139,6 +146,7 @@ async function plan(name: string, owner: Rect, osm: URL | null, spawnAt: string 
     MAP_OWNER: [owner.x0, owner.z0, owner.x1, owner.z1].join(','),
     MAP_OUT: fileURLToPath(out),
     MAP_HEIGHT_RANGE: HEIGHT_RANGE,
+    MAP_TREE_KEEP: TREE_KEEP,
     // Core inputs (--inputs=core): today's osm.json and DEM from data/cache, no buildings.bin.
     MAP_CACHE: osm ? fileURLToPath(cache) : fileURLToPath(new URL('data/cache/', REPO)),
     ...(osm ? { MAP_OSM_PBF: fileURLToPath(osm), MAP_DEM: 'metro' } : {}),

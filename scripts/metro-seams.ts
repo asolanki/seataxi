@@ -27,6 +27,8 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { gunzipSync } from 'node:zlib';
 import { HALO_M } from './lib/metro.ts';
 import type { Rect } from './lib/tiling.ts';
+import { decodeBuildings, type BuildingRecord } from './lib/buildingdata.ts';
+import { project } from './lib/mapdata.ts';
 
 const REPO = new URL('../', import.meta.url);
 const OUT = new URL('scratch/metro/', REPO);
@@ -579,6 +581,37 @@ for (const r of regions) {
 }
 report.treeDensity = { worstRelative: worst, tiles: density };
 console.log(`  tree density per tile (cells/ref), worst ${(worst * 100).toFixed(1)}%: ${density.join(' ')}`);
+
+// Measured buildings (buildings.bin): each cell fetches lidar, NAIP and assessor data for its own
+// read rect. A height is a function of the footprint and its points, but NAIP roof colour is fitted
+// per ~300 m block of targets, so it can depend on which buildings the fetch saw.
+const measuredOf = async (b: Build) => {
+  const file = new URL(`data/cache/metro/build/${b.name}/buildings.bin`, REPO);
+  if (!existsSync(file)) return null;
+  return new Map(decodeBuildings(await readFile(file)).records.map((r) => [`${r.lon.toFixed(7)},${r.lat.toFixed(7)}`, r]));
+};
+const refMeasured = await measuredOf(ref);
+if (refMeasured) {
+  for (const [ci, cell] of cells.entries()) {
+    const mine = await measuredOf(cell);
+    if (!mine) continue;
+    const region = regions[ci];
+    let both = 0, onlyRef = 0, onlyCell = 0, colour = 0, maxTop = 0;
+    const inside = (r: BuildingRecord) => within(region, ...project(r.lon, r.lat));
+    for (const [k, r] of refMeasured) {
+      if (!inside(r)) continue;
+      const m = mine.get(k);
+      if (!m) { onlyRef++; continue; }
+      both++;
+      if (Number.isFinite(r.top) && Number.isFinite(m.top)) maxTop = Math.max(maxTop, Math.abs(r.top - m.top));
+      if (JSON.stringify(r.colour) !== JSON.stringify(m.colour)) colour++;
+    }
+    for (const [k, m] of mine) if (inside(m) && !refMeasured.has(k)) onlyCell++;
+    const line = `${cell.name} buildings.bin vs ${ref.name}: ${both} footprints in both, ${onlyRef} only in the reference, ${onlyCell} only in the cell, lidar top max Δ ${maxTop.toFixed(2)} m, roof colour differs on ${colour}`;
+    report[`${cell.name}.measured`] = { both, onlyRef, onlyCell, maxTop, colour };
+    console.log(line);
+  }
+}
 
 const lines = sharedLines(cells);
 const seamReport = [];
