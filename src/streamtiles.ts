@@ -763,7 +763,8 @@ export class StreamWorld implements HeightSampler {
   private readonly groundGrid: GroundGrid;
   private readonly pending = new Map<string, number>();
   private readonly inflight = new Set<string>();
-  private readonly ready: FetchedTile[] = [];
+  /** Downloaded tiles waiting for decode, by id (so `ensureDesired` does not fetch them again). */
+  private readonly ready = new Map<string, FetchedTile>();
   private readonly staged = new Map<string, StagedTile>();
   private readonly jobs: LoadJob[] = [];
   /** Shared by every layer: the same material objects the eager build used. */
@@ -1100,7 +1101,7 @@ export class StreamWorld implements HeightSampler {
       const dist = tileDistance(meta, size, this.focus.x, this.focus.y);
       const wasPending = this.pending.has(meta.id);
       if (dist <= this.loadRadius) {
-        if (!wasPending && !this.loaded.has(meta.id) && !this.inflight.has(meta.id)) this.pending.set(meta.id, dist);
+        if (!wasPending && !this.loaded.has(meta.id) && !this.inflight.has(meta.id) && !this.ready.has(meta.id) && !this.staged.has(meta.id)) this.pending.set(meta.id, dist);
         else if (wasPending) this.pending.set(meta.id, dist);
       } else if (wasPending && dist > this.loadRadius * QUEUE_SLACK) {
         this.pending.delete(meta.id);
@@ -1129,7 +1130,7 @@ export class StreamWorld implements HeightSampler {
       const size2 = this.map.tiles.size;
       const dist = tileDistance(meta, size2, this.focus.x, this.focus.y);
       this.fetchTile(meta)
-        .then((buffer) => this.ready.push({ meta, dist, buffer }))
+        .then((buffer) => { this.ready.set(meta.id, { meta, dist, buffer }); })
         .catch((error) => console.warn(`SeaTaxi: tile ${meta.id} failed to load`, error))
         .finally(() => this.inflight.delete(meta.id));
     }
@@ -1159,9 +1160,10 @@ export class StreamWorld implements HeightSampler {
         if (ms > 8 && this.slowSteps.length < 40) this.slowSteps.push({ label: `${job.tile} ${job.label}`, ms: +ms.toFixed(1) });
         continue;
       }
-      if (this.ready.length === 0) return;
-      this.ready.sort((a, b) => a.dist - b.dist);
-      const item = this.ready.shift()!;
+      let item: FetchedTile | null = null;
+      for (const candidate of this.ready.values()) if (!item || candidate.dist < item.dist) item = candidate;
+      if (!item) return;
+      this.ready.delete(item.meta.id);
       if (this.loaded.has(item.meta.id) || this.staged.has(item.meta.id)) continue;
       const size = this.map.tiles.size;
       if (tileDistance(item.meta, size, this.focus.x, this.focus.y) > this.unloadRadius) continue;
