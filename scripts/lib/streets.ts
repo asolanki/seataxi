@@ -404,6 +404,22 @@ const DIVIDED_MEDIAN = 1;
 const DIVIDED_CURVATURE = 1 / 1000;
 /** …over a box filter radius (m) of at least this: the ease takes four of them. */
 const DIVIDED_EASE_MIN = 10;
+/**
+ * Metro cell builds: one box filter radius (m) for every line, the one the largest shift on the map
+ * (4 m, I-90's carriageways west of 12th Ave S) needs. A line's own peak would make the ease depend
+ * on how far the line runs past this build's read area: Aurora Ave N south of N 85th St eased over
+ * 99 m in one cell and 124 m in its neighbour, and the road moved by up to 1.7 m between the two.
+ */
+const DIVIDED_EASE_CELL = Math.sqrt(4 / (4 * DIVIDED_CURVATURE));
+
+/** The box filter radius a line's shifts ease over: from its largest shift (DIVIDED_EASE_CELL in a cell build). */
+function easeRadius(plus: Float64Array, minus: Float64Array): number {
+  if (OWNER) return DIVIDED_EASE_CELL;
+  let peak = 0;
+  for (let k = 0; k < plus.length; k++) peak = Math.max(peak, plus[k], minus[k]);
+  return Math.max(DIVIDED_EASE_MIN, Math.sqrt(peak / (4 * DIVIDED_CURVATURE)));
+}
+
 /** Centrelines this close (m) cross rather than run beside each other: neither side is the one to push to. */
 const DIVIDED_CROSS = 0.5;
 /** Runs of one carriageway join only where it carries straight on, turning less than 60°. */
@@ -702,9 +718,7 @@ function splitCarriageways(roads: Road[], nodes: Map<number, [number, number]>) 
   const shift = new Map<DividedLine, { off: Float64Array; r: number }>();
   for (const [a, need] of needs) {
     const n = a.pts.length;
-    let peak = 0;
-    for (let k = 0; k < n; k++) peak = Math.max(peak, need.plus[k], need.minus[k]);
-    const r = Math.max(DIVIDED_EASE_MIN, Math.sqrt(peak / (4 * DIVIDED_CURVATURE)));
+    const r = easeRadius(need.plus, need.minus);
     const plus = easedShift(a.s, need.plus, r);
     const minus = easedShift(a.s, need.minus, r);
     const left = covered.get(a);
@@ -879,9 +893,7 @@ function splitCarriageways(roads: Road[], nodes: Map<number, [number, number]>) 
         minus[k] = Math.max(minus[k], rt[i]);
       }
     }
-    let peak = 0;
-    for (let k = 0; k < n; k++) peak = Math.max(peak, plus[k], minus[k]);
-    const ease = Math.max(DIVIDED_EASE_MIN, Math.sqrt(peak / (4 * DIVIDED_CURVATURE)));
+    const ease = easeRadius(plus, minus);
     const up = easedShift(s, plus, ease);
     const down = easedShift(s, minus, ease);
     // Its junctions move with it (the roads there ease back to their own lines). An end the map cut,
