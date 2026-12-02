@@ -12,6 +12,7 @@
  * OSM maps them only as parts), and the dimensions and materials from the sources cited with each.
  */
 import * as THREE from 'three';
+import { dicksStructures, DICKS_WAYS } from './dicks.ts';
 import { glyphRuns } from './landmarks.ts';
 import { project, signedArea, type Ring } from './mapdata.ts';
 
@@ -48,8 +49,9 @@ const SMITH = { shaft: 418140386, dome: 418140384, spire: 418140385 };
 /** 1201 Third: the shaft, crown and spire parts and the two crossed arm parts OSM stacks on the shaft. */
 const THIRD_1201 = { shaft: 331322649, crown: 331322650, spire: 331324934, armsEW: 331424981, armsNS: 488923802 };
 
+/** OSM ways the hand-built structures replace: the towers' parts and the Dick's buildings. */
 export const TOWER_WAYS = new Set([
-  ...Object.values(COLUMBIA), ...RAINIER_SQUARE_SLABS, ...Object.values(SMITH), ...Object.values(THIRD_1201),
+  ...Object.values(COLUMBIA), ...RAINIER_SQUARE_SLABS, ...Object.values(SMITH), ...Object.values(THIRD_1201), ...DICKS_WAYS,
 ]);
 
 // ---------- ring helpers ----------
@@ -353,7 +355,10 @@ function marketSign(ground: (x: number, z: number) => number): Structure {
   return { name: 'Public Market Center sign', way: 4217400413, base: [p(-clockR, 0), p(end, 0), p(end, -0.3)], pieces };
 }
 
-/** The hand-built structures, those whose OSM ways are present (a tower missing its ways is skipped). */
+/**
+ * The hand-built structures, those whose OSM ways are present (a tower missing its ways is
+ * skipped), and the three Dick's Drive-Ins (dicks.ts), which wind their own sections.
+ */
 export function downtownStructures(find: (id: number) => Ring | null, ground: (x: number, z: number) => number): Structure[] {
   const built = [columbiaCenter(find), rainierSquare(find), smithTower(find), thirdAvenue1201(find), marketSign(ground)].filter((t): t is Structure => !!t);
   // Wind every section like the extruder's walls (negative area), so faces point outward.
@@ -363,5 +368,5 @@ export function downtownStructures(find: (id: number) => Ring | null, ground: (x
       if (signedArea(first) > 0) p.sections = p.sections.map(({ y, ring }) => ({ y, ring: ring.slice().reverse() }));
     }
   }
-  return built;
+  return [...built, ...dicksStructures(ground)];
 }

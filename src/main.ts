@@ -167,11 +167,12 @@ const streetNext = document.getElementById('street-next')!;
 const heading = new THREE.Vector3();
 const effects = new TireEffects(scene);
 const router = new Router(graph);
-const game = new FareGame(router, map.meta.places);
+const dicks = map.meta.dicks ?? [];
+const game = new FareGame(router, map.meta.places, Math.random, dicks);
 const navigation = new Navigation(scene);
 const monorailTrains = new MonorailTrains(scene, map.meta.monorail ?? [], gradient);
 const ferries = new Ferries(scene, gradient);
-const streetLife = new StreetLife(scene, streetTables, map.tables.life, world.terrain, gradient);
+const streetLife = new StreetLife(scene, streetTables, map.tables.life, world.terrain, gradient, dicks.flatMap((d) => d.queues));
 /** Free drive (no shift): an ordinary weekday afternoon. */
 streetLife.setMix({ pedestrians: 130, scooters: 14, cyclists: 12, robots: 6, night: 0 });
 const traffic = new Traffic(scene, physics, streetTables, map.tables.traffic, world.terrain, gradient);
@@ -369,6 +370,7 @@ function logRide(r: RideReceipt) {
   });
   moneyFeed.ledger.add({ key: 'time', amount: r.timeBonus, unit: 's', reason: 'Time bonus', detail: `${'★'.repeat(r.stars)} drop-off` });
   if (r.cleaning) moneyFeed.ledger.add({ key: 'cleaning', amount: -r.cleaning, reason: 'Cleaning fee', detail: 'rider left rattled · billed at shift end' });
+  if (r.deluxe) moneyFeed.ledger.add({ key: 'deluxe', amount: 0, tone: 'note', reason: `Paid in Deluxe · $${r.deluxe.toFixed(2)} of the tips`, detail: 'dropped in the lot · non-cash compensation, still taxable' });
 }
 const startButton = document.getElementById('start-shift') as HTMLButtonElement;
 const muteButton = document.getElementById('mute') as HTMLButtonElement;
@@ -628,6 +630,7 @@ const leader = (label: string, value: string, cls = '') => `<div class="ln ${cls
 function receiptHtml(r: RideReceipt) {
   return `<div class="hd">SeaTaxi ★ Ride ${String(r.n).padStart(3, '0')}</div><div>${r.rider} → ${r.place}</div>` +
     leader('Fare', r.fare.toFixed(2)) + leader('Tips', r.tips.toFixed(2)) +
+    (r.deluxe ? leader('incl. 1 Deluxe', r.deluxe.toFixed(2)) : '') +
     (r.comfortFee ? leader('Comfort Routing™', r.comfortFee.toFixed(2)) + '<div>(route unchanged)</div>' : '') +
     leader('Rider paid', r.paid.toFixed(2)) + leader('SeaTaxi kept', r.kept.toFixed(2)) + leader('You', r.yours.toFixed(2), 'you') +
     `<div class="ft">${'★'.repeat(r.stars)}${'☆'.repeat(5 - r.stars)} · +${r.timeBonus}s<br>Thank you for your data</div>`;

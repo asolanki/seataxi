@@ -41,6 +41,7 @@ import { buildPassages, buildPiers, buildPortals, buildTrusses, buildTubes, rais
 import { buildBuildings, collectFootprints, footprintRaster, NEIGHBORHOODS, placeTrees, residentialLand, SHOPFRONT_AREA, StreetPoints, type ResidentialLand } from './lib/city.ts';
 import { buildLandmarks, LANDMARK_BUILDING_NAMES, northSites, PARK_LANDMARK_WAYS, RESERVOIR_WAY, type ParkLandmarks, type PikeCorner, type PoolRing } from './lib/landmarks.ts';
 import { trollReady } from './lib/troll.ts';
+import { dicksAprons, dicksLotMarks, dicksSites } from './lib/dicks.ts';
 import { buildRoutes, poiSigns } from './lib/routes.ts';
 import { buildParks } from './lib/parks.ts';
 import { Prop } from './lib/parktypes.ts';
@@ -79,9 +80,10 @@ const LAWN_SETBACK = 0.3;
 /**
  * Land, water, greenbelt and the house-block yards. `lid`: rebuilt freeway lids (structures.ts),
  * whose edges are retaining walls, not greenbelt. `walk`: the street field's RGBA8 sidewalk SDF
- * channel, in the same 128 + m/0.05 encoding the terrain shader samples.
+ * channel, in the same 128 + m/0.05 encoding the terrain shader samples. `lots`: cells inside a
+ * mapped surface parking lot, never yard.
  */
-function classifyGround(parks: Ring[], terrain: Float32Array, lid: Uint8Array, land: ResidentialLand, walk: Uint8Array): Uint8Array {
+function classifyGround(parks: Ring[], terrain: Float32Array, lid: Uint8Array, land: ResidentialLand, walk: Uint8Array, lots: Uint8Array): Uint8Array {
   const cls = new Uint8Array(ROWS * COLS);
   for (let k = 0; k < cls.length; k++) if (terrain[k] <= SEABED) cls[k] = Ground.Water;
   for (let r = 1; r < ROWS - 1; r++) {
@@ -123,11 +125,11 @@ function classifyGround(parks: Ring[], terrain: Float32Array, lid: Uint8Array, l
   }
   // House-block yards and front gardens. The residential context (city.ts) reads the block's
   // building mix; the sidewalk SDF keeps the parking strip, curb cuts and driveway aprons paved,
-  // and mapped driveways and parking aisles cut the lawn where they run between houses.
+  // and mapped driveways, parking aisles and surface lots cut the lawn where they run between houses.
   for (let r = 1; r < ROWS - 1; r++) {
     for (let c = 1; c < COLS - 1; c++) {
       const k = r * COLS + c;
-      if (cls[k] !== Ground.Urban || lid[k]) continue;
+      if (cls[k] !== Ground.Urban || lid[k] || lots[k]) continue;
       if ((walk[k * 4 + 1] - 128) * 0.05 < LAWN_SETBACK) continue;
       const x = X0 + c * CELL;
       const z = Z0 + r * CELL;
@@ -905,7 +907,16 @@ async function main() {
   const parkPass = buildParks({ osm, byId, terrain, roads, streetIndex, footprints: footprintCells, poolAt, marks, solids: landmarks.mesh });
   for (const line of parkPass.log) console.log(`parks: ${line}`);
 
-  const ground = classifyGround(parks, terrain, lids.mask, land, streetField.field);
+  // Surface parking lots are asphalt even on a house block (the Dick's lot on N 45th St was
+  // lawn), and so is the walk under each Dick's canopy.
+  const surfaceLots = new Uint8Array(ROWS * COLS);
+  for (const w of osm.ways) {
+    if (w.tags.amenity !== 'parking' || /^(underground|multi-storey|rooftop)$/.test(w.tags.parking ?? '')) continue;
+    const ring = wayRing(w, osm.nodes);
+    if (ring) blockRing(surfaceLots, ring);
+  }
+  for (const ring of dicksAprons()) blockRing(surfaceLots, ring);
+  const ground = classifyGround(parks, terrain, lids.mask, land, streetField.field, surfaceLots);
   {
     const counts = [0, 0, 0, 0];
     for (let k = 0; k < ground.length; k++) counts[ground[k]]++;
@@ -957,6 +968,8 @@ async function main() {
       marks.vert(t.x + s2 + c, y, t.z + c - s2, GRATE), marks.vert(t.x + s2 - c, y, t.z + c + s2, GRATE),
     );
   }
+  // Dick's lots: the stall lines, painted after every terrain edit like the grates.
+  console.log(`Dick's: ${dicksLotMarks(marks, terrain)} stall lines on ${dicksSites().length} lots`);
   console.log(`trees: ${trees.length}, signals: ${signals.length}, lamps: ${lamps.length}, signs: ${signs.length}, hydrants: ${hydrants.length}, bins: ${bins.length}`);
   // Every terrain edit is done: compare the street grades the car drives against the raw lidar.
   const grades = auditGrades(roads, terrain, dem);
@@ -1159,6 +1172,8 @@ async function main() {
     parkProps,
     neighborhoods: NEIGHBORHOODS,
     monorail: landmarks.monorail,
+    // Each Dick's place's lots (a drop-off in one pays a Deluxe) and the lines at its windows.
+    dicks: dicksSites(),
     // The deferred highway region: geometry layers, the collision mesh, and the sparse props and
     // collider boxes.
     region: region
