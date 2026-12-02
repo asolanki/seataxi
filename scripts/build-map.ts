@@ -30,11 +30,11 @@ import * as THREE from 'three';
 import { existsSync } from 'node:fs';
 import { CACHE_DIR, OUT_DIR } from './area.ts';
 import {
-  buildTerrain, CELL, COLS, DEPTH, LAKE_LEVEL, lakeLevelRings, MeshData, pointInRing, project, rawDem, ringMask, ROWS, sampleGrid, SEABED, signedArea, UPLAND_LAKE_DEPTH, uplandLakes, waterHoles, WIDTH, wayRing, X0, X1, Z0, Z1, loadOsm,
+  buildTerrain, CELL, COLS, deckWater, DEPTH, LAKE_LEVEL, lakeLevelRings, MeshData, pointInRing, project, rawDem, ringMask, ROWS, sampleGrid, SEABED, signedArea, UPLAND_LAKE_DEPTH, uplandLakes, waterHoles, WIDTH, wayRing, X0, X1, Z0, Z1, loadOsm,
   type Ring, type UplandLake,
 } from './lib/mapdata.ts';
 import { BUILDINGS_FILE, BuildingIndex, decodeBuildings } from './lib/buildingdata.ts';
-import { buildCoreFreewayBarriers, buildEdgeBarricades, buildRoads, buildStreetMesh, carveRoads, exportStreets, freewayRoads, groundBridges, parkRings, placeFurniture, roadRoughness, SegmentIndex, sinkCoveredFreeway, spanCovers, type Road } from './lib/streets.ts';
+import { buildCoreFreewayBarriers, buildEdgeBarricades, buildRoads, buildStreetMesh, carveRoads, exportStreets, freewayRoads, groundBridges, metroDecks, parkRings, placeFurniture, roadRoughness, SegmentIndex, sinkCoveredFreeway, spanCovers, type Road } from './lib/streets.ts';
 import { buildPassages, buildPiers, buildPortals, buildTrusses, buildTubes, raiseLids } from './lib/structures.ts';
 import { buildBuildings, collectFootprints, footprintRaster, NEIGHBORHOODS, placeTrees, residentialLand, SHOPFRONT_AREA, StreetPoints, type ResidentialLand } from './lib/city.ts';
 import { buildLandmarks, LANDMARK_BUILDING_NAMES, northSites, PARK_LANDMARK_WAYS, RESERVOIR_WAY, type ParkLandmarks, type PikeCorner, type PoolRing } from './lib/landmarks.ts';
@@ -46,7 +46,7 @@ import { buildFarField, FAR_CACHE_FILES, type FarBlock, type FarLayer } from './
 import { buildRegion, REG_X0, REG_X1, REG_Z0, REG_Z1, type RegionBuild } from './lib/highways.ts';
 import { buildVectorChunks, type VectorField, type VectorMapInput } from './lib/mapvector.ts';
 import { buildSignAtlas, type SignAtlas } from './lib/signatlas.ts';
-import { buildStadiums, type StadiumBuild } from './lib/stadiums.ts';
+import { buildStadiums, onStadiumSite, type StadiumBuild } from './lib/stadiums.ts';
 import { meshEncoderReady, packMeshLayer, type SectionSink } from './lib/meshpack.ts';
 import { auditGrades } from './lib/grades.ts';
 import type { SignData, StreetNetwork } from './lib/streets.ts';
@@ -812,9 +812,18 @@ async function main() {
   const coverSpans = spanCovers(roads, sunk.cut);
   const grounded = groundBridges(roads, terrain);
   const rough = roadRoughness(roads, terrain);
-  const streetField = carveRoads(terrain, roads, lids.locked, lids.tubes);
+  // A metro cell build tells its decks' water from the water itself (streets.ts waterCells).
+  const streetField = carveRoads(terrain, roads, lids.locked, lids.tubes, OWNER ? deckWater(osm, terrain) : undefined);
   console.log(`street surface roughness: natural ${rough} → carved ${roadRoughness(roads, terrain)}`);
   console.log(`roads: ${roads.length} ways (${roads.filter((r) => r.bridge).length} bridges, ${grounded} OSM bridges on the ground, ${coverSpans} street spans over covered freeway), ${parks.length} parks`);
+  // A metro deck solve (scripts/metro-build.ts `decks`) wants its structures' solved decks only.
+  if (process.env.MAP_DECKS_OUT) {
+    const ways = new Set(JSON.parse(await readFile(process.env.MAP_DECKS_WAYS!, 'utf8')) as number[]);
+    const decks = metroDecks(roads, ways);
+    await writeFile(process.env.MAP_DECKS_OUT, JSON.stringify(decks));
+    console.log(`metro decks: ${Object.keys(decks).length} of ${ways.size} ways solved (${Object.values(decks).filter((d) => d === 'ground').length} grounded)`);
+    return;
+  }
 
   const marks = new MeshData();
   for (const lake of upland) waterSheet(marks, lake);
@@ -921,7 +930,11 @@ async function main() {
   }
   // Named shops from the POI passes: their buildings get shopfronts and painted signs.
   const shopSigns = poiSigns(osm);
-  const buildings = buildBuildings(outlines, parts, terrain, streetIndex, new StreetPoints(roads), land, (f) => skip.has(f.tags.name ?? ''), shopSigns);
+  // Lumen Field and T-Mobile Park are built whole with the highway region (stadiums.ts), which
+  // the core's build carries; a metro cell over their sites leaves their footprints to it, as
+  // the far field does.
+  const buildings = buildBuildings(outlines, parts, terrain, streetIndex, new StreetPoints(roads), land, (f) =>
+    skip.has(f.tags.name ?? '') || onStadiumSite(f.outer.reduce((s, p) => s + p[0], 0) / f.outer.length, f.outer.reduce((s, p) => s + p[1], 0) / f.outer.length), shopSigns);
   const s = buildings.sources;
   console.log(
     `buildings: ${buildings.total} solids, ${(buildings.mesh.idx.length / 3 / 1000).toFixed(0)}k tris (${buildings.estimated} heights estimated, ${buildings.lifted} lifted over streets) ` +

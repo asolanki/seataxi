@@ -321,7 +321,9 @@ export function waterRings(osm: OsmData): Ring[] {
 /**
  * Water polygons that sit at lake level rather than sea level. The DEM is hydro-flattened at
  * ~5 m over Lake Union and the Ship Canal, while Elliott Bay is at 0 and hilltop ponds are much
- * higher, so the mean terrain height around the shoreline separates them.
+ * higher, so the mean terrain height around the shoreline separates them; and the water inside
+ * must be at lake level as well: the tidal Duwamish's banks stand at lake-level heights, but its
+ * DEM surface is the sea's.
  */
 export function lakeLevelRings(osm: OsmData, terrain: Float32Array): Ring[] {
   return waterRings(osm).filter((ring) => {
@@ -340,7 +342,13 @@ export function lakeLevelRings(osm: OsmData, terrain: Float32Array): Ring[] {
       n++;
     }
     const mean = sum / n;
-    return mean > WATER_DEM + 1 && mean < LAKE_LEVEL_MAX;
+    if (!(mean > WATER_DEM + 1 && mean < LAKE_LEVEL_MAX)) return false;
+    const inside = ringMask([ring]);
+    const surface: number[] = [];
+    for (let k = 0; k < inside.length; k++) if (inside[k]) surface.push(terrain[k]);
+    if (!surface.length) return true;
+    surface.sort((a, b) => a - b);
+    return surface[surface.length >> 1] > WATER_DEM + 1;
   });
 }
 
@@ -357,6 +365,29 @@ export function waterHoles(osm: OsmData): Ring[] {
     if (rel.tags.natural === 'water') holes.push(...relationRings(rel, byId, osm.nodes, 'inner'));
   }
   return holes;
+}
+
+/**
+ * What a metro cell build's deck solve counts as water (streets.ts waterCells): the bay and the
+ * dropped lake beds (at or below WATER_DEM by now), and every water polygon whose shore is below
+ * LAKE_LEVEL_MAX, at any size: the Fremont Cut is hydro-flattened at ~5 m and too small to be a
+ * lake-level ring. Height alone cannot tell water from the tideflats' fill (SoDo, Harbor Island:
+ * 3–5 m), and upland ponds are under no deck's clearance.
+ */
+export function deckWater(osm: OsmData, terrain: Float32Array): Uint8Array {
+  const low = waterRings(osm).filter((ring) => {
+    let sum = 0;
+    let n = 0;
+    for (const [x, z] of ring) {
+      if (x < X0 || x > X1 || z < Z0 || z > Z1) continue;
+      sum += sampleGrid(terrain, x, z);
+      n++;
+    }
+    return n > 0 && sum / n < LAKE_LEVEL_MAX;
+  });
+  const water = ringMask(low);
+  for (let k = 0; k < terrain.length; k++) if (terrain[k] <= WATER_DEM) water[k] = 1;
+  return water;
 }
 
 /** Terrain under an upland lake sits this far (m) below its surface, so the water sheet never fights the flat DEM. */

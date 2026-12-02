@@ -14,6 +14,8 @@
  *   MAP_CACHE / MAP_OUT  data/cache/metro/build/<name>/ (its buildings.bin) and scratch/metro/<name>/;
  *   MAP_HEIGHT_RANGE     one fixed height quantization for every cell, so their tiles decode together.
  *   MAP_FREEWAYS         I-5/I-90 and their ramps, decided once over the whole metro (`freeways`).
+ *   MAP_DECKS            the decks of structures too long for a cell to read whole, solved once
+ *                        over each structure (`solveDecks`, a build-map.ts run with MAP_DECKS_OUT).
  *
  * Run (one process per cell; builds take /tmp/seataxi-build.lock):
  *   pnpm -s exec tsx scripts/metro-build.ts cell 1,2 2,2 3,2 [--jobs=3] [--inputs=core] [--spawn=x,z]
@@ -45,10 +47,10 @@ import { unproject, X0 as CORE_X0, Z0 as CORE_Z0 } from './lib/mapdata.ts';
 import { BinWriter } from './lib/binpack.ts';
 import { packLakes } from './lib/districts.ts';
 import { packOverview, writeDistricts } from './lib/mapindex.ts';
-import { freewayWays, type StreetNetwork } from './lib/streets.ts';
+import { freewayWays, type MetroDecks, type StreetNetwork } from './lib/streets.ts';
 import { openContainer, viewOf, type BufferView } from '../src/binview.ts';
 import type { RouteGraphData } from '../src/routing.ts';
-import { cellAt, CORRIDOR_HALO_M, HALO_M, type Cell } from './lib/metro.ts';
+import { cellAt, cellOf, CORRIDOR_HALO_M, HALO_M, STREAM_TILE_M, type Cell } from './lib/metro.ts';
 import { loadOsmPbf } from './lib/osmpbf.ts';
 import { cellGrid, type Rect } from './lib/tiling.ts';
 
@@ -75,9 +77,9 @@ interface Built { name: string; owner: Rect; grid: Rect; wallS: number; rssMB: n
 const args = process.argv.slice(2);
 const flag = (name: string) => args.find((a) => a.startsWith(`--${name}=`))?.split('=')[1];
 const cellArgs = () => args.filter((a) => /^\d+,\d+$/.test(a)).map((a) => a.split(',').map(Number) as [number, number]);
-const rectOf = (cells: Cell[]): Rect => ({
-  x0: Math.min(...cells.map((c) => c.x0)), z0: Math.min(...cells.map((c) => c.z0)),
-  x1: Math.max(...cells.map((c) => c.x1)), z1: Math.max(...cells.map((c) => c.z1)),
+const rectOf = (rects: Rect[]): Rect => ({
+  x0: Math.min(...rects.map((c) => c.x0)), z0: Math.min(...rects.map((c) => c.z0)),
+  x1: Math.max(...rects.map((c) => c.x1)), z1: Math.max(...rects.map((c) => c.z1)),
 });
 
 /** The build lock every map build takes (shared with the other helpers' `pnpm map:build` runs). */
@@ -142,7 +144,7 @@ async function extract(rect: Rect, file: URL): Promise<void> {
 // ---------- corridors: bridge structures a cell must see whole ----------
 /** A deck lands on streets past its last bridge way: the solve reads this much ground beyond it. */
 const LANDING_M = 150;
-interface Corridor { name: string; ways: number; x0: number; z0: number; x1: number; z1: number }
+interface Corridor { name: string; ways: number; ids: number[]; x0: number; z0: number; x1: number; z1: number }
 
 /**
  * Every bridge structure in METRO: drivable bridge ways chained by shared nodes, with their
@@ -152,7 +154,11 @@ interface Corridor { name: string; ways: number; x0: number; z0: number; x1: num
  */
 async function corridors(): Promise<Corridor[]> {
   const file = new URL('corridors.json', BUILD_CACHE);
-  if (existsSync(file)) return JSON.parse(await readFile(file, 'utf8')) as Corridor[];
+  if (existsSync(file)) {
+    const cached = JSON.parse(await readFile(file, 'utf8')) as Corridor[];
+    // A pass from before the metro deck solve kept no way ids.
+    if (cached.every((c) => c.ids)) return cached;
+  }
   const t0 = performance.now();
   const bridge = (t: Record<string, string>) => !!t.highway && !!t.bridge && t.bridge !== 'no';
   const osm = loadOsmPbf(fileURLToPath(METRO_PBF), { node: () => false, way: bridge, relation: () => false });
@@ -170,8 +176,9 @@ async function corridors(): Promise<Corridor[]> {
   const chains = new Map<number, Corridor>();
   ways.forEach((w, i) => {
     const root = find(i);
-    const c = chains.get(root) ?? { name: '', ways: 0, x0: Infinity, z0: Infinity, x1: -Infinity, z1: -Infinity };
+    const c = chains.get(root) ?? { name: '', ways: 0, ids: [], x0: Infinity, z0: Infinity, x1: -Infinity, z1: -Infinity };
     c.ways++;
+    c.ids.push(w.id);
     if (!c.name) c.name = w.tags['bridge:name'] ?? w.tags.name ?? '';
     for (const id of w.nodes) {
       const p = osm.nodes.get(id);
@@ -206,28 +213,132 @@ async function freeways(): Promise<URL> {
 }
 
 /**
- * The rectangle a cell build must read: the owner plus HALO_M, grown to hold every bridge
- * structure that reaches into it, plus its landings. A structure longer than CORRIDOR_HALO_M past
- * the owner (the I-5 viaducts, the West Seattle Bridge) is left to the global deck solve and named.
+ * A structure too long for some cell that sees it to read whole: its deck and landings reach more
+ * than CORRIDOR_HALO_M past that cell (the West Seattle Bridge, SR 99's viaduct, the I-5 viaducts).
+ * Decided over the whole lattice, not per cell, so every cell agrees: each one lays the structure's
+ * metro deck solve (`solveDecks`) rather than solving it from its own view or growing for it.
  */
-async function readArea(owner: Rect): Promise<{ rect: Rect; grown: string[]; tooLong: string[] }> {
+function isLong(c: Corridor): boolean {
+  const need = { x0: c.x0 - LANDING_M, z0: c.z0 - LANDING_M, x1: c.x1 + LANDING_M, z1: c.z1 + LANDING_M };
+  const lo = cellOf(c.x0 - HALO_M, c.z0 - HALO_M);
+  const hi = cellOf(c.x1 + HALO_M, c.z1 + HALO_M);
+  for (let j = lo.j; j <= hi.j; j++) {
+    for (let i = lo.i; i <= hi.i; i++) {
+      const o = cellAt(i, j);
+      if (Math.max(o.x0 - need.x0, o.z0 - need.z0, need.x1 - o.x1, need.z1 - o.z1) > CORRIDOR_HALO_M) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * The rectangle a cell build must read: the owner plus HALO_M, grown to hold every bridge
+ * structure that reaches into it, plus its landings. A long structure (isLong) is laid from the
+ * metro deck solve instead, and named.
+ */
+async function readArea(owner: Rect): Promise<{ rect: Rect; grown: string[]; solved: string[] }> {
   const rect = { x0: owner.x0 - HALO_M, z0: owner.z0 - HALO_M, x1: owner.x1 + HALO_M, z1: owner.z1 + HALO_M };
   const grown: string[] = [];
-  const tooLong: string[] = [];
+  const solved: string[] = [];
   for (const c of await corridors()) {
     if (c.x1 < rect.x0 || c.x0 > rect.x1 || c.z1 < rect.z0 || c.z0 > rect.z1) continue;
-    const need = { x0: c.x0 - LANDING_M, z0: c.z0 - LANDING_M, x1: c.x1 + LANDING_M, z1: c.z1 + LANDING_M };
-    if (need.x0 >= rect.x0 && need.z0 >= rect.z0 && need.x1 <= rect.x1 && need.z1 <= rect.z1) continue;
-    const reach = Math.max(owner.x0 - need.x0, owner.z0 - need.z0, need.x1 - owner.x1, need.z1 - owner.z1);
-    if (reach > CORRIDOR_HALO_M) {
-      tooLong.push(`${c.name || 'unnamed'} (${c.ways} ways, ${reach.toFixed(0)} m past the cell)`);
+    if (isLong(c)) {
+      solved.push(`${c.name || 'unnamed'} (${c.ways} ways)`);
       continue;
     }
+    const need = { x0: c.x0 - LANDING_M, z0: c.z0 - LANDING_M, x1: c.x1 + LANDING_M, z1: c.z1 + LANDING_M };
+    if (need.x0 >= rect.x0 && need.z0 >= rect.z0 && need.x1 <= rect.x1 && need.z1 <= rect.z1) continue;
     rect.x0 = Math.min(rect.x0, need.x0); rect.z0 = Math.min(rect.z0, need.z0);
     rect.x1 = Math.max(rect.x1, need.x1); rect.z1 = Math.max(rect.z1, need.z1);
     grown.push(`${c.name || 'unnamed'} (${c.ways} ways)`);
   }
-  return { rect, grown, tooLong };
+  return { rect, grown, solved };
+}
+
+/** Long structures whose read areas overlap, solved in one pass: the West Seattle Bridge crosses SR 99's ramps, and each one's clearances read the other's decks. */
+interface DeckGroup { members: Corridor[]; rect: Rect }
+
+async function deckGroups(): Promise<DeckGroup[]> {
+  const long = (await corridors()).filter(isLong);
+  const pad = LANDING_M + HALO_M;
+  const parent = long.map((_, i) => i);
+  const find = (a: number): number => (parent[a] === a ? a : (parent[a] = find(parent[a])));
+  for (let a = 0; a < long.length; a++) {
+    for (let b = a + 1; b < long.length; b++) {
+      const p = long[a];
+      const q = long[b];
+      if (p.x0 - pad <= q.x1 + pad && q.x0 - pad <= p.x1 + pad && p.z0 - pad <= q.z1 + pad && q.z0 - pad <= p.z1 + pad) parent[find(a)] = find(b);
+    }
+  }
+  const groups = new Map<number, Corridor[]>();
+  long.forEach((c, i) => groups.set(find(i), [...(groups.get(find(i)) ?? []), c]));
+  return [...groups.values()].map((members) => ({ members, rect: rectOf(members) }));
+}
+
+/** The metro inputs a deck solve reads besides the code: the PBF, the freeway set and the DEM tiles. */
+let metroInputsSha: string | null = null;
+async function metroInputs(): Promise<string> {
+  metroInputsSha ??= sha([await readFile(METRO_PBF), await readFile(await freeways()), await readFile(new URL('data/cache/metro/metro-dem.json', REPO))].map(sha).join());
+  return metroInputsSha;
+}
+
+/**
+ * One long-structure group's decks: build-map.ts over the whole group, its landings and a halo
+ * (so its streets read as any cell's do), with the cells' rules (MAP_OWNER, on the tiles around
+ * the group) and stopped after the street layout (MAP_DECKS_OUT). Cached in
+ * data/cache/metro/build/decks/ under the code, the ways and the metro inputs.
+ */
+async function solveDecks(group: DeckGroup, code: string): Promise<URL> {
+  const ids = group.members.flatMap((c) => c.ids).sort((a, b) => a - b);
+  const key = sha(JSON.stringify({ code, ids, inputs: await metroInputs() }));
+  const dir = new URL('decks/', BUILD_CACHE);
+  const file = new URL(`${key}.json`, dir);
+  if (existsSync(file)) return file;
+  const pad = LANDING_M + HALO_M;
+  const r = group.rect;
+  const grid = cellGrid({ x0: r.x0 - pad, z0: r.z0 - pad, x1: r.x1 + pad, z1: r.z1 + pad }, { x: CORE_X0, z: CORE_Z0 }, 0);
+  const tile = (v: number, round: (n: number) => number) => round(v / STREAM_TILE_M) * STREAM_TILE_M;
+  const cache = new URL(`${key}/`, dir);
+  await mkdir(cache, { recursive: true });
+  const osm = new URL(`${key}.osm.pbf`, dir);
+  await extract(grid, osm);
+  const ways = new URL(`${key}.ways.json`, dir);
+  await writeFile(ways, JSON.stringify(ids));
+  const out = new URL(`decks-${key}/`, OUT);
+  await mkdir(out, { recursive: true });
+  const [west, north] = unproject(grid.x0, grid.z0);
+  const [east, south] = unproject(grid.x1, grid.z1);
+  const t = await timed(process.execPath, ['--import', 'tsx', 'scripts/build-map.ts'], {
+    MAP_GRID: [grid.x0, grid.z0, grid.x1, grid.z1].join(','),
+    MAP_AREA: [south, west, north, east].join(','),
+    MAP_OWNER: [tile(r.x0, Math.floor), tile(r.z0, Math.floor), tile(r.x1, Math.ceil), tile(r.z1, Math.ceil)].join(','),
+    MAP_OUT: fileURLToPath(out),
+    MAP_HEIGHT_RANGE: HEIGHT_RANGE,
+    MAP_CACHE: fileURLToPath(cache),
+    MAP_OSM_PBF: fileURLToPath(osm),
+    MAP_DEM: 'metro',
+    MAP_FREEWAYS: fileURLToPath(await freeways()),
+    MAP_DECKS_OUT: fileURLToPath(file),
+    MAP_DECKS_WAYS: fileURLToPath(ways),
+  }, fileURLToPath(new URL('build.log', out)));
+  const km2 = ((grid.x1 - grid.x0) * (grid.z1 - grid.z0)) / 1e6;
+  console.log(`decks: ${[...new Set(group.members.map((c) => c.name || 'unnamed'))].join(', ')} (${ids.length} ways) solved over ${km2.toFixed(1)} km2 in ${t.wallS.toFixed(1)} s, ${t.rssMB.toFixed(0)} MB peak RSS (log ${t.log})`);
+  return file;
+}
+
+/** The metro deck solves of every long structure a build reads, as one MAP_DECKS file in its cache dir; null when it reads none. */
+async function decksFor(cache: URL, grid: Rect, code: string): Promise<URL | null> {
+  const decks: MetroDecks = {};
+  let any = false;
+  for (const group of await deckGroups()) {
+    if (!group.members.some((c) => c.x1 >= grid.x0 && c.x0 <= grid.x1 && c.z1 >= grid.z0 && c.z0 <= grid.z1)) continue;
+    Object.assign(decks, JSON.parse(await readFile(await solveDecks(group, code), 'utf8')) as MetroDecks);
+    any = true;
+  }
+  if (!any) return null;
+  const file = new URL('decks.json', cache);
+  await writeFile(file, JSON.stringify(decks));
+  return file;
 }
 
 /** Prepare one build's cache dir and environment. */
@@ -242,7 +353,7 @@ async function plan(name: string, owner: Rect, cellPbf: URL | null, spawnAt: str
     await extract(grid, osm);
     console.log(`${name}: read area grown for ${area.grown.join(', ')}`);
   }
-  if (area?.tooLong.length) console.log(`${name}: WARNING structures longer than the corridor halo, deck solved from this cell's view only: ${area.tooLong.join(', ')}`);
+  if (area?.solved.length) console.log(`${name}: laid from the metro deck solve: ${area.solved.join(', ')}`);
   const [west, north] = unproject(grid.x0, grid.z0);
   const [east, south] = unproject(grid.x1, grid.z1);
   const cache = new URL(`${name.replace(/-core$/, '')}/`, BUILD_CACHE);
@@ -272,12 +383,15 @@ async function plan(name: string, owner: Rect, cellPbf: URL | null, spawnAt: str
 
 async function build(name: string, owner: Rect, cellPbf: URL | null, spawnAt: string | undefined, code: string): Promise<Built> {
   const { grid, cache, out, env, osm } = await plan(name, owner, cellPbf, spawnAt);
+  const decks = osm ? await decksFor(cache, grid, code) : null;
+  if (decks) env.MAP_DECKS = fileURLToPath(decks);
   const t = await timed(process.execPath, ['--import', 'tsx', 'scripts/build-map.ts'], env, fileURLToPath(new URL('build.log', out)));
   // Content hashes: inputs decide whether a cached cell is still valid, tile hashes what changed.
   const inputs: Record<string, string> = { code };
   if (osm) inputs.osm = sha(await readFile(osm));
   else inputs.osm = sha(await readFile(new URL('data/cache/osm.json', REPO)));
   if (osm) inputs.freeways = sha(await readFile(new URL('freeways.json', BUILD_CACHE)));
+  if (decks) inputs.decks = sha(await readFile(decks));
   const measured = new URL('buildings.bin', osm ? cache : new URL('data/cache/', REPO));
   inputs.buildings = existsSync(measured) ? sha(await readFile(measured)) : 'none';
   inputs.dem = osm ? 'metro-dem ' + sha((await readFile(new URL('data/cache/metro/metro-dem.json', REPO), 'utf8'))) : sha(await readFile(new URL('data/cache/dem.json', REPO)));
