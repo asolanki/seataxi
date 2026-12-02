@@ -359,6 +359,71 @@ export function waterHoles(osm: OsmData): Ring[] {
   return holes;
 }
 
+/** Terrain under an upland lake sits this far (m) below its surface, so the water sheet never fights the flat DEM. */
+export const UPLAND_LAKE_DEPTH = 2.5;
+/** A hydro-flattened surface: the DEM inside the shoreline spans less than this (m), 5th to 95th percentile. */
+const FLAT_SPREAD = 0.5;
+
+export interface UplandLake {
+  name: string;
+  /** The OSM way of a lake mapped as one closed way (build-map.ts keeps it out of the pools); null for a relation. */
+  way: number | null;
+  ring: Ring;
+  /** Islands: the relation's inner rings that lie inside this outer ring. */
+  holes: Ring[];
+  /** The water surface (m): the flattened DEM inside the shoreline. */
+  level: number;
+  /** Terrain cells (grid indices) under the water, islands excluded. */
+  cells: Int32Array;
+}
+
+/**
+ * Lakes above lake level (Green Lake): natural=water polygons of at least LAKE_MIN_AREA whose DEM
+ * is hydro-flattened at a surface above LAKE_LEVEL_MAX. The runtime's lake plane is at LAKE_LEVEL,
+ * so each gets its own water sheet at its own level (build-map.ts). The level is the median of the
+ * flat DEM over this build's cells inside the shoreline, so every metro cell that sees part of a
+ * lake reads the same surface.
+ */
+export function uplandLakes(osm: OsmData, terrain: Float32Array): UplandLake[] {
+  const byId = new Map(osm.ways.map((w) => [w.id, w]));
+  const candidates: { name: string; way: number | null; ring: Ring; holes: Ring[] }[] = [];
+  for (const way of osm.ways) {
+    if (way.tags.natural !== 'water') continue;
+    const ring = wayRing(way, osm.nodes);
+    if (ring) candidates.push({ name: way.tags.name ?? '', way: way.id, ring, holes: [] });
+  }
+  for (const rel of osm.relations) {
+    if (rel.tags.natural !== 'water') continue;
+    const inner = relationRings(rel, byId, osm.nodes, 'inner');
+    for (const ring of relationRings(rel, byId, osm.nodes, 'outer')) {
+      candidates.push({ name: rel.tags.name ?? '', way: null, ring, holes: inner.filter((h) => pointInRing(h[0][0], h[0][1], ring)) });
+    }
+  }
+  const lakes: UplandLake[] = [];
+  for (const lake of candidates) {
+    if (Math.abs(signedArea(lake.ring)) < LAKE_MIN_AREA) continue;
+    // The shoreline first, as lakeLevelRings tests it: lake-level water and the sea stop here.
+    let shore = 0;
+    let n = 0;
+    for (const [x, z] of lake.ring) {
+      if (x < X0 || x > X1 || z < Z0 || z > Z1) continue;
+      shore += sampleGrid(terrain, x, z);
+      n++;
+    }
+    if (!n || shore / n < LAKE_LEVEL_MAX) continue;
+    const water = ringMask([lake.ring]);
+    const islands = lake.holes.length ? ringMask(lake.holes) : null;
+    const cells: number[] = [];
+    for (let k = 0; k < water.length; k++) if (water[k] && !islands?.[k]) cells.push(k);
+    if (!cells.length) continue;
+    const heights = Float32Array.from(cells, (k) => terrain[k]).sort();
+    const at = (q: number) => heights[Math.min(heights.length - 1, Math.floor(q * heights.length))];
+    if (at(0.95) - at(0.05) > FLAT_SPREAD) continue;
+    lakes.push({ ...lake, level: at(0.5), cells: Int32Array.from(cells) });
+  }
+  return lakes;
+}
+
 /** 0/1 raster of the terrain cells whose centre lies inside any of the rings. */
 export function ringMask(rings: Ring[]): Uint8Array {
   const mask = new Uint8Array(ROWS * COLS);
