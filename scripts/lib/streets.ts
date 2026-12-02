@@ -2443,6 +2443,8 @@ interface DeckRibbon {
   landing: boolean;
   /** The node (endKey) of each deck end it is that near. */
   lands: string[];
+  /** The nodes (endKey) of both ends of its deck run. */
+  ends: string[];
 }
 
 /**
@@ -2481,6 +2483,7 @@ function openUnderpasses(roads: Road[], terrain: Float32Array, locked?: Uint8Arr
         half: r.width / 2,
         landing: lands.length > 0,
         lands,
+        ends,
       });
     }
   }
@@ -2686,6 +2689,22 @@ function openUnderpasses(roads: Road[], terrain: Float32Array, locked?: Uint8Arr
   const landed: { road: Road; s: Float64Array; stations: { i: number; tops: { id: number; h: number }[] }[] }[] = [];
   /** Each freeway to dig, with the depth it needs at its stations. */
   const dug: { road: Road; s: Float64Array; need: Float64Array }[] = [];
+  /** Every node of each ref'd road (I 90: both carriageways), and of each carriageway, for which one a deck joins. */
+  const siblings = new Map<string, Set<string>>();
+  for (const r of roads) {
+    const ref = r.way.tags.ref;
+    if (!ref) continue;
+    let set = siblings.get(ref);
+    if (!set) siblings.set(ref, (set = new Set()));
+    for (const [x, z] of r.pts) set.add(endKey(x, z));
+  }
+  const lineOf = carriageways(roads);
+  const lineNodes = new Map<number, Set<string>>();
+  for (const [r, id] of lineOf) {
+    let set = lineNodes.get(id);
+    if (!set) lineNodes.set(id, (set = new Set()));
+    for (const [x, z] of r.pts) set.add(endKey(x, z));
+  }
   for (const road of roads) {
     if (road.bridge || !UNDERPASS_CLASS.test(road.way.tags.highway) || road.pts.length < 3) continue;
     const n = road.pts.length;
@@ -2696,6 +2715,10 @@ function openUnderpasses(roads: Road[], terrain: Float32Array, locked?: Uint8Arr
     const need = new Float64Array(n);
     let any = false;
     const stations: { i: number; tops: { id: number; h: number }[] }[] = [];
+    // A deck that ends on this carriageway joins it (a merge, a junction). One that ends on the other
+    // carriageway of the same road only crosses this one (a ramp flying over to it).
+    const own = lineNodes.get(lineOf.get(road)!)!;
+    const sibling = siblings.get(road.way.tags.ref ?? '');
     for (let i = 1; i < n - 1; i++) {
       const [x, z] = road.pts[i];
       const [ax, az] = road.pts[i - 1];
@@ -2703,6 +2726,23 @@ function openUnderpasses(roads: Road[], terrain: Float32Array, locked?: Uint8Arr
       const len = Math.hypot(bx - ax, bz - az) || 1;
       const nx = -(bz - az) / len;
       const nz = (bx - ax) / len;
+      // A deck crossing over part of the carriageway without joining it (a ramp flying over to the
+      // other carriageway) still keeps its headroom over the lanes it covers.
+      let crossing = Infinity;
+      for (let k = 0; k <= 4; k++) {
+        const o = -carriage / 2 + (k * carriage) / 4;
+        const hit = lowest(x + nx * o, z + nz * o, 0.8);
+        if (hit.id < 0 || !sibling || decks[hit.id].ends.some((key) => own.has(key)) || !decks[hit.id].ends.some((key) => sibling.has(key)) || hit.h - road.heights[i] < 0.5) continue;
+        crossing = Math.min(crossing, hit.h);
+      }
+      if (Number.isFinite(crossing)) {
+        const depth = road.heights[i] + UNDERPASS_HEADROOM - crossing;
+        if (depth > 0.05) {
+          need[i] = depth;
+          any = true;
+          continue;
+        }
+      }
       const under = lowest(x, z, 0.5).h;
       if (Number.isFinite(under)) {
         // Only a deck really over the roadway, and meaningfully above it, is an underpass.
