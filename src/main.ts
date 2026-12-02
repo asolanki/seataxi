@@ -33,6 +33,7 @@ import { FREE_DRIVE_WEATHER, SHIFT_WEATHER, Weather } from './weather';
 import { StreetLife } from './streetlife';
 import { Traffic } from './traffic';
 import { Encampments } from './encampments';
+import { Sitters } from './sitters';
 import { AdaptiveResolution, COARSE_POINTER, DESKTOP_TIER, PHONE_TIER, Profiler, type RenderTier } from './perf';
 import { Menu, type Quality, type Settings } from './menu';
 import { Wallet } from './wallet';
@@ -177,6 +178,10 @@ const traffic = new Traffic(scene, physics, streetTables, map.tables.traffic, wo
 /** Traffic near misses pay like prop near misses; offset ids so they never share a prop's cooldown. */
 const TRAFFIC_ID_OFFSET = 1e7;
 const encampments = new Encampments(scene, physics, streetTables, map.tables.lookup, world.terrain, world.footprints, gradient);
+const sitters = new Sitters(scene, physics, map.meta.sitters, gradient);
+// Who is out on the sidewalk: per time slot and calendar day, so the same slot on the same day matches.
+const sitterSlot = (slot: string) => `${slot}:${new Date().toISOString().slice(0, 10)}`;
+sitters.setSlot(sitterSlot('free'));
 /** The feed notes a camp the taxi passes at most this often (s), per camp. */
 const OOD_REPEAT = 30;
 const oodShownAt = new Map<number, number>();
@@ -408,6 +413,7 @@ const startShift = (daily: DailyShift | null = null) => {
   ticker.restart(daily ? `Today's shift: ${daily.theme.line}` : game.slot.headline);
   if (daily) ticker.queue.push(game.slot.headline);
   const swept = encampments.sweep(SWEEPS_PER_SHIFT);
+  sitters.setSlot(sitterSlot(game.slot.id));
   const sweptTents = 6 + Math.floor(shiftRandom() * 12);
   const notice = SWEEP_NOTICES[Math.floor(shiftRandom() * SWEEP_NOTICES.length)];
   if (swept.length) ticker.queue.push(notice.replace('{site}', swept[0]).replace('{n}', String(sweptTents)));
@@ -1096,6 +1102,7 @@ renderer.setAnimationLoop((now) => {
     const v = car.body.linvel();
     carVelocity.set(v.x, v.y, v.z);
     streetLife.update(dt, carState, effectTime);
+    sitters.update(dt, car.mesh.position.x, car.mesh.position.z, car.speed);
     profiler.section('traffic');
     traffic.update(dt, carState, effectTime);
     if (traffic.takeHonks() > 0) audio.honk();
@@ -1112,7 +1119,8 @@ renderer.setAnimationLoop((now) => {
   }
   if (dt > 0 && !freeCam && !flying) {
     const around = surroundings.sense(car);
-    around.people = streetLife.nearMisses;
+    // Someone sitting on the sidewalk counts as a pedestrian (allocates only on a frame with a hit).
+    around.people = sitters.hits.length ? streetLife.nearMisses.concat(sitters.hits) : streetLife.nearMisses;
     for (const m of traffic.nearMisses) around.grazes.push({ id: m.id + TRAFFIC_ID_OFFSET, label: m.label });
     stunts.update(dt, t, jolts, around);
   }
@@ -1154,4 +1162,4 @@ renderer.setAnimationLoop((now) => {
   }
 });
 
-if (import.meta.env.DEV) Object.assign(window, { __game: { car, physics, scene, camera, renderer, post, sun, game, router, minimap, audio, stunts, override, streets, surroundings, world, map, gradient, streetLife, traffic, weather, encampments, profiler, resolution, challenges, fly, input, setFreeCam, applyTier, DESKTOP_TIER, PHONE_TIER } });
+if (import.meta.env.DEV) Object.assign(window, { __game: { car, physics, scene, camera, renderer, post, sun, game, router, minimap, audio, stunts, override, streets, surroundings, world, map, gradient, streetLife, traffic, weather, encampments, sitters, profiler, resolution, challenges, fly, input, setFreeCam, setTimeOfDay, applyTier, DESKTOP_TIER, PHONE_TIER } });

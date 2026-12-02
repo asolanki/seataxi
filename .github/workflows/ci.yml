@@ -45,7 +45,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: public/map
-          key: map-${{ hashFiles('scripts/build-map.ts', 'scripts/area.ts', 'scripts/lib/**', 'data/VERSION', 'pnpm-lock.yaml') }}
+          key: map-${{ hashFiles('scripts/build-map.ts', 'scripts/area.ts', 'scripts/lib/**', 'scripts/data/**', 'data/VERSION', 'pnpm-lock.yaml') }}
       - name: Download the map data snapshot
         if: steps.map.outputs.cache-hit != 'true'
         run: scripts/data.sh pull

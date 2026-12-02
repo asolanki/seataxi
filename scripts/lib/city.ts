@@ -711,6 +711,8 @@ export const enum Facade {
   House = 9, // painted lap siding, punched sash windows and a door (Seattle's house blocks)
   Neon = 10, // lit signage and lanterns: the colour itself glows (Public Market sign, tower lanterns)
   Lit = 11, // a sculpture's baked light: u = daylight lift, v = night floodlight, both x1000 (the Fremont Troll)
+  ShopGlass = 12, // a storefront kit's glazing: frame, mullions, transom and door; lit inside at night (storefrontkit.ts)
+  Lettering = 13, // sign lettering from the storefront atlas: texels in u/v, background colour in the seed (storefrontkit.ts)
 }
 
 /**
@@ -1223,7 +1225,15 @@ export function buildBuildings(
   land: ResidentialLand,
   excluded: (f: Footprint) => boolean,
   signs: StorefrontSign[] = [],
-): { mesh: MeshData; total: number; estimated: number; lifted: number; houses: number; storefronts: number; sources: Record<HeightSource, number>; audit: BuildingAudit[] } {
+  /** Outlines whose shopfronts the storefront kit draws: no generic awnings of their own. */
+  storefrontHosts: Set<number> = new Set(),
+  /** Wall colours (sRGB hex) from storefront look records, for outlines one business fronts. */
+  wallColours: Map<number, string> = new Map(),
+): {
+  mesh: MeshData; total: number; estimated: number; lifted: number; houses: number; storefronts: number; sources: Record<HeightSource, number>; audit: BuildingAudit[];
+  /** Each drawn outline's roof height, wall colour (sRGB hex), and whether it bridges a street (no shopfront under a passage). */
+  hosts: Map<number, { top: number; wall: string; skip: boolean }>;
+} {
   const mesh = new MeshData('building');
   // Hand-built landmarks stand in for their OSM outlines (and so all their parts), the towers for their parts.
   const solids = planSolids(outlines, parts, terrain, streetPoints, (f) => excluded(f) || LANDMARK_WAYS.has(f.id) || TOWER_WAYS.has(f.id), land);
@@ -1259,9 +1269,15 @@ export function buildBuildings(
   let storefronts = 0;
   const sources: Record<HeightSource, number> = { tagged: 0, lidar: 0, assessor: 0, estimated: 0 };
   const audit: BuildingAudit[] = [];
+  const hosts = new Map<number, { top: number; wall: string; skip: boolean }>();
   for (const s of solids) {
-    const style = styleFor(s.f, s.height, s.district, !!signed.get(s.f.id)?.length, s.house, s.storefront);
-    const facade = extrude(mesh, s, terrain, streets, style, signed.get(s.f.id));
+    const style = styleFor(s.f, s.height, s.district, !!signed.get(s.f.id)?.length || storefrontHosts.has(s.f.id), s.house, s.storefront);
+    const recorded = wallColours.get(s.f.id);
+    if (recorded) style.wall = new THREE.Color(recorded);
+    const facade = extrude(mesh, s, terrain, streets, style, signed.get(s.f.id), storefrontHosts.has(s.f.id));
+    if (!s.f.tags['building:part']) {
+      hosts.set(s.f.id, { top: Math.max(s.top, hosts.get(s.f.id)?.top ?? -Infinity), wall: `#${style.wall.getHexString(THREE.SRGBColorSpace)}`, skip: !!s.passage || s.overhead });
+    }
     if (facade === Facade.House) houses++;
     else if (facade === Facade.Storefront) storefronts++;
     sources[s.source]++;
@@ -1289,6 +1305,7 @@ export function buildBuildings(
     storefronts,
     sources,
     audit,
+    hosts,
   };
 }
 
@@ -1380,7 +1397,7 @@ function passageLintel(x: number, z: number, runs: StreetRun[]): number | null {
   return lintel;
 }
 
-function extrude(mesh: MeshData, s: Solid, terrain: Float32Array, streets: StreetProbe, style: Style, signs?: StorefrontSign[]): Facade {
+function extrude(mesh: MeshData, s: Solid, terrain: Float32Array, streets: StreetProbe, style: Style, signs?: StorefrontSign[], kitFront = false): Facade {
   const { f, area, height, bottom, roof } = s;
   const massing = MASSING.get(f.id);
   if (massing) {
@@ -1436,7 +1453,7 @@ function extrude(mesh: MeshData, s: Solid, terrain: Float32Array, streets: Stree
 
   // Awnings over street-facing ground floors (over the sidewalk, above the taxi's roof).
   const awning = style.awning;
-  if (awning && !s.overhead && !s.passage && height > 4.5) mesh.visualOnly(() => addAwnings(mesh, outer, f.id, awning, terrain, streets));
+  if (awning && !kitFront && !s.overhead && !s.passage && height > 4.5) mesh.visualOnly(() => addAwnings(mesh, outer, f.id, awning, terrain, streets));
   // A house's front stoop: one shallow concrete step where the house faces the street. Real
   // Seattle houses all have one, and it is the only geometry that reads "house" from the kerb.
   if (s.house && !s.overhead && !s.passage && !f.tags['building:part'] && height > 4) addStoop(mesh, outer, f.id, terrain, streets);
