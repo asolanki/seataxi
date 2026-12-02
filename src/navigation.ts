@@ -37,6 +37,13 @@ const TURN_RANGE = 120; // m ahead of the taxi that a corner gets a sign
 const TURN_ARRIVED = 4; // m from the corner at which the sign has done its job
 const TURN_LIFT = 2.9; // m the sign's center floats above the road
 const TURN_HEIGHT = 3.0; // m from the bottom of the arrow to its tip
+/**
+ * Camera distance (m) under which the sign shrinks away, and where it is gone. The chase camera
+ * trails the taxi by ~8 m at the sign's height, so a corner the taxi has just passed (a reroute
+ * that turns back through it) would otherwise put the arrow inside the lens and fill the screen.
+ */
+const TURN_CAMERA_FULL = 12;
+const TURN_CAMERA_GONE = 5;
 const SIGN_TURN = '#ffe400';
 const SIGN_UTURN = '#ff3b3b';
 const SIGN_INK = '#0b0b0d';
@@ -455,10 +462,16 @@ export class Navigation {
     else this.punch += dt;
     const pos = graph.pos;
     const p = this.turnNode * 3;
-    this.turnSign.position.set(pos[p], pos[p + 1] + TURN_LIFT + Math.sin(time * 2.2) * 0.12, pos[p + 2]);
+    const y = pos[p + 1] + TURN_LIFT + Math.sin(time * 2.2) * 0.12;
+    const near = THREE.MathUtils.smoothstep(Math.hypot(camera.x - pos[p], camera.y - y, camera.z - pos[p + 2]), TURN_CAMERA_GONE, TURN_CAMERA_FULL);
+    if (near === 0) {
+      this.turnSign.visible = false;
+      return;
+    }
+    this.turnSign.position.set(pos[p], y, pos[p + 2]);
     // Billboard about Y only, so it always shows its face and never leans over the road.
     this.turnSign.rotation.y = Math.atan2(camera.x - pos[p], camera.z - pos[p + 2]);
-    const s = 1 + 0.32 * Math.exp(-7 * this.punch) * Math.cos(10 * this.punch);
+    const s = (1 + 0.32 * Math.exp(-7 * this.punch) * Math.cos(10 * this.punch)) * near;
     // Mirrored about x for the other hand: the bent band already draws the right-hand arrow.
     this.turnSign.scale.set(kind === 'left' || kind === 'uturn-left' ? -s : s, s, s);
     this.turnSign.visible = true;
