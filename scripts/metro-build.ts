@@ -636,9 +636,10 @@ async function assemble(): Promise<void> {
     }
     if (!existsSync(new URL('signs/', p.dir))) continue;
     for (const f of await readdir(new URL('signs/', p.dir))) {
-      const m = /^d(-?\d+)_(-?\d+)\.bin$/.exec(f);
+      // By the gzip copy: a pulled snapshot ships only that (scripts/data.sh metro-publish).
+      const m = /^d(-?\d+)_(-?\d+)\.bin\.gz$/.exec(f);
       if (!m || pieceAt(...centre(Number(m[1]), Number(m[2]))) !== p) continue;
-      await copy(new URL(`signs/${f.slice(0, -4)}`, p.dir), new URL(`signs/${f.slice(0, -4)}`, out));
+      await copy(new URL(`signs/${f.slice(0, -7)}`, p.dir), new URL(`signs/${f.slice(0, -7)}`, out));
       signAtlases++;
     }
   }
