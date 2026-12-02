@@ -42,6 +42,8 @@ interface Range {
   rock: THREE.Color;
   /** Distance from the camera; nearer ridges overlap the ones behind them. */
   radius?: number;
+  /** A lone volcano: built as lit and shaded facets of a cone (coneFacets), not a ridge curtain. */
+  cone?: boolean;
 }
 
 function ridgeNoise(seed: number) {
@@ -74,12 +76,12 @@ const RANGES: Range[] = [
   // Mount Rainier: one broad cone with a flattened summit. Glaciers cover the upper ~60%;
   // the lower slopes read blue-grey from Seattle.
   {
-    from: 133, to: 163,
+    from: 133, to: 163, cone: true,
     height: (t) => 7.5 * Math.min(0.94, Math.pow(Math.max(0, 1 - Math.abs(t - 0.5) / 0.5), 1.35)) * (1 + 0.03 * Math.sin(t * 90)),
     snowline: 0.42, haze: 0.22, rock: new THREE.Color('#5d7088'),
   },
   // Mount Baker, small and far north.
-  { from: 351, to: 363, height: (t) => 2.2 * Math.pow(Math.max(0, 1 - Math.abs(t - 0.5) / 0.5), 1.5), snowline: 0.35, haze: 0.5, rock: ROCK },
+  { from: 351, to: 363, cone: true, height: (t) => 2.2 * Math.pow(Math.max(0, 1 - Math.abs(t - 0.5) / 0.5), 1.5), snowline: 0.35, haze: 0.5, rock: ROCK },
   // West Seattle, Magnolia and the foothills in front of Rainier are no longer painted here:
   // the far field and its horizon ring now carry the real terrain for them, right down to the
   // waterline. A painted ridge in front would read as a second, doubled skyline.
@@ -91,6 +93,81 @@ const SNOW_LIT = new THREE.Color('#ffe3c2');
 const SNOW_SHADE = new THREE.Color('#b3c4da');
 const sunAzimuth = new THREE.Vector2();
 
+/** Facets across and up a volcano: enough to read as low-poly flanks, few enough to stay flat. */
+const CONE_COLUMNS = 40;
+const CONE_ROWS = 12;
+/** Flank steepness (rad) the facets are shaded as: steeper than the real ~30 deg, like the heights. */
+const CONE_SLOPE = 0.7;
+/** Sun-facing amount (n.l) above which a facet takes the lit tone, and below which the shade. */
+const CONE_LIT = 0.5;
+const CONE_SHADE = 0.18;
+const hash = (a: number, b: number) => {
+  const s = Math.sin(a * 12.9898 + b * 78.233) * 43758.5453;
+  return s - Math.floor(s);
+};
+
+/**
+ * A volcano as flat-coloured triangles over a jittered grid on its silhouette, each toon-shaded by
+ * the normal it would have on a cone (sun-side flank lit, the far flank in blue shade) with snow
+ * above a ragged glacier line and haze toward the foot. Every colour is per facet, so the face
+ * has no column banding.
+ */
+function coneFacets(range: Range, base: number, sunDir: THREE.Vector3, pos: number[], col: number[], idx: number[]) {
+  const radius = range.radius ?? MOUNTAIN_RADIUS;
+  const top = (t: number) => radius * Math.tan(THREE.MathUtils.degToRad(range.height(t)));
+  const peak = top(0.5) - base;
+  const rock = range.rock.clone().lerp(HAZE, range.haze);
+  const snow = SNOW.clone().lerp(HORIZON, range.haze * 0.5);
+  const tones = [
+    [rock.clone().multiplyScalar(0.74), rock.clone(), rock.clone().lerp(ROCK_LIT, 0.34)],
+    [snow.clone().lerp(SNOW_SHADE, 0.55), snow.clone().lerp(SNOW_SHADE, 0.18), snow.clone().lerp(SNOW_LIT, 0.36)],
+  ];
+  // Grid vertices: interior ones jitter so the facets are irregular; the top row is the silhouette.
+  const grid: [number, number][] = [];
+  for (let i = 0; i <= CONE_COLUMNS; i++) {
+    for (let j = 0; j <= CONE_ROWS; j++) {
+      const inner = i > 0 && i < CONE_COLUMNS && j > 0 && j < CONE_ROWS;
+      const t = (i + (inner ? (hash(i, j) - 0.5) * 0.6 : 0)) / CONE_COLUMNS;
+      const f = (j + (inner ? (hash(j + 17, i) - 0.5) * 0.5 : 0)) / CONE_ROWS;
+      grid.push([t, base + (top(t) - base) * f]);
+    }
+  }
+  const tangent = new THREE.Vector2();
+  const n = new THREE.Vector3();
+  const tone = new THREE.Color();
+  const facet = (a: [number, number], b: [number, number], c: [number, number], seed: number) => {
+    const t = (a[0] + b[0] + c[0]) / 3;
+    const rise = THREE.MathUtils.clamp(((a[1] + b[1] + c[1]) / 3 - base) / peak, 0, 1);
+    // Across the cone at this height: -1 its left edge, +1 its right, with a little facet jitter.
+    const r = THREE.MathUtils.clamp((t - 0.5) / (0.5 * Math.max(0.12, 1 - rise * 0.94)) + (hash(seed, 3) - 0.5) * 0.3, -1, 1);
+    const deg = range.from + (range.to - range.from) * t;
+    const d = bearing(deg);
+    tangent.set(-d.y, d.x); // toward increasing bearing: the viewer's right
+    const out = Math.sqrt(1 - r * r);
+    const s = Math.sin(CONE_SLOPE);
+    n.set((tangent.x * r - d.x * out) * s, Math.cos(CONE_SLOPE), (tangent.y * r - d.y * out) * s);
+    const lit = n.dot(sunDir);
+    const step = lit > CONE_LIT ? 2 : lit > CONE_SHADE ? 1 : 0;
+    // Glaciers reach down the gullies: a few long tongues, roughened per pair of facet columns.
+    const snowline = range.snowline - 0.12 * Math.max(0, Math.sin(t * 23 + range.from)) + (hash(Math.floor(t * CONE_COLUMNS * 0.5), 5) - 0.5) * 0.08;
+    tone.copy(tones[rise > snowline ? 1 : 0][step]).lerp(HORIZON, 0.5 * (1 - rise) ** 2);
+    const k = pos.length / 3;
+    for (const [vt, vy] of [a, b, c]) {
+      const v = bearing(range.from + (range.to - range.from) * vt);
+      pos.push(v.x * radius, vy, v.y * radius);
+      tone.toArray(col, col.length);
+    }
+    idx.push(k, k + 1, k + 2);
+  };
+  const at = (i: number, j: number) => grid[i * (CONE_ROWS + 1) + j];
+  for (let i = 0; i < CONE_COLUMNS; i++) {
+    for (let j = 0; j < CONE_ROWS; j++) {
+      facet(at(i, j), at(i + 1, j), at(i + 1, j + 1), i * 64 + j * 2);
+      facet(at(i, j), at(i + 1, j + 1), at(i, j + 1), i * 64 + j * 2 + 1);
+    }
+  }
+}
+
 function mountainGeometry(sunDir: THREE.Vector3): THREE.BufferGeometry {
   const pos: number[] = [];
   const col: number[] = [];
@@ -99,6 +176,10 @@ function mountainGeometry(sunDir: THREE.Vector3): THREE.BufferGeometry {
   sunAzimuth.set(sunDir.x, sunDir.z).normalize();
   const tint = new THREE.Color();
   for (const range of RANGES) {
+    if (range.cone) {
+      coneFacets(range, BASE, sunDir, pos, col, idx);
+      continue;
+    }
     const steps = Math.max(14, Math.round((range.to - range.from) * 7));
     const radius = range.radius ?? MOUNTAIN_RADIUS;
     const rock = range.rock.clone().lerp(HAZE, range.haze);
