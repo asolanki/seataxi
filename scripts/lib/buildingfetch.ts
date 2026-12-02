@@ -14,7 +14,8 @@
  *  2. Roof colour from NAIP 2023 (Planetary Computer COGs, anonymous token) for the footprints
  *     near the map, read in ~300 m blocks. Roofs lean away from the photo's center, so each block
  *     first finds the shift (up to ±3 m) that makes its roofs most uniform.
- *  3. King County Assessor residential and commercial building records, joined by address.
+ *  3. King County Assessor residential and commercial building records and condominium complexes,
+ *     joined by address.
  */
 import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
@@ -602,16 +603,22 @@ function* csvRows(text: string): Generator<Record<string, string>> {
 async function assessor(list: Target[]): Promise<Map<string, Assessed>> {
   const book = new Map<string, Assessed[]>();
   const put = (row: Record<string, string>, a: Assessed) => {
-    if (row.BldgNbr !== '1') return;
     const key = address(row.BuildingNumber, [row.DirectionPrefix, row.StreetName, row.StreetType, row.DirectionSuffix].join(' '));
     const l = book.get(key);
     if (l) l.push(a);
     else book.set(key, [a]);
   };
   for (const row of csvRows(await assessorTable('Residential Building.zip', 'EXTR_ResBldg.csv'))) {
+    if (row.BldgNbr !== '1') continue;
     put(row, { zip: row.ZipCode.slice(0, 5), year: Number(row.YrBuilt) || 0, storeys: Number(row.Stories) || 0, brick: Number(row.BrickStone) || 0, use: BuildingUse.Residential, cls: 0 });
   }
   for (const row of csvRows(await assessorTable('Commercial Building.zip', 'EXTR_CommBldg.csv'))) {
+    if (row.BldgNbr !== '1') continue;
+    put(row, { zip: row.ZipCode.slice(0, 5), year: Number(row.YrBuilt) || 0, storeys: Number(row.NbrStories) || 0, brick: 0, use: BuildingUse.Commercial, cls: Number(row.ConstrClass) || 0 });
+  }
+  // Condominiums are in neither table: Capitol Hill's and Eastlake's flats and converted
+  // apartment blocks are assessed as one complex each, with its year, storeys and class.
+  for (const row of csvRows(await assessorTable('Condo Complex and Units.zip', 'EXTR_CondoComplex.csv'))) {
     put(row, { zip: row.ZipCode.slice(0, 5), year: Number(row.YrBuilt) || 0, storeys: Number(row.NbrStories) || 0, brick: 0, use: BuildingUse.Commercial, cls: Number(row.ConstrClass) || 0 });
   }
   // One record per address: the largest footprint carrying it takes it (a garage shares the house's address).
