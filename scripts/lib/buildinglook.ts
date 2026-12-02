@@ -25,17 +25,22 @@ export const houseRidge = (storeys: number) => 6.4 + (storeys - 1) * 2.6;
 /** NAIP sunlit roof → toon albedo: darkening, and chroma boost around the grey axis. */
 const ROOF_PHOTO_GAIN = 0.55;
 const ROOF_PHOTO_CHROMA = 1.3;
+/** A dark, blue-cast house roof keeps only part of its blue: the sky's tint on slate and charcoal shingle. */
+const ROOF_SHADE_CHROMA = 0.6;
 
 /**
  * The roof colour for a photographed roof, or null where the photo shows a shadow rather than the
  * roof: NAIP flies in October, and downtown's low roofs lie in the towers' shadows, which skylight
- * turns dark blue. A house roof keeps its colour (trees are masked out already, and dark blue
- * shingle and metal roofs are real).
+ * turns dark blue. A house roof keeps its colour (trees are masked out already), but in that dark
+ * blue cast it is a slate or charcoal roof under the low sun's skylight, a north pitch or a tall
+ * tree's shade: aerials in summer sun show those roofs blue-grey, not the navy a boost would make.
  */
 export function roofFromPhoto([r, g, b]: [number, number, number], house: boolean): THREE.Color | null {
-  if (!house && b > r + 25 && 0.2126 * r + 0.7152 * g + 0.0722 * b < 110) return null;
+  const shaded = b > r + 25 && 0.2126 * r + 0.7152 * g + 0.0722 * b < 110;
+  if (!house && shaded) return null;
   const m = (r + g + b) / 3;
-  const ch = (v: number) => THREE.MathUtils.clamp(((m + (v - m) * ROOF_PHOTO_CHROMA) * ROOF_PHOTO_GAIN) / 255, 0, 1);
+  const chroma = shaded ? ROOF_SHADE_CHROMA : ROOF_PHOTO_CHROMA;
+  const ch = (v: number) => THREE.MathUtils.clamp(((m + (v - m) * chroma) * ROOF_PHOTO_GAIN) / 255, 0, 1);
   return new THREE.Color().setRGB(ch(r), ch(g), ch(b), THREE.SRGBColorSpace);
 }
 

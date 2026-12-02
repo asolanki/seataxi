@@ -80,7 +80,10 @@ const FACADE_GLSL = /* glsl */ `
     glass *= mix(0.78, 1.12, pane);
     if (pane > 0.86) glass = mix(glass, vec3(0.86, 0.82, 0.72), 0.55); // drawn blinds
 
-    float upper = step(gf, v) * step(v, vTop - (curtain ? 0.0 : 1.0));
+    // Punched walls (apartments, halls, offices off the shop streets) carry their sash windows down
+    // through the ground floor: the grid's row below gf. Storefronts and towers keep the shop glass.
+    float bottom = kind < 1.5 ? gf - floorH : gf;
+    float upper = step(bottom, v) * step(v, vTop - (curtain ? 0.0 : 1.0));
     vec3 col = base;
     if (curtain) {
       // Tower glass carries a slow sky gradient so towers read as glass from far away.
@@ -113,11 +116,11 @@ const FACADE_GLSL = /* glsl */ `
       col = mix(col, base * 0.82, smoothstep(vTop - 0.6, vTop - 0.5, v) * step(8.0, wallH));
     }
 
-    // Ground floor: shop glass with mullions and a kick plate.
+    // Ground floor: shop glass with mullions and a kick plate, on storefronts and tower lobbies.
     float shopBay = curtain ? 3.0 : 2.6;
     float gfx = fract(u / shopBay);
     float shop = box1(v, 0.55, gf - 0.75, fwidth(v) + 0.02) * box1(gfx, 0.06, 0.94, fwidth(u / shopBay) + 0.02);
-    float shopsOn = kind > 2.5 ? 1.0 : (curtain ? 0.9 : 0.55);
+    float shopsOn = kind > 2.5 ? 1.0 : (curtain ? 0.9 : 0.0);
     col = mix(col, mix(darkGlass, vec3(0.32, 0.36, 0.38), 0.35), shop * shopsOn);
     // After hours only some shops keep their lights on, a few bays each.
     float open = step(0.55, h21(vec2(floor(u / (shopBay * 3.0)), seed * 3.1)));
