@@ -163,6 +163,18 @@ export function colliderDesc(bin: ArrayBuffer, base: number, table: Int32Array, 
   return RAPIER.ColliderDesc.trimesh(vertices, indices, table[w + 9] ? RAPIER.TriMeshFlags.FIX_INTERNAL_EDGES : undefined);
 }
 
+/** Does every vertex of collider `c` lie where `inside` holds (a square a metro cell now covers)? Decodes its positions only. */
+export function colliderWithin(bin: ArrayBuffer, base: number, table: Int32Array, c: number, inside: (x: number, z: number) => boolean): boolean {
+  const w = c * COLLISION_WORDS;
+  const n = table[w];
+  const lanes = new Uint16Array(n * 4);
+  MeshoptDecoder.decodeVertexBuffer(new Uint8Array(lanes.buffer), n, COLLIDER_STRIDE, new Uint8Array(bin, base + table[w + 2], table[w + 3]));
+  const ox = table[w + 6];
+  const oz = table[w + 8];
+  for (let i = 0; i < n; i++) if (!inside((lanes[i * 4] + ox) * COLLISION_GRID_XZ, (lanes[i * 4 + 2] + oz) * COLLISION_GRID_XZ)) return false;
+  return true;
+}
+
 /**
  * The draw units of the deferred layers: distance-culled per unit, and primed on arrival. A new
  * unit spends one frame visible with culling off and an empty draw range, so its buffers upload
