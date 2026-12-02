@@ -62,6 +62,7 @@ const FACADE_GLSL = /* glsl */ `
   float vTop = wallH;
   float glow = 0.0; // lit window share at night
   float neon = 0.0; // lit signage and lanterns: their own colour, brighter at night
+  vec3 lit = vec3(0.0); // a sculpture's baked light (kind 11)
 
   if (kind > 0.5 && kind < 3.5) {
     // ---- windowed walls: punched (1), curtain (2), storefront (3) ----
@@ -127,6 +128,10 @@ const FACADE_GLSL = /* glsl */ `
   } else if (kind > 3.5 && kind < 4.5) {
     // ---- parapet: plain, with a light coping on top ----
     diffuseColor.rgb = mix(base, base * 1.25, smoothstep(wallH - 0.2, wallH - 0.15, v));
+  } else if (kind > 10.5) {
+    // ---- lit sculpture: light baked per vertex where the toon ramp has none to give, a daylight
+    // lift in u (a statue in a bridge's shade) and warm floodlights in v at night, both x1000 ----
+    lit = mix(vec3(u), vec3(1.0, 0.88, 0.7) * v, night) * 0.001;
   } else if (kind > 9.5) {
     // ---- neon: sign letters, clock rings and lanterns glow in their own colour ----
     neon = 1.0;
@@ -243,12 +248,13 @@ const FACADE_GLSL = /* glsl */ `
   }
 
   // Grime toward the sidewalk keeps walls grounded.
-  if ((kind > 0.5 && kind < 4.5) || kind > 7.5) diffuseColor.rgb *= mix(0.84, 1.0, smoothstep(0.0, 5.0, v));
+  if ((kind > 0.5 && kind < 4.5) || (kind > 7.5 && kind < 10.5)) diffuseColor.rgb *= mix(0.84, 1.0, smoothstep(0.0, 5.0, v));
   // Night: some windows (and the shopfronts) are lit. Most are warm sodium, a few offices burn
   // cool white, so a night skyline reads as lit rooms instead of one orange texture.
   vec3 lampTint = mix(vec3(1.0, 0.74, 0.4), vec3(0.72, 0.86, 1.0), step(0.82, h21(vec2(seed, 7.3))));
   totalEmissiveRadiance += lampTint * glow * night * WINDOW_GLOW;
   totalEmissiveRadiance += base * neon * mix(0.35, 1.6, night);
+  totalEmissiveRadiance += diffuseColor.rgb * lit;
 `;
 
 const FACADE_HELPERS = /* glsl */ `
@@ -273,7 +279,7 @@ export function buildingMaterial(gradient: THREE.Texture) {
     shader.fragmentShader = `${FACADE_HELPERS}\n${shader.fragmentShader}`.replace('#include <color_fragment>', `#include <color_fragment>\n${FACADE_GLSL}`);
   };
   // Cache key changes whenever FACADE_GLSL does; the shader is patched in, so three.js can't tell.
-  material.customProgramCacheKey = () => 'seataxi-facade-v7';
+  material.customProgramCacheKey = () => 'seataxi-facade-v8';
   return material;
 }
 
