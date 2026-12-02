@@ -31,7 +31,7 @@ import * as THREE from 'three';
 import { existsSync } from 'node:fs';
 import { CACHE_DIR, OUT_DIR } from './area.ts';
 import {
-  buildTerrain, CELL, COLS, DEPTH, LAKE_LEVEL, lakeLevelRings, MeshData, pointInRing, project, rawDem, ringMask, ROWS, sampleGrid, SEABED, signedArea, UPLAND_LAKE_DEPTH, uplandLakes, waterHoles, WIDTH, wayRing, X0, X1, Z0, Z1, loadOsm,
+  buildTerrain, CELL, COLS, DEPTH, LAKE_LEVEL, MeshData, pointInRing, project, rawDem, ringMask, ROWS, sampleGrid, SEABED, signedArea, UPLAND_LAKE_DEPTH, uplandLakes, waterHoles, waterLevelRings, WIDTH, wayRing, X0, X1, Z0, Z1, loadOsm,
   type Ring, type UplandLake,
 } from './lib/mapdata.ts';
 import { BUILDINGS_FILE, BuildingIndex, decodeBuildings, ringCentroid } from './lib/buildingdata.ts';
@@ -800,19 +800,24 @@ async function main() {
 
   // Lake Union and the Ship Canal are hydro-flattened in 3DEP at ~5 m, so without this they read
   // as land. Drop their cells to the bay floor and give the runtime the polygons; it raises a
-  // second water surface over them at LAKE_LEVEL.
-  const lakes = lakeLevelRings(osm, terrain);
+  // second water surface over them at LAKE_LEVEL. The tidal Duwamish, flattened at ~1.6 m, is the
+  // sea's: its cells drop to the bed too, under the bay's own surface.
+  const { lakes, tidal } = waterLevelRings(osm, terrain);
   const lakeCells = ringMask(lakes);
+  const tidalCells = ringMask(tidal);
   // Islands and marsh inside a lake are inner rings of its multipolygon: their terrain stays, and
   // the lake plane covers only the part of them that really lies below the surface.
   const lakeHoles = ringMask(waterHoles(osm));
   let lakeArea = 0;
+  let tidalArea = 0;
   for (let k = 0; k < terrain.length; k++) {
-    if (!lakeCells[k] || lakeHoles[k]) continue;
+    if (lakeHoles[k] || !(lakeCells[k] || tidalCells[k])) continue;
     terrain[k] = SEABED;
-    lakeArea++;
+    if (lakeCells[k]) lakeArea++;
+    else tidalArea++;
   }
   console.log(`lakes: ${lakes.length} lake-level polygons, ${lakeArea} cells dropped to the lake bed`);
+  if (tidal.length) console.log(`tidal water: ${tidal.length} polygons at sea level, ${tidalArea} cells dropped to the sea bed`);
   // Lakes above lake level (Green Lake) are hydro-flattened at their own surface, well above the
   // runtime's lake plane: each gets a water sheet at its level (waterSheet, with the markings) and
   // the terrain under it drops UPLAND_LAKE_DEPTH, so the sheet never fights the flat DEM.

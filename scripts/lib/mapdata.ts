@@ -327,15 +327,19 @@ export function waterRings(osm: OsmData): Ring[] {
 }
 
 /**
- * Water polygons that sit at lake level rather than sea level. The DEM is hydro-flattened at
- * ~5 m over Lake Union and the Ship Canal, while Elliott Bay is at 0 and hilltop ponds are much
- * higher, so the mean terrain height around the shoreline separates them; and the water inside
- * must be at lake level as well: the tidal Duwamish's banks stand at lake-level heights, but its
- * DEM surface is the sea's.
+ * Water polygons whose DEM surface stands above Elliott Bay's 0 m, by the water they hold. The DEM
+ * is hydro-flattened at ~5 m over Lake Union and the Ship Canal (`lakes`: the runtime raises a
+ * lake surface at LAKE_LEVEL over them) and at ~1.6 m over the tidal Duwamish (`tidal`: the sea's
+ * water, dropped to the bed so the bay's surface shows, not a lake standing 6 m over its own
+ * mouth), while hilltop ponds are much higher. The mean terrain height around the shoreline
+ * separates lowland water from the ponds; the river's banks stand at lake-level heights too, so
+ * the water inside tells the lake from the tide: nearer the lake surface than the sea's.
  */
-export function lakeLevelRings(osm: OsmData, terrain: Float32Array): Ring[] {
-  return waterRings(osm).filter((ring) => {
-    if (Math.abs(signedArea(ring)) < LAKE_MIN_AREA) return false;
+export function waterLevelRings(osm: OsmData, terrain: Float32Array): { lakes: Ring[]; tidal: Ring[] } {
+  const lakes: Ring[] = [];
+  const tidal: Ring[] = [];
+  for (const ring of waterRings(osm)) {
+    if (Math.abs(signedArea(ring)) < LAKE_MIN_AREA) continue;
     // Sample the ring outline rather than its interior: a lake's DEM surface is flat, so its
     // shoreline is as representative as its middle and line tests are enormously cheaper. Only
     // vertices inside the grid count; a lake that continues past the map edge (Lake Union does)
@@ -350,14 +354,15 @@ export function lakeLevelRings(osm: OsmData, terrain: Float32Array): Ring[] {
       n++;
     }
     const mean = sum / n;
-    if (!(mean > WATER_DEM + 1 && mean < LAKE_LEVEL_MAX)) return false;
+    if (!(mean > WATER_DEM + 1 && mean < LAKE_LEVEL_MAX)) continue;
     const inside = ringMask([ring]);
     const surface: number[] = [];
     for (let k = 0; k < inside.length; k++) if (inside[k]) surface.push(terrain[k]);
-    if (!surface.length) return true;
     surface.sort((a, b) => a - b);
-    return surface[surface.length >> 1] > WATER_DEM + 1;
-  });
+    if (!surface.length || surface[surface.length >> 1] > (WATER_DEM + LAKE_LEVEL) / 2) lakes.push(ring);
+    else tidal.push(ring);
+  }
+  return { lakes, tidal };
 }
 
 /**
@@ -418,7 +423,7 @@ export function uplandLakes(osm: OsmData, terrain: Float32Array): UplandLake[] {
   const lakes: UplandLake[] = [];
   for (const lake of candidates) {
     if (Math.abs(signedArea(lake.ring)) < LAKE_MIN_AREA) continue;
-    // The shoreline first, as lakeLevelRings tests it: lake-level water and the sea stop here.
+    // The shoreline first, as waterLevelRings tests it: lake-level water and the sea stop here.
     let shore = 0;
     let n = 0;
     for (const [x, z] of lake.ring) {
