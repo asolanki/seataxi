@@ -35,7 +35,7 @@ import {
   type Ring, type UplandLake,
 } from './lib/mapdata.ts';
 import { BUILDINGS_FILE, BuildingIndex, decodeBuildings, ringCentroid } from './lib/buildingdata.ts';
-import { buildCoreFreewayBarriers, buildEdgeBarricades, buildRoads, buildStreetMesh, carveRoads, exportStreets, freewayRoads, groundBridges, moveRoadbeds, parkRings, placeFurniture, roadRoughness, SegmentIndex, sinkCoveredFreeway, spanCovers, type Road } from './lib/streets.ts';
+import { buildCoreFreewayBarriers, buildEdgeBarricades, buildRoads, buildStreetMesh, carveRoads, exportStreets, freewayRoads, groundBridges, metroDecks, moveRoadbeds, parkRings, placeFurniture, roadRoughness, SegmentIndex, sinkCoveredFreeway, spanCovers, type Road } from './lib/streets.ts';
 import { buildPassages, buildPiers, buildPortals, buildTrusses, buildTubes, raiseLids } from './lib/structures.ts';
 import { buildBuildings, collectFootprints, footprintRaster, NEIGHBORHOODS, placeTrees, residentialLand, SHOPFRONT_AREA, StreetPoints, type ResidentialLand } from './lib/city.ts';
 import { buildLandmarks, LANDMARK_BUILDING_NAMES, northSites, PARK_LANDMARK_WAYS, RESERVOIR_WAY, type ParkLandmarks, type PikeCorner, type PoolRing } from './lib/landmarks.ts';
@@ -837,6 +837,14 @@ async function main() {
   const streetField = carveRoads(terrain, roads, lids.locked, lids.tubes);
   console.log(`street surface roughness: natural ${rough} → carved ${roadRoughness(roads, terrain)}`);
   console.log(`roads: ${roads.length} ways (${roads.filter((r) => r.bridge).length} bridges, ${grounded} OSM bridges on the ground, ${coverSpans} street spans over covered freeway), ${parks.length} parks`);
+  // A metro deck solve (scripts/metro-build.ts `decks`) wants its structures' solved decks only.
+  if (process.env.MAP_DECKS_OUT) {
+    const ways = new Set(JSON.parse(await readFile(process.env.MAP_DECKS_WAYS!, 'utf8')) as number[]);
+    const decks = metroDecks(roads, ways);
+    await writeFile(process.env.MAP_DECKS_OUT, JSON.stringify(decks));
+    console.log(`metro decks: ${Object.keys(decks).length} of ${ways.size} ways solved (${Object.values(decks).filter((d) => d === 'ground').length} grounded)`);
+    return;
+  }
 
   const marks = new MeshData();
   for (const lake of upland) waterSheet(marks, lake);

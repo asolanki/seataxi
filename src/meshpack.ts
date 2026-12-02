@@ -94,6 +94,26 @@ export function dequantize(shader: THREE.WebGLProgramParametersWithUniforms, lay
     .replace('#include <begin_vertex>', '#include <begin_vertex>\n\ttransformed = transformed * qScale + qOffset;');
 }
 
+/** A square the streamed city's cells now cover (MapMeta.farHoles), in world metres. */
+export interface Hole { x0: number; z0: number; x1: number; z1: number }
+
+/**
+ * GLSL that tells a world xz point inside any of `holes` ('' for none). A material that discards
+ * there (discardHoles) bakes it into its source, so its program cache key must carry it too.
+ */
+export const holeTest = (holes: readonly Hole[]) =>
+  holes.map((h) => `(p.x >= ${h.x0.toFixed(1)} && p.x < ${h.x1.toFixed(1)} && p.y >= ${h.z0.toFixed(1)} && p.y < ${h.z1.toFixed(1)})`).join(' || ');
+
+/** Patch a deferred layer's shader to discard its fragments inside `test` (holeTest), to the pixel, whichever draw unit they belong to. */
+export function discardHoles(shader: THREE.WebGLProgramParametersWithUniforms, test: string) {
+  shader.vertexShader = shader.vertexShader
+    .replace('#include <common>', '#include <common>\nvarying vec2 vHoleWorld;')
+    .replace('#include <project_vertex>', '#include <project_vertex>\n\tvHoleWorld = (modelMatrix * vec4(transformed, 1.0)).xz;');
+  shader.fragmentShader = shader.fragmentShader
+    .replace('#include <common>', `#include <common>\nvarying vec2 vHoleWorld;\nbool inHole(vec2 p) { return ${test}; }`)
+    .replace('#include <clipping_planes_fragment>', '#include <clipping_planes_fragment>\n\tif (inHole(vHoleWorld)) discard;');
+}
+
 /** Drop a buffer's typed array once WebGL has its copy (three's types do not admit the null). */
 function releaseOnUpload(buffer: THREE.InterleavedBuffer | THREE.BufferAttribute) {
   const held: { array: unknown } = buffer;

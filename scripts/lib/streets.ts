@@ -13,7 +13,7 @@
  */
 import { readFileSync } from 'node:fs';
 import * as THREE from 'three';
-import { MeshData, X0, Z0, CELL, COLS, ROWS, LAKE_LEVEL, smoothstep, sampleGrid, type OsmWay, type Tags, type Ring, wayRing, pointInRing, ringBounds, regionOwnsI90 } from './mapdata.ts';
+import { MeshData, X0, Z0, CELL, COLS, ROWS, LAKE_LEVEL, smoothstep, sampleGrid, project, type OsmWay, type Tags, type Ring, wayRing, pointInRing, ringBounds, regionOwnsI90 } from './mapdata.ts';
 import { AREA, REGION_RECTS } from '../area.ts';
 import { OWNER } from './tiling.ts';
 import {
@@ -314,6 +314,78 @@ function leadLength(road: Road): number {
   let length = 0;
   for (let i = 1; i < pts.length; i++) length += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
   return length;
+}
+
+/**
+ * Metro cell builds: the decks of structures too long for one cell's read area (the West Seattle
+ * Bridge with its SR 99 and I-5 ramps, the long I-5 viaducts), solved once over the whole
+ * structure by scripts/metro-build.ts (`decks`, which writes them with metroDecks) and handed to
+ * every build that sees part of one as MAP_DECKS. A way's profile is keyed by distance along the
+ * way from its first point (leadLength), so a build that sees a clipped run lays the same
+ * heights. Such a run is never grounded, solved or moved here: the streets and decks around it
+ * meet it as they would any deck. 'ground': the metro solve grounded the way (groundBridges).
+ */
+export type MetroDecks = Record<string, MetroDeck | 'ground'>;
+interface MetroDeck {
+  /** Distance (m) from the way's first point at each station, and the deck's height, bank and trim there (Road). */
+  s: number[];
+  h: number[];
+  bank?: number[];
+  trim?: [number[], number[]];
+  /** Road.closed at the way's own start and end. */
+  closed?: [boolean, boolean];
+}
+const PINNED = new Map<number, MetroDeck | 'ground'>(
+  process.env.MAP_DECKS ? Object.entries(JSON.parse(readFileSync(process.env.MAP_DECKS, 'utf8')) as MetroDecks).map(([id, d]) => [Number(id), d]) : [],
+);
+
+/** Lay a run of a metro-solved way: the solve's heights, bank, trim and closed ends at this build's stations. */
+function layPinned(road: Road, deck: MetroDeck) {
+  const lead = leadLength(road);
+  const along = cumulativeLengths(road.pts);
+  // Where each station falls among the solve's: the same resampled points of the way when the
+  // run starts where the solve's did, so the values carry over exactly.
+  const last = deck.s.length - 1;
+  const below = new Int32Array(along.length);
+  const frac = new Float64Array(along.length);
+  let j = 0;
+  along.forEach((a, i) => {
+    const s = THREE.MathUtils.clamp(lead + a, deck.s[0], deck.s[last]);
+    while (j < last - 1 && deck.s[j + 1] < s) j++;
+    below[i] = j;
+    frac[i] = (s - deck.s[j]) / (deck.s[j + 1] - deck.s[j] || 1);
+  });
+  const sample = (v: number[]) => Array.from(along, (_, i) => v[below[i]] + (v[below[i] + 1] - v[below[i]]) * frac[i]);
+  road.heights = sample(deck.h);
+  if (deck.bank) road.bank = sample(deck.bank);
+  else delete road.bank;
+  if (deck.trim) road.trim = [sample(deck.trim[0]), sample(deck.trim[1])];
+  else delete road.trim;
+  const closed: [boolean, boolean] = [lead < 0.5 && !!deck.closed?.[0], Math.abs(lead + along[along.length - 1] - deck.s[last]) < 0.5 && !!deck.closed?.[1]];
+  if (closed[0] || closed[1]) road.closed = closed;
+  else delete road.closed;
+}
+
+/** The solved decks of `ways` (or that the solve grounded them), as MAP_DECKS reads them. */
+export function metroDecks(roads: Road[], ways: ReadonlySet<number>): MetroDecks {
+  const out: MetroDecks = {};
+  const mm = (v: number) => Math.round(v * 1000) / 1000;
+  for (const road of roads) {
+    if (!ways.has(road.way.id)) continue;
+    if (!road.bridge) {
+      out[road.way.id] = 'ground';
+      continue;
+    }
+    const lead = leadLength(road);
+    out[road.way.id] = {
+      s: Array.from(cumulativeLengths(road.pts), (a) => mm(lead + a)),
+      h: road.heights.map(mm),
+      ...(road.bank ? { bank: road.bank.map(mm) } : {}),
+      ...(road.trim ? { trim: [road.trim[0].map(mm), road.trim[1].map(mm)] as [number[], number[]] } : {}),
+      ...(road.closed ? { closed: road.closed } : {}),
+    };
+  }
+  return out;
 }
 
 export const endKey = (x: number, z: number) => `${Math.round(x)},${Math.round(z)}`;
@@ -1672,7 +1744,10 @@ function directions(pts: [number, number][]): [number, number][] {
 /**
  * Run before carving: OSM bridges whose straight deck would never clear the ground under it
  * (or would sink into it), over no other street, become ground streets — carved and painted
- * like one. Returns how many.
+ * like one. Returns how many. A metro cell build grounds only a bridge standing alone: one that
+ * meets another bridge is a piece of a structure (a ramp leaving a viaduct), and a grounded
+ * piece is a street the structure's deck lands on, which pulled the Spokane Street Viaduct down
+ * to SoDo's streets at every ramp.
  */
 export function groundBridges(roads: Road[], terrain: Float32Array): number {
   const ground = groundEnds(roads, terrain);
@@ -1680,9 +1755,21 @@ export function groundBridges(roads: Road[], terrain: Float32Array): number {
   for (const r of roads) index.add(r);
   const bridges = roads.filter((r) => r.bridge);
   const ends = solveEnds(bridges, terrain, (k) => ground.get(k));
+  const endRuns = new Map<string, number>();
+  for (const br of bridges) for (const atStart of [true, false]) endRuns.set(deckKey(br, atStart), (endRuns.get(deckKey(br, atStart)) ?? 0) + 1);
   let n = 0;
   for (const br of bridges) {
+    // A structure solved metro-wide was grounded, or not, by that solve.
+    const pin = PINNED.get(br.way.id);
+    if (pin) {
+      if (pin === 'ground') {
+        br.bridge = false;
+        n++;
+      }
+      continue;
+    }
     if (br.overCover) continue;
+    if (OWNER && (endRuns.get(deckKey(br, true))! > 1 || endRuns.get(deckKey(br, false))! > 1)) continue;
     const [h0, h1] = ends.get(br)!;
     const last = br.pts.length - 1;
     let lift = 0;
@@ -1693,10 +1780,14 @@ export function groundBridges(roads: Road[], terrain: Float32Array): number {
       lift = Math.max(lift, base - sampleGrid(terrain, x, z));
       // Clear of the streets the deck lands on, does it cross another one with room to pass
       // under? A street 1–2 m beneath is not an overpass; demoting it to a street crosses the
-      // two at grade instead of leaving a deck through a live lane.
+      // two at grade instead of leaving a deck through a live lane. In a metro cell build a
+      // road OSM layers below the deck is passed over too: on the tideflats the bare-earth DEM
+      // is flat under a viaduct (SR 99 and the Spokane Street Viaduct over SoDo) and the streets'
+      // heights are not laid yet, so the height test alone grounded them.
       if (i * PROFILE_STEP > 8 && (last - i) * PROFILE_STEP > 8) {
         for (const c of index.underpasses(x, z, br.way.id, dirs[i], 0.5)) {
           if (Number.isFinite(c.h) && c.h < base - 0.5 && base - c.h >= OVERPASS_CLEARANCE) over = true;
+          if (OWNER && c.layer < br.layer) over = true;
         }
       }
     });
@@ -1723,7 +1814,8 @@ const OVERLAP_GRADE = 0.1;
  * Where the real bridge's height is documented, that floor is its published deck top; otherwise
  * it is a boat's clearance under a low girder (the water gap the DEM cannot carry).
  *
- * Published deck-top clearances over the water (m above LAKE_LEVEL):
+ * Published deck-top clearances over the water (m above LAKE_LEVEL, or above mean high water for
+ * a tidal crossing):
  *  - Aurora Bridge 167 ft (50.9 m) above the water:
  *    https://en.wikipedia.org/wiki/George_Washington_Memorial_Bridge
  *  - Ship Canal Bridge 182 ft (55.5 m) above the canal:
@@ -1735,8 +1827,30 @@ const OVERLAP_GRADE = 0.1;
  *    water 18.72 ft, top of roadway 57.34 ft NAVD88 (USCG Public Notice 2-23, new bridge):
  *    https://navcen.uscg.gov/sites/default/files/pdf/bridges/publicNotices/D13_PN02-23_PortageBayBridgeSR520Bridge_PortageBay_WA.pdf
  *  - SR 520 floating deck 20 ft (6.1 m) above the lake (WSDOT SR 520 program).
+ *  - West Seattle Bridge: 140 ft (42.67 m) navigational clearance over the Duwamish West Waterway
+ *    under the middle 250 ft of its 590 ft main span, where the box girder is 12 ft (3.66 m)
+ *    deep (https://en.wikipedia.org/wiki/West_Seattle_Bridge, https://blog.bridge.watch/west-seattle-bridge).
+ *    The structure runs on over Harbor Island, the East Waterway and SoDo, so the height holds
+ *    over that one channel only (`span`).
  */
-const DECK_OVER_WATER: { match: RegExp; above: number }[] = [
+interface PublishedDeck {
+  match: RegExp;
+  /** Deck top (m) above `level`. */
+  above: number;
+  /** The water the clearance counts from: Lake Union's surface unless the crossing is tidal. */
+  level?: number;
+  /** A crossing whose clearance holds over one channel: the deck top applies within `half` m of this point and falls at SPAN_FALL beyond. */
+  span?: { lon: number; lat: number; half: number };
+}
+/**
+ * Seattle's mean high water (m NAVD88), the datum of tidal clearances: NOAA station 9447130 puts
+ * MHW at 5.618 m and NAVD88 at 3.134 m on its station datum.
+ * https://tidesandcurrents.noaa.gov/datums.html?id=9447130
+ */
+const MEAN_HIGH_WATER = 2.484;
+/** Past a published span's crest the deck top it guarantees falls at this grade: a vertical curve, not a ledge. */
+const SPAN_FALL = 0.02;
+const DECK_OVER_WATER: PublishedDeck[] = [
   { match: /^Aurora Bridge/, above: 50.9 },
   { match: /^Ship Canal Bridge/, above: 55.5 },
   { match: /Fremont Bridge/, above: 9.1 + DECK_FASCIA },
@@ -1745,6 +1859,9 @@ const DECK_OVER_WATER: { match: RegExp; above: number }[] = [
   { match: /Ballard Bridge/, above: 13.4 + DECK_FASCIA },
   { match: /Portage Bay Viaduct/, above: 11.77 },
   { match: /Evergreen Point Floating Bridge/, above: 6.1 },
+  // The West Waterway's channel centre under the high-level span (the DEM's water there runs
+  // 170 m across), with the 250 ft of span at full clearance either side of it.
+  { match: /^West Seattle Bridge/, above: 42.67 + 3.66, level: MEAN_HIGH_WATER, span: { lon: -122.35327, lat: 47.57103, half: 38 } },
 ];
 const WATER_DECK_CLEARANCE = 2.4;
 const HIGH_DECK_CLEARANCE = 50;
@@ -1754,10 +1871,18 @@ const isHighDeck = (road: Road) =>
   (road.name.includes('Ship Canal Bridge') && road.layer >= 3) || road.way.tags['bridge:name'] === 'Aurora Bridge';
 /** The Ship Canal Bridge's express lanes ride one structure below the mainline. */
 const isShipCanalLower = (road: Road) => road.name.includes('Ship Canal Bridge') && road.layer < 3;
-/** A structure's published deck-top height (m, absolute), or null when it is not documented. */
-function publishedDeck(label: string): number | null {
+/**
+ * A structure's published deck-top height (m, absolute), or null when it is not documented.
+ * `at` places the question on the deck: a span published over one channel gives its height
+ * there and less away from it; without `at` (the audit) it gives the crest.
+ */
+function publishedDeck(label: string, at?: readonly [number, number]): number | null {
   const hit = DECK_OVER_WATER.find((d) => d.match.test(label));
-  return hit ? LAKE_LEVEL + hit.above : null;
+  if (!hit) return null;
+  const top = (hit.level ?? LAKE_LEVEL) + hit.above;
+  if (!hit.span || !at) return top;
+  const [x, z] = project(hit.span.lon, hit.span.lat);
+  return top - SPAN_FALL * Math.max(0, Math.hypot(at[0] - x, at[1] - z) - hit.span.half);
 }
 /**
  * OSM tags the bridge's name on some ways of a structure only: the University Bridge's approach
@@ -1767,15 +1892,22 @@ function publishedDeck(label: string): number | null {
  */
 const inheritedFloor = new Map<Road, number>();
 
-/** The deck top a documented crossing keeps over water (published, continued from a published span, or a high deck's), or null. */
-function documentedFloor(road: Road): number | null {
-  const label = `${road.way.tags['bridge:name'] ?? ''} ${road.name}`.trim();
-  return inheritedFloor.get(road) ?? publishedDeck(label) ?? (isHighDeck(road) ? LAKE_LEVEL + HIGH_DECK_CLEARANCE : null);
+const deckLabel = (road: Road) => `${road.way.tags['bridge:name'] ?? ''} ${road.name}`.trim();
+
+/**
+ * The deck top a documented crossing keeps over water (published, continued from a published span,
+ * or a high deck's), or null. `at` places the question on the deck, for a span published over one
+ * channel (publishedDeck); the generic floor still holds where such a span falls away from it.
+ */
+function documentedFloor(road: Road, at?: readonly [number, number]): number | null {
+  const high = isHighDeck(road) ? LAKE_LEVEL + HIGH_DECK_CLEARANCE : null;
+  const published = publishedDeck(deckLabel(road), at);
+  return inheritedFloor.get(road) ?? (published === null ? high : Math.max(published, high ?? LAKE_LEVEL + WATER_DECK_CLEARANCE));
 }
 
-/** The deck top a run must keep over water: its documented height, or the generic floor. */
-function deckOverWater(road: Road): number {
-  const floor = documentedFloor(road) ?? LAKE_LEVEL + WATER_DECK_CLEARANCE;
+/** The deck top a run must keep over water at `at`: its documented height, or the generic floor. */
+function deckOverWater(road: Road, at: readonly [number, number]): number {
+  const floor = documentedFloor(road, at) ?? LAKE_LEVEL + WATER_DECK_CLEARANCE;
   return isShipCanalLower(road) ? floor - SHIP_CANAL_STACK : floor;
 }
 
@@ -1814,7 +1946,6 @@ function nearWaterBed(terrain: Float32Array, x: number, z: number): boolean {
 /** Hand each published span's height to the unnamed ways that continue it over the water. */
 function inheritFloors(at: Map<string, { road: Road; atStart: boolean }[]>, terrain: Float32Array) {
   inheritedFloor.clear();
-  const published = (r: Road) => publishedDeck(`${r.way.tags['bridge:name'] ?? ''} ${r.name}`.trim());
   for (let changed = true; changed; ) {
     changed = false;
     for (const list of at.values()) {
@@ -1822,6 +1953,7 @@ function inheritFloors(at: Map<string, { road: Road; atStart: boolean }[]>, terr
       const e0 = list[0];
       const [x, z] = e0.atStart ? e0.road.pts[0] : e0.road.pts[e0.road.pts.length - 1];
       if (sampleGrid(terrain, x, z) >= LAKE_LEVEL + 3) continue;
+      const published = (r: Road) => publishedDeck(deckLabel(r), [x, z]);
       let h = -Infinity;
       for (const e of list) h = Math.max(h, inheritedFloor.get(e.road) ?? published(e.road) ?? -Infinity);
       if (!Number.isFinite(h)) continue;
@@ -1851,6 +1983,19 @@ const SHIP_CANAL_FALLOFF = 0.25;
 const SHIP_CANAL_FALLOFF_REACH = 32;
 /** The express lanes leave their landings no steeper than this (m per m). */
 const SHIP_CANAL_LANDING_GRADE = 0.12;
+/**
+ * A metro cell build's chain carries on past a branch joint only along a run this nearly straight
+ * on (cosine of the turn, ~40°): a ramp that peels away is the ramp, not the mainline.
+ */
+const THROUGH_ALIGN = 0.75;
+/** A freeway ramp climbs from the street it lands on to its viaduct at no more than this (m per m). */
+const RAMP_GRADE = 0.07;
+/** …and the viaduct rises away from that ramp's joint at no more than this, a vertical curve. */
+const RAMP_RISE = 0.04;
+/** A branch is followed this far (m) through plain joints to the street it lands on. */
+const RAMP_WALK = 1500;
+/** Relaxation passes a metro cell build gives every deck after leveling: a step spreads over ~50 m. */
+const DECK_KINK_PASSES = 64;
 
 /** One bridge run, oriented along the chain it belongs to. */
 interface DeckStep {
@@ -1879,9 +2024,10 @@ function deckStep(road: Road, fromKey: string): DeckStep | null {
  * The flattest deck between its end heights that still clears every street beneath it. Starting
  * from the straight grade, each pass lifts any station that is too low and relaxes every other
  * station toward its neighbours' mean: the result is one smooth vertical curve, not a straight
- * grade with a local hump that has to dive back to the abutment.
+ * grade with a local hump that has to dive back to the abutment. `caps` (a metro cell build's
+ * viaduct, rampCaps) hold it down where its ramps must reach the streets; clearance wins over a cap.
  */
-function deckProfile(s: Float64Array, h0: number, h1: number, bounds: Float64Array, pins: ReadonlyMap<number, number> = new Map()): Float64Array {
+function deckProfile(s: Float64Array, h0: number, h1: number, bounds: Float64Array, pins: ReadonlyMap<number, number> = new Map(), caps?: Float64Array): Float64Array {
   const n = s.length;
   const h = new Float64Array(n);
   const total = s[n - 1] || 1;
@@ -1900,6 +2046,7 @@ function deckProfile(s: Float64Array, h0: number, h1: number, bounds: Float64Arr
       for (let i = i0; i <= i1; i++) h[i] = v0 + (v1 - v0) * ((s[i] - s[i0]) / span);
     }
   }
+  if (caps) for (let i = 1; i < n - 1; i++) h[i] = Math.min(h[i], caps[i]);
   if (n < 3) {
     h[0] = h0;
     h[n - 1] = h1;
@@ -1909,11 +2056,11 @@ function deckProfile(s: Float64Array, h0: number, h1: number, bounds: Float64Arr
   for (let iter = 0; iter < DECK_SMOOTH_PASSES; iter++) {
     next[0] = h0;
     next[n - 1] = h1;
-    for (let i = 1; i < n - 1; i++) next[i] = Math.max(bounds[i], (h[i - 1] + 2 * h[i] + h[i + 1]) * 0.25);
+    for (let i = 1; i < n - 1; i++) next[i] = Math.max(bounds[i], Math.min(caps ? caps[i] : Infinity, (h[i - 1] + 2 * h[i] + h[i + 1]) * 0.25));
     for (const [i, v] of pins) next[i] = v;
     h.set(next);
   }
-  for (let i = 1; i < n - 1; i++) h[i] = Math.max(h[i], bounds[i]);
+  for (let i = 1; i < n - 1; i++) h[i] = Math.max(caps ? Math.min(h[i], caps[i]) : h[i], bounds[i]);
   for (const [i, v] of pins) h[i] = v;
   h[0] = h0;
   h[n - 1] = h1;
@@ -1962,11 +2109,11 @@ function deckBounds(index: SegmentIndex, terrain: Float32Array, pts: [number, nu
   }
   // Water: a boat needs headroom, and a high-level crossing has a real deck height. The test is
   // the lake surface, not just the dropped bed: 3DEP hydro-flattens the cuts to ~5 m, so the
-  // Fremont Cut's bed reads as land at 0.2 m. The required height is the span's clearance over
-  // the water falling away at the approach grade on either side of it, and no higher than the
-  // approach grade allows from the nearest landing, so the lower bound is one continuous curve.
-  // A bound that stopped dead at the shoreline made the relaxed deck kink there (1.4 m second
-  // difference on the Ship Canal Bridge).
+  // Fremont Cut's bed reads as land at 0.2 m (a metro cell build has the water itself: overWater).
+  // The required height is the span's clearance over the water falling away at the approach grade
+  // on either side of it, and no higher than the approach grade allows from the nearest landing,
+  // so the lower bound is one continuous curve. A bound that stopped dead at the shoreline made the
+  // relaxed deck kink there (1.4 m second difference on the Ship Canal Bridge).
   const wet = new Int8Array(n);
   for (let i = 0; i < n; i++) if (overWater(terrain, roadAt[i], pts[i][0], pts[i][1])) wet[i] = 1;
   const reach = new Float64Array(n).fill(Infinity);
@@ -1988,7 +2135,7 @@ function deckBounds(index: SegmentIndex, terrain: Float32Array, pts: [number, nu
     const rise = isHighDeck(roadAt[i]) ? HIGH_BRIDGE_GRADE : WATER_EDGE_GRADE;
     let cap = Infinity;
     for (const [pi, ph] of pins) cap = Math.min(cap, ph + rise * Math.abs(s[i] - s[pi]));
-    const want = deckOverWater(roadAt[nearest[i]]) - rise * reach[i];
+    const want = deckOverWater(roadAt[nearest[i]], pts[nearest[i]]) - rise * reach[i];
     bounds[i] = Math.max(bounds[i], Math.min(want, cap));
   }
   return bounds;
@@ -3292,7 +3439,7 @@ function landOnStreets(roads: Road[], terrain: Float32Array, street: Uint8Array)
   }
   const moved = new Set<Road>();
   for (const deck of roads) {
-    if (!deck.bridge || deck.heights.length !== deck.pts.length) continue;
+    if (!deck.bridge || deck.heights.length !== deck.pts.length || PINNED.has(deck.way.id)) continue;
     const last = deck.pts.length - 1;
     const along = cumulativeLengths(deck.pts);
     for (const i of [0, last]) {
@@ -3689,7 +3836,7 @@ function crossingReach(a: [number, number], wa: number, b: [number, number], wb:
  * caller cuts the ground from under again.
  */
 export function fitDeckJunctions(roads: Road[]): { junctions: DeckJunction[]; touched: Road[]; summary: string } {
-  const decks = roads.filter(isCityDeck);
+  const decks = roads.filter((r) => isCityDeck(r) && !PINNED.has(r.way.id));
   type End = { road: Road; i: number; step: 1 | -1 };
   const ends: End[] = [];
   for (const road of decks) ends.push({ road, i: 0, step: 1 }, { road, i: road.pts.length - 1, step: -1 });
@@ -3914,6 +4061,11 @@ export function fitDeckJunctions(roads: Road[]): { junctions: DeckJunction[]; to
 }
 
 function layDecks(roads: Road[], terrain: Float32Array, landed: Map<string, number> | null, mouths: ReadonlySet<string>): Map<string, number> {
+  // Structures solved metro-wide (MAP_DECKS) take their profile before anything reads a deck.
+  for (const r of roads) {
+    const pin = r.bridge ? PINNED.get(r.way.id) : undefined;
+    if (pin && pin !== 'ground') layPinned(r, pin);
+  }
   const ground = groundEnds(roads, terrain);
   const index = new SegmentIndex();
   for (const r of roads) index.add(r);
@@ -3968,7 +4120,7 @@ function layDecks(roads: Road[], terrain: Float32Array, landed: Map<string, numb
     let floor = -Infinity;
     let documented = false;
     for (const e of list) {
-      floor = Math.max(floor, deckOverWater(e.road));
+      floor = Math.max(floor, deckOverWater(e.road, [x, z]));
       if (documentedFloor(e.road) !== null) documented = true;
     }
     // A low generic floor 1 m over dry shore is a ledge the car must climb (NE 45th's east end
@@ -4009,8 +4161,13 @@ function layDecks(roads: Road[], terrain: Float32Array, landed: Map<string, numb
   // Where the first pass found a deck landing on another deck's side (or a street ending beside
   // a deck), hold to those heights.
   if (landed) for (const [k, h] of landed) ground.set(k, h);
+  // A run solved metro-wide is held whole: a chain stops at it, every station of it is pinned, and
+  // a run that meets its end lands on it.
+  for (const [k, list] of at) {
+    const held = list.find((e) => PINNED.has(e.road.way.id));
+    if (held && list.some((e) => !PINNED.has(e.road.way.id))) ground.set(k, held.road.heights[held.atStart ? 0 : held.road.pts.length - 1]);
+  }
   const ends = solveEnds(bridges, terrain, (k) => ground.get(k));
-  const boundary = (k: string) => ground.has(k) || (at.get(k)?.length ?? 0) !== 2;
   /** Stations a chain must hold exactly: its landings, water ends and interior deck joints. */
   const pinsByRoad = new Map<Road, Set<number>>();
   const addPin = (road: Road, i: number) => {
@@ -4020,6 +4177,11 @@ function layDecks(roads: Road[], terrain: Float32Array, landed: Map<string, numb
   };
 
   const solved = new Set<Road>();
+  for (const road of bridges) {
+    if (!PINNED.has(road.way.id)) continue;
+    solved.add(road);
+    pinsByRoad.set(road, new Set(road.pts.keys()));
+  }
   // Higher decks first: the Ship Canal Bridge's express lanes read the mainline's solved profile
   // to ride one structure below it, so the mainline has to be laid before them.
   const shipMain = bridges.filter((r) => r.name.includes('Ship Canal Bridge') && r.layer >= 3);
@@ -4047,23 +4209,70 @@ function layDecks(roads: Road[], terrain: Float32Array, landed: Map<string, numb
    */
   const endHeight = (road: Road, atStart: boolean) => {
     const k = deckKey(road, atStart);
-    const h = ends.get(road)![atStart ? 0 : 1];
+    // A branch joint a mainline was laid through since (`through`) holds the mainline's height.
+    const h = ground.get(k) ?? ends.get(road)![atStart ? 0 : 1];
     if (ground.has(k) || !at.get(k)!.some((e) => isShipCanalLower(e.road))) return h;
     const [x, z] = atStart ? road.pts[0] : road.pts[road.pts.length - 1];
     return Math.max(h, stackWant(x, z));
   };
-  for (const seed of [...bridges].sort((a, b) => b.layer - a.layer)) {
+  /** Unit direction from a run's end at a joint into the run. */
+  const into = (road: Road, atStart: boolean): [number, number] => {
+    const last = road.pts.length - 1;
+    const [ax, az] = road.pts[atStart ? 0 : last];
+    const [bx, bz] = road.pts[atStart ? Math.min(2, last) : Math.max(0, last - 2)];
+    const len = Math.hypot(bx - ax, bz - az) || 1;
+    return [(bx - ax) / len, (bz - az) / len];
+  };
+  /**
+   * The run a chain carries on along past joint `k`, coming from `from`'s end there, or null at a
+   * boundary. Today's map stops at every joint where ramps branch off (three or more runs), and the
+   * joint takes a height interpolated from where the runs land. A metro cell build carries the
+   * chain on along the run that continues it most nearly straight on, of its own class first (the
+   * mainline), so a viaduct is one profile across its interchange; the ramps are laid after it and
+   * land on it at the joint (`ground`). Over the flat tideflats the interpolated joints pulled
+   * SR 99 and the Spokane Street Viaduct to the ground at every ramp.
+   */
+  const through = (k: string, from: { road: Road; atStart: boolean }) => {
+    const list = at.get(k)!;
+    if (ground.has(k) || list.some((e) => PINNED.has(e.road.way.id))) return null;
+    if (list.length === 2) return list.find((e) => !(e.road === from.road && e.atStart === from.atStart))!;
+    if (!OWNER || list.length < 3) return null;
+    const [ox, oz] = into(from.road, from.atStart);
+    let best: { road: Road; atStart: boolean } | null = null;
+    let bestScore = -Infinity;
+    for (const e of list) {
+      if (e.road === from.road || solved.has(e.road)) continue;
+      const [ax, az] = into(e.road, e.atStart);
+      const straight = -(ox * ax + oz * az);
+      if (straight < THROUGH_ALIGN) continue;
+      const score = straight + (e.road.way.tags.highway === from.road.way.tags.highway ? 1 : 0);
+      if (score > bestScore) {
+        bestScore = score;
+        best = e;
+      }
+    }
+    return best;
+  };
+  // Mainlines first in a metro cell build, so ramps land on laid decks: by class, then layer,
+  // then length. Today's map takes higher layers first.
+  const lengths = new Map(bridges.map((r) => [r, cumulativeLengths(r.pts)[r.pts.length - 1]]));
+  const order = OWNER
+    ? (a: Road, b: Road) => b.rank - a.rank || b.layer - a.layer || lengths.get(b)! - lengths.get(a)!
+    : (a: Road, b: Road) => b.layer - a.layer;
+  for (const seed of [...bridges].sort(order)) {
     if (solved.has(seed)) continue;
     const chain: DeckStep[] = [deckStep(seed, deckKey(seed, true))!];
     let simple = true;
     // Walk back to the chain's start.
     for (;;) {
       const step = chain[0];
-      if (boundary(step.startKey)) break;
-      const other = at.get(step.startKey)!.find((e) => !(e.road === step.road && e.atStart === !step.reverse));
-      const prev = other ? deckStep(other.road, deckKey(other.road, !other.atStart)) : null;
+      const other = through(step.startKey, { road: step.road, atStart: !step.reverse });
+      if (!other) break;
+      const prev = deckStep(other.road, deckKey(other.road, !other.atStart));
       if (!prev || chain.some((x) => x.road === prev.road)) {
-        simple = false;
+        // A metro cell build's chain that comes back on itself (ramps looping round to the
+        // mainline) ends at that joint; today's map solves the seed run alone.
+        if (!OWNER || !prev) simple = false;
         break;
       }
       chain.unshift(prev);
@@ -4072,11 +4281,11 @@ function layDecks(roads: Road[], terrain: Float32Array, landed: Map<string, numb
     if (simple) {
       for (;;) {
         const step = chain[chain.length - 1];
-        if (boundary(step.endKey)) break;
-        const other = at.get(step.endKey)!.find((e) => !(e.road === step.road && e.atStart === step.reverse));
-        const next = other ? deckStep(other.road, step.endKey) : null;
+        const other = through(step.endKey, { road: step.road, atStart: step.reverse });
+        if (!other) break;
+        const next = deckStep(other.road, step.endKey);
         if (!next || chain.some((x) => x.road === next.road)) {
-          simple = false;
+          if (!OWNER || !next) simple = false;
           break;
         }
         chain.push(next);
@@ -4103,6 +4312,8 @@ function layDecks(roads: Road[], terrain: Float32Array, landed: Map<string, numb
     const stationRoad: Road[] = [];
     const assign: { road: Road; index: number; station: number }[] = [];
     const pins = new Map<number, number>();
+    /** Branch joints the chain runs through (`through`): the ramps there land on its height. */
+    const branches: [string, number][] = [];
     for (const step of chain) {
       solved.add(step.road);
       const src = step.reverse ? step.road.pts.slice().reverse() : step.road.pts;
@@ -4112,6 +4323,7 @@ function layDecks(roads: Road[], terrain: Float32Array, landed: Map<string, numb
       if (lastPoint && endKey(lastPoint[0], lastPoint[1]) === endKey(src[0][0], src[0][1])) {
         first = 1;
         base = pts.length - 1;
+        if (at.get(endKey(src[0][0], src[0][1]))!.length >= 3) branches.push([endKey(src[0][0], src[0][1]), base]);
         // A joint that lands on a street or over water is a real constraint: the chain must pass
         // through the pinned height, not relax past it. A plain OSM way split is not — its
         // interpolated height is a guess, and pinning it bends the deck into a step.
@@ -4143,15 +4355,75 @@ function layDecks(roads: Road[], terrain: Float32Array, landed: Map<string, numb
       for (const [pi, ph] of pins) cap = Math.min(cap, ph + SHIP_CANAL_LANDING_GRADE * Math.abs(s[i] - s[pi]));
       bounds[i] = Math.max(bounds[i], Math.min(stackWant(pts[i][0], pts[i][1]), cap));
     }
-    const h = deckProfile(s, h0, h1, bounds, pins);
+    // A ramp that leaves the chain at a branch joint and lands on a street (or on a deck laid
+    // before) climbs to the joint at no more than RAMP_GRADE, so the chain stands no higher there
+    // than that reach, and rises away from the joint at no more than RAMP_RISE (a ramp chain at its
+    // own RAMP_GRADE): a viaduct over flat ground comes down to where its ramps meet the streets,
+    // not 40 m over SoDo with 23% ramps. A cap never holds the deck lower than it can descend from
+    // a pinned station at RAMP_GRADE, or the cap would stand a step beside the pin.
+    let caps: Float64Array | undefined;
+    const inChain = new Set(chain.map((c) => c.road));
+    const rise = chain.every((c) => c.road.way.tags.highway?.endsWith('_link')) ? RAMP_GRADE : RAMP_RISE;
+    for (const [k, i] of branches) {
+      // The nearest landing along the branches, in metres of ramp, through any joints (ramps that
+      // fork or merge on their way down).
+      let reach = Infinity;
+      const dist = new Map<string, number>([[k, 0]]);
+      const queue: [string, number][] = [[k, 0]];
+      while (queue.length) {
+        queue.sort((a, b) => b[1] - a[1]);
+        const [key, d] = queue.pop()!;
+        if (d > dist.get(key)!) continue;
+        if (key !== k && ground.has(key)) {
+          reach = Math.min(reach, ground.get(key)! + RAMP_GRADE * d);
+          continue;
+        }
+        for (const e of at.get(key) ?? []) {
+          if (inChain.has(e.road)) continue;
+          const far = deckKey(e.road, !e.atStart);
+          const next = d + lengths.get(e.road)!;
+          if (next > RAMP_WALK || next >= (dist.get(far) ?? Infinity)) continue;
+          dist.set(far, next);
+          queue.push([far, next]);
+        }
+      }
+      if (!Number.isFinite(reach)) continue;
+      caps ??= new Float64Array(pts.length).fill(Infinity);
+      for (let j = 0; j < pts.length; j++) caps[j] = Math.min(caps[j], reach + rise * Math.abs(s[j] - s[i]));
+    }
+    if (caps) for (const [i, v] of pins) for (let j = 0; j < pts.length; j++) caps[j] = Math.max(caps[j], v - RAMP_GRADE * Math.abs(s[j] - s[i]));
+    const h = deckProfile(s, h0, h1, bounds, pins, caps);
     for (const a of assign) a.road.heights[a.index] = h[a.station];
     for (const [i] of pins) {
+      for (const a of assign) if (a.station === i) addPin(a.road, a.index);
+    }
+    for (const [k, i] of branches) {
+      ground.set(k, h[i]);
       for (const a of assign) if (a.station === i) addPin(a.road, a.index);
     }
   }
   levelParallelDecks(bridges, pinsByRoad);
   syncJoints(bridges, pinsByRoad);
   levelOverStreets(bridges, index, pinsByRoad);
+  // A metro cell build's viaducts are laid chain by chain under caps and bounds, then leveled
+  // against their other carriageway where the two ride together: where one stretch was leveled
+  // and the next was not, the deck kept a 1–3 m step mid-span (the Spokane Street Viaduct beside
+  // its ramps). Relax every free station toward its neighbours, keeping landings and joints, and
+  // let openUnderpasses dig any street a relaxed span now clears by less.
+  if (OWNER) {
+    for (const road of bridges) {
+      const n = road.pts.length;
+      if (road.heights.length !== n || n < 3) continue;
+      const pins = pinsByRoad.get(road);
+      const h = Float64Array.from(road.heights);
+      for (let pass = 0; pass < DECK_KINK_PASSES; pass++) {
+        const prev = h.slice();
+        for (let i = 1; i < n - 1; i++) if (!pins?.has(i)) h[i] = (prev[i - 1] + 2 * prev[i] + prev[i + 1]) / 4;
+      }
+      road.heights = [...h];
+    }
+    syncJoints(bridges, pinsByRoad);
+  }
   // The final layout blends the streets that end at a deck's side into its profile.
   const found = landed ? new Map<string, number>() : findLandings(roads, ground);
   if (landed || !found.size) {
@@ -4849,6 +5121,8 @@ function trimLaps(decks: Road[], level: number, gore: boolean): { decks: number;
   let trimmed = 0;
   let stations = 0;
   for (const road of decks) {
+    // A deck solved metro-wide keeps that solve's trim (layPinned).
+    if (PINNED.has(road.way.id)) continue;
     const half = road.width / 2;
     const n = road.pts.length;
     const plus = new Array<number>(n).fill(half);

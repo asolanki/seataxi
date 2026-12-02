@@ -329,7 +329,9 @@ export function waterRings(osm: OsmData): Ring[] {
 /**
  * Water polygons that sit at lake level rather than sea level. The DEM is hydro-flattened at
  * ~5 m over Lake Union and the Ship Canal, while Elliott Bay is at 0 and hilltop ponds are much
- * higher, so the mean terrain height around the shoreline separates them.
+ * higher, so the mean terrain height around the shoreline separates them; and the water inside
+ * must be at lake level as well: the tidal Duwamish's banks stand at lake-level heights, but its
+ * DEM surface is the sea's.
  */
 export function lakeLevelRings(osm: OsmData, terrain: Float32Array): Ring[] {
   return waterRings(osm).filter((ring) => {
@@ -348,7 +350,13 @@ export function lakeLevelRings(osm: OsmData, terrain: Float32Array): Ring[] {
       n++;
     }
     const mean = sum / n;
-    return mean > WATER_DEM + 1 && mean < LAKE_LEVEL_MAX;
+    if (!(mean > WATER_DEM + 1 && mean < LAKE_LEVEL_MAX)) return false;
+    const inside = ringMask([ring]);
+    const surface: number[] = [];
+    for (let k = 0; k < inside.length; k++) if (inside[k]) surface.push(terrain[k]);
+    if (!surface.length) return true;
+    surface.sort((a, b) => a - b);
+    return surface[surface.length >> 1] > WATER_DEM + 1;
   });
 }
 
