@@ -1460,9 +1460,7 @@ export class StreamWorld implements HeightSampler, TilePropsSource {
   private addGroundCollider(meta: StreamTileMeta, crop: HeightCrop, ground: TileCollision | undefined) {
     const colliders: RAPIER.Collider[] = [];
     if (ground) {
-      for (let c = 0; c < ground.table.length / COLLISION_WORDS; c++) {
-        colliders.push(this.physics.createCollider(colliderDesc(ground.bin, ground.base, ground.table, c).setFriction(0.85), this.staticBody));
-      }
+      for (let c = 0; c < ground.table.length / COLLISION_WORDS; c++) colliders.push(this.groundPart(ground, c));
     } else {
       // Rapier heightfields are column-major with rows along z and columns along x, centred on
       // their position; the inner cells are the geometry rect (crop index 1 is its first vertex).
@@ -1476,10 +1474,23 @@ export class StreamWorld implements HeightSampler, TilePropsSource {
       }
       const desc = RAPIER.ColliderDesc.heightfield(nr - 1, nc - 1, hf, { x: (nc - 1) * cell, y: 1, z: (nr - 1) * cell }, RAPIER.HeightFieldFlags.FIX_INTERNAL_EDGES)
         .setTranslation(crop.x0 + cell + ((nc - 1) * cell) / 2, 0, crop.z0 + cell + ((nr - 1) * cell) / 2);
-      colliders.push(this.physics.createCollider(desc.setFriction(0.85), this.staticBody));
+      const collider = this.physics.createCollider(desc.setFriction(0.85), this.staticBody);
+      // Rapier holds the ground; the JS shape cache would keep a second copy per resident tile.
+      collider.clearShapeCache();
+      colliders.push(collider);
     }
-    // Rapier holds the ground; the JS shape cache would keep a second copy per resident tile.
-    for (const collider of colliders) collider.clearShapeCache();
+    this.setGround(meta, colliders);
+  }
+
+  /** One trimesh of a holed tile's built ground mesh (TileHeader.groundCollision). */
+  private groundPart(ground: TileCollision, c: number): RAPIER.Collider {
+    const collider = this.physics.createCollider(colliderDesc(ground.bin, ground.base, ground.table, c).setFriction(0.85), this.staticBody);
+    collider.clearShapeCache();
+    return collider;
+  }
+
+  /** The tile's ground is in: a teleport gate over it can release. */
+  private setGround(meta: StreamTileMeta, colliders: RAPIER.Collider[]) {
     const key = this.keyOf(meta);
     for (const old of this.groundColliders.get(key) ?? []) this.physics.removeCollider(old, false);
     this.groundColliders.set(key, colliders);
@@ -1878,15 +1889,29 @@ export class StreamWorld implements HeightSampler, TilePropsSource {
         if (terrain && this.stepTerrain(meta, terrain)) advanceTerrain();
       });
     };
+    // A tile with tunnel mouths cut into it collides with the build's mesh of its ground: 32-64
+    // trimeshes of up to 2,500 triangles, one per job like the tile's own colliders (all at once
+    // took 46 ms on desktop and 160 ms on the phone tier). Its ground is in once the last one is.
+    const holed = tileCollision(opened, 'groundCollision');
     push('terrain', () => {
       const crop = decodeTileHeights(opened);
       if (!crop) return;
       const ground = decodeTileGround(opened);
       this.addRasters(meta, crop, ground, decodeTileFootprints(opened));
-      this.addGroundCollider(meta, crop, tileCollision(opened, 'groundCollision'));
+      if (!holed) this.addGroundCollider(meta, crop, undefined);
       terrain = this.startDetail(crop, ground);
     });
     advanceTerrain();
+    if (holed) {
+      const count = holed.table.length / COLLISION_WORDS;
+      const parts: RAPIER.Collider[] = [];
+      for (let c = 0; c < count; c++) {
+        push('ground collider', () => {
+          parts.push(this.groundPart(holed, c));
+          if (parts.length === count) this.setGround(meta, parts);
+        });
+      }
+    }
     if (opened.header.field && opened.header.kind) {
       push('field', () => {
         const field = decodeTileRaster(opened, 'field');
