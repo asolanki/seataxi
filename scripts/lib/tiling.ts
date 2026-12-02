@@ -81,6 +81,18 @@ export const OWNER: Rect | null = (() => {
 export const owns = (x: number, z: number) => !OWNER || (x >= OWNER.x0 && x < OWNER.x1 && z >= OWNER.z0 && z < OWNER.z1);
 
 /**
+ * The stretches of the owner's sides with no map beyond them, MAP_EDGES="x0,z0,x1,z1;..." (set by
+ * scripts/metro-build.ts for a cell build: no other cell of the joined map, the core or the highway
+ * region there). Roads crossing them end at a ROAD CLOSED barricade (streets.ts
+ * buildEdgeBarricades). Empty for today's whole map, whose open sides are its grid's own.
+ */
+export const OPEN_EDGES: [number, number, number, number][] = (process.env.MAP_EDGES ?? '').split(';').filter(Boolean).map((segment) => {
+  const v = segment.split(',').map(Number);
+  if (v.length !== 4 || v.some((n) => !Number.isFinite(n))) throw new Error(`MAP_EDGES needs x0,z0,x1,z1 segments (got "${process.env.MAP_EDGES}")`);
+  return v as [number, number, number, number];
+});
+
+/**
  * A fixed terrain quantization for tile heights, MAP_HEIGHT_RANGE="y0,y1" (metres). Today's map
  * scales its Uint16 heights to its own min..max, which is fine for one build; tiles from separate
  * cell builds only decode with one map.json if every cell uses the same scale.

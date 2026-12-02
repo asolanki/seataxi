@@ -57,7 +57,7 @@ import { BinWriter, container, packBits, packDeltas, type Section } from './lib/
 import { packLakes } from './lib/districts.ts';
 import { packOverview, writeDistricts } from './lib/mapindex.ts';
 import { CELL_M, cellOf, METRO_X0, METRO_Z0 } from './lib/metro.ts';
-import { cellSpawn, HEIGHT_RANGE, OWNER, owns } from './lib/tiling.ts';
+import { cellSpawn, HEIGHT_RANGE, OPEN_EDGES, OWNER, owns } from './lib/tiling.ts';
 import { seatRegionI90 } from './lib/i90cut.ts';
 
 /**
@@ -864,8 +864,10 @@ async function main() {
       `core freeway lane audit: ${Object.entries(barrierAudit.counts).map(([k, v]) => `${k} ${v}`).join(', ') || 'clear'} ` +
       `(${barrierAudit.left} live-lane barrier triangles)${barrierAudit.samples.length ? ` — ${barrierAudit.samples.join(' | ')}` : ''}`,
   );
-  // Where no region continues past the map (north and west today), roads end at a barricade.
-  console.log(`map-edge barricades: ${buildEdgeBarricades(roads, decks)}`);
+  // Where no region continues past the map (north and west today), roads end at a barricade; in a
+  // metro cell build, where they cross a side of the cell with no map beyond it (MAP_EDGES).
+  const edgeBarricades = buildEdgeBarricades(roads, decks);
+  console.log(`map-edge barricades: ${edgeBarricades.ends}${OPEN_EDGES.length ? `, ${edgeBarricades.sides} where roads cross the cell's open sides` : ''}`);
   const streetIndex = new SegmentIndex();
   for (const r of roads) streetIndex.add(r);
   const portalCount = buildPortals(lids.portals, terrain, decks);

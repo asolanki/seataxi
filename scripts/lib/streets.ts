@@ -15,7 +15,7 @@ import { readFileSync } from 'node:fs';
 import * as THREE from 'three';
 import { MeshData, X0, Z0, CELL, COLS, ROWS, LAKE_LEVEL, smoothstep, sampleGrid, project, type OsmWay, type Tags, type Ring, wayRing, pointInRing, ringBounds, regionOwnsI90 } from './mapdata.ts';
 import { AREA, REGION_RECTS } from '../area.ts';
-import { OWNER } from './tiling.ts';
+import { OPEN_EDGES, OWNER, owns } from './tiling.ts';
 import {
   auditLaneClearance, BARRIER_CONCRETE, barrierRuns, BarrierRoadIndex, BarrierSoup, JERSEY_PROFILE, removeTrianglesByKind, stationNormal, sweepWall,
   type BarrierBan, type WallSink, type WallStation,
@@ -5798,6 +5798,10 @@ export interface CoreBarrierAudit {
 // ---------- map-edge barricades ----------
 /** A road run ending this close (m) to the terrain grid's edge was cut there by the map, not by OSM. */
 const EDGE_REACH = 12;
+/** A barricade at a cell's open side stands this far (m) inside the line at its nearest corner. */
+const EDGE_INSET = 1;
+/** A run crossing an open side more obliquely than this (cosine to the side's normal, ~72°) runs along the edge, not off it: no barricade. */
+const EDGE_CROSS_COS = 0.3;
 const BARRICADE_ORANGE = new THREE.Color('#f26a1b');
 const BARRICADE_WHITE = new THREE.Color('#f2f0ea');
 const BARRICADE_LEG = new THREE.Color('#5c5a55');
@@ -5826,16 +5830,60 @@ function openSides() {
 /**
  * A striped ROAD CLOSED barricade across every road run the map edge cuts on an open side, and
  * across every deck end that cannot land (Road.closed), in the collidable deck layer: the city
- * ends at a closed road, not a drop. Returns how many.
+ * ends at a closed road, not a drop. A metro cell build's grid edge is halo it does not emit; its
+ * map edge is where a run crosses one of the cell's sides with no map beyond (OPEN_EDGES), and the
+ * barricade stands there, square across the run and wholly on the cell's side of the line.
  */
-export function buildEdgeBarricades(roads: Road[], decks: MeshData): number {
+export function buildEdgeBarricades(roads: Road[], decks: MeshData): { ends: number; sides: number } {
   const open = openSides();
   const x1 = X0 + (COLS - 1) * CELL;
   const z1 = Z0 + (ROWS - 1) * CELL;
   const atOpenEdge = (x: number, z: number) =>
     (open.west && x - X0 < EDGE_REACH) || (open.east && x1 - x < EDGE_REACH)
     || (open.north && z - Z0 < EDGE_REACH) || (open.south && z1 - z < EDGE_REACH);
-  let count = 0;
+  /** A barricade across a road `width` wide at (x, z), height h; (dx, dz) along the road. */
+  const barricade = (x: number, z: number, dx: number, dz: number, h: number, width: number) => {
+    const nx = -dz; // across the road
+    const nz = dx;
+    const corner = (o: number, s: number, y: number): [number, number, number] => [x + nx * o + dx * s, y, z + nz * o + dz * s];
+    // A box over [o0, o1] across, [-t, t] along, [y0, y1] up; each face wound to face outward.
+    const box = (o0: number, o1: number, t: number, y0: number, y1: number, c: THREE.Color) => {
+      const faces: [number, number, number][][] = [
+        [[o0, -t, y0], [o1, -t, y0], [o1, -t, y1], [o0, -t, y1]],
+        [[o0, t, y0], [o0, t, y1], [o1, t, y1], [o1, t, y0]],
+        [[o0, -t, y0], [o0, -t, y1], [o0, t, y1], [o0, t, y0]],
+        [[o1, -t, y0], [o1, t, y0], [o1, t, y1], [o1, -t, y1]],
+        [[o0, -t, y1], [o1, -t, y1], [o1, t, y1], [o0, t, y1]],
+        [[o0, -t, y0], [o0, t, y0], [o1, t, y0], [o1, -t, y0]],
+      ];
+      const mid = corner((o0 + o1) / 2, 0, (y0 + y1) / 2);
+      for (const f of faces) {
+        const v = f.map(([o, s, y]) => corner(o, s, y));
+        const ux = v[1][0] - v[0][0], uy = v[1][1] - v[0][1], uz = v[1][2] - v[0][2];
+        const wx = v[2][0] - v[0][0], wy = v[2][1] - v[0][1], wz = v[2][2] - v[0][2];
+        const fx = uy * wz - uz * wy, fy = uz * wx - ux * wz, fz = ux * wy - uy * wx;
+        const cx = (v[0][0] + v[2][0]) / 2 - mid[0], cy = (v[0][1] + v[2][1]) / 2 - mid[1], cz = (v[0][2] + v[2][2]) / 2 - mid[2];
+        const q = v.map(([vx, vy, vz]) => decks.vert(vx, vy, vz, c));
+        if (fx * cx + fy * cy + fz * cz >= 0) decks.quad(q[0], q[1], q[2], q[3]);
+        else decks.quad(q[3], q[2], q[1], q[0]);
+      }
+    };
+    const half = width / 2 + 0.3;
+    const strips = Math.max(2, Math.round((half * 2) / BARRICADE_STRIPE));
+    for (const [y0, y1] of BARRICADE_RAILS) {
+      for (let k = 0; k < strips; k++) {
+        const o0 = -half + (k * 2 * half) / strips;
+        const o1 = -half + ((k + 1) * 2 * half) / strips;
+        box(o0, o1, BARRICADE_DEPTH / 2, h + y0, h + y1, k % 2 ? BARRICADE_WHITE : BARRICADE_ORANGE);
+      }
+    }
+    for (const side of [1, -1] as const) {
+      const o = (half - 0.4) * side;
+      box(o - 0.08, o + 0.08, 0.08, h, h + BARRICADE_RAILS[BARRICADE_RAILS.length - 1][1], BARRICADE_LEG);
+    }
+  };
+  let ends = 0;
+  let sides = 0;
   for (const road of roads) {
     if (road.pts.length < 2 || road.heights.length !== road.pts.length) continue;
     for (const e of [0, 1] as const) {
@@ -5844,51 +5892,44 @@ export function buildEdgeBarricades(roads: Road[], decks: MeshData): number {
       if (!atOpenEdge(x, z) && !road.closed?.[e]) continue;
       const [ox, oz] = road.pts[e === 0 ? 1 : road.pts.length - 2];
       const len = Math.hypot(x - ox, z - oz) || 1;
-      const dx = (x - ox) / len; // along the road, outward
-      const dz = (z - oz) / len;
-      const nx = -dz; // across the road
-      const nz = dx;
-      const h = road.heights[i];
-      const corner = (o: number, s: number, y: number): [number, number, number] => [x + nx * o + dx * s, y, z + nz * o + dz * s];
-      // A box over [o0, o1] across, [-t, t] along, [y0, y1] up; each face wound to face outward.
-      const box = (o0: number, o1: number, t: number, y0: number, y1: number, c: THREE.Color) => {
-        const faces: [number, number, number][][] = [
-          [[o0, -t, y0], [o1, -t, y0], [o1, -t, y1], [o0, -t, y1]],
-          [[o0, t, y0], [o0, t, y1], [o1, t, y1], [o1, t, y0]],
-          [[o0, -t, y0], [o0, -t, y1], [o0, t, y1], [o0, t, y0]],
-          [[o1, -t, y0], [o1, t, y0], [o1, t, y1], [o1, -t, y1]],
-          [[o0, -t, y1], [o1, -t, y1], [o1, t, y1], [o0, t, y1]],
-          [[o0, -t, y0], [o0, t, y0], [o1, t, y0], [o1, -t, y0]],
-        ];
-        const mid = corner((o0 + o1) / 2, 0, (y0 + y1) / 2);
-        for (const f of faces) {
-          const v = f.map(([o, s, y]) => corner(o, s, y));
-          const ux = v[1][0] - v[0][0], uy = v[1][1] - v[0][1], uz = v[1][2] - v[0][2];
-          const wx = v[2][0] - v[0][0], wy = v[2][1] - v[0][1], wz = v[2][2] - v[0][2];
-          const fx = uy * wz - uz * wy, fy = uz * wx - ux * wz, fz = ux * wy - uy * wx;
-          const cx = (v[0][0] + v[2][0]) / 2 - mid[0], cy = (v[0][1] + v[2][1]) / 2 - mid[1], cz = (v[0][2] + v[2][2]) / 2 - mid[2];
-          const q = v.map(([vx, vy, vz]) => decks.vert(vx, vy, vz, c));
-          if (fx * cx + fy * cy + fz * cz >= 0) decks.quad(q[0], q[1], q[2], q[3]);
-          else decks.quad(q[3], q[2], q[1], q[0]);
-        }
-      };
-      const half = road.width / 2 + 0.3;
-      const strips = Math.max(2, Math.round((half * 2) / BARRICADE_STRIPE));
-      for (const [y0, y1] of BARRICADE_RAILS) {
-        for (let k = 0; k < strips; k++) {
-          const o0 = -half + (k * 2 * half) / strips;
-          const o1 = -half + ((k + 1) * 2 * half) / strips;
-          box(o0, o1, BARRICADE_DEPTH / 2, h + y0, h + y1, k % 2 ? BARRICADE_WHITE : BARRICADE_ORANGE);
-        }
+      barricade(x, z, (x - ox) / len, (z - oz) / len, road.heights[i], road.width);
+      ends++;
+    }
+    if (!OPEN_EDGES.length) continue;
+    const cum = cumulativeLengths(road.pts);
+    for (let i = 1; i < road.pts.length; i++) {
+      const [ax, az] = road.pts[i - 1];
+      const [bx, bz] = road.pts[i];
+      for (const [ex0, ez0, ex1, ez1] of OPEN_EDGES) {
+        // The sides are axis-aligned: where does this step cross the line, and inside the stretch?
+        const vertical = ex0 === ex1;
+        const [a, b, line] = vertical ? [ax, bx, ex0] : [az, bz, ez0];
+        if ((a - line) * (b - line) >= 0) continue;
+        const t = (line - a) / (b - a);
+        const along = vertical ? az + (bz - az) * t : ax + (bx - ax) * t;
+        if (along < Math.min(vertical ? ez0 : ex0, vertical ? ez1 : ex1) || along > Math.max(vertical ? ez0 : ex0, vertical ? ez1 : ex1)) continue;
+        const seg = cum[i] - cum[i - 1];
+        // Back into the cell far enough that the whole board, square across the run, clears the line.
+        const inward = owns(ax, az) ? -1 : 1;
+        const ux = (bx - ax) / seg;
+        const uz = (bz - az) / seg;
+        const cos = Math.abs(vertical ? ux : uz);
+        if (cos < EDGE_CROSS_COS) continue;
+        const half = road.width / 2 + 0.3;
+        const back = (EDGE_INSET + BARRICADE_DEPTH / 2 + half * Math.sqrt(1 - cos * cos)) / cos;
+        const s = THREE.MathUtils.clamp(cum[i - 1] + seg * t + inward * back, 0, cum[cum.length - 1]);
+        let k = 1;
+        while (k < cum.length - 1 && cum[k] < s) k++;
+        const f = (s - cum[k - 1]) / ((cum[k] - cum[k - 1]) || 1);
+        const [px, pz] = road.pts[k - 1];
+        const [qx, qz] = road.pts[k];
+        const len = Math.hypot(qx - px, qz - pz) || 1;
+        barricade(px + (qx - px) * f, pz + (qz - pz) * f, (qx - px) / len, (qz - pz) / len, road.heights[k - 1] + (road.heights[k] - road.heights[k - 1]) * f, road.width);
+        sides++;
       }
-      for (const side of [1, -1] as const) {
-        const o = (half - 0.4) * side;
-        box(o - 0.08, o + 0.08, 0.08, h, h + BARRICADE_RAILS[BARRICADE_RAILS.length - 1][1], BARRICADE_LEG);
-      }
-      count++;
     }
   }
-  return count;
+  return { ends, sides };
 }
 
 /**

@@ -43,7 +43,8 @@ import { platform } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
-import { unproject, X0 as CORE_X0, Z0 as CORE_Z0 } from './lib/mapdata.ts';
+import { project, unproject, X0 as CORE_X0, Z0 as CORE_Z0 } from './lib/mapdata.ts';
+import { AREA, REGION_RECTS } from './area.ts';
 import { BinWriter } from './lib/binpack.ts';
 import { packLakes } from './lib/districts.ts';
 import { packOverview, writeDistricts } from './lib/mapindex.ts';
@@ -73,6 +74,58 @@ const HEIGHT_RANGE = '-50,450';
 const TREE_KEEP = '0.822125,0.959873,0.471099,0.004711';
 
 interface Built { name: string; owner: Rect; grid: Rect; wallS: number; rssMB: number; log: string }
+
+/**
+ * The cells the joined metro map carries: CI joins the pinned snapshot's cells (data/METRO_CELLS)
+ * with the core. A side of a cell that faces none of them, the core or the highway region is the
+ * map's edge (openEdges). Adding a cell moves its neighbours' edges: rebuild them with it;
+ * `assemble` refuses a cell built for other neighbours than the pieces it is joined with.
+ */
+const MAP_CELLS: [number, number][] = [
+  [1, 2], [2, 2], [3, 2], [2, 3], [3, 3], // Ballard
+  [3, 0], [4, 0], [3, 1], [4, 1], [4, 2], // north
+  [2, 7], [3, 7], [4, 7], [2, 8], [2, 9], // West Seattle
+];
+
+type Segment = [number, number, number, number];
+/**
+ * The stretches of `owner`'s sides with no map beyond: outside every one of `cells`, the core's
+ * AREA and the highway region (REGION_RECTS, which carries its own roads on to barricades). A road
+ * crossing one ends at a ROAD CLOSED barricade (MAP_EDGES, streets.ts buildEdgeBarricades) instead
+ * of running on into the far field, which has nothing to drive on.
+ */
+function openEdges(owner: Rect, cells: Rect[]): Segment[] {
+  const covers = [AREA, ...REGION_RECTS].map((r): Rect => {
+    const [x0, z0] = project(r.west, r.north);
+    const [x1, z1] = project(r.east, r.south);
+    return { x0, z0, x1, z1 };
+  }).concat(cells);
+  const edges: Segment[] = [];
+  // Each side: the line it runs on, the coordinate just outside it and its extent along the line.
+  for (const side of [
+    { vertical: false, at: owner.z0, out: owner.z0 - 1, from: owner.x0, to: owner.x1 },
+    { vertical: false, at: owner.z1, out: owner.z1 + 1, from: owner.x0, to: owner.x1 },
+    { vertical: true, at: owner.x0, out: owner.x0 - 1, from: owner.z0, to: owner.z1 },
+    { vertical: true, at: owner.x1, out: owner.x1 + 1, from: owner.z0, to: owner.z1 },
+  ]) {
+    const covered = covers
+      .filter((r) => (side.vertical ? side.out >= r.x0 && side.out < r.x1 : side.out >= r.z0 && side.out < r.z1))
+      .map((r) => (side.vertical ? [r.z0, r.z1] : [r.x0, r.x1]))
+      .sort((a, b) => a[0] - b[0]);
+    const gap = (a: number, b: number) => {
+      const [p, q] = [Math.round(a * 10) / 10, Math.round(b * 10) / 10];
+      if (q - p > 1) edges.push(side.vertical ? [side.at, p, side.at, q] : [p, side.at, q, side.at]);
+    };
+    let from = side.from;
+    for (const [a, b] of covered) {
+      if (a > from) gap(from, Math.min(a, side.to));
+      from = Math.max(from, b);
+      if (from >= side.to) break;
+    }
+    if (from < side.to) gap(from, side.to);
+  }
+  return edges;
+}
 
 const args = process.argv.slice(2);
 const flag = (name: string) => args.find((a) => a.startsWith(`--${name}=`))?.split('=')[1];
@@ -387,6 +440,11 @@ async function plan(name: string, owner: Rect, cellPbf: URL | null, spawnAt: str
   if (!existsSync(new URL('buildings', cache))) await symlink('../buildings', new URL('buildings', cache));
   const out = new URL(`${name}/`, OUT);
   await mkdir(out, { recursive: true });
+  // The map's edge along the owner's sides (metro inputs only: --inputs=core builds are compared
+  // with today's whole map, which has no cells).
+  const edges = cellPbf
+    ? openEdges(owner, MAP_CELLS.map(([i, j]) => cellAt(i, j)).filter((c) => c.x0 < owner.x0 || c.x1 > owner.x1 || c.z0 < owner.z0 || c.z1 > owner.z1))
+    : [];
   const env: Record<string, string> = {
     MAP_GRID: [grid.x0, grid.z0, grid.x1, grid.z1].join(','),
     MAP_AREA: [south, west, north, east].join(','),
@@ -399,13 +457,14 @@ async function plan(name: string, owner: Rect, cellPbf: URL | null, spawnAt: str
     // Core inputs (--inputs=core): today's osm.json and DEM from data/cache, no buildings.bin.
     MAP_CACHE: osm ? fileURLToPath(cache) : fileURLToPath(new URL('data/cache/', REPO)),
     ...(osm ? { MAP_OSM_PBF: fileURLToPath(osm), MAP_DEM: 'metro', MAP_FREEWAYS: fileURLToPath(await freeways()) } : {}),
+    ...(edges.length ? { MAP_EDGES: edges.map((e) => e.join(',')).join(';') } : {}),
     ...(spawnAt ? { MAP_SPAWN: spawnAt } : {}),
   };
-  return { grid, cache, out, env, osm };
+  return { grid, cache, out, env, osm, edges };
 }
 
 async function build(name: string, owner: Rect, cellPbf: URL | null, spawnAt: string | undefined, code: string): Promise<Built> {
-  const { grid, cache, out, env, osm } = await plan(name, owner, cellPbf, spawnAt);
+  const { grid, cache, out, env, osm, edges } = await plan(name, owner, cellPbf, spawnAt);
   const decks = osm ? await decksFor(cache, grid, code) : null;
   if (decks) env.MAP_DECKS = fileURLToPath(decks);
   const t = await timed(process.execPath, ['--import', 'tsx', 'scripts/build-map.ts'], env, fileURLToPath(new URL('build.log', out)));
@@ -418,6 +477,7 @@ async function build(name: string, owner: Rect, cellPbf: URL | null, spawnAt: st
   const measured = new URL('buildings.bin', osm ? cache : new URL('data/cache/', REPO));
   inputs.buildings = existsSync(measured) ? sha(await readFile(measured)) : 'none';
   inputs.dem = osm ? 'metro-dem ' + sha((await readFile(new URL('data/cache/metro/metro-dem.json', REPO), 'utf8'))) : sha(await readFile(new URL('data/cache/dem.json', REPO)));
+  inputs.edges = env.MAP_EDGES ?? 'none';
   const tiles: { id: string; gz: number; sha: string }[] = [];
   for (const f of (await readdir(new URL('tiles/', out))).sort()) {
     if (!f.endsWith('.bin.gz')) continue;
@@ -425,7 +485,7 @@ async function build(name: string, owner: Rect, cellPbf: URL | null, spawnAt: st
     tiles.push({ id: f.replace('.bin.gz', ''), gz: gz.length, sha: sha(gz) });
   }
   const manifest = {
-    name, owner, grid, haloM: HALO_M, inputs, key: sha(JSON.stringify(inputs)),
+    name, owner, grid, haloM: HALO_M, edges, inputs, key: sha(JSON.stringify(inputs)),
     wallS: t.wallS, rssMB: Math.round(t.rssMB), tiles, tileGzMB: tiles.reduce((s, x) => s + x.gz, 0) / 1e6,
   };
   await writeFile(new URL('cell.json', out), JSON.stringify(manifest, null, 1));
@@ -534,6 +594,8 @@ interface Piece {
   dir: URL;
   /** The cell square it owns; null for the core, which owns everything no cell does. */
   owner: Rect | null;
+  /** The stretches of its sides it closed with barricades as the map's edge (openEdges). */
+  edges: Segment[];
   meta: PieceMeta;
   join: JoinHeader;
   coarse: Uint16Array;
@@ -543,14 +605,14 @@ interface Piece {
 
 async function readPiece(name: string): Promise<Piece> {
   const dir = new URL(`${name}/`, OUT);
-  const manifest = JSON.parse(await readFile(new URL('cell.json', dir), 'utf8')) as { owner: Rect | null };
+  const manifest = JSON.parse(await readFile(new URL('cell.json', dir), 'utf8')) as { owner: Rect | null; edges?: Segment[] };
   const meta = JSON.parse(await readFile(new URL('map.json', dir), 'utf8')) as PieceMeta;
   const file = await readFile(new URL('join.bin', dir));
   const bin = file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength) as ArrayBuffer;
   const { header: join, base } = openContainer<JoinHeader>(bin);
   const owner = manifest.owner ? { x0: manifest.owner.x0, z0: manifest.owner.z0, x1: manifest.owner.x1, z1: manifest.owner.z1 } : null;
   return {
-    name, dir, owner, meta, join,
+    name, dir, owner, meta, join, edges: manifest.edges ?? [],
     coarse: viewOf<Uint16Array>(bin, join.coarse.view, base),
     ground: viewOf<Uint8Array>(bin, join.ground.view, base),
     shore: viewOf<Uint8Array>(bin, join.shore.view, base),
@@ -742,6 +804,14 @@ async function assemble(): Promise<void> {
     if (t.y0 !== base.meta.terrain.y0 || t.yScale !== base.meta.terrain.yScale) throw new Error(`${p.name}: height quantization differs from ${base.name}'s (MAP_HEIGHT_RANGE)`);
     if ((p.join.grid.x0 - base.join.grid.x0) % base.meta.coarse.cell || (p.join.grid.z0 - base.join.grid.z0) % base.meta.coarse.cell) {
       throw new Error(`${p.name}: grid origin off the ${base.meta.coarse.cell} m overview lattice (lib/tiling.ts GRID_LATTICE)`);
+    }
+  }
+  // A cell closes the roads on the sides it was built to face the edge of the map with: joined
+  // with other neighbours, it would barricade a live road or leave one running off the world.
+  for (const p of cells) {
+    const want = openEdges(p.owner!, cells.filter((c) => c !== p).map((c) => c.owner!));
+    if (JSON.stringify(want) !== JSON.stringify(p.edges)) {
+      throw new Error(`${p.name}: built with the map edge ${JSON.stringify(p.edges)}, but joined here its edge is ${JSON.stringify(want)}: list the joined cells in MAP_CELLS and rebuild it`);
     }
   }
   // The gzip copy is what ships; the plain sibling exists only in a local build's output.
