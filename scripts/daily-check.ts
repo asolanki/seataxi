@@ -65,11 +65,14 @@ function scriptedShift(day: DailyShift, rides: number) {
     const [px, py, pz] = node(p.node);
     for (let t = 0; t < seconds; t += 0.25) game.update(0.25, px, py, pz, idle, still, false);
   };
-  for (let i = 0; i < rides && game.phase === 'pickup'; i++) {
-    log.push(`offers: ${game.offers.map(offerLine).join(' | ')}`);
-    const offer = game.focused ?? game.offers[0];
-    if (!offer) break;
-    at(offer.place, 6 + i);
+  for (let i = 0; i < rides && (game.phase === 'pickup' || game.phase === 'dropoff'); i++) {
+    // A rider waiting where the last one got out is already aboard.
+    if (game.phase === 'pickup') {
+      log.push(`offers: ${game.offers.map(offerLine).join(' | ')}`);
+      const offer = game.focused ?? game.offers[0];
+      if (!offer) break;
+      at(offer.place, 6 + i);
+    }
     log.push(`picked up ${game.rider}, heading to ${game.target?.name}`);
     at(game.target!, 20 + 3 * i);
     if (game.lastRide) log.push(`dropped: $${game.lastRide.yours.toFixed(2)} ${game.lastRide.stars}* · said "${game.speech.text}"`);

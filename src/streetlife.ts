@@ -54,6 +54,17 @@ const SPAWN_AHEAD_SHARE = 0.7;
 /** The taxi moving this far in one frame (reset, teleport) refills the city from scratch. */
 const TELEPORT_DISTANCE = 80;
 
+// ---- lines at the Dick's windows ----
+/** People stand this far apart in a line, the first this far from the glass. */
+const QUEUE_SPACING = 0.8;
+const QUEUE_FIRST = 0.45;
+/** Slots per line (one bit each in a 32-bit mask). */
+const QUEUE_MAX = 16;
+/** Share of each line filled at noon; the rest fills in with the night (Dick's is open to 2 AM). */
+const QUEUE_DAY = 0.45;
+/** Line spots filled per frame once the city is populated. */
+const QUEUE_PER_FRAME = 2;
+
 // ---- movement ----
 const SPEED: [number, number][] = [[1.1, 1.55], [5.5, 6.6], [4.5, 5.5], [1.5, 1.7]];
 const JOG_SPEED: [number, number] = [2.7, 3.4];
@@ -214,6 +225,9 @@ class Agent {
   outfit = 0;
   frame = 0;
   readonly miss = { id: 0, label: '' };
+  /** The window line this agent stands in (-1: none), and its place in it. */
+  queue = -1;
+  slot = 0;
 }
 
 const pick = <T>(list: readonly T[]) => list[Math.floor(Math.random() * list.length)];
@@ -225,9 +239,10 @@ const chance = (p: number) => Math.random() < p;
  * night crowd), Lime scooters and cyclists at the road edge, and six-wheeled delivery robots,
  * kept alive in a ring around the taxi. Agents walk the real street polylines at sidewalk or
  * bike-lane offsets, turn corners onto connected roads, wait at crossings, and comedically leap
- * out of the taxi's way — they can't be hit and have no colliders. Four instanced draws (people,
- * distant people, vehicles, blob shadows); limbs, glances and rain gear are posed in the vertex
- * shader, so the per-agent CPU work is the simulation plus a few float writes.
+ * out of the taxi's way — they can't be hit and have no colliders. Near a Dick's, some of the
+ * pedestrians stand in line at its windows instead, the line growing toward 2 AM. Four instanced
+ * draws (people, distant people, vehicles, blob shadows); limbs, glances and rain gear are posed
+ * in the vertex shader, so the per-agent CPU work is the simulation plus a few float writes.
  */
 export class StreetLife {
   /** Things the taxi slipped past this frame within the near-miss gap. Reset each update. */
@@ -250,6 +265,10 @@ export class StreetLife {
   private readonly mask: Uint8Array;
   /** Per road: sidewalk width per side (m). */
   private readonly sidewalk: Float32Array;
+  /** The window lines: head at the glass, unit direction back along the line, slot count. */
+  private readonly queues: { hx: number; hz: number; dx: number; dz: number; slots: number }[];
+  /** Per line, a bit per occupied slot. */
+  private readonly queueTaken: Uint32Array;
 
   constructor(
     scene: THREE.Scene,
@@ -257,9 +276,16 @@ export class StreetLife {
     private readonly tables: LifeTables,
     private readonly terrain: HeightSampler,
     gradient: THREE.Texture,
+    /** Lines at order windows, [headX, headZ, tailX, tailZ] each (the map's Dick's sites). */
+    queues: readonly number[][] = [],
   ) {
     this.mask = tables.mask;
     this.sidewalk = tables.sidewalk;
+    this.queues = queues.map(([hx, hz, tx, tz]) => {
+      const len = Math.hypot(tx - hx, tz - hz) || 1;
+      return { hx, hz, dx: (tx - hx) / len, dz: (tz - hz) / len, slots: Math.min(QUEUE_MAX, Math.floor((len - QUEUE_FIRST) / QUEUE_SPACING) + 1) };
+    });
+    this.queueTaken = new Uint32Array(this.queues.length);
 
     this.pools = CAPACITY.map((cap) => Array.from({ length: cap }, () => new Agent()));
 
@@ -285,7 +311,10 @@ export class StreetLife {
     const fresh = !this.hasCar || Math.hypot(cp.x - this.lastCar.x, cp.z - this.lastCar.z) > TELEPORT_DISTANCE;
     this.hasCar = true;
     this.lastCar.copy(cp);
-    if (fresh) this.live.fill(0);
+    if (fresh) {
+      this.live.fill(0);
+      this.queueTaken.fill(0);
+    }
 
     for (let k = 0; k < 4; k++) {
       const pool = this.pools[k];
@@ -295,6 +324,7 @@ export class StreetLife {
         if ((a.x - cp.x) ** 2 + (a.z - cp.z) ** 2 > DESPAWN_RADIUS * DESPAWN_RADIUS) this.despawn(k, i);
       }
       if (this.live[k] > this.target[k]) this.despawn(k, this.farthest(k, cp));
+      if (k === Kind.Ped) this.fillQueues(cp, fresh);
       const budget = fresh ? this.target[k] : SPAWN_PER_FRAME;
       for (let s = 0; s < budget && this.live[k] < this.target[k]; s++) {
         if (!this.spawn(k as Kind, car, fresh ? INITIAL_MIN_RADIUS : SPAWN_MIN_RADIUS)) break;
@@ -311,7 +341,7 @@ export class StreetLife {
       const pool = this.pools[k];
       for (let i = 0; i < this.live[k]; i++) {
         const a = pool[i];
-        this.step(a, dt);
+        if (a.queue < 0) this.step(a, dt);
         this.react(a, dt, car, speed, time);
         this.animate(a, dt);
         const hop = a.hopT < 1 ? 4 * DODGE_HOP * a.hopT * (1 - a.hopT) : 0;
@@ -335,8 +365,47 @@ export class StreetLife {
     const pool = this.pools[kind];
     const last = --this.live[kind];
     const a = pool[i];
+    if (a.queue >= 0) this.queueTaken[a.queue] &= ~(1 << a.slot);
+    a.queue = -1;
     pool[i] = pool[last];
     pool[last] = a;
+  }
+
+  /**
+   * Keep the lines at the Dick's windows near the taxi stood up: longer the later it gets, at
+   * night in the late crowd's clothes. They count against the pedestrian target like anyone else.
+   */
+  private fillQueues(cp: THREE.Vector3, fresh: boolean) {
+    const pool = this.pools[Kind.Ped];
+    const share = QUEUE_DAY + (1 - QUEUE_DAY) * this.night;
+    let budget = fresh ? Infinity : QUEUE_PER_FRAME;
+    for (let q = 0; q < this.queues.length && budget > 0; q++) {
+      const line = this.queues[q];
+      if ((line.hx - cp.x) ** 2 + (line.hz - cp.z) ** 2 > KEEP_RADIUS * KEEP_RADIUS) continue;
+      const want = Math.round(line.slots * share);
+      for (let s = 0; s < want && budget > 0 && this.live[Kind.Ped] < this.target[Kind.Ped]; s++) {
+        if (this.queueTaken[q] & (1 << s)) continue;
+        const a = pool[this.live[Kind.Ped]++];
+        const along = QUEUE_FIRST + s * QUEUE_SPACING;
+        const sway = (Math.random() - 0.5) * 0.3;
+        a.kind = Kind.Ped;
+        a.onWalk = true;
+        // Facing the window; the walking fields stay idle (step() skips people in line).
+        a.dx = -line.dx;
+        a.dz = -line.dz;
+        a.road = 0;
+        a.lat = 0;
+        a.side = 1;
+        a.moving = 0;
+        this.resetAgent(a, Kind.Ped, line.hx + line.dx * along - line.dz * sway, line.hz + line.dz * along + line.dx * sway);
+        a.speed = 0;
+        a.queue = q;
+        a.slot = s;
+        this.queueTaken[q] |= 1 << s;
+        this.dressPed(a, Math.random() < this.night ? Look.Night : Math.random() < 0.55 ? Look.Tech : Look.Tourist);
+        budget--;
+      }
+    }
   }
 
   private farthest(kind: number, cp: THREE.Vector3) {
@@ -392,7 +461,8 @@ export class StreetLife {
     return false;
   }
 
-  private initAgent(a: Agent, kind: Kind, x: number, z: number) {
+  /** The state every fresh agent starts from, standing at (x, z) along its heading (dx, dz). */
+  private resetAgent(a: Agent, kind: Kind, x: number, z: number) {
     a.id = this.nextId++;
     a.rng = (Math.random() * 0x7fffffff) | 0;
     a.speed = range(SPEED[kind]);
@@ -407,6 +477,11 @@ export class StreetLife {
     a.lastMiss = -1e9;
     a.phase = Math.random() * Math.PI * 2;
     a.miss.label = LABELS[kind];
+    a.queue = -1;
+  }
+
+  private initAgent(a: Agent, kind: Kind, x: number, z: number) {
+    this.resetAgent(a, kind, x, z);
     this.dress(a, kind);
     this.planNext(a);
     if (kind === Kind.Ped && Math.random() < STANDER_SHARE) {
@@ -440,6 +515,7 @@ export class StreetLife {
       a.z = a.pz = z;
       a.yaw = leader.yaw;
       a.lastMiss = -1e9;
+      a.queue = -1;
       a.phase = Math.random() * Math.PI * 2;
       a.miss.label = LABELS[Kind.Ped];
       this.dressPed(a, leader.look);
@@ -808,9 +884,10 @@ export class StreetLife {
           let sign = Math.abs(lateral) < 0.2 ? Math.sign(-a.dz * a.lat * qx + a.dx * a.lat * qz) || 1 : Math.sign(lateral);
           let leapDist = THREE.MathUtils.clamp(CAR_HALF_WIDTH + DODGE_CLEARANCE + radius - Math.abs(lateral), DODGE_MIN_LEAP, DODGE_MAX_LEAP);
           // Frontage walls stand at the back of the sidewalk: with no room there, dive across the taxi's bow instead.
+          // People in a window line stand in a lot, off any street: they always leap aside.
           const out = Math.sign(a.lat) || 1;
           const outward = (-a.dz * qx + a.dx * qz) * out * sign * leapDist + (-a.dz * a.offX + a.dx * a.offZ) * out;
-          const room = this.net.width[a.road] / 2 + this.sidewalk[a.road] + DODGE_WALL_SLACK - Math.abs(a.lat);
+          const room = a.queue >= 0 ? Infinity : this.net.width[a.road] / 2 + this.sidewalk[a.road] + DODGE_WALL_SLACK - Math.abs(a.lat);
           if (outward > room) {
             sign = -sign;
             leapDist = Math.min(CAR_HALF_WIDTH + DODGE_CLEARANCE + radius + Math.abs(lateral), DODGE_MAX_DIVE);

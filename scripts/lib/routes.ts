@@ -10,7 +10,7 @@ const DESTINATIONS = new Map([
   ['Seattle Convention Center Arch', 'Convention Center Arch'], ['Seattle Convention Center Summit', 'Convention Center Summit'],
   ['Amazon.com The Spheres', 'Amazon Spheres'], ['Amazon.com Day 1', 'Amazon Day 1'],
   ['Capitol Hill Light Rail Station', 'Capitol Hill Station'], ['Westlake Center', 'Westlake Center'],
-  ["Dick's Drive-In - Broadway", "Dick's Drive-In"], ["Linda's Tavern", "Linda's Tavern"],
+  ["Dick's Drive-In - Broadway", "Dick's Drive-In Broadway"], ["Linda's Tavern", "Linda's Tavern"],
   ['Climate Pledge Arena', 'Climate Pledge Arena'], ['MoPOP: Museum of Pop Culture', 'MoPOP'], ['Gum Wall', 'Gum Wall'],
   ['Benaroya Hall', 'Benaroya Hall'], ['Pacific Place', 'Pacific Place'], ['Seattle City Hall', 'City Hall'],
   ['Bell Street Cruise Terminal', 'Pier 66 Cruise Terminal'], ['Smith Tower', 'Smith Tower'], ['Occidental Square', 'Occidental Square'],
@@ -232,8 +232,8 @@ const SHOP_SIGNS: { text: string; osm: string[]; near: [number, number] }[] = [
   { text: 'SMITH', osm: ['Smith'], near: [-122.312523, 47.621535] },
   { text: 'LADRO', osm: ['Caffe Ladro'], near: [-122.312817, 47.622988] },
   { text: 'SPICE WAALA', osm: ['Spice Waala'], near: [-122.312486, 47.621701] },
-  // North of the canal: the two Wallingford storefronts visitors ask for by name.
-  { text: "DICK'S", osm: ["Dick's Drive-In - Wallingford"], near: [-122.327813, 47.661062] },
+  // North of the canal: the Wallingford storefront visitors ask for by name. (Dick's carries its
+  // own signs: dicks.ts.)
   { text: 'BLUE MOON', osm: ['Blue Moon Tavern'], near: [-122.320028, 47.661524] },
   // Bars and clubs that are fare stops (DESTINATIONS): each gets its name over its own door.
   { text: 'COMET TAVERN', osm: ['Comet Tavern'], near: [-122.319632, 47.614213] },
@@ -272,7 +272,6 @@ const SHOP_SIGNS: { text: string; osm: string[]; near: [number, number] }[] = [
   { text: 'MOHAI', osm: ['Museum of History and Industry'], near: [-122.336751, 47.627511] },
   { text: "IVAR'S", osm: ["Ivar's Acres of Clams"], near: [-122.339058, 47.603995] },
   { text: 'CURIOSITY', osm: ['Ye Olde Curiosity Shop'], near: [-122.340029, 47.604315] },
-  { text: "DICK'S", osm: ["Dick's Drive-In - Queen Anne"], near: [-122.356453, 47.623462] },
   { text: "IVAR'S", osm: ["Ivar's Salmon House"], near: [-122.324027, 47.653618] },
   // The International District's storefronts and SoDo's bars.
   { text: 'UWAJIMAYA', osm: ['Uwajimaya'], near: [-122.327043, 47.596843] },

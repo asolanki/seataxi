@@ -63,7 +63,18 @@ export interface MapMeta {
   tables: TablesMeta;
   /** Monorail beam tops (x, y, z per point), one polyline per track. */
   monorail: number[][];
+  /** The Dick's Drive-Ins (scripts/lib/dicks.ts): absent from maps built before them. */
+  dicks?: DicksSite[];
   attribution: string;
+}
+
+/** A Dick's place: its parking lots and the lines at its order windows, world metres. */
+export interface DicksSite {
+  place: string;
+  /** Lot outlines as flat [x, z, x, z, ...] rings. */
+  lots: number[][];
+  /** One line per window: [headX, headZ, tailX, tailZ], head at the glass. */
+  queues: number[][];
 }
 
 /** The decoded core map rasters. Geometry and street surfaces arrive with the stream tiles. */

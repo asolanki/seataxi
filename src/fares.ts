@@ -1,5 +1,5 @@
 import type { CarTelemetry, Jolts } from './car';
-import { bountyRate, COMFORT_ROUTING_FEE, DRIVER_COSTS, DRIVER_CUT, HOME, HOME_SHARE, isHome, loadAutonomy, saveAutonomy, SCENARIOS, SLOTS, type Scenario, type Slot } from './lore';
+import { bountyRate, COMFORT_ROUTING_FEE, DELUXE_THANKS, DELUXE_TIP, DRIVER_COSTS, DRIVER_CUT, HOME, HOME_SHARE, isHome, loadAutonomy, saveAutonomy, SCENARIOS, SLOTS, type Scenario, type Slot } from './lore';
 import { Router, type Place } from './routing';
 import type { Stunt } from './stunts';
 import { track } from './telemetry';
@@ -128,6 +128,8 @@ export interface RideReceipt {
   timeBonus: number;
   /** Cleaning fee this ride added to the shift's costs (0 if the rider was fine). */
   cleaning: number;
+  /** A Deluxe the rider bought the driver for pulling into a Dick's lot (0 elsewhere); counted in `tips`. */
+  deluxe: number;
 }
 
 /** How a seeded shift (the daily) is dealt; see `FareGame.start`. */
@@ -221,6 +223,10 @@ export class FareGame {
   private cleaning = 0;
   private damage = 0;
   private readonly byName: Map<string, Place>;
+  /** Parking lots (flat [x, z, ...] rings) by place name: the Dick's lots, where a drop-off buys the driver a Deluxe. */
+  private readonly lots: Map<string, number[][]>;
+  /** The taxi is in the target's lot rather than at its curb. */
+  private inLot = false;
   /** The map's home addresses: what a HOME entry in a from/to list stands for. */
   private readonly homes: Place[];
   /** Each scenario list resolved to weighted places, once per list. */
@@ -233,8 +239,14 @@ export class FareGame {
   /** Rider weight multiplier for this shift (the daily theme); 1 for everyone otherwise. */
   private boost: ((scenario: Scenario) => number) | null = null;
 
-  /** `random` drives shifts started without their own streams (free shifts). */
-  constructor(private readonly router: Router, private readonly places: Place[], private readonly random = Math.random) {
+  /** `random` drives shifts started without their own streams (free shifts); `lots` are the Dick's lots. */
+  constructor(
+    private readonly router: Router,
+    private readonly places: Place[],
+    private readonly random = Math.random,
+    lots: readonly { place: string; lots: number[][] }[] = [],
+  ) {
+    this.lots = new Map(lots.map((l) => [l.place, l.lots]));
     this.byName = new Map(places.map((p) => [p.name, p]));
     this.homes = places.filter((p) => isHome(p.name));
     this.rng = this.chatter = random;
@@ -693,7 +705,10 @@ export class FareGame {
     }
     if (!this.target || !this.route.length) { this.dwell = 0; this.inZone = false; return; }
     const p = this.target.node * 3;
-    this.inZone = Math.hypot(x - pos[p], z - pos[p + 2]) <= STOP_RADIUS && Math.abs(y - pos[p + 1]) < 3;
+    // A place with a lot also takes the drop-off anywhere in the lot.
+    const lots = this.lots.get(this.target.name);
+    this.inLot = !!lots && lots.some((ring) => inRing(x, z, ring));
+    this.inZone = this.inLot || (Math.hypot(x - pos[p], z - pos[p + 2]) <= STOP_RADIUS && Math.abs(y - pos[p + 1]) < 3);
     const arrived = this.inZone && t.speed < STOP_SPEED && t.grounded >= 2;
     this.dwell = arrived ? this.dwell + dt : 0;
     if (this.dwell >= STOP_DWELL) this.dropoff(x, z);
@@ -702,7 +717,9 @@ export class FareGame {
   /** Rider pays the meter; SeaTaxi keeps most of the fare; tips reach the driver in full. */
   private dropoff(x: number, z: number) {
     const fare = this.rideBase + this.speedBonus();
-    const tips = this.rideTips + this.comfortTip();
+    // Pulled into a Dick's lot: the rider comes back from the window with a Deluxe for the driver.
+    const deluxe = this.inLot ? DELUXE_TIP : 0;
+    const tips = this.rideTips + this.comfortTip() + deluxe;
     // Comfort Routing™: the rider pays to see less of the city; the route is the same one.
     const comfortFee = this.scenario.comfortRouting ? COMFORT_ROUTING_FEE : 0;
     const paid = fare + tips + comfortFee;
@@ -722,10 +739,10 @@ export class FareGame {
     this.lastRide = {
       n: this.completed, rider: this.rider, place: this.target?.name ?? '', from: this.ridePickup, km: this.rideDistance / 1000, seconds: this.rideTime,
       fare, tips, comfortFee, paid,
-      kept: fare - fare * DRIVER_CUT + comfortFee, yours, stars, timeBonus, cleaning,
+      kept: fare - fare * DRIVER_CUT + comfortFee, yours, stars, timeBonus, cleaning, deluxe,
     };
     this.rideSeq++;
-    this.say(this.scenario.thanks);
+    this.say(deluxe ? DELUXE_THANKS : this.scenario.thanks);
     this.chatCooldown = 4;
     this.lastPlace = this.target;
     this.onEvent?.('dropoff');
@@ -760,4 +777,14 @@ export class FareGame {
     this.notify(message);
     this.onEvent?.('gameover');
   }
+}
+
+/** Even-odd test of (x, z) against a flat [x, z, x, z, ...] ring. */
+function inRing(x: number, z: number, ring: number[]) {
+  let inside = false;
+  for (let i = 0, j = ring.length - 2; i < ring.length; j = i, i += 2) {
+    const xi = ring[i], zi = ring[i + 1], xj = ring[j], zj = ring[j + 1];
+    if ((zi > z) !== (zj > z) && x < ((xj - xi) * (z - zi)) / (zj - zi) + xi) inside = !inside;
+  }
+  return inside;
 }
