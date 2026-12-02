@@ -138,7 +138,14 @@ export const NEIGHBORHOODS = [
   { name: 'Mount Baker', x: 2700, z: 2500, maxR: 1300 },
   { name: 'Lake Washington', x: 5200, z: 2600, maxR: 2300 },
   { name: 'Mercer Island', x: 7300, z: 2900, maxR: 3000 },
-  { name: 'Beacon Hill', x: 2200, z: 2900, maxR: 1800 },
+  // South of Pioneer Square, inside AREA since it reached S Lander St: the International District
+  // round Hing Hay Park, Little Saigon at 12th and Jackson, the stadiums, SoDo's warehouse grid,
+  // and North Beacon Hill along Beacon Ave S (its seed moved up the hill from Rainier Ave S).
+  { name: 'Chinatown-International District', x: 650, z: 1590, maxR: 550 },
+  { name: 'Little Saigon', x: 1260, z: 1530, maxR: 380 },
+  { name: 'Stadium District', x: 130, z: 2150, maxR: 450 },
+  { name: 'SoDo', x: -60, z: 3100, maxR: 1100 },
+  { name: 'Beacon Hill', x: 1500, z: 2800, maxR: 1300 },
   { name: 'Seattle', x: 500, z: 200, maxR: 20000 },
 ];
 
@@ -1429,12 +1436,13 @@ function extrude(mesh: MeshData, s: Solid, terrain: Float32Array, streets: Stree
   // The passage ceiling: the underside of the floors above the street.
   if (s.passage) cap(mesh, outer, holes, s.ceiling, style.wall.clone().multiplyScalar(0.55), 0, facadeW(Facade.Plain, 0));
 
-  // Awnings over street-facing ground floors.
-  if (style.awning && !s.overhead && !s.passage && height > 4.5) addAwnings(mesh, outer, f.id, style.awning, terrain, streets);
+  // Awnings over street-facing ground floors (over the sidewalk, above the taxi's roof).
+  const awning = style.awning;
+  if (awning && !s.overhead && !s.passage && height > 4.5) mesh.visualOnly(() => addAwnings(mesh, outer, f.id, awning, terrain, streets));
   // A house's front stoop: one shallow concrete step where the house faces the street. Real
   // Seattle houses all have one, and it is the only geometry that reads "house" from the kerb.
   if (s.house && !s.overhead && !s.passage && !f.tags['building:part'] && height > 4) addStoop(mesh, outer, f.id, terrain, streets);
-  if (signs?.length && !s.passage && height > 5) for (const sign of signs) storefrontSign(mesh, outer, sign, terrain, streets);
+  if (signs?.length && !s.passage && height > 5) mesh.visualOnly(() => { for (const sign of signs) storefrontSign(mesh, outer, sign, terrain, streets); });
 
   if (roof.shape !== 'flat') {
     pitchedRoof(mesh, outer, eaves, roof, style, s.house && !f.tags['building:part'] ? HOUSE_EAVES : 0);
@@ -1445,18 +1453,21 @@ function extrude(mesh: MeshData, s: Solid, terrain: Float32Array, streets: Stree
   cap(mesh, outer, holes, top, style.roof, style.seed, Facade.Roof);
   if (s.underParts) return style.facade;
 
-  // Parapet: the outer wall carried past the roof line (the material is double-sided).
+  // Parapet: the outer wall carried past the roof line (the material is double-sided). Like the
+  // rooftop kit below, it is drawn only: nothing drives on a roof.
   const parapet = height > 45 ? 1.6 : 0.9;
   const pc = style.facade === Facade.Curtain ? style.wall.clone().lerp(new THREE.Color('#c9ced1'), 0.5) : style.wall.clone().multiplyScalar(0.88);
   const pw = facadeW(Facade.Parapet, parapet);
-  for (let i = 0; i < outer.length; i++) {
-    const [ax, az] = outer[i];
-    const [bx, bz] = outer[(i + 1) % outer.length];
-    mesh.quad(
-      mesh.vert(ax, top, az, pc, 0, 0, 0, pw), mesh.vert(bx, top, bz, pc, 0, 0, 0, pw),
-      mesh.vert(bx, top + parapet, bz, pc, 0, parapet, 0, pw), mesh.vert(ax, top + parapet, az, pc, 0, parapet, 0, pw),
-    );
-  }
+  mesh.visualOnly(() => {
+    for (let i = 0; i < outer.length; i++) {
+      const [ax, az] = outer[i];
+      const [bx, bz] = outer[(i + 1) % outer.length];
+      mesh.quad(
+        mesh.vert(ax, top, az, pc, 0, 0, 0, pw), mesh.vert(bx, top, bz, pc, 0, 0, 0, pw),
+        mesh.vert(bx, top + parapet, bz, pc, 0, parapet, 0, pw), mesh.vert(ax, top + parapet, az, pc, 0, parapet, 0, pw),
+      );
+    }
+  });
 
   // Rooftop kit: a mechanical penthouse on a tower whose height is a guess (a tagged height is
   // already the real roofline), HVAC units on mid-size roofs. Setbacks below the summit stay bare.
@@ -1467,25 +1478,27 @@ function extrude(mesh: MeshData, s: Solid, terrain: Float32Array, streets: Stree
   const rnd = mulberry32(f.id);
   const yaw = Math.atan2(outer[1][1] - outer[0][1], outer[1][0] - outer[0][0]);
   const inside = (x: number, z: number) => pointInRing(x, z, outer) && !holes.some((h) => pointInRing(x, z, h));
-  if (height > 45 && !f.tags.height && inside(cx, cz)) {
-    const side = Math.min(bw, bd) * 0.42;
-    const pent = Math.min(12, 5 + height * 0.04);
-    roofBox(mesh, cx, top, cz, side, pent, side * (0.8 + rnd() * 0.4), -yaw, style.wall.clone().lerp(ROOF_DARK, 0.25));
-    if (height > 120) roofBox(mesh, cx, top + pent, cz, side * 0.45, pent * 0.7, side * 0.45, -yaw, style.wall.clone().lerp(new THREE.Color('#d6dadb'), 0.4));
-  } else if (area > 250) {
-    const units = Math.min(6, Math.floor(area / 500) + 1);
-    for (let k = 0; k < units; k++) {
-      for (let attempt = 0; attempt < 6; attempt++) {
-        const ux = b.minX + rnd() * bw;
-        const uz = b.minZ + rnd() * bd;
-        const sx = 2 + rnd() * 3;
-        const sz = 1.6 + rnd() * 2.4;
-        if (!inside(ux, uz) || !inside(ux + sx / 2, uz) || !inside(ux - sx / 2, uz) || !inside(ux, uz + sz / 2) || !inside(ux, uz - sz / 2)) continue;
-        roofBox(mesh, ux, top, uz, sx, 1.1 + rnd() * 1.4, sz, -yaw, HVAC);
-        break;
+  mesh.visualOnly(() => {
+    if (height > 45 && !f.tags.height && inside(cx, cz)) {
+      const side = Math.min(bw, bd) * 0.42;
+      const pent = Math.min(12, 5 + height * 0.04);
+      roofBox(mesh, cx, top, cz, side, pent, side * (0.8 + rnd() * 0.4), -yaw, style.wall.clone().lerp(ROOF_DARK, 0.25));
+      if (height > 120) roofBox(mesh, cx, top + pent, cz, side * 0.45, pent * 0.7, side * 0.45, -yaw, style.wall.clone().lerp(new THREE.Color('#d6dadb'), 0.4));
+    } else if (area > 250) {
+      const units = Math.min(6, Math.floor(area / 500) + 1);
+      for (let k = 0; k < units; k++) {
+        for (let attempt = 0; attempt < 6; attempt++) {
+          const ux = b.minX + rnd() * bw;
+          const uz = b.minZ + rnd() * bd;
+          const sx = 2 + rnd() * 3;
+          const sz = 1.6 + rnd() * 2.4;
+          if (!inside(ux, uz) || !inside(ux + sx / 2, uz) || !inside(ux - sx / 2, uz) || !inside(ux, uz + sz / 2) || !inside(ux, uz - sz / 2)) continue;
+          roofBox(mesh, ux, top, uz, sx, 1.1 + rnd() * 1.4, sz, -yaw, HVAC);
+          break;
+        }
       }
     }
-  }
+  });
   return style.facade;
 }
 

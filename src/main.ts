@@ -39,7 +39,7 @@ import { Override } from './override';
 import { BoostFX } from './boostfx';
 import { drawPortrait } from './portraits';
 import { Challenges } from './challenges';
-import { BoardError, checkHandle, dailyShift, dateLabel, fetchBoard, loadHandle, postScore, saveHandle, seattleDate, stream, type DailyShift, type ScoreSubmission } from './daily';
+import { BoardError, checkHandle, dailyPlayed, dailyShift, dateLabel, fetchBoard, loadHandle, markDailyPlayed, postScore, saveHandle, seattleDate, stream, type DailyShift, type ScoreSubmission } from './daily';
 
 const STEP = 1 / 60;
 const MAX_STEPS_PER_FRAME = 5;
@@ -207,6 +207,8 @@ game.onEvent = (kind) => {
     daily: daily ? { day: dateLabel(daily.date) } : undefined,
   });
   if (!daily) return;
+  markDailyPlayed(daily.date);
+  dailyDone = true;
   // The daily board: file the take-home once, under the saved handle or after asking for one.
   unfiled = {
     board: daily.board, handle: '', score: Math.round(takeHome * 100), seed: daily.seed, v: BUILD, session: SESSION,
@@ -395,6 +397,16 @@ const startShift = (daily: DailyShift | null = null) => {
   weather.set(daily ? { rain: daily.weather.rain, overcast: daily.weather.overcast } : SHIFT_WEATHER[game.slot.id] ?? FREE_DRIVE_WEATHER);
 };
 const playToday = () => startShift(todayShift());
+/** Whether this device finished today's shift; read on load and when going online (the date may
+ * have rolled over), set when a daily ends. The start button's label reads it every HUD tick. */
+let dailyDone = dailyPlayed(seattleDate());
+/** Go online: the first shift of a Seattle day is the daily (ranked, with the board at the end);
+ * once it's done on this device, Go online deals free shifts. */
+const goOnline = () => {
+  dailyDone = dailyPlayed(seattleDate());
+  if (dailyDone) startShift();
+  else playToday();
+};
 // One more shift: a daily retries the same day (same seed), a free shift deals a new one.
 results.onRestart = () => startShift(dailyRun);
 results.onDaily = playToday;
@@ -405,7 +417,7 @@ results.onTick = (kind) => {
   else if (kind === 'total') audio.chime('dropoff');
   else audio.impact(0.9);
 };
-startButton.addEventListener('click', () => startShift());
+startButton.addEventListener('click', goOnline);
 muteButton.addEventListener('click', () => {
   audio.start();
   userMuted = !userMuted;
@@ -416,7 +428,7 @@ addEventListener('pointerdown', () => audio.start());
 addEventListener('keydown', (e) => {
   audio.start();
   if (e.code === 'Enter' && !e.repeat && !(e.target instanceof HTMLButtonElement) && !menu.open &&
-      !minimap.expanded && !challenges.racing && (game.phase === 'idle' || game.phase === 'ended')) startShift();
+      !minimap.expanded && !challenges.racing && (game.phase === 'idle' || game.phase === 'ended')) goOnline();
   if (e.code === 'Tab' && game.phase === 'pickup' && !menu.open) { e.preventDefault(); if (!e.repeat) game.cycleFocus(); }
 });
 const placePins = map.meta.places.map((p) => {
@@ -529,7 +541,7 @@ function updateFareHud(dt: number) {
   // Keyboard hints (the Enter on the start button, Tab in the dispatch notice) are for keyboards.
   const touch = document.body.classList.contains('touch');
   const enter = touch ? '' : ' · Enter';
-  startButton.textContent = game.phase === 'ended' ? `Go online again${enter}` : `Go online${enter}`;
+  startButton.textContent = !dailyDone ? `Start today's shift${enter}` : game.phase === 'ended' ? `Go online again${enter}` : `Go online${enter}`;
   const rating = game.rating;
   appRating.textContent = rating ? `★ ${rating.toFixed(2)}` : '';
   clockOut.hidden = menuClockOut.hidden = !active;

@@ -6,7 +6,7 @@ import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { fromArrayBuffer } from 'geotiff';
 import * as THREE from 'three';
-import { AREA, CACHE_DIR } from '../area.ts';
+import { AREA, CACHE_DIR, REGION_I90 } from '../area.ts';
 import { metroDem } from './metrodem.ts';
 import { CELL_OSM_FILTER, loadOsmPbf } from './osmpbf.ts';
 
@@ -62,6 +62,14 @@ export const Z0 = GRID ? GRID[1] : Math.floor(northZ / CELL) * CELL;
 export const Z1 = GRID ? GRID[3] : Math.ceil(southZ / CELL) * CELL;
 export const COLS = Math.round((X1 - X0) / CELL) + 1;
 export const ROWS = Math.round((Z1 - Z0) / CELL) + 1;
+/** REGION_I90 in game metres: the region's freeway box inside AREA (area.ts). */
+const [i90West, i90North] = project(REGION_I90.west, REGION_I90.north);
+const [i90East, i90South] = project(REGION_I90.east, REGION_I90.south);
+export const I90_BOX = { x0: i90West, z0: i90North, x1: i90East, z1: i90South };
+const MOTORWAY = /^(motorway|motorway_link)$/;
+/** Is this way, at this point, the region's I-90 rather than the core's? */
+export const regionOwnsI90 = (tags: Tags, x: number, z: number) =>
+  MOTORWAY.test(tags.highway ?? '') && x > I90_BOX.x0 && x < I90_BOX.x1 && z > I90_BOX.z0 && z < I90_BOX.z1;
 
 export const smoothstep = (a: number, b: number, x: number) => THREE.MathUtils.smoothstep(x, a, b);
 
@@ -462,6 +470,8 @@ export class MeshData {
   readonly col: number[] = [];
   readonly attr: number[] = [];
   readonly idx: number[] = [];
+  /** [first index, index count] pairs: triangles drawn but left out of the collision mesh. */
+  readonly visualRuns: number[] = [];
 
   constructor(private readonly kind: 'flat' | 'building' = 'flat') {}
 
@@ -478,6 +488,25 @@ export class MeshData {
 
   quad(a: number, b: number, c: number, d: number) {
     this.idx.push(a, b, c, a, c, d);
+  }
+
+  /** Draw detail the taxi never meets (awnings, rooftop kit, parapets, signs): no collider. */
+  visualOnly(draw: () => void) {
+    const start = this.idx.length;
+    draw();
+    if (this.idx.length > start) this.visualRuns.push(start, this.idx.length - start);
+  }
+
+  /** [first index, index count] runs of the triangles that collide: everything but visualRuns. */
+  collisionRuns(): [number, number][] {
+    const runs: [number, number][] = [];
+    let at = 0;
+    for (let i = 0; i < this.visualRuns.length; i += 2) {
+      if (this.visualRuns[i] > at) runs.push([at, this.visualRuns[i] - at]);
+      at = this.visualRuns[i] + this.visualRuns[i + 1];
+    }
+    if (this.idx.length > at) runs.push([at, this.idx.length - at]);
+    return runs;
   }
 
   /** Append any three.js geometry, transformed, in one flat color. */

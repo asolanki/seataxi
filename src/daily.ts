@@ -176,6 +176,17 @@ export function saveHandle(handle: string) {
   try { localStorage.setItem(HANDLE_KEY, handle); } catch { /* private mode: ask again next time */ }
 }
 
+/** The last Seattle date this device finished today's shift: until then, Go online plays the daily. */
+const PLAYED_KEY = 'seataxi.dailyPlayed';
+
+export function dailyPlayed(date: string): boolean {
+  try { return localStorage.getItem(PLAYED_KEY) === date; } catch { return false; }
+}
+
+export function markDailyPlayed(date: string) {
+  try { localStorage.setItem(PLAYED_KEY, date); } catch { /* private mode: the daily stays the default */ }
+}
+
 /* The leaderboard API (same origin; see the Worker). Scores are take-home in integer cents. */
 
 export interface BoardEntry {

@@ -20,6 +20,8 @@ export interface BarrierRoad {
   width: number;
   /** Metro cell builds: the way's points before `pts[0]`, cut off by the grid edge (streets.ts Road.lead). */
   lead?: readonly unknown[];
+  /** Usable half width on the +n / -n side per station, where a median wall stands inside the ribbon. */
+  edge?: [number[], number[]];
 }
 
 /** A road end, for merge-mouth detection: where it is, how wide, and how high its asphalt sits. */
@@ -270,10 +272,14 @@ export function auditLaneClearance(
 ): { counts: Record<string, number>; samples: string[]; offenders: { road: number; x: number; z: number }[] } {
   const CELL = 24;
   const grid = new Map<string, number[]>();
-  interface Sweep { x0: number; z0: number; x1: number; z1: number; y0: number; y1: number; road: number }
+  /** One lane line's box, and the line itself (a, b): a point must also lie within LINE_REACH of it. */
+  interface Sweep { x0: number; z0: number; x1: number; z1: number; y0: number; y1: number; road: number; ax: number; az: number; bx: number; bz: number }
+  // Half the lane lines' spacing, and a little: a box around a diagonal line alone reached up to a
+  // metre past the lane's edge, onto the shoulder where barriers and median walls stand.
+  const LINE_REACH = 0.55;
   const sweeps: Sweep[] = [];
   const add = (x0: number, z0: number, x1: number, z1: number, y0: number, y1: number, road: number) => {
-    const id = sweeps.push({ x0: Math.min(x0, x1) - 0.1, z0: Math.min(z0, z1) - 0.1, x1: Math.max(x0, x1) + 0.1, z1: Math.max(z0, z1) + 0.1, y0, y1, road }) - 1;
+    const id = sweeps.push({ x0: Math.min(x0, x1) - 0.1, z0: Math.min(z0, z1) - 0.1, x1: Math.max(x0, x1) + 0.1, z1: Math.max(z0, z1) + 0.1, y0, y1, road, ax: x0, az: z0, bx: x1, bz: z1 }) - 1;
     for (let x = Math.floor(sweeps[id].x0 / CELL); x <= Math.floor(sweeps[id].x1 / CELL); x++) {
       for (let z = Math.floor(sweeps[id].z0 / CELL); z <= Math.floor(sweeps[id].z1 / CELL); z++) {
         const k = `${x},${z}`;
@@ -297,7 +303,10 @@ export function auditLaneClearance(
       const len = Math.hypot(dx, dz) || 1;
       const nx = -dz / len;
       const nz = dx / len;
-      for (let o = -half; o <= half + 0.01; o += step) {
+      // A median wall inside the ribbon is the lane's edge there, like a barrier at a road's edge.
+      const lo = road.edge ? 1.4 - Math.min(road.edge[1][i - 1], road.edge[1][i]) : -half;
+      const hi = road.edge ? Math.min(road.edge[0][i - 1], road.edge[0][i]) - 1.4 : half;
+      for (let o = lo; o <= hi + 0.01; o += step) {
         add(ax + nx * o, az + nz * o, bx + nx * o, bz + nz * o, Math.min(ha, hb) + 0.15, Math.max(ha, hb) + 2.2, ri);
       }
     }
@@ -337,6 +346,10 @@ export function auditLaneClearance(
             if (sw.road === road) continue;
             if (py < sw.y0 || py > sw.y1) continue;
             if (px < sw.x0 || px > sw.x1 || pz < sw.z0 || pz > sw.z1) continue;
+            const vx = sw.bx - sw.ax;
+            const vz = sw.bz - sw.az;
+            const t = THREE.MathUtils.clamp(((px - sw.ax) * vx + (pz - sw.az) * vz) / (vx * vx + vz * vz || 1), 0, 1);
+            if (Math.hypot(px - sw.ax - vx * t, pz - sw.az - vz * t) > LINE_REACH) continue;
             hit = true;
             hitRoad = sw.road;
             break;

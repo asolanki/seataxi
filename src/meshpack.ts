@@ -1,3 +1,4 @@
+import RAPIER from '@dimforge/rapier3d-compat';
 import { MeshoptDecoder } from 'meshoptimizer/decoder';
 import * as THREE from 'three';
 import type { BufferView } from './binview';
@@ -20,8 +21,6 @@ export interface PackedLayerMeta {
   units: Section;
   /** UNIT_BOUNDS Float32 per unit: bounds min xyz, max xyz, draw distance (m). */
   bounds: Section;
-  /** COLLIDER_WORDS Uint32 per trimesh collider: unit, first index, index count, first vertex, vertex count. */
-  colliders: Section;
 }
 
 /** A table inside the binary: byte offset and element count (its type is fixed by the field). */
@@ -29,7 +28,6 @@ type Section = Pick<BufferView, 'offset' | 'length'>;
 
 export const UNIT_WORDS = 10;
 export const UNIT_BOUNDS = 7;
-export const COLLIDER_WORDS = 5;
 /** Bytes per vertex in each stream: Int16 xyz + pad, Uint8 rgb + pad, Int8 xyz + pad. */
 export const POSITION_STRIDE = 8;
 export const COLOR_STRIDE = 4;
@@ -49,7 +47,18 @@ export const meshDecoderReady: Promise<void> = MeshoptDecoder.ready;
 
 export const unitWords = (bin: ArrayBuffer, layer: PackedLayerMeta) => new Uint32Array(bin, layer.units.offset, layer.units.length);
 export const unitBounds = (bin: ArrayBuffer, layer: PackedLayerMeta) => new Float32Array(bin, layer.bounds.offset, layer.bounds.length);
-export const colliderWords = (bin: ArrayBuffer, layer: PackedLayerMeta) => new Uint32Array(bin, layer.colliders.offset, layer.colliders.length);
+
+/**
+ * Collision meshes (scripts/lib/collision.ts): one Int32 row of COLLISION_WORDS per trimesh
+ * collider: vertex count, index count, byte offset and length of its position and index streams,
+ * its origin on the collision grid, and 1 when Rapier should fix its internal edges. Positions
+ * are Uint16 x, y, z (+ pad) steps of COLLISION_GRID_XZ / COLLISION_GRID_Y from that origin, so
+ * vertices on a seam decode to the same world point in every collider that has them.
+ */
+export const COLLISION_WORDS = 10;
+export const COLLIDER_STRIDE = 8;
+export const COLLISION_GRID_XZ = 1 / 64;
+export const COLLISION_GRID_Y = 1 / 128;
 
 /** Decode unit `u` of a layer whose unit table is `words`. */
 export function decodeUnit(bin: ArrayBuffer, words: Uint32Array, u: number): PackedUnit {
@@ -112,25 +121,26 @@ export function unitGeometry(unit: PackedUnit, box: THREE.Box3): THREE.BufferGeo
   return geo;
 }
 
-/** The world-space vertices and triangles of one collider entry, for a Rapier trimesh. */
-export function colliderTriangles(unit: PackedUnit, layer: PackedLayerMeta, words: Uint32Array, c: number): { vertices: Float32Array; indices: Uint32Array } {
-  const at = c * COLLIDER_WORDS;
-  const start = words[at + 1];
-  const count = words[at + 2];
-  const first = words[at + 3];
-  const n = words[at + 4];
-  const [sx, sy, sz] = layer.scale;
-  const [mx, my, mz] = layer.min;
+/**
+ * Collider `c` of a collision table as a Rapier trimesh in world space, decoded straight into the
+ * arrays Rapier copies. `base` is where the table's stream offsets count from inside `bin`.
+ */
+export function colliderDesc(bin: ArrayBuffer, base: number, table: Int32Array, c: number): RAPIER.ColliderDesc {
+  const w = c * COLLISION_WORDS;
+  const n = table[w];
+  const count = table[w + 1];
+  const lanes = new Uint16Array(n * 4);
+  MeshoptDecoder.decodeVertexBuffer(new Uint8Array(lanes.buffer), n, COLLIDER_STRIDE, new Uint8Array(bin, base + table[w + 2], table[w + 3]));
+  const indices = new Uint32Array(count);
+  MeshoptDecoder.decodeIndexBuffer(new Uint8Array(indices.buffer), count, 4, new Uint8Array(bin, base + table[w + 4], table[w + 5]));
+  const ox = table[w + 6], oy = table[w + 7], oz = table[w + 8];
   const vertices = new Float32Array(n * 3);
   for (let i = 0; i < n; i++) {
-    const q = (first + i) * 4;
-    vertices[i * 3] = (unit.pos[q] + 32768) * sx + mx;
-    vertices[i * 3 + 1] = (unit.pos[q + 1] + 32768) * sy + my;
-    vertices[i * 3 + 2] = (unit.pos[q + 2] + 32768) * sz + mz;
+    vertices[i * 3] = (lanes[i * 4] + ox) * COLLISION_GRID_XZ;
+    vertices[i * 3 + 1] = (lanes[i * 4 + 1] + oy) * COLLISION_GRID_Y;
+    vertices[i * 3 + 2] = (lanes[i * 4 + 2] + oz) * COLLISION_GRID_XZ;
   }
-  const indices = new Uint32Array(count);
-  for (let i = 0; i < count; i++) indices[i] = unit.idx[start + i] - first;
-  return { vertices, indices };
+  return RAPIER.ColliderDesc.trimesh(vertices, indices, table[w + 9] ? RAPIER.TriMeshFlags.FIX_INTERNAL_EDGES : undefined);
 }
 
 /**
