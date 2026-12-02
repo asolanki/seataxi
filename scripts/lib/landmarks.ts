@@ -6,7 +6,7 @@
 import * as THREE from 'three';
 import { AREA } from '../area.ts';
 import { CELL, COLS, hash01, LAKE_LEVEL, MeshData, mulberry32, pointInRing, project, relationRings, ROWS, sampleGrid, type OsmData, type Ring, type Tags, signedArea, SEABED, smoothstep, wayRing, X0, Z0 } from './mapdata.ts';
-import type { Road } from './streets.ts';
+import { DECK_FASCIA, type Road } from './streets.ts';
 import { PROMENADE } from './waterfront.ts';
 
 const STEEL = new THREE.Color('#dde1e4');
@@ -1064,6 +1064,8 @@ export interface BridgeSite {
 /** The OSM outlines and bridge decks the north builders need; any missing item skips its builder. */
 export interface NorthSites {
   troll: [number, number];
+  /** Underside (m) of the Aurora Bridge deck over the troll's crown, or Infinity with no deck there. */
+  trollCeiling: number;
   lenin: [number, number];
   rocket: [number, number];
   interurban: [number, number];
@@ -1166,8 +1168,10 @@ export function northSites(osm: OsmData, roads: Road[]): NorthSites {
   const suzOuter = relationRing('Suzzallo Library');
   const suzInner = relationRing('Suzzallo Library', 'inner');
   const drumWay = osm.ways.find((w) => w.tags.name === 'Drumheller Fountain');
+  const troll = namedNode(osm, 'Fremont Troll') ?? NORTH_SITE.troll;
   return {
-    troll: namedNode(osm, 'Fremont Troll') ?? NORTH_SITE.troll,
+    troll,
+    trollCeiling: deckUnderside(roads, troll[0], troll[1], TROLL_REACH),
     lenin: namedNode(osm, 'Lenin') ?? NORTH_SITE.lenin,
     rocket: namedNode(osm, 'Fremont Rocket') ?? NORTH_SITE.rocket,
     interurban: namedNode(osm, 'Waiting for the Interurban') ?? NORTH_SITE.interurban,
@@ -1214,20 +1218,45 @@ function cylinderBetween(mesh: MeshData, a: THREE.Vector3, b: THREE.Vector3, r0:
   );
 }
 
+/** Lowest deck underside (m) of any bridge passing within `reach` of a deck edge over (x, z), or Infinity. */
+function deckUnderside(roads: Road[], x: number, z: number, reach: number): number {
+  let low = Infinity;
+  for (const r of roads) {
+    if (!r.bridge || r.heights.length !== r.pts.length) continue;
+    for (let i = 1; i < r.pts.length; i++) {
+      const [ax, az] = r.pts[i - 1];
+      const dx = r.pts[i][0] - ax, dz = r.pts[i][1] - az;
+      const t = Math.min(1, Math.max(0, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1)));
+      if (Math.hypot(x - ax - dx * t, z - az - dz * t) > r.width / 2 + reach) continue;
+      low = Math.min(low, r.heights[i - 1] + (r.heights[i] - r.heights[i - 1]) * t - DECK_FASCIA);
+    }
+  }
+  return low;
+}
+
+/** The troll's crown above its base (the hair mass), the clearance it keeps under a deck, and the reach of its head. */
+const TROLL_CROWN = 5.45;
+const TROLL_HEADROOM = 0.3;
+const TROLL_REACH = 2;
+
 /**
  * The Fremont Troll: 18 ft (5.5 m) of steel rebar, wire and concrete under the Aurora Bridge's
  * north end, one hand on a real VW Beetle encased in the sculpture, one eye a domed hubcap.
  * Sculpted in 1990 by Badanes, Martin, Walter and Whitehead.
  * https://en.wikipedia.org/wiki/Fremont_Troll
  */
-function fremontTroll(mesh: MeshData, terrain: Float32Array, x: number, z: number) {
-  // The abutment bank rises under the sculpture; sit on its highest ground so no haunch is buried.
+function fremontTroll(mesh: MeshData, terrain: Float32Array, x: number, z: number, ceiling: number) {
+  // The abutment bank rises under the sculpture; the Beetle and the planted fist sit on its highest ground.
   let g = sampleGrid(terrain, x, z);
   for (let i = 0; i < 8; i++) {
     const a = (i / 8) * Math.PI * 2;
     g = Math.max(g, sampleGrid(terrain, x + Math.cos(a) * 4.5, z + Math.sin(a) * 4.5));
   }
   g += 0.15;
+  // The real troll climbs out of the bank with the bridge's underside just over its hair. Where
+  // the deck here passes lower than its crown, the body sinks into the bank (head, shoulders and
+  // arms stay out) instead of pushing the head and the hubcap eye up into the deck.
+  const y = Math.min(g, ceiling - TROLL_HEADROOM - TROLL_CROWN);
   const blob = (px: number, py: number, pz: number, sx: number, sy: number, sz: number, color: THREE.Color, seg = 14) =>
     mesh.append(
       new THREE.SphereGeometry(1, seg, Math.max(8, seg - 4)),
@@ -1236,21 +1265,21 @@ function fremontTroll(mesh: MeshData, terrain: Float32Array, x: number, z: numbe
     );
   // It crouches against the abutment (north, -z) and faces N 36th Street (+z). The body is a low
   // mound, the head about 4.2 m up, the whole thing 5.5 m.
-  blob(x, g + 1.45, z - 0.25, 3.7, 1.7, 2.7, CRETE, 18);
-  blob(x + 0.35, g + 2.75, z + 0.1, 2.7, 1.5, 2.15, CRETE, 16);
-  blob(x + 0.55, g + 4.2, z + 0.85, 1.5, 1.45, 1.3, CRETE, 18);
+  blob(x, y + 1.45, z - 0.25, 3.7, 1.7, 2.7, CRETE, 18);
+  blob(x + 0.35, y + 2.75, z + 0.1, 2.7, 1.5, 2.15, CRETE, 16);
+  blob(x + 0.55, y + 4.2, z + 0.85, 1.5, 1.45, 1.3, CRETE, 18);
   // Hair and beard: the dark shaggy masses that make the silhouette.
-  blob(x + 0.15, g + 4.6, z + 0.95, 1.55, 0.85, 1.25, CRETE_DARK, 14);
-  blob(x - 0.45, g + 4.5, z + 0.75, 0.95, 0.85, 1.1, CRETE_DARK, 12);
-  box(mesh, new THREE.Vector3(x + 0.45, g + 4.0, z + 1.85), new THREE.Vector3(0.55, 0.95, 1.0), 0, CRETE);
-  box(mesh, new THREE.Vector3(x + 0.38, g + 3.15, z + 1.6), new THREE.Vector3(1.15, 0.95, 0.7), 0, CRETE_DARK);
+  blob(x + 0.15, y + 4.6, z + 0.95, 1.55, 0.85, 1.25, CRETE_DARK, 14);
+  blob(x - 0.45, y + 4.5, z + 0.75, 0.95, 0.85, 1.1, CRETE_DARK, 12);
+  box(mesh, new THREE.Vector3(x + 0.45, y + 4.0, z + 1.85), new THREE.Vector3(0.55, 0.95, 1.0), 0, CRETE);
+  box(mesh, new THREE.Vector3(x + 0.38, y + 3.15, z + 1.6), new THREE.Vector3(1.15, 0.95, 0.7), 0, CRETE_DARK);
   // The hubcap eye (its left, east side) and the carved one.
-  mesh.append(new THREE.SphereGeometry(0.5, 16, 12), new THREE.Matrix4().makeTranslation(x + 0.95, g + 4.35, z + 1.72), HUB);
-  box(mesh, new THREE.Vector3(x + 0.0, g + 4.3, z + 1.75), new THREE.Vector3(0.34, 0.22, 0.18), 0, CRETE_DARK);
+  mesh.append(new THREE.SphereGeometry(0.5, 16, 12), new THREE.Matrix4().makeTranslation(x + 0.95, y + 4.35, z + 1.72), HUB);
+  box(mesh, new THREE.Vector3(x + 0.0, y + 4.3, z + 1.75), new THREE.Vector3(0.34, 0.22, 0.18), 0, CRETE_DARK);
   // Arms: right fist planted on the ground, left hand on the Beetle.
-  rod(mesh, new THREE.Vector3(x - 2.0, g + 2.9, z + 0.3), new THREE.Vector3(x - 2.55, g + 0.85, z + 1.35), 0.55, CRETE, 10);
+  rod(mesh, new THREE.Vector3(x - 2.0, y + 2.9, z + 0.3), new THREE.Vector3(x - 2.55, g + 0.85, z + 1.35), 0.55, CRETE, 10);
   blob(x - 2.6, g + 0.72, z + 1.5, 0.78, 0.7, 0.82, CRETE, 12);
-  rod(mesh, new THREE.Vector3(x + 2.1, g + 2.8, z + 0.3), new THREE.Vector3(x + 2.35, g + 1.2, z + 1.9), 0.5, CRETE, 10);
+  rod(mesh, new THREE.Vector3(x + 2.1, y + 2.8, z + 0.3), new THREE.Vector3(x + 2.35, g + 1.2, z + 1.9), 0.5, CRETE, 10);
   // The Beetle: a rounded concrete shell, four fenders and wheels, under the left hand.
   const carX = x + 2.35, carZ = z + 2.2;
   blob(carX, g + 0.72, carZ, 1.05, 0.52, 2.05, CRETE_DARK, 14);
@@ -2651,7 +2680,7 @@ export function buildLandmarks(
     for (const p of ring) { x += p[0]; z += p[1]; }
     return inArea(x / ring.length, z / ring.length);
   };
-  if (inArea(north.troll[0], north.troll[1])) { fremontTroll(mesh, terrain, north.troll[0], north.troll[1]); names.push('Fremont Troll'); }
+  if (inArea(north.troll[0], north.troll[1])) { fremontTroll(mesh, terrain, north.troll[0], north.troll[1], north.trollCeiling); names.push('Fremont Troll'); }
   if (inArea(north.lenin[0], north.lenin[1])) { leninStatue(mesh, terrain, north.lenin[0], north.lenin[1]); names.push('Lenin statue'); }
   if (inArea(north.rocket[0], north.rocket[1])) { fremontRocket(mesh, terrain, north.rocket[0], north.rocket[1]); names.push('Fremont Rocket'); }
   if (inArea(north.interurban[0], north.interurban[1])) { interurban(mesh, terrain, north.interurban[0], north.interurban[1]); names.push('Waiting for the Interurban'); }

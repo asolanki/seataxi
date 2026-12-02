@@ -22,7 +22,7 @@ import {
 const ASPHALT_COLOR = new THREE.Color('#5a6065');
 const FASCIA_COLOR = new THREE.Color('#b9b4aa');
 /** Deck edge depth (m): the fascia band under the asphalt; a published vessel clearance plus this is the deck top. */
-const DECK_FASCIA = 1.3;
+export const DECK_FASCIA = 1.3;
 const PARAPET_COLOR = new THREE.Color('#c8c3b7');
 const PARAPET_TOP = new THREE.Color('#a8a49a');
 /** Low concrete parapet along every deck edge: a bridge is not a ledge to slide off. */
