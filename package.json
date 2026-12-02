@@ -10,6 +10,7 @@
     "typecheck": "tsc && tsc -p scripts && tsc -p worker",
     "preview": "vite preview",
     "check:daily": "tsx scripts/daily-check.ts",
+    "storefronts": "tsx scripts/storefronts.ts",
     "map:fetch": "tsx scripts/fetch-data.ts",
     "map:build": "tsx scripts/build-map.ts",
     "release": "pnpm build && tsx scripts/release.ts",
@@ -27,6 +28,10 @@
     "three": "^0.187.0"
   },
   "devDependencies": {
+    "@fontsource/alfa-slab-one": "^5.3.0",
+    "@fontsource/libre-baskerville": "^5.3.0",
+    "@fontsource/pacifico": "^5.3.0",
+    "@fontsource/roboto-slab": "^5.3.0",
     "@types/node": "^26.6.6",
     "@types/three": "^0.187.0",
     "geotiff": "^3.0.5",

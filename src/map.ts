@@ -1,7 +1,7 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { NIGHT, flatMaterial } from './materials';
+import { NIGHT, bindStorefrontAtlas, flatMaterial } from './materials';
 import { parkPropParts, parkPropScale } from './parkprops';
 import { buildSigns, type SignAtlas, type SignData } from './signs';
 import type { Neighborhood } from './streets';
@@ -50,6 +50,10 @@ export interface MapMeta {
   signs: SignData[];
   /** Slot table of the prebaked blade atlas, public/map/signs.bin. */
   signAtlas: SignAtlas;
+  /** Size of the storefront lettering atlas, public/map/storefronts.bin (scripts/lib/storefrontkit.ts). */
+  storefrontAtlas: { width: number; height: number };
+  /** Sidewalk spots where someone may be sitting or lying: 8 floats each (scripts/lib/sitters.ts, src/sitters.ts). */
+  sitters: number[];
   /** Park furniture and play equipment, flat `[kind, x, y, z, yaw, size]` tuples (PARK_PROPS). */
   parkProps: number[];
   neighborhoods: Neighborhood[];
@@ -353,6 +357,8 @@ export function buildMap(
   scene.add(props.group);
   // The blade atlas (about 1 MB gzip) arrives on its own; the posts stand meanwhile.
   scene.add(buildSigns(meta.signs, meta.signAtlas, fetchPacked('/map/signs.bin.gz', '/map/signs.bin'), renderer.capabilities.getMaxAnisotropy()));
+  // Shop sign lettering: blank boards until its atlas arrives.
+  bindStorefrontAtlas(meta.storefrontAtlas, fetchPacked('/map/storefronts.bin.gz', '/map/storefronts.bin'), renderer.capabilities.getMaxAnisotropy());
   performance.mark('seataxi-scene-ready');
 
   // Low-detail land and building masses around the playable map arrive after the first frame.

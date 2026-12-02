@@ -49,6 +49,9 @@ import { buildFarField, FAR_CACHE_FILES, type FarBlock, type FarLayer } from './
 import { buildRegion, REG_X0, REG_X1, REG_Z0, REG_Z1, type RegionBuild } from './lib/highways.ts';
 import { buildVectorMap, type VectorField, type VectorMapInput } from './lib/mapvector.ts';
 import { buildSignAtlas } from './lib/signatlas.ts';
+import { buildLetterAtlas, drawStorefronts, letteringOf, loadRecords, lookCredit, matchOverrides, wallColoursOf } from './lib/storefrontkit.ts';
+import { collectBusinesses, matchFrontages, namedStreets } from './lib/storefronts.ts';
+import { placeSitters } from './lib/sitters.ts';
 import { buildStadiums, onStadiumSite, type StadiumBuild } from './lib/stadiums.ts';
 import { meshEncoderReady, packMeshLayer, type SectionSink } from './lib/meshpack.ts';
 import { buildCollision, COLLISION_BUILDING, COLLISION_GROUND, COLLISION_ROAD, COLLISION_SOLID, COLLISION_TERRAIN, COLLISION_WALL, collisionReady, writeColliders, type CollisionBound, type CollisionBuild, type CollisionPiece } from './lib/collision.ts';
@@ -823,13 +826,30 @@ async function main() {
       if (f.data) matched++;
     }
   }
-  // Named shops from the POI passes: their buildings get shopfronts and painted signs.
-  const shopSigns = poiSigns(osm);
+  // Corridor storefronts (scripts/lib/storefronts.ts): every named business on its own frontage, its
+  // sign, awning and shopfront from scripts/data/storefronts.json where it has a look record.
+  const looks = loadRecords();
+  if (looks.problems.length) throw new Error(`scripts/data/storefronts.json:\n  ${looks.problems.join('\n  ')}`);
+  const businesses = collectBusinesses(osm);
+  const fronts = matchFrontages(businesses, outlines, namedStreets(osm), matchOverrides(looks.records));
+  // Named shops from the POI passes: their buildings get shopfronts and painted signs, unless the
+  // business now has its own frontage.
+  const shopSigns = poiSigns(osm).filter((s) => !fronts.frontages.some((f) => Math.hypot(f.business.x - s.x, f.business.z - s.z) < 3));
   // Lumen Field and T-Mobile Park are built whole by stadiums.ts: their OSM blocks are skipped.
   const buildings = buildBuildings(
     outlines, parts, terrain, streetIndex, new StreetPoints(roads), land,
     (f) => skip.has(f.tags.name ?? '') || onStadiumSite(...ringCentroid(f.outer)), shopSigns,
+    new Set(fronts.frontages.map((f) => f.run.host)), wallColoursOf(fronts.frontages, looks.records),
   );
+  const letterAtlas = buildLetterAtlas(letteringOf(fronts.frontages, looks.records));
+  const kit = drawStorefronts(buildings.mesh, fronts.frontages, looks.records, letterAtlas, terrain, buildings.hosts);
+  console.log(
+    `storefronts: ${businesses.length} corridor businesses, ${fronts.frontages.length} on a frontage, ${fronts.skipped.length} skipped as duplicates; ` +
+      `${kit.drawn} drawn (${kit.recorded} from look records), ${kit.quads} quads; ${letterAtlas.summary}`,
+  );
+  // People sitting on the pilot blocks' sidewalks (sitters.ts); the runtime rolls who is there.
+  const sitters = placeSitters(fronts.frontages, terrain, streetIndex);
+  console.log(`sitters: ${sitters.spots.length / 8} spots${sitters.dropped.length ? `; dropped ${sitters.dropped.join(', ')}` : ''}`);
   const s = buildings.sources;
   console.log(
     `buildings: ${buildings.total} solids, ${(buildings.mesh.idx.length / 3 / 1000).toFixed(0)}k tris (${buildings.estimated} heights estimated, ${buildings.lifted} lifted over streets) ` +
@@ -1133,6 +1153,9 @@ async function main() {
     tables: { ...tables.meta, sections: tablesBin.sections, bytes: tablesBytes.length },
     signs,
     signAtlas: signAtlas.atlas,
+    // The storefront lettering atlas (storefronts.bin): the building mesh carries each glyph quad's texels.
+    storefrontAtlas: { width: letterAtlas.width, height: letterAtlas.height },
+    sitters: sitters.spots,
     parkProps,
     neighborhoods: NEIGHBORHOODS,
     monorail: landmarks.monorail,
@@ -1143,7 +1166,7 @@ async function main() {
       : null,
     // Building heights, roofs and colours (buildings.bin): USGS 3DEP lidar and USDA NAIP are public
     // domain; King County lets its assessor data be copied and redistributed but not sold.
-    attribution: `© OpenStreetMap contributors (ODbL) · Elevation: USGS 3DEP${measured ? ' · Buildings: USGS 3DEP lidar, USDA NAIP, King County Assessor' : ''}`,
+    attribution: `© OpenStreetMap contributors (ODbL) · Elevation: USGS 3DEP${measured ? ' · Buildings: USGS 3DEP lidar, USDA NAIP, King County Assessor' : ''}${lookCredit(looks.sources)}`,
   };
 
   const json = Buffer.from(JSON.stringify(meta));
@@ -1180,6 +1203,8 @@ async function main() {
   await writeFile(new URL('signs.bin', OUT_DIR), signAtlas.bytes);
   await writeFile(new URL('signs.bin.gz', OUT_DIR), signAtlas.gzip);
   console.log(signAtlas.summary);
+  await writeFile(new URL('storefronts.bin', OUT_DIR), letterAtlas.bytes);
+  await writeFile(new URL('storefronts.bin.gz', OUT_DIR), letterAtlas.gzip);
 
   const mb = (n: number) => (n / 1e6).toFixed(2);
   const sectionMb = (section: Section) => {
