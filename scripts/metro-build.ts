@@ -144,7 +144,13 @@ async function extract(rect: Rect, file: URL): Promise<void> {
 // ---------- corridors: bridge structures a cell must see whole ----------
 /** A deck lands on streets past its last bridge way: the solve reads this much ground beyond it. */
 const LANDING_M = 150;
-interface Corridor { name: string; ways: number; ids: number[]; x0: number; z0: number; x1: number; z1: number }
+/**
+ * Plan grid (m) a structure's ways are rasterised on, sampled every half cell: two long structures
+ * are solved together only where they meet on it (deckGroups).
+ */
+const STRUCTURE_CELL = 50;
+const structureCell = (x: number, z: number) => (Math.floor(x / STRUCTURE_CELL) + 4096) * 8192 + Math.floor(z / STRUCTURE_CELL) + 4096;
+interface Corridor { name: string; ways: number; ids: number[]; x0: number; z0: number; x1: number; z1: number; cells: number[] }
 
 /**
  * Every bridge structure in METRO: drivable bridge ways chained by shared nodes, with their
@@ -156,8 +162,8 @@ async function corridors(): Promise<Corridor[]> {
   const file = new URL('corridors.json', BUILD_CACHE);
   if (existsSync(file)) {
     const cached = JSON.parse(await readFile(file, 'utf8')) as Corridor[];
-    // A pass from before the metro deck solve kept no way ids.
-    if (cached.every((c) => c.ids)) return cached;
+    // A pass from before the metro deck solve kept no way ids, and one from before deckGroups no cells.
+    if (cached.every((c) => c.ids && c.cells)) return cached;
   }
   const t0 = performance.now();
   const bridge = (t: Record<string, string>) => !!t.highway && !!t.bridge && t.bridge !== 'no';
@@ -173,22 +179,29 @@ async function corridors(): Promise<Corridor[]> {
       else parent[find(i)] = find(j);
     }
   });
-  const chains = new Map<number, Corridor>();
+  const chains = new Map<number, Corridor & { cellSet: Set<number> }>();
   ways.forEach((w, i) => {
     const root = find(i);
-    const c = chains.get(root) ?? { name: '', ways: 0, ids: [], x0: Infinity, z0: Infinity, x1: -Infinity, z1: -Infinity };
+    const c = chains.get(root) ?? { name: '', ways: 0, ids: [], x0: Infinity, z0: Infinity, x1: -Infinity, z1: -Infinity, cells: [], cellSet: new Set<number>() };
     c.ways++;
     c.ids.push(w.id);
     if (!c.name) c.name = w.tags['bridge:name'] ?? w.tags.name ?? '';
+    let prev: [number, number] | undefined;
     for (const id of w.nodes) {
       const p = osm.nodes.get(id);
       if (!p) continue;
       c.x0 = Math.min(c.x0, p[0]); c.z0 = Math.min(c.z0, p[1]);
       c.x1 = Math.max(c.x1, p[0]); c.z1 = Math.max(c.z1, p[1]);
+      const steps = prev ? Math.ceil(Math.hypot(p[0] - prev[0], p[1] - prev[1]) / (STRUCTURE_CELL / 2)) : 0;
+      for (let k = 0; k <= steps; k++) {
+        const t = steps ? k / steps : 1;
+        c.cellSet.add(structureCell(prev ? prev[0] + (p[0] - prev[0]) * t : p[0], prev ? prev[1] + (p[1] - prev[1]) * t : p[1]));
+      }
+      prev = p;
     }
     chains.set(root, c);
   });
-  const list = [...chains.values()].filter((c) => Number.isFinite(c.x0));
+  const list: Corridor[] = [...chains.values()].filter((c) => Number.isFinite(c.x0)).map(({ cellSet, ...c }) => ({ ...c, cells: [...cellSet].sort((a, b) => a - b) }));
   await mkdir(BUILD_CACHE, { recursive: true });
   await writeFile(file, JSON.stringify(list));
   console.log(`corridors: ${list.length} bridge structures from ${ways.length} ways in ${((performance.now() - t0) / 1000).toFixed(1)} s`);
@@ -255,21 +268,31 @@ async function readArea(owner: Rect): Promise<{ rect: Rect; grown: string[]; sol
   return { rect, grown, solved };
 }
 
-/** Long structures whose read areas overlap, solved in one pass: the West Seattle Bridge crosses SR 99's ramps, and each one's clearances read the other's decks. */
+/**
+ * Long structures solved in one pass because they meet: one crosses over or under the other, or
+ * they run within a structure cell of each other (the West Seattle Bridge over SR 99's ramps), so
+ * each one's clearances read the other's decks. Merging on padded extents instead chained the Ship
+ * Canal Bridge, Portage Bay and SR 520 into one 44.5 km² solve.
+ */
 interface DeckGroup { members: Corridor[]; rect: Rect }
 
 async function deckGroups(): Promise<DeckGroup[]> {
   const long = (await corridors()).filter(isLong);
-  const pad = LANDING_M + HALO_M;
   const parent = long.map((_, i) => i);
   const find = (a: number): number => (parent[a] === a ? a : (parent[a] = find(parent[a])));
-  for (let a = 0; a < long.length; a++) {
-    for (let b = a + 1; b < long.length; b++) {
-      const p = long[a];
-      const q = long[b];
-      if (p.x0 - pad <= q.x1 + pad && q.x0 - pad <= p.x1 + pad && p.z0 - pad <= q.z1 + pad && q.z0 - pad <= p.z1 + pad) parent[find(a)] = find(b);
+  const byCell = new Map<number, number[]>();
+  long.forEach((c, i) => {
+    for (const cell of c.cells) {
+      const list = byCell.get(cell);
+      if (list) list.push(i);
+      else byCell.set(cell, [i]);
     }
-  }
+  });
+  long.forEach((c, i) => {
+    for (const cell of c.cells) {
+      for (const d of [-8193, -8192, -8191, -1, 0, 1, 8191, 8192, 8193]) for (const j of byCell.get(cell + d) ?? []) parent[find(i)] = find(j);
+    }
+  });
   const groups = new Map<number, Corridor[]>();
   long.forEach((c, i) => groups.set(find(i), [...(groups.get(find(i)) ?? []), c]));
   return [...groups.values()].map((members) => ({ members, rect: rectOf(members) }));
