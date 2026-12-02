@@ -143,15 +143,20 @@ export function unitGeometry(unit: PackedUnit, box: THREE.Box3): THREE.BufferGeo
 
 /**
  * Collider `c` of a collision table as a Rapier trimesh in world space, decoded straight into the
- * arrays Rapier copies. `base` is where the table's stream offsets count from inside `bin`.
+ * arrays Rapier copies. `base` is where the table's stream offsets count from inside `bin`. With
+ * `cut` (the squares a metro join's cells now cover), the triangles whose centre lies where it
+ * holds are left out, and null comes back when none is left: the region's ground and decks reach
+ * into a cell in colliders that also cover its own ground, which would stand invisible in the cell.
  */
-export function colliderDesc(bin: ArrayBuffer, base: number, table: Int32Array, c: number): RAPIER.ColliderDesc {
+export function colliderDesc(bin: ArrayBuffer, base: number, table: Int32Array, c: number): RAPIER.ColliderDesc;
+export function colliderDesc(bin: ArrayBuffer, base: number, table: Int32Array, c: number, cut: (x: number, z: number) => boolean): RAPIER.ColliderDesc | null;
+export function colliderDesc(bin: ArrayBuffer, base: number, table: Int32Array, c: number, cut?: (x: number, z: number) => boolean): RAPIER.ColliderDesc | null {
   const w = c * COLLISION_WORDS;
   const n = table[w];
   const count = table[w + 1];
   const lanes = new Uint16Array(n * 4);
   MeshoptDecoder.decodeVertexBuffer(new Uint8Array(lanes.buffer), n, COLLIDER_STRIDE, new Uint8Array(bin, base + table[w + 2], table[w + 3]));
-  const indices = new Uint32Array(count);
+  let indices = new Uint32Array(count);
   MeshoptDecoder.decodeIndexBuffer(new Uint8Array(indices.buffer), count, 4, new Uint8Array(bin, base + table[w + 4], table[w + 5]));
   const ox = table[w + 6], oy = table[w + 7], oz = table[w + 8];
   const vertices = new Float32Array(n * 3);
@@ -160,19 +165,18 @@ export function colliderDesc(bin: ArrayBuffer, base: number, table: Int32Array, 
     vertices[i * 3 + 1] = (lanes[i * 4 + 1] + oy) * COLLISION_GRID_Y;
     vertices[i * 3 + 2] = (lanes[i * 4 + 2] + oz) * COLLISION_GRID_XZ;
   }
+  if (cut) {
+    let kept = 0;
+    for (let t = 0; t < count; t += 3) {
+      const [a, b, d] = [indices[t] * 3, indices[t + 1] * 3, indices[t + 2] * 3];
+      if (cut((vertices[a] + vertices[b] + vertices[d]) / 3, (vertices[a + 2] + vertices[b + 2] + vertices[d + 2]) / 3)) continue;
+      indices.copyWithin(kept, t, t + 3);
+      kept += 3;
+    }
+    if (!kept) return null;
+    if (kept < count) indices = indices.slice(0, kept);
+  }
   return RAPIER.ColliderDesc.trimesh(vertices, indices, table[w + 9] ? RAPIER.TriMeshFlags.FIX_INTERNAL_EDGES : undefined);
-}
-
-/** Does every vertex of collider `c` lie where `inside` holds (a square a metro cell now covers)? Decodes its positions only. */
-export function colliderWithin(bin: ArrayBuffer, base: number, table: Int32Array, c: number, inside: (x: number, z: number) => boolean): boolean {
-  const w = c * COLLISION_WORDS;
-  const n = table[w];
-  const lanes = new Uint16Array(n * 4);
-  MeshoptDecoder.decodeVertexBuffer(new Uint8Array(lanes.buffer), n, COLLIDER_STRIDE, new Uint8Array(bin, base + table[w + 2], table[w + 3]));
-  const ox = table[w + 6];
-  const oz = table[w + 8];
-  for (let i = 0; i < n; i++) if (!inside((lanes[i * 4] + ox) * COLLISION_GRID_XZ, (lanes[i * 4 + 2] + oz) * COLLISION_GRID_XZ)) return false;
-  return true;
 }
 
 /**

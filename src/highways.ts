@@ -2,7 +2,7 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { NIGHT, flatMaterial } from './materials';
-import { UNIT_BOUNDS, UnitMeshes, colliderDesc, colliderWithin, decodeUnit, dequantize, discardHoles, holeTest, unitBounds, unitGeometry, unitWords, COLLISION_WORDS, type Hole, type PackedLayerMeta } from './meshpack';
+import { UNIT_BOUNDS, UnitMeshes, colliderDesc, decodeUnit, dequantize, discardHoles, holeTest, unitBounds, unitGeometry, unitWords, COLLISION_WORDS, type Hole, type PackedLayerMeta } from './meshpack';
 import type { BufferView } from './binview';
 
 export interface RegionSignData {
@@ -206,8 +206,8 @@ const BLOCKS_PER_STEP = 256;
  * buildings beside the roads, signs and lamps. `steps` does the work a collider or a unit at a
  * time, so the caller spreads it over frames; the colliders come first, since they carry the
  * freeways out of the core. In a metro join, `holes` are the cells' squares (MapMeta.farHoles):
- * the cells draw and collide there, so the region leaves out its colliders, units, signs, lamps
- * and blocks inside them and discards its fragments there, to the pixel.
+ * the cells draw and collide there, so the region leaves out its collider triangles, units,
+ * signs, lamps and blocks inside them and discards its fragments there, to the pixel.
  */
 export function createRegion(
   scene: THREE.Scene,
@@ -229,8 +229,9 @@ export function createRegion(
     const staticBody = physics.createRigidBody(RAPIER.RigidBodyDesc.fixed());
     const table = new Int32Array(bin, meta.collision.offset, meta.collision.length);
     for (let c = 0; c < table.length / COLLISION_WORDS; c++) {
-      if (holes.length && colliderWithin(bin, 0, table, c, inHole)) continue;
-      const collider = physics.createCollider(colliderDesc(bin, 0, table, c).setFriction(0.7), staticBody);
+      const desc = holes.length ? colliderDesc(bin, 0, table, c, inHole) : colliderDesc(bin, 0, table, c);
+      if (!desc) continue;
+      const collider = physics.createCollider(desc.setFriction(0.7), staticBody);
       // The physics world holds its own copy of the triangles; the collider's JS-side shape
       // cache would pin these arrays for good.
       collider.clearShapeCache();
