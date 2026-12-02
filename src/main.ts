@@ -126,6 +126,19 @@ let reversing = false;
 document.getElementById('attribution-data')!.textContent = map.meta.attribution;
 // Headlights: one spot ahead of the bumper, off by day (see setTimeOfDay).
 const HEADLIGHT_INTENSITY = 260;
+/**
+ * Most light a surface takes from the headlight. The 1/d^1.3 falloff that still reaches the road
+ * 30 m out puts several times this on a wall 10 m ahead, which the toon ramp and the night bloom
+ * turn into a white disc; the spot saturates softly toward this instead (the only spot in the
+ * scene, so the shared chunk is the headlight's).
+ */
+const HEADLIGHT_CAP = 4.0;
+THREE.ShaderChunk.lights_pars_begin = THREE.ShaderChunk.lights_pars_begin.replace(
+  'light.color *= getDistanceAttenuation( lightDistance, spotLight.distance, spotLight.decay );',
+  `$&
+			float peak = max( light.color.r, max( light.color.g, light.color.b ) );
+			light.color *= ${HEADLIGHT_CAP.toFixed(2)} * ( 1.0 - exp( -peak / ${HEADLIGHT_CAP.toFixed(2)} ) ) / max( peak, 1e-4 );`,
+);
 const headlights = new THREE.SpotLight('#fff1d8', 0, 70, 0.55, 0.6, 1.3);
 headlights.position.set(0, 0.1, 2.3);
 headlights.target.position.set(0, -1.2, 14);
