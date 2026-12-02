@@ -1885,6 +1885,14 @@ function publishedDeck(label: string, at?: readonly [number, number]): number | 
   return top - SPAN_FALL * Math.max(0, Math.hypot(at[0] - x, at[1] - z) - hit.span.half);
 }
 /**
+ * A deck published over one channel only (`span`: the West Seattle Bridge). Its height is a
+ * clearance over that water, so the tideflat fill it crosses for kilometres either side is not
+ * water to it (overWater), and it hands no floor on to the ramps and highways that meet it: SR 99
+ * and the bridge's own ramps, inheriting the crest through joint after joint on SoDo and Harbor
+ * Island fill, were held flat at 48.7 m and dropped 30-40 m to the street at their ends.
+ */
+const channelOnly = (road: Road) => DECK_OVER_WATER.some((d) => d.span && d.match.test(deckLabel(road)));
+/**
  * OSM tags the bridge's name on some ways of a structure only: the University Bridge's approach
  * over the water east of its bascule is plain "Eastlake Avenue East". Left at the generic floor
  * those ways pinned the joint 24 m past the bascule 12 m lower, a 45% ski jump. A way that
@@ -1926,11 +1934,11 @@ const WATER_REACH = 60;
 /**
  * Is the point water (or its low shore) for this deck: ground under the lake surface that is a
  * documented crossing's (the Montlake Cut is hydro-flattened at 5 m with no bed dropped under
- * it) or has a water bed near it?
+ * it; not a channelOnly span's) or has a water bed near it?
  */
 function overWater(terrain: Float32Array, road: Road, x: number, z: number): boolean {
   if (sampleGrid(terrain, x, z) >= LAKE_LEVEL - 0.5) return false;
-  return documentedFloor(road) !== null || nearWaterBed(terrain, x, z);
+  return (documentedFloor(road) !== null && !channelOnly(road)) || nearWaterBed(terrain, x, z);
 }
 
 function nearWaterBed(terrain: Float32Array, x: number, z: number): boolean {
@@ -1955,7 +1963,7 @@ function inheritFloors(at: Map<string, { road: Road; atStart: boolean }[]>, terr
       if (sampleGrid(terrain, x, z) >= LAKE_LEVEL + 3) continue;
       const published = (r: Road) => publishedDeck(deckLabel(r), [x, z]);
       let h = -Infinity;
-      for (const e of list) h = Math.max(h, inheritedFloor.get(e.road) ?? published(e.road) ?? -Infinity);
+      for (const e of list) h = Math.max(h, inheritedFloor.get(e.road) ?? (channelOnly(e.road) ? null : published(e.road)) ?? -Infinity);
       if (!Number.isFinite(h)) continue;
       for (const e of list) {
         if (published(e.road) !== null || inheritedFloor.has(e.road)) continue;
