@@ -30,8 +30,8 @@ import * as THREE from 'three';
 import { existsSync } from 'node:fs';
 import { CACHE_DIR, OUT_DIR } from './area.ts';
 import {
-  buildTerrain, CELL, COLS, DEPTH, LAKE_LEVEL, lakeLevelRings, MeshData, pointInRing, project, rawDem, ringMask, ROWS, sampleGrid, SEABED, waterHoles, WIDTH, wayRing, X0, X1, Z0, Z1, loadOsm,
-  type Ring,
+  buildTerrain, CELL, COLS, DEPTH, LAKE_LEVEL, lakeLevelRings, MeshData, pointInRing, project, rawDem, ringMask, ROWS, sampleGrid, SEABED, signedArea, UPLAND_LAKE_DEPTH, uplandLakes, waterHoles, WIDTH, wayRing, X0, X1, Z0, Z1, loadOsm,
+  type Ring, type UplandLake,
 } from './lib/mapdata.ts';
 import { BUILDINGS_FILE, BuildingIndex, decodeBuildings } from './lib/buildingdata.ts';
 import { buildCoreFreewayBarriers, buildEdgeBarricades, buildRoads, buildStreetMesh, carveRoads, exportStreets, freewayRoads, groundBridges, parkRings, placeFurniture, roadRoughness, SegmentIndex, sinkCoveredFreeway, spanCovers, type Road } from './lib/streets.ts';
@@ -134,6 +134,41 @@ function classifyGround(parks: Ring[], terrain: Float32Array, lid: Uint8Array, l
     }
   }
   return cls;
+}
+
+const UPLAND_WATER = new THREE.Color('#3f7d86');
+/** Longest edge (m) of a water-sheet triangle: stream tiles take a triangle by its centroid. */
+const SHEET_EDGE = 64;
+
+/**
+ * An upland lake's water (mapdata.ts uplandLakes): its shoreline and islands triangulated flat at
+ * the lake's level, long triangles halved until they fit SHEET_EDGE so each stays in the tiles
+ * around it, in the street-marks layer (no collider, no shadow).
+ */
+function waterSheet(mesh: MeshData, lake: UplandLake) {
+  const contour = (signedArea(lake.ring) < 0 ? lake.ring : lake.ring.slice().reverse()).map(([x, z]) => new THREE.Vector2(x, z));
+  const holes = lake.holes.map((h) => h.map(([x, z]) => new THREE.Vector2(x, z)));
+  const emit = (a: THREE.Vector2, b: THREE.Vector2, c: THREE.Vector2) => {
+    const ab = a.distanceTo(b);
+    const bc = b.distanceTo(c);
+    const ca = c.distanceTo(a);
+    const longest = Math.max(ab, bc, ca);
+    if (longest > SHEET_EDGE) {
+      // Halve the longest edge: the two halves share the midpoint, so the sheet stays watertight.
+      if (longest === ab) { const m = a.clone().lerp(b, 0.5); emit(a, m, c); emit(m, b, c); }
+      else if (longest === bc) { const m = b.clone().lerp(c, 0.5); emit(a, b, m); emit(a, m, c); }
+      else { const m = c.clone().lerp(a, 0.5); emit(a, b, m); emit(m, b, c); }
+      return;
+    }
+    const v = [a, b, c].map((p) => mesh.vert(p.x, lake.level, p.y, UPLAND_WATER));
+    // Facing up: a second, flipped copy z-fights it and the marks material is two-sided anyway.
+    const up = (b.y - a.y) * (c.x - a.x) - (b.x - a.x) * (c.y - a.y) > 0;
+    mesh.tri(v[0], up ? v[1] : v[2], up ? v[2] : v[1]);
+  };
+  // triangulateShape drops a closing point that repeats the first, so index the rings after it.
+  const tris = THREE.ShapeUtils.triangulateShape(contour, holes);
+  const points = [contour, ...holes].flat();
+  for (const [a, b, c] of tris) emit(points[a], points[b], points[c]);
 }
 
 /** Mark every 2 m cell whose centre lies inside a water ring: trunks never stand in a pond. */
@@ -758,6 +793,12 @@ async function main() {
     lakeArea++;
   }
   console.log(`lakes: ${lakes.length} lake-level polygons, ${lakeArea} cells dropped to the lake bed`);
+  // Lakes above lake level (Green Lake) are hydro-flattened at their own surface, well above the
+  // runtime's lake plane: each gets a water sheet at its level (waterSheet, with the markings) and
+  // the terrain under it drops UPLAND_LAKE_DEPTH, so the sheet never fights the flat DEM.
+  const upland = uplandLakes(osm, terrain);
+  for (const lake of upland) for (const k of lake.cells) terrain[k] = Math.min(terrain[k], lake.level - UPLAND_LAKE_DEPTH);
+  console.log(`upland lakes: ${upland.map((l) => `${l.name || 'unnamed'} at ${l.level.toFixed(2)} m over ${l.cells.length} cells`).join(', ') || 'none'}`);
 
   const byId = new Map(osm.ways.map((w) => [w.id, w]));
   const parks = parkRings(osm.ways, osm.relations, byId, osm.nodes);
@@ -776,6 +817,7 @@ async function main() {
   console.log(`roads: ${roads.length} ways (${roads.filter((r) => r.bridge).length} bridges, ${grounded} OSM bridges on the ground, ${coverSpans} street spans over covered freeway), ${parks.length} parks`);
 
   const marks = new MeshData();
+  for (const lake of upland) waterSheet(marks, lake);
   const decks = new MeshData();
   // I-5 and its ramps: the walls and markings that must continue the region's at E Roanoke.
   const freeways = freewayRoads(roads);
@@ -810,7 +852,7 @@ async function main() {
   // pool curb across it would be both invisible and wrong.
   const poolRings: PoolRing[] = osm.ways
     .filter((w) => w.tags.natural === 'water' && w.tags.water !== 'canal' && w.tags.waterway !== 'canal'
-      && w.nodes[0] === w.nodes[w.nodes.length - 1])
+      && w.nodes[0] === w.nodes[w.nodes.length - 1] && !upland.some((l) => l.way === w.id))
     .map((w) => ({
       ring: w.nodes.slice(0, -1).map((id) => osm.nodes.get(id)).filter((p): p is [number, number] => !!p),
       reservoir: w.id === RESERVOIR_WAY,

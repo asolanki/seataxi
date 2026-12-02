@@ -13,6 +13,7 @@
  *                        metro DEM tiles (--inputs=core reads today's osm.json and DEM instead);
  *   MAP_CACHE / MAP_OUT  data/cache/metro/build/<name>/ (its buildings.bin) and scratch/metro/<name>/;
  *   MAP_HEIGHT_RANGE     one fixed height quantization for every cell, so their tiles decode together.
+ *   MAP_FREEWAYS         I-5/I-90 and their ramps, decided once over the whole metro (`freeways`).
  *
  * Run (one process per cell; builds take /tmp/seataxi-build.lock):
  *   pnpm -s exec tsx scripts/metro-build.ts cell 1,2 2,2 3,2 [--jobs=3] [--inputs=core] [--spawn=x,z]
@@ -44,7 +45,7 @@ import { unproject, X0 as CORE_X0, Z0 as CORE_Z0 } from './lib/mapdata.ts';
 import { BinWriter } from './lib/binpack.ts';
 import { packLakes } from './lib/districts.ts';
 import { packOverview, writeDistricts } from './lib/mapindex.ts';
-import type { StreetNetwork } from './lib/streets.ts';
+import { freewayWays, type StreetNetwork } from './lib/streets.ts';
 import { openContainer, viewOf, type BufferView } from '../src/binview.ts';
 import type { RouteGraphData } from '../src/routing.ts';
 import { cellAt, CORRIDOR_HALO_M, HALO_M, type Cell } from './lib/metro.ts';
@@ -188,6 +189,23 @@ async function corridors(): Promise<Corridor[]> {
 }
 
 /**
+ * I-5/I-90 and the ramps flooded from them (streets.ts freewayRoads: jersey walls, freeway lamps),
+ * decided once over the whole metro like the corridors: a ramp can meet the freeway only outside
+ * a cell's read area. data/cache/metro/build/freeways.json, handed to every cell build as MAP_FREEWAYS.
+ */
+async function freeways(): Promise<URL> {
+  const file = new URL('freeways.json', BUILD_CACHE);
+  if (existsSync(file)) return file;
+  const freeway = (t: Record<string, string>) => /^(motorway|trunk)(_link)?$/.test(t.highway ?? '');
+  const osm = loadOsmPbf(fileURLToPath(METRO_PBF), { node: () => false, way: freeway, relation: () => false });
+  const ids = freewayWays(osm.ways.filter((w) => freeway(w.tags)));
+  await mkdir(BUILD_CACHE, { recursive: true });
+  await writeFile(file, JSON.stringify([...ids]));
+  console.log(`freeways: ${ids.size} I-5/I-90 ways and ramps`);
+  return file;
+}
+
+/**
  * The rectangle a cell build must read: the owner plus HALO_M, grown to hold every bridge
  * structure that reaches into it, plus its landings. A structure longer than CORRIDOR_HALO_M past
  * the owner (the I-5 viaducts, the West Seattle Bridge) is left to the global deck solve and named.
@@ -246,7 +264,7 @@ async function plan(name: string, owner: Rect, cellPbf: URL | null, spawnAt: str
     MAP_JOIN: '1',
     // Core inputs (--inputs=core): today's osm.json and DEM from data/cache, no buildings.bin.
     MAP_CACHE: osm ? fileURLToPath(cache) : fileURLToPath(new URL('data/cache/', REPO)),
-    ...(osm ? { MAP_OSM_PBF: fileURLToPath(osm), MAP_DEM: 'metro' } : {}),
+    ...(osm ? { MAP_OSM_PBF: fileURLToPath(osm), MAP_DEM: 'metro', MAP_FREEWAYS: fileURLToPath(await freeways()) } : {}),
     ...(spawnAt ? { MAP_SPAWN: spawnAt } : {}),
   };
   return { grid, cache, out, env, osm };
@@ -259,6 +277,7 @@ async function build(name: string, owner: Rect, cellPbf: URL | null, spawnAt: st
   const inputs: Record<string, string> = { code };
   if (osm) inputs.osm = sha(await readFile(osm));
   else inputs.osm = sha(await readFile(new URL('data/cache/osm.json', REPO)));
+  if (osm) inputs.freeways = sha(await readFile(new URL('freeways.json', BUILD_CACHE)));
   const measured = new URL('buildings.bin', osm ? cache : new URL('data/cache/', REPO));
   inputs.buildings = existsSync(measured) ? sha(await readFile(measured)) : 'none';
   inputs.dem = osm ? 'metro-dem ' + sha((await readFile(new URL('data/cache/metro/metro-dem.json', REPO), 'utf8'))) : sha(await readFile(new URL('data/cache/dem.json', REPO)));
@@ -617,9 +636,10 @@ async function assemble(): Promise<void> {
     }
     if (!existsSync(new URL('signs/', p.dir))) continue;
     for (const f of await readdir(new URL('signs/', p.dir))) {
-      const m = /^d(-?\d+)_(-?\d+)\.bin$/.exec(f);
+      // By the gzip copy: a pulled snapshot ships only that (scripts/data.sh metro-publish).
+      const m = /^d(-?\d+)_(-?\d+)\.bin\.gz$/.exec(f);
       if (!m || pieceAt(...centre(Number(m[1]), Number(m[2]))) !== p) continue;
-      await copy(new URL(`signs/${f.slice(0, -4)}`, p.dir), new URL(`signs/${f.slice(0, -4)}`, out));
+      await copy(new URL(`signs/${f.slice(0, -7)}`, p.dir), new URL(`signs/${f.slice(0, -7)}`, out));
       signAtlases++;
     }
   }

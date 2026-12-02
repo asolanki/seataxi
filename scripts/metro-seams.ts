@@ -10,7 +10,7 @@
  *   - terrain heights, ground class, the street field and surface-kind rasters, sample by sample;
  *   - every mesh layer (buildings, marks, decks, landmarks) as a set of triangles: what the
  *     reference has and the cells do not is missing, the reverse extra (a duplicate is extra);
- *   - the props in map.json (signs, trees, signals, lamps, hydrants, bins, park props) by position.
+ *   - the props in each stream tile (signs, trees, signals, lamps, hydrants, bins, park props) by position.
  * and along every owner line two cells share, the two cells' own values at the same world samples
  * (both tiles' crops carry the shared edge column and one halo column): terrain, street field, and
  * the street surface where a mapped street crosses the line. Each difference is located by its
@@ -25,15 +25,19 @@
 import { existsSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { gunzipSync } from 'node:zlib';
+import { decodeDeltas, decodeInt32, openContainer, viewOf, type BufferView } from '../src/binview.ts';
 import { HALO_M } from './lib/metro.ts';
 import type { Rect } from './lib/tiling.ts';
 import { decodeBuildings, type BuildingRecord } from './lib/buildingdata.ts';
 import { project } from './lib/mapdata.ts';
+import type { StreetNetwork } from './lib/streets.ts';
 
 const REPO = new URL('../', import.meta.url);
 const OUT = new URL('scratch/metro/', REPO);
 const LAYERS = ['buildings', 'marks', 'decks', 'landmarks'] as const;
 const PROPS = ['signs', 'trees', 'signals', 'lamps', 'hydrants', 'bins'] as const;
+/** The props a tile stores as post planes (src/streamtiles.ts PostPlanes). */
+const POSTS = ['trees', 'signals', 'lamps', 'hydrants', 'bins'] as const;
 /** Height differences at or below this are quantization (MAP_HEIGHT_RANGE steps are 7.6 mm). */
 const HEIGHT_TOL = 0.01;
 /** Triangle vertices this close are the same vertex after independent per-tile quantization. */
@@ -46,13 +50,12 @@ interface TileHeader {
   kind?: Section & { cols: number; rows: number };
   heights?: Section & { cols: number; rows: number; x0: number; z0: number };
   ground?: Section & { cols: number; rows: number; x0: number; z0: number };
+  /** src/streamtiles.ts TilePropsView: post planes in cm from the tile corner, park props as flat tuples. */
+  props?: Partial<Record<(typeof POSTS)[number], { x: BufferView; z: BufferView; y: BufferView }>> & { parkProps?: BufferView; signs?: { x: number; y: number; z: number }[] };
 }
 interface Meta {
   terrain: { y0: number; yScale: number; x0: number; z0: number; cols: number; rows: number; cell: number };
   tiles: { list: { id: string; x: number; z: number }[] };
-  streets: { roads: { p: number[]; b: number }[] };
-  parkProps: number[];
-  [list: string]: unknown;
 }
 interface Tile {
   id: string;
@@ -63,8 +66,11 @@ interface Tile {
   field: Uint8Array | null;
   kind: Uint8Array | null;
   layers: Partial<Record<(typeof LAYERS)[number], { pos: Float32Array; idx: Uint16Array | Uint32Array }>>;
+  /** The props standing in the tile, in world metres. */
+  props: { x: number; y: number; z: number; list: string }[];
 }
-interface Build { name: string; dir: URL; meta: Meta; owner: Rect | null; tiles: Map<string, Tile> }
+/** `streets`: the build's mapped streets (join.bin, written under MAP_JOIN), for the line audit. */
+interface Build { name: string; dir: URL; meta: Meta; owner: Rect | null; tiles: Map<string, Tile>; streets: StreetNetwork['roads'] }
 
 /** src/streamtiles.ts decodeDeltas: byte planes of cumulative deltas. */
 function section(bin: Buffer, s: Section): Int16Array | Uint16Array | Uint32Array | Uint8Array {
@@ -90,13 +96,14 @@ function section(bin: Buffer, s: Section): Int16Array | Uint16Array | Uint32Arra
   return out;
 }
 
-async function readTile(dir: URL, id: string, meta: Meta): Promise<Tile> {
+async function readTile(dir: URL, entry: { id: string; x: number; z: number }, meta: Meta): Promise<Tile> {
+  const { id } = entry;
   const gz = new URL(`tiles/${id}.bin.gz`, dir);
   const raw = existsSync(gz) ? gunzipSync(await readFile(gz)) : await readFile(new URL(`tiles/${id}.bin`, dir));
   const len = raw.readUInt32LE(0);
   const header = JSON.parse(raw.subarray(4, 4 + len).toString()) as TileHeader;
   const bin = raw.subarray((4 + len + 3) & ~3);
-  const tile: Tile = { id, h: null, ground: null, field: null, kind: null, layers: {} };
+  const tile: Tile = { id, h: null, ground: null, field: null, kind: null, layers: {}, props: [] };
   if (header.heights) {
     const q = section(bin, header.heights);
     const v = new Float32Array(q.length);
@@ -115,6 +122,28 @@ async function readTile(dir: URL, id: string, meta: Meta): Promise<Tile> {
     for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) pos[i * 3 + k] = (q[k * n + i] + 32768) * l.scale[k] + l.min[k];
     tile.layers[name] = { pos, idx: section(bin, l.idx) as Uint16Array | Uint32Array };
   }
+  // Props, as src/streamtiles.ts decodeTileProps reads them.
+  const props = header.props;
+  if (props) {
+    const buffer = raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength) as ArrayBuffer;
+    const base = (4 + len + 3) & ~3;
+    const plane = (b: BufferView): ArrayLike<number> => {
+      if (b.packed) return b.packed.width === 4 ? decodeInt32(buffer, b, base) : decodeDeltas(buffer, b, base);
+      if ((b.type as string) === 'Int32Array') return new Int32Array(buffer, base + b.offset, b.length);
+      return viewOf(buffer, b, base);
+    };
+    for (const list of POSTS) {
+      const p = props[list];
+      if (!p) continue;
+      const [qx, qz, qy] = [plane(p.x), plane(p.z), plane(p.y)];
+      for (let i = 0; i < qx.length; i++) tile.props.push({ x: (entry.x * 100 + qx[i]) / 100, y: qy[i] / 100, z: (entry.z * 100 + qz[i]) / 100, list });
+    }
+    if (props.parkProps) {
+      const pp = viewOf<Float32Array>(buffer, props.parkProps, base);
+      for (let i = 0; i < pp.length; i += 6) tile.props.push({ x: pp[i + 1], y: pp[i + 2], z: pp[i + 3], list: 'parkProps' });
+    }
+    for (const s of props.signs ?? []) tile.props.push({ x: s.x, y: s.y, z: s.z, list: 'signs' });
+  }
   return tile;
 }
 
@@ -122,13 +151,18 @@ async function loadBuild(name: string): Promise<Build> {
   const dir = existsSync(new URL(`${name}/map.json`, OUT)) ? new URL(`${name}/`, OUT) : new URL(`${name.replace(/\/?$/, '/')}`, REPO);
   const meta = JSON.parse(await readFile(new URL('map.json', dir), 'utf8')) as Meta;
   const manifest = existsSync(new URL('cell.json', dir)) ? (JSON.parse(await readFile(new URL('cell.json', dir), 'utf8')) as { owner: Rect }) : null;
-  return { name, dir, meta, owner: manifest?.owner ?? null, tiles: new Map() };
+  const join = new URL('join.bin', dir);
+  if (!existsSync(join)) throw new Error(`${name}: no join.bin (build it through scripts/metro-build.ts, which sets MAP_JOIN)`);
+  const file = await readFile(join);
+  const { header } = openContainer<{ streets: StreetNetwork }>(file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength) as ArrayBuffer);
+  return { name, dir, meta, owner: manifest?.owner ?? null, tiles: new Map(), streets: header.streets.roads };
 }
 
 async function tileOf(b: Build, id: string): Promise<Tile | null> {
-  if (!b.meta.tiles.list.some((t) => t.id === id)) return null;
+  const entry = b.meta.tiles.list.find((t) => t.id === id);
+  if (!entry) return null;
   let t = b.tiles.get(id);
-  if (!t) b.tiles.set(id, (t = await readTile(b.dir, id, b.meta)));
+  if (!t) b.tiles.set(id, (t = await readTile(b.dir, entry, b.meta)));
   return t;
 }
 
@@ -330,11 +364,10 @@ function compareRasters(cell: Tile, ref: Tile, owner: Rect | null, region: Rect,
 // ---------- props ----------
 type Point = { x: number; y: number; z: number; list: string; from: number };
 
-function points(meta: Meta, from: number): Point[] {
+/** Every prop the build's own tiles carry (a cell writes only the tiles it owns). */
+async function points(b: Build, from: number): Promise<Point[]> {
   const out: Point[] = [];
-  for (const list of PROPS) for (const p of (meta[list] as { x: number; y: number; z: number }[] | undefined) ?? []) out.push({ x: p.x, y: p.y, z: p.z, list, from });
-  const pp = meta.parkProps ?? [];
-  for (let i = 0; i < pp.length; i += 6) out.push({ x: pp[i + 1], y: pp[i + 2], z: pp[i + 3], list: 'parkProps', from });
+  for (const { id } of b.meta.tiles.list) for (const p of (await tileOf(b, id))!.props) out.push({ ...p, from });
   return out;
 }
 
@@ -437,9 +470,16 @@ function nodeField(t: Tile | null, x: number, z: number): number[] | null {
   return [t.field[i], t.field[i + 1], t.field[i + 2], t.field[i + 3]];
 }
 
-async function auditLine(line: Line, streets: Meta['streets']['roads']) {
+/**
+ * Offsets (m) from an owner line where the two sides' tile crops can overlap. A tile's crop sits on
+ * the core grid's 8 m lattice, not on the 500 m tile line, so on a line off that lattice one side's
+ * crop runs past the line and the other's starts short of it: the rows both carry are a few metres
+ * off the line (z = -8500: 6..10 m), not on it.
+ */
+const LINE_OFFSETS = [0, -2, 2, -4, 4, -6, 6, -8, 8, -10, 10, -12, 12];
+
+async function auditLine(line: Line, streets: Build['streets']) {
   const terrain = new Diffs();
-  const halo = new Diffs();
   const field = new Diffs();
   const crossings = new Diffs();
   const crossingList: string[] = [];
@@ -453,20 +493,16 @@ async function auditLine(line: Line, streets: Meta['streets']['roads']) {
   const node = (s: number, off: number): [number, number] => (line.axis === 'x' ? [line.at + off, s] : [s, line.at + off]);
   for (let s = line.from; s <= line.to - 2; s += 2) {
     const [ta, tb] = await sideTiles(s + 1);
-    // The shared column (both crops end/start on it) and each side's halo column across the line.
-    const [x, z] = node(s, 0);
-    const ha = nodeHeight(ta, x, z);
-    const hb = nodeHeight(tb, x, z);
-    if (ha !== null && hb !== null) terrain.add(ha - hb, 0, HEIGHT_TOL);
-    for (const off of [-2, 2]) {
-      const [hx, hz] = node(s, off);
-      const va = nodeHeight(ta, hx, hz);
-      const vb = nodeHeight(tb, hx, hz);
-      if (va !== null && vb !== null) halo.add(va - vb, 0, HEIGHT_TOL);
+    // Every 2 m node near the line that both sides' crops carry (heights include each crop's halo).
+    for (const off of LINE_OFFSETS) {
+      const [x, z] = node(s, off);
+      const ha = nodeHeight(ta, x, z);
+      const hb = nodeHeight(tb, x, z);
+      if (ha !== null && hb !== null) terrain.add(ha - hb, 0, HEIGHT_TOL);
+      const fa = nodeField(ta, x, z);
+      const fb = nodeField(tb, x, z);
+      if (fa && fb) field.add(Math.max(...fa.map((v, k) => Math.abs(v - fb[k]))), 0, 0);
     }
-    const fa = nodeField(ta, x, z);
-    const fb = nodeField(tb, x, z);
-    if (fa && fb) field.add(Math.max(...fa.map((v, k) => Math.abs(v - fb[k]))), 0, 0);
   }
   // Mapped streets crossing the line: both sides' street surface at the crossing.
   for (const road of streets) {
@@ -476,27 +512,29 @@ async function auditLine(line: Line, streets: Meta['streets']['roads']) {
       if ((u0 - line.at) * (u1 - line.at) > 0 || u0 === u1) continue;
       const v = v0 + ((line.at - u0) / (u1 - u0)) * (v1 - v0);
       if (v < line.from || v >= line.to) continue;
-      // Linear between the two 2 m nodes on the line that bracket the crossing.
+      // Linear between the two 2 m nodes that bracket the crossing, on the row nearest the line
+      // that both sides carry.
       const s0 = Math.floor(v / 2) * 2;
       const t = (v - s0) / 2;
       const [ta, tb] = await sideTiles(s0 + 1);
-      const at = (tile: Tile | null) => {
-        const [ax, az] = node(s0, 0);
-        const [bx, bz] = node(s0 + 2, 0);
+      const at = (tile: Tile | null, off: number) => {
+        const [ax, az] = node(s0, off);
+        const [bx, bz] = node(s0 + 2, off);
         const p = nodeHeight(tile, ax, az);
         const q = nodeHeight(tile, bx, bz);
         return p === null || q === null ? null : p * (1 - t) + q * t;
       };
-      const ya = at(ta);
-      const yb = at(tb);
-      if (ya === null || yb === null) continue;
+      const off = LINE_OFFSETS.find((o) => at(ta, o) !== null && at(tb, o) !== null);
+      if (off === undefined) continue;
+      const ya = at(ta, off)!;
+      const yb = at(tb, off)!;
       crossings.add(ya - yb, 0, HEIGHT_TOL);
-      if (Math.abs(ya - yb) > HEIGHT_TOL || road.b) crossingList.push(`${line.axis}=${line.at} @${v.toFixed(1)}: ${ya.toFixed(3)} vs ${yb.toFixed(3)}${road.b ? ' (bridge: deck is mesh, not terrain)' : ''}`);
+      if (Math.abs(ya - yb) > HEIGHT_TOL || road.b) crossingList.push(`${line.axis}=${line.at}${off ? `${off > 0 ? '+' : ''}${off}` : ''} @${v.toFixed(1)}: ${ya.toFixed(3)} vs ${yb.toFixed(3)}${road.b ? ' (bridge: deck is mesh, not terrain)' : ''}`);
     }
   }
   return {
     line: `${line.a.name} | ${line.b.name} (${line.axis}=${line.at}, ${line.from}..${line.to})`,
-    terrain: terrain.summary(HEIGHT_TOL), haloColumn: halo.summary(HEIGHT_TOL), field: field.summary(0),
+    terrain: terrain.summary(HEIGHT_TOL), field: field.summary(0),
     streetCrossings: crossings.summary(HEIGHT_TOL), crossingNotes: crossingList.slice(0, 20),
   };
 }
@@ -555,8 +593,8 @@ for (const cell of cells) {
 
 // Props: the cells together against the reference over the compared area.
 const regions = cells.map(regionOf);
-const cellPts = cells.flatMap((c, i) => points(c.meta, i));
-const refPts = points(ref.meta, -1);
+const cellPts = (await Promise.all(cells.map((c, i) => points(c, i)))).flat();
+const refPts = await points(ref, -1);
 const props = compareProps(cellPts, refPts, regions);
 report.props = props;
 const propLine = (list: string, p: (typeof props)[string]) =>
@@ -614,24 +652,42 @@ if (refMeasured) {
 }
 
 const lines = sharedLines(cells);
+// Against the core (a reference with no owner, which owns whatever no cell does): each cell's edges
+// that no other listed cell shares, where the core's own tiles meet the cell's.
+const coreLines = new Set<Line>();
+if (!ref.owner) {
+  for (const c of cells) {
+    const o = c.owner!;
+    const edges: Line[] = [
+      { a: c, b: ref, axis: 'x', at: o.x1, from: o.z0, to: o.z1 }, { a: ref, b: c, axis: 'x', at: o.x0, from: o.z0, to: o.z1 },
+      { a: c, b: ref, axis: 'z', at: o.z1, from: o.x0, to: o.x1 }, { a: ref, b: c, axis: 'z', at: o.z0, from: o.x0, to: o.x1 },
+    ];
+    for (const e of edges) {
+      const shared = lines.some((l) => l.axis === e.axis && l.at === e.at && l.from < e.to && l.to > e.from);
+      if (!shared) coreLines.add(e);
+    }
+  }
+  lines.push(...coreLines);
+}
 const seamReport = [];
 for (const line of lines) {
-  // Every prop within 20 m of the line on either side, by identity: both cells' copies against the reference.
+  // Every prop within 20 m of the line on either side, by identity: both cells' copies against the
+  // reference. Not against the core: its trees come from another random stream by design.
   const strip: Rect = line.axis === 'x'
     ? { x0: line.at - 20, x1: line.at + 20, z0: line.from, z1: line.to }
     : { x0: line.from, x1: line.to, z0: line.at - 20, z1: line.at + 20 };
   const two = [cells.indexOf(line.a), cells.indexOf(line.b)];
-  const near = compareProps(cellPts.filter((p) => two.includes(p.from)), refPts, [strip]);
-  seamReport.push({ ...(await auditLine(line, ref.meta.streets.roads)), propsWithin20m: near });
+  const near = coreLines.has(line) ? null : compareProps(cellPts.filter((p) => two.includes(p.from)), refPts, [strip]);
+  seamReport.push({ ...(await auditLine(line, ref.streets)), propsWithin20m: near });
 }
 report.lines = seamReport;
 for (const s of seamReport) {
   console.log(`\nowner line ${s.line}`);
-  console.log(`  terrain (shared column) ${fmt(s.terrain, ' m')}`);
-  console.log(`  terrain (halo columns)  ${fmt(s.haloColumn, ' m')}`);
+  console.log(`  terrain (both crops)    ${fmt(s.terrain, ' m')}`);
   console.log(`  street field            ${fmt(s.field)}`);
   console.log(`  street crossings        ${fmt(s.streetCrossings, ' m')}`);
   for (const n of s.crossingNotes) console.log(`    ${n}`);
+  if (!s.propsWithin20m) continue;
   console.log('  props within 20 m of the line, both sides:');
   for (const [list, p] of Object.entries(s.propsWithin20m)) console.log(`  ${propLine(list, p)}`);
 }
