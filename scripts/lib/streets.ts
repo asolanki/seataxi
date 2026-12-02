@@ -11,6 +11,7 @@
  * At junctions the sidewalk width and curb height fade to zero, so cross
  * traffic never hits a 15 cm lip; the fade reads as real curb ramps.
  */
+import { readFileSync } from 'node:fs';
 import * as THREE from 'three';
 import { MeshData, X0, Z0, CELL, COLS, ROWS, LAKE_LEVEL, smoothstep, sampleGrid, type OsmWay, type Tags, type Ring, wayRing, pointInRing, ringBounds } from './mapdata.ts';
 import { AREA, REGION } from '../area.ts';
@@ -283,6 +284,19 @@ export function alongStart(road: Road, spacing: number, initial = 0): { travelle
     placed++;
   }
   return { travelled, placed, base: road.lead.length };
+}
+
+/**
+ * Metro cell builds: the length (m) of the way before this road's first point (0 on today's map),
+ * the phase of along-road patterns such as lane dashes, so they do not depend on where the grid
+ * cut the way.
+ */
+function leadLength(road: Road): number {
+  if (!road.lead?.length) return 0;
+  const pts = [...road.lead, road.pts[0]];
+  let length = 0;
+  for (let i = 1; i < pts.length; i++) length += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+  return length;
 }
 
 export const endKey = (x: number, z: number) => `${Math.round(x)},${Math.round(z)}`;
@@ -3494,10 +3508,11 @@ export function buildStreetMesh(roads: Road[], markings: MeshData, decks: MeshDa
     if (road.bridge) continue;
     const half = road.width / 2;
     const st = stations(road, index);
+    const lead = leadLength(road);
 
     /** Paint a strip between lateral offsets o0..o1 (+n = right of travel), skipping junctions. */
     const paint = (o0: number, o1: number, color: THREE.Color, dash?: { on: number; period: number }) => {
-      let along = 0;
+      let along = lead;
       for (let i = 1; i < st.length; i++) {
         const a = st[i - 1];
         const b = st[i];
@@ -3609,6 +3624,7 @@ export function buildStreetMesh(roads: Road[], markings: MeshData, decks: MeshDa
     const half = road.width / 2;
     const st = stations(road, index);
     const along = cumulativeLengths(road.pts);
+    const lead = leadLength(road);
     const freeway = !!freeways?.has(road);
     // A city deck opens its edges and drops its paint exactly where another deck's ribbon lies
     // over them; freeway decks and the Ship Canal Bridge keep their per-junction openings.
@@ -3710,7 +3726,7 @@ export function buildStreetMesh(roads: Road[], markings: MeshData, decks: MeshDa
     };
     const dashLine = (o: number, color: THREE.Color) => {
       for (let i = 1; i < st.length; i++) {
-        if (((along[i - 1] + along[i]) / 2) % 12 >= 3) continue;
+        if ((lead + (along[i - 1] + along[i]) / 2) % 12 >= 3) continue;
         const a = st[i - 1];
         const b = st[i];
         markings.quad(
@@ -3758,32 +3774,44 @@ const FREEWAY_REF = /^I ?(?:5|90)(?:\s|$)/;
  * region's ramps, so an off-ramp that touches I-5 gets the same walls on both sides of the seam.
  * SR 99, Aurora and the Colman Dock trunks are excluded: they are surface streets with kerbs,
  * not the continuous motorway the region walls.
+ *
+ * The flood reaches as far as the ramps do, so a metro cell build (scripts/metro-build.ts) reads
+ * the way ids from MAP_FREEWAYS, the same flood run once over the whole metro: the I-5 express
+ * lanes' reversible ramps meet the freeway only beyond a Green Lake cell's read area, and would
+ * lose their walls and lamps in that cell but keep them in its neighbour.
  */
 export function freewayRoads(roads: Road[]): Set<Road> {
-  const byNode = new Map<number, Road[]>();
-  for (const road of roads) {
-    for (const node of new Set(road.way.nodes)) {
+  const file = process.env.MAP_FREEWAYS;
+  const ids = file ? new Set(JSON.parse(readFileSync(file, 'utf8')) as number[]) : freewayWays([...new Set(roads.map((r) => r.way))]);
+  return new Set(roads.filter((r) => ids.has(r.way.id)));
+}
+
+/** freewayRoads' flood over OSM ways: the ids of the I-5/I-90 carriageways and every link reached from them. */
+export function freewayWays(ways: OsmWay[]): Set<number> {
+  const byNode = new Map<number, OsmWay[]>();
+  for (const way of ways) {
+    for (const node of new Set(way.nodes)) {
       const list = byNode.get(node);
-      if (list) list.push(road);
-      else byNode.set(node, [road]);
+      if (list) list.push(way);
+      else byNode.set(node, [way]);
     }
   }
-  const selected = new Set<Road>();
-  const queue: Road[] = [];
-  for (const road of roads) {
-    const tags = road.way.tags;
+  const selected = new Set<number>();
+  const queue: OsmWay[] = [];
+  for (const way of ways) {
+    const tags = way.tags;
     if (!/^(motorway|trunk)$/.test(tags.highway ?? '')) continue;
     const refs = (tags.ref ?? '').toUpperCase().replace(/-/g, ' ').split(';');
     if (!refs.some((r) => FREEWAY_REF.test(r.trim()))) continue;
-    selected.add(road);
-    queue.push(road);
+    selected.add(way.id);
+    queue.push(way);
   }
   while (queue.length) {
-    const road = queue.pop()!;
-    for (const node of road.way.nodes) {
+    const way = queue.pop()!;
+    for (const node of way.nodes) {
       for (const other of byNode.get(node) ?? []) {
-        if (selected.has(other) || !/^(motorway_link|trunk_link)$/.test(other.way.tags.highway ?? '')) continue;
-        selected.add(other);
+        if (selected.has(other.id) || !/^(motorway_link|trunk_link)$/.test(other.tags.highway ?? '')) continue;
+        selected.add(other.id);
         queue.push(other);
       }
     }
