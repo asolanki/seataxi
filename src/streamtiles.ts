@@ -4,13 +4,15 @@ import { decodeDeltas, decodeInt32, openContainer, viewOf, type BufferView } fro
 import { buildingMaterial, flatMaterial, GROUND_COLORS, terrainMaterial } from './materials';
 import { PropLayer, type PropBuild } from './props';
 import type { SignAtlasRef, SignData } from './signs';
+import { COLLISION_WORDS, colliderDesc } from './meshpack';
 
 /**
  * The core city streams in 500 m square tiles. Each tile is one small packed binary (see
  * scripts/build-map.ts) carrying its buildings, street markings, decks and landmarks, the
- * building/deck/landmark trimeshes that collide, the street-surface rasters the terrain shader
- * samples, its own 2 m heights, ground class and building footprints, and the props standing in
- * it: trees, street furniture, park kit and street-name signs (see props.ts).
+ * collision mesh built for its buildings, decks and landmarks (scripts/lib/collision.ts), the
+ * street-surface rasters the terrain shader samples, its own 2 m heights, ground class and
+ * building footprints, and the props standing in it: trees, street furniture, park kit and
+ * street-name signs (see props.ts).
  *
  * map.bin keeps only whole-map overview rasters: a coarse terrain grid (drawn wherever a tile is
  * not resident, and the fallback for the game's height lookups) and the overview ground class,
@@ -60,8 +62,6 @@ interface TileLayerView {
   idx: BufferView;
   min: [number, number, number];
   scale: [number, number, number];
-  /** Collider layers: contiguous index ranges, each at most ~1,200 triangles (build order). */
-  groups?: { i: number; c: number }[];
 }
 
 interface RasterView extends BufferView {
@@ -110,6 +110,8 @@ interface TileHeader {
   x: number;
   z: number;
   layers: Partial<Record<CoreLayerName, TileLayerView>>;
+  /** The tile's collision mesh: COLLISION_WORDS Int32 per trimesh collider (src/meshpack.ts). */
+  collision?: BufferView;
   field?: RasterView;
   kind?: RasterView;
   /** The tile's own 2 m heights, row-major with a one-cell halo for the chunk's edge normals. */
@@ -120,6 +122,10 @@ interface TileHeader {
   footprints?: CropView;
   /** Absent on tiles with no props at all. */
   props?: TilePropsView;
+  /** Cells (row-major over the chunk's (cols-1) x (rows-1) quads) cut out of chunk and collider. */
+  holes?: number[];
+  /** With holes: the ground's collision mesh, built at map build in place of the heightfield. */
+  groundCollision?: BufferView;
 }
 
 /** Decoded geometry for one layer of one tile, ready for three.js and Rapier. */
@@ -128,7 +134,13 @@ export interface MeshTileData {
   col: Uint8Array;
   attr?: Uint16Array;
   idx: Uint16Array | Uint32Array;
-  groups?: { i: number; c: number }[];
+}
+
+/** A tile's collision table and the binary its streams sit in (decodeCollider reads them). */
+export interface TileCollision {
+  bin: ArrayBuffer;
+  base: number;
+  table: Int32Array;
 }
 
 /** A fetched tile whose layers are still packed; header parsing does no geometry work. */
@@ -154,6 +166,11 @@ export interface HeightCrop {
   /** World position of q[0], one cell outside the chunk's geometry rect. */
   x0: number;
   z0: number;
+  /**
+   * Cells cut out of the ground (the region's I-90 tunnel mouths, where the core's heightfield
+   * would close the bore): one byte per quad of the geometry rect, (cols-3) x (rows-3), or none.
+   */
+  holes?: Uint8Array;
 }
 
 /** A tile's own raster over its geometry rect, one byte per 2 m cell: ground class, or 0/1 footprints. */
@@ -203,6 +220,9 @@ export interface StreamTileData {
   x: number;
   z: number;
   layers: Partial<Record<CoreLayerName, MeshTileData>>;
+  collision?: TileCollision;
+  /** The ground's collision mesh of a tile with holes (TileHeader.groundCollision). */
+  groundCollision?: TileCollision;
   field?: RasterData;
   kind?: RasterData;
   heights?: HeightCrop;
@@ -298,8 +318,6 @@ const QUEUE_SLACK = 1.25;
 const RELEASE_BUDGET_MS = 2;
 
 const LAYER_ORDER: CoreLayerName[] = ['buildings', 'marks', 'decks', 'landmarks'];
-/** Mirrors the build: only these layers get collision trimeshes. */
-const COLLIDES: Record<CoreLayerName, boolean> = { buildings: true, marks: false, decks: true, landmarks: true };
 const CASTS: Record<CoreLayerName, boolean> = { buildings: true, marks: false, decks: true, landmarks: true };
 
 /** Decode one layer of a tile (positions are planar x, then y, then z). */
@@ -324,7 +342,6 @@ function decodeLayer(bin: ArrayBuffer, base: number, layer: TileLayerView): Mesh
     col: viewOf<Uint8Array>(bin, layer.col, base),
     attr: layer.attr ? viewOf<Uint16Array>(bin, layer.attr, base) : undefined,
     idx,
-    groups: layer.groups,
   };
 }
 
@@ -341,6 +358,11 @@ export function openStreamTile(buffer: ArrayBuffer, meta: StreamTileMeta): Opene
 export function decodeTileLayer(opened: OpenedTile, name: CoreLayerName): MeshTileData | undefined {
   const layer = opened.header.layers[name];
   return layer ? decodeLayer(opened.buffer, opened.base, layer) : undefined;
+}
+
+export function tileCollision(opened: OpenedTile, name: 'collision' | 'groundCollision' = 'collision'): TileCollision | undefined {
+  const view = opened.header[name];
+  return view ? { bin: opened.buffer, base: opened.base, table: viewOf<Int32Array>(opened.buffer, view, opened.base) } : undefined;
 }
 
 /**
@@ -361,7 +383,12 @@ export function decodeTileHeights(opened: OpenedTile): HeightCrop | undefined {
     ? (decodeDeltas(opened.buffer, view, opened.base) as Uint16Array)
     : viewOf<Uint16Array>(opened.buffer, view, opened.base).slice();
   if (q.length !== view.cols * view.rows) return undefined;
-  return { q, cols: view.cols, rows: view.rows, x0: view.x0, z0: view.z0 };
+  let holes: Uint8Array | undefined;
+  if (opened.header.holes?.length) {
+    holes = new Uint8Array((view.cols - 3) * (view.rows - 3));
+    for (const cell of opened.header.holes) holes[cell] = 1;
+  }
+  return { q, cols: view.cols, rows: view.rows, x0: view.x0, z0: view.z0, holes };
 }
 
 export function decodeTileGround(opened: OpenedTile): GroundCrop | undefined {
@@ -462,6 +489,8 @@ export function decodeStreamTile(buffer: ArrayBuffer, meta: StreamTileMeta): Str
     x: meta.x,
     z: meta.z,
     layers,
+    collision: tileCollision(opened),
+    groundCollision: tileCollision(opened, 'groundCollision'),
     field: decodeTileRaster(opened, 'field'),
     kind: decodeTileRaster(opened, 'kind'),
     heights: decodeTileHeights(opened),
@@ -607,6 +636,8 @@ class TerrainBuild {
      * block's chunk is exactly its full chunk's coarsest level, at a fraction of the vertices.
      */
     vstride = 1,
+    /** Quads cut out of every level (HeightCrop.holes), one byte per (nc-1) x (nr-1) cell; only with vstride 1. */
+    private readonly holes?: Uint8Array,
   ) {
     const sample = (n: number) => {
       const at = new Int32Array(Math.ceil((n - 1) / vstride) + 1);
@@ -745,6 +776,7 @@ class TerrainBuild {
       const r2 = Math.min(r + stride, nr - 1);
       for (let c = 0; c < nc - 1; c += stride) {
         const c2 = Math.min(c + stride, nc - 1);
+        if (this.holes && this.cut(r, r2, c, c2)) continue;
         const a = r * nc + c;
         const b = r * nc + c2;
         const d = r2 * nc + c;
@@ -773,6 +805,14 @@ class TerrainBuild {
       this.level++;
     }
     this.indexAt = o;
+  }
+
+  /** Does the quad over cells [r, r2) x [c, c2) cover a hole? A coarser level drops the whole quad. */
+  private cut(r: number, r2: number, c: number, c2: number): boolean {
+    const holes = this.holes!;
+    const w = this.nc - 1;
+    for (let y = r; y < r2; y++) for (let x = c; x < c2; x++) if (holes[y * w + x]) return true;
+    return false;
   }
 
   /** Hand the finished buffers to the scene as one LOD; all levels share the vertex buffers. */
@@ -1105,7 +1145,7 @@ export class StreamWorld implements HeightSampler, TilePropsSource {
   /** Resident 2 m crops and footprints by tile key, and the colliders built from the crops. */
   private readonly crops = new Map<number, HeightCrop>();
   private readonly footprints = new Map<number, GroundCrop>();
-  private readonly groundColliders = new Map<number, RAPIER.Collider>();
+  private readonly groundColliders = new Map<number, RAPIER.Collider[]>();
   /** Resident tiles' rasters and props by tile id, and who hears when they come and go. */
   private readonly rasters = new Map<string, TileRasters>();
   private readonly tileProps = new Map<string, TileProps>();
@@ -1410,38 +1450,46 @@ export class StreamWorld implements HeightSampler, TilePropsSource {
   }
 
   /**
-   * The tile's Rapier heightfield, over its crop's geometry rect. Neighbours share their edge
-   * row exactly (both crops sample the same heightfield), so a car crossing a border meets a
-   * continuous surface; FIX_INTERNAL_EDGES keeps the seam itself from producing ghost contacts.
+   * The tile's ground colliders. Normally a Rapier heightfield over its crop's geometry rect:
+   * neighbours share their edge row exactly (both crops sample the same heightfield), so a car
+   * crossing a border meets a continuous surface; FIX_INTERNAL_EDGES keeps the seam itself from
+   * producing ghost contacts. A heightfield cannot leave a cell out, so a tile with tunnel mouths
+   * cut into it (the region's I-90 bores) collides with the mesh the map build made of the same
+   * ground minus those cells (`ground`), its edges on the same vertices.
    */
-  private addGroundCollider(meta: StreamTileMeta, crop: HeightCrop) {
-    const { cell, y0, yScale } = this.map.terrain;
-    const nc = crop.cols - 2;
-    const nr = crop.rows - 2;
-    // Rapier heightfields are column-major with rows along z and columns along x, centred on
-    // their position; the inner cells are the geometry rect (crop index 1 is its first vertex).
-    const hf = new Float32Array(nc * nr);
-    for (let r = 0; r < nr; r++) {
-      const row = (r + 1) * crop.cols + 1;
-      for (let c = 0; c < nc; c++) hf[c * nr + r] = y0 + crop.q[row + c] * yScale;
+  private addGroundCollider(meta: StreamTileMeta, crop: HeightCrop, ground: TileCollision | undefined) {
+    const colliders: RAPIER.Collider[] = [];
+    if (ground) {
+      for (let c = 0; c < ground.table.length / COLLISION_WORDS; c++) {
+        colliders.push(this.physics.createCollider(colliderDesc(ground.bin, ground.base, ground.table, c).setFriction(0.85), this.staticBody));
+      }
+    } else {
+      // Rapier heightfields are column-major with rows along z and columns along x, centred on
+      // their position; the inner cells are the geometry rect (crop index 1 is its first vertex).
+      const { cell, y0, yScale } = this.map.terrain;
+      const nc = crop.cols - 2;
+      const nr = crop.rows - 2;
+      const hf = new Float32Array(nc * nr);
+      for (let r = 0; r < nr; r++) {
+        const row = (r + 1) * crop.cols + 1;
+        for (let c = 0; c < nc; c++) hf[c * nr + r] = y0 + crop.q[row + c] * yScale;
+      }
+      const desc = RAPIER.ColliderDesc.heightfield(nr - 1, nc - 1, hf, { x: (nc - 1) * cell, y: 1, z: (nr - 1) * cell }, RAPIER.HeightFieldFlags.FIX_INTERNAL_EDGES)
+        .setTranslation(crop.x0 + cell + ((nc - 1) * cell) / 2, 0, crop.z0 + cell + ((nr - 1) * cell) / 2);
+      colliders.push(this.physics.createCollider(desc.setFriction(0.85), this.staticBody));
     }
-    const collider = this.physics.createCollider(
-      RAPIER.ColliderDesc.heightfield(nr - 1, nc - 1, hf, { x: (nc - 1) * cell, y: 1, z: (nr - 1) * cell }, RAPIER.HeightFieldFlags.FIX_INTERNAL_EDGES)
-        .setFriction(0.85)
-        .setTranslation(crop.x0 + cell + ((nc - 1) * cell) / 2, 0, crop.z0 + cell + ((nr - 1) * cell) / 2),
-      this.staticBody,
-    );
+    // Rapier holds the ground; the JS shape cache would keep a second copy per resident tile.
+    for (const collider of colliders) collider.clearShapeCache();
     const key = this.keyOf(meta);
-    const old = this.groundColliders.get(key);
-    if (old) this.physics.removeCollider(old, false);
-    this.groundColliders.set(key, collider);
+    for (const old of this.groundColliders.get(key) ?? []) this.physics.removeCollider(old, false);
+    this.groundColliders.set(key, colliders);
   }
 
   /** Start a tile's detail chunk: its crop's inner cells, the halo for normals, its ground class. */
   private startDetail(crop: HeightCrop, ground: GroundCrop | undefined): TerrainBuild {
     const { cell, y0, yScale } = this.map.terrain;
     const grid = { cols: crop.cols, rows: crop.rows, cell, x0: crop.x0, z0: crop.z0 };
-    return new TerrainBuild(grid, 1, 1, crop.cols - 2, crop.rows - 2, crop.q, y0, yScale, ground ? { ...ground, cell } : this.groundGrid, TERRAIN_LODS, false);
+    return new TerrainBuild(grid, 1, 1, crop.cols - 2, crop.rows - 2, crop.q, y0, yScale, ground ? { ...ground, cell } : this.groundGrid, TERRAIN_LODS, false, 1, crop.holes);
   }
 
   /** Hand a finished detail chunk to the scene in place of the tile's coarse chunk (or its block). */
@@ -1494,9 +1542,9 @@ export class StreamWorld implements HeightSampler, TilePropsSource {
       }
     }
     const key = this.keyOf(meta);
-    const collider = this.groundColliders.get(key);
-    if (collider) {
-      this.physics.removeCollider(collider, false);
+    const colliders = this.groundColliders.get(key);
+    if (colliders) {
+      for (const collider of colliders) this.physics.removeCollider(collider, false);
       this.groundColliders.delete(key);
     }
     this.crops.delete(key);
@@ -1745,10 +1793,10 @@ export class StreamWorld implements HeightSampler, TilePropsSource {
   /**
    * The loader, a frame's budget at a time: terrain coverage around the focus (a coarse chunk or
    * far block per step, at most half the budget while tiles wait), then the nearest wanted tile's
-   * street signs (one tile a frame), then the tiles' decode/attach jobs (header, one layer's
-   * arrays, one mesh slice, collider groups of at most ~1,200 triangles, props a quarter at a time)
-   * and the next fetched tile, nearest first. Spreading the work keeps every frame under the
-   * budget while a 6 MB ring comes in.
+   * street signs (one tile a frame), then the tiles' decode/attach jobs (header, one collider of
+   * at most 2,500 triangles, one layer's arrays, one mesh slice, props a quarter at a time) and the
+   * next fetched tile, nearest first. Spreading the work keeps every frame under the budget while
+   * a 6 MB ring comes in.
    */
   private decodeBudgeted() {
     const { x: fx, y: fz } = this.focus;
@@ -1835,7 +1883,7 @@ export class StreamWorld implements HeightSampler, TilePropsSource {
       if (!crop) return;
       const ground = decodeTileGround(opened);
       this.addRasters(meta, crop, ground, decodeTileFootprints(opened));
-      this.addGroundCollider(meta, crop);
+      this.addGroundCollider(meta, crop, tileCollision(opened, 'groundCollision'));
       terrain = this.startDetail(crop, ground);
     });
     advanceTerrain();
@@ -1846,21 +1894,16 @@ export class StreamWorld implements HeightSampler, TilePropsSource {
         if (field && kind) this.dressTerrain(meta, field, kind);
       });
     }
+    const collision = tileCollision(opened);
+    for (let c = 0; collision && c < collision.table.length / COLLISION_WORDS; c++) {
+      push('collider', () => stage.colliders.push(this.addTrimesh(collision, c)));
+    }
     for (const name of LAYER_ORDER) {
       if (!opened.header.layers[name]) continue;
       push(`decode ${name}`, () => {
         const layer = decodeTileLayer(opened, name);
         if (layer) stage.data[name] = layer;
       });
-      if (!COLLIDES[name]) continue;
-      const groups = opened.header.layers[name]?.groups ?? [];
-      for (const group of groups) {
-        push(`collider ${name}`, () => {
-          const layer = stage.data[name];
-          if (!layer) return;
-          stage.colliders.push(this.addTrimesh(layer.pos, layer.idx.subarray(group.i, group.i + group.c)));
-        });
-      }
     }
     /**
      * One mesh per tile, built a fixed slice per job and re-queued until complete: the merged
@@ -1974,7 +2017,7 @@ export class StreamWorld implements HeightSampler, TilePropsSource {
   private attachNow(tile: StreamTileData, meta: StreamTileMeta) {
     if (tile.heights) {
       this.addRasters(meta, tile.heights, tile.ground, tile.footprints);
-      this.addGroundCollider(meta, tile.heights);
+      this.addGroundCollider(meta, tile.heights, tile.groundCollision);
       // Behind the loading screen a whole chunk can be built back to back.
       const build = this.startDetail(tile.heights, tile.ground);
       while (build.step()) { /* keep slicing */ }
@@ -1982,13 +2025,8 @@ export class StreamWorld implements HeightSampler, TilePropsSource {
     }
     if (tile.field && tile.kind) this.dressTerrain(meta, tile.field, tile.kind);
     const stage: StagedTile = { meta, data: tile.layers, meshes: [], colliders: [], remaining: 0 };
-    for (const name of LAYER_ORDER) {
-      const layer = tile.layers[name];
-      if (!layer) continue;
-      if (!COLLIDES[name]) continue;
-      for (const group of layer.groups ?? [{ i: 0, c: layer.idx.length }]) {
-        stage.colliders.push(this.addTrimesh(layer.pos, layer.idx.subarray(group.i, group.i + group.c)));
-      }
+    for (let c = 0; tile.collision && c < tile.collision.table.length / COLLISION_WORDS; c++) {
+      stage.colliders.push(this.addTrimesh(tile.collision, c));
     }
     // The spawn ring is attached behind the loading screen, so a whole tile can be built in one
     // go; the slices still run, just back to back.
@@ -2267,13 +2305,11 @@ export class StreamWorld implements HeightSampler, TilePropsSource {
     this.fieldPool.push(slot);
   }
 
-  private addTrimesh(pos: Float32Array, idx: Uint16Array | Uint32Array): RAPIER.Collider {
-    // Rapier takes Uint32 indices; tiles store Uint16 where they fit.
-    const indices = idx instanceof Uint32Array ? idx : Uint32Array.from(idx);
-    return this.physics.createCollider(
-      RAPIER.ColliderDesc.trimesh(pos, indices, RAPIER.TriMeshFlags.FIX_INTERNAL_EDGES).setFriction(0.5),
-      this.staticBody,
-    );
+  /** Collider `c` of a tile's collision mesh; Rapier keeps its own copy of the triangles. */
+  private addTrimesh(collision: TileCollision, c: number): RAPIER.Collider {
+    const collider = this.physics.createCollider(colliderDesc(collision.bin, collision.base, collision.table, c).setFriction(0.5), this.staticBody);
+    collider.clearShapeCache();
+    return collider;
   }
 
   /**

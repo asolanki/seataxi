@@ -20,7 +20,7 @@ import { fromArrayBuffer } from 'geotiff';
 import * as THREE from 'three';
 import { CACHE_DIR, REGION_RECTS } from '../area.ts';
 import {
-  CELL, COLS, LAKE_LEVEL, project, ringBounds, ROWS, SEABED, smoothstep, unproject,
+  CELL, COLS, I90_BOX, LAKE_LEVEL, project, regionOwnsI90, ringBounds, ROWS, SEABED, smoothstep, unproject,
   WATER_DEM, X0, X1, Z0, Z1, type Ring, type Tags,
 } from './mapdata.ts';
 import { endKey, isRoadway, isTunnel, roadWidth, roundCorners, solveEnds, type Road } from './streets.ts';
@@ -35,18 +35,20 @@ import {
 /** Region terrain spacing. The region is seen from the freeway; 4 m beats the far field's 20 m. */
 const REG_CELL = 4;
 /**
- * The region's rectangles (area.ts) in game metres, snapped out to the 4 m lattice. A later
- * rectangle starts where an earlier one ends, so its west edge rounds up to the same lattice
- * line the first one's east edge does: the shared border is one line and no ground is emitted
- * twice (two coplanar tilings of a strip would z-fight).
+ * The region's rectangles (area.ts) in game metres, snapped out to the 4 m lattice. A rectangle
+ * that starts where an earlier one ends (the Eastside leg's west edge, the south leg's north
+ * edge) rounds that edge up to the same lattice line the earlier one's edge rounds to: the
+ * shared border is one line and no ground is emitted twice (two coplanar tilings of a strip
+ * would z-fight).
  */
 const REG_RECTS = REGION_RECTS.map((r, i) => {
   const [west, north] = project(r.west, r.north);
   const [east, south] = project(r.east, r.south);
+  const earlier = REGION_RECTS.slice(0, i);
   return {
-    x0: (i === 0 ? Math.floor : Math.ceil)(west / REG_CELL) * REG_CELL,
+    x0: (earlier.some((o) => o.east === r.west) ? Math.ceil : Math.floor)(west / REG_CELL) * REG_CELL,
     x1: Math.ceil(east / REG_CELL) * REG_CELL,
-    z0: Math.floor(north / REG_CELL) * REG_CELL,
+    z0: (earlier.some((o) => o.south === r.north) ? Math.ceil : Math.floor)(north / REG_CELL) * REG_CELL,
     z1: Math.ceil(south / REG_CELL) * REG_CELL,
   };
 });
@@ -75,6 +77,15 @@ const SR520_FREEBOARD = 6.1;
 const SR520_EAST_X = project(-122.2469, 47.639)[0];
 /** AREA's east edge: the core's west approach meets the floating span here. */
 const SR520_WEST_X = project(-122.278, 47.6437)[0];
+/**
+ * I-90's floating spans start well out in the lake: a fixed west approach carries both bridges
+ * down from the Mount Baker portals to their pontoons. OSM ends the Homer M. Hadley's approach
+ * (layer 2) and starts its pontoons (layer 1) here, 300 m offshore; it tags the Lacey V. Murrow
+ * floating from the shoreline, which left its approach 188 m to fall 25 m from the portal (a 50%
+ * drop off the end of the deck). The Murrow's 6,620 ft (2,018 m) floating span (WSDOT), measured
+ * west from its east end in OSM, also ends within 35 m of this point. Both spans start here.
+ */
+const I90_FLOAT_WEST_X = project(-122.28202, 47.59028)[0];
 /** The 2016 east high-rise clears the east navigation channel by 70 ft (21.3 m): WSDOT FEIS. */
 const SR520_EAST_CLEARANCE = 21.3;
 /** Girders and slab above that clearance, so the deck top can be audited against the 70 ft. */
@@ -214,6 +225,17 @@ function dirsOf(pts: [number, number][]): [number, number][] {
 const insideRegion = (x: number, z: number) => REG_RECTS.some((r) => x >= r.x0 && x <= r.x1 && z >= r.z0 && z <= r.z1);
 const insideCore = (x: number, z: number) => x > X0 && x < X1 && z > Z0 && z < Z1;
 const insideCorePad = (x: number, z: number, pad: number) => x > X0 + pad && x < X1 - pad && z > Z0 + pad && z < Z1 - pad;
+/**
+ * Within `band` of where region roads meet core roads: AREA's boundary, or I-90's cut west of the
+ * Mount Baker portals (REGION_I90's west edge). Inside the box everything is the region's, so its
+ * own joints there (and where it crosses AREA's east edge onto the lake) are not seams.
+ */
+const atCoreSeam = (x: number, z: number, band: number) => {
+  const inBox = z > I90_BOX.z0 && z < I90_BOX.z1 && x > I90_BOX.x0 - band;
+  // Region runs start CORE_JOIN_DEPTH west of the cut; the portals 40 m east of it are joints.
+  if (inBox) return x < I90_BOX.x0 + 3;
+  return x > X0 - band && x < X1 + band && z > Z0 - band && z < Z1 + band && !insideCorePad(x, z, band);
+};
 
 /** A flat triangle accumulator with per-vertex colour, like MeshData but without facade data. */
 class Soup {
@@ -561,12 +583,17 @@ function roadMid(road: RegRoad): [number, number] {
   return road.pts[Math.floor(road.pts.length / 2)];
 }
 
-/** Clip a resampled centerline into runs inside the region that are not deep inside AREA. */
-function clipRuns(pts: [number, number][]): [number, number][][] {
+/**
+ * Clip a resampled centerline into runs inside the region that are not deep inside AREA. I-90's
+ * motorways in REGION_I90 stay the region's inside AREA too, reaching CORE_JOIN_DEPTH west of the
+ * cut to meet the core's ends there.
+ */
+function clipRuns(pts: [number, number][], tags: Tags): [number, number][][] {
   const runs: [number, number][][] = [];
   let run: [number, number][] = [];
   for (const p of pts) {
-    const keep = insideRegion(p[0], p[1]) && !insideCorePad(p[0], p[1], CORE_JOIN_DEPTH);
+    const keep = insideRegion(p[0], p[1])
+      && (!insideCorePad(p[0], p[1], CORE_JOIN_DEPTH) || regionOwnsI90(tags, p[0] + CORE_JOIN_DEPTH, p[1]));
     if (keep) run.push(p);
     else if (run.length) {
       runs.push(run);
@@ -758,12 +785,14 @@ function selectRoads(osm: RegOsm, core: Road[]): RegRoad[] {
   const builtWays = new Set<RegWay>();
   for (const way of selected) {
     const kind: RoadKind = isLink(way.tags) ? 'ramp' : HW.test(way.tags.highway ?? '') ? 'freeway' : 'street';
-    const mainline = sr520Mainline.has(way);
-    const splits = mainline && !!way.tags.bridge && way.tags.bridge !== 'no';
+    const bridge = !!way.tags.bridge && way.tags.bridge !== 'no';
+    // SR 520's mainline bridge way is cut where the floating span meets the east high-rise; the
+    // Murrow's where its fixed west approach meets the pontoons (I90_FLOAT_WEST_X).
+    const splitX = !bridge ? null : sr520Mainline.has(way) ? SR520_EAST_X : kind === 'freeway' && /Murrow/.test(way.tags.name ?? '') ? I90_FLOAT_WEST_X : null;
     // Ramps get the core's corner rounding, pinned at the same shared nodes, so a ramp built by both lines up.
     const line = kind === 'ramp' ? roundCorners(way.pts, (i) => (byNode.get(way.nodes[i]) ?? []).some((w) => w !== way)) : way.pts;
-    for (const run of clipRuns(resample(line, 3))) {
-      for (const part of splits ? splitAtX(run, SR520_EAST_X) : [run]) {
+    for (const run of clipRuns(resample(line, 3), way.tags)) {
+      for (const part of splitX === null ? [run] : splitAtX(run, splitX)) {
         const road = makeRoad(way, part, kind);
         if (isSr520Bridge(road)) road.width = SR520_ROAD_WIDTH;
         built.push(road);
@@ -796,7 +825,7 @@ function selectRoads(osm: RegOsm, core: Road[]): RegRoad[] {
         stubs.add(key);
         const parts = walkFreewayStub(other, node, byNode, normalRef(other.tags));
         parts.forEach((part, pi) => {
-          const runs = clipRuns(resample(part.pts, 3));
+          const runs = clipRuns(resample(part.pts, 3), other.tags);
           runs.forEach((run, ri) => {
             const road = makeRoad(other, run, 'freeway');
             if (pi === 0 && ri === 0) road.force[0] = false;
@@ -837,7 +866,7 @@ function selectRoads(osm: RegOsm, core: Road[]): RegRoad[] {
     const pts: [number, number][] = [streetPoint(run.way, run.from)];
     for (let i = Math.floor(run.from) + 1; i <= Math.floor(run.to); i++) pts.push(run.way.pts[i]);
     if (run.to - Math.floor(run.to) > 1e-6) pts.push(streetPoint(run.way, run.to));
-    for (const line of clipRuns(resample(pts, 3))) {
+    for (const line of clipRuns(resample(pts, 3), run.way.tags)) {
       if (line.length < 2) continue;
       const road = makeRoad(run.way, line, 'street');
       // A ramp terminal stays open; the far end of a walk is the service-area edge. A run end at
@@ -1119,7 +1148,10 @@ function buildRegionGrid(dem: (x: number, z: number) => number, coreTerrain: Flo
       const d = Math.max(Math.max(X0 - x, x - X1), Math.max(Z0 - z, z - Z1));
       if (d <= 0) {
         h[r * REG_COLS + c] = core;
-        water[r * REG_COLS + c] = 0;
+        // Lake Washington under the region's own I-90 inside AREA stays water: the floating spans
+        // are found by how much of their run lies over it.
+        const lakeUnderI90 = core <= SEABED + 0.01 && x > I90_BOX.x0 && z > I90_BOX.z0 && z < I90_BOX.z1;
+        water[r * REG_COLS + c] = lakeUnderI90 ? 1 : 0;
       } else {
         const f = smoothstep(BLEND, 0, d);
         h[r * REG_COLS + c] = h[r * REG_COLS + c] * (1 - f) + core * f;
@@ -2078,7 +2110,9 @@ function solveDecks(grid: RegionGrid, roads: RegRoad[]): number {
   // ground under it. solveEnds then equalizes shared unpinned ends up the ladder of OSM ways.
   // A joint only tunnel runs share is inside the hill: the ground there is the ridge above the
   // bore, which stood I-90's Mount Baker joints 9-12 m over its portals (a 27% climb 35 m in
-  // from the west portal, and the taxi left the road at its crest). Those joints are free.
+  // from the west portal, and the taxi left the road at its crest). Those joints are free. So is
+  // a joint only bridge runs share, a branch in mid-air: the ground under the I-90 approaches'
+  // merge is the lakeshore, which held it 24 m below the portal 188 m away.
   const decks = roads.filter((r) => (r.bridge || r.tunnel) && !r.floating);
   const atKey = new Map<string, RegRoad[]>();
   for (const road of decks) {
@@ -2089,11 +2123,13 @@ function solveDecks(grid: RegionGrid, roads: RegRoad[]): number {
       else atKey.set(k, [road]);
     }
   }
-  const insideBore = (k: string) => {
+  const inAir = (k: string) => {
     const runs = atKey.get(k) ?? [];
-    return runs.length >= 2 && runs.every((r) => r.tunnel);
+    return runs.length >= 2 && (runs.every((r) => r.tunnel) || runs.every((r) => !r.tunnel));
   };
-  const ends = solveEnds(decks, (x, z) => sampleRegion(grid, x, z), (k) => fixed.get(k) ?? (insideBore(k) ? undefined : groundAtKey(k)));
+  const airJoints = [...atKey.keys()].filter((k) => !fixed.has(k) && inAir(k) && !atKey.get(k)!.every((r) => r.tunnel));
+  console.log(`region deck joints in mid-air (free): ${airJoints.length}${airJoints.length ? ` @ ${airJoints.map((k) => k.split(',').map((v) => Math.round(Number(v))).join(',')).join('; ')}` : ''}`);
+  const ends = solveEnds(decks, (x, z) => sampleRegion(grid, x, z), (k) => fixed.get(k) ?? (inAir(k) ? undefined : groundAtKey(k)));
   function groundAtKey(k: string): number {
     const [xs, zs] = k.split(',');
     return sampleRegion(grid, Number(xs), Number(zs));
@@ -2349,28 +2385,44 @@ function joinCore(roads: RegRoad[], core: Road[]): number {
     }
   }
   let joined = 0;
+  // Region run ends shared by another region run: a joint of the region's own network.
+  const endUses = new Map<string, number>();
+  for (const road of roads) {
+    for (const [x, z] of [road.pts[0], road.pts[road.pts.length - 1]]) endUses.set(endKey(x, z), (endUses.get(endKey(x, z)) ?? 0) + 1);
+  }
   for (const road of roads) {
     for (const e of [0, 1] as const) {
       const i = e === 0 ? 0 : road.pts.length - 1;
       const j = e === 0 ? Math.min(1, road.pts.length - 1) : Math.max(0, road.pts.length - 2);
       const [x, z] = road.pts[i];
       // The core clips its roads a few meters inside its terrain grid, so a region run can stop
-      // short of AREA entirely. Look for its core continuation in a band around the boundary.
-      if (x < X0 - 45 || x > X1 + 45 || z < Z0 - 45 || z > Z1 + 45) continue;
+      // short of AREA entirely. Look for its core continuation in a band around the boundary,
+      // or at I-90's cut west of the Mount Baker portals; the region's own joints inside
+      // REGION_I90 are not core joins.
+      if (!atCoreSeam(x, z, 45)) continue;
       const rd = dist2(x, z, road.pts[j][0], road.pts[j][1]) || 1;
       const rdx = (x - road.pts[j][0]) / rd;
       const rdz = (z - road.pts[j][1]) / rd;
       // Same OSM way first: OSM splits at every interchange, but a way that does cross the
-      // boundary is the exact continuation.
-      let best: End | null = null;
-      let bestD = 45;
-      for (const c of endsByWay.get(road.way.id) ?? []) {
-        const d = dist2(x, z, c.x, c.z);
-        if (d < bestD) {
-          bestD = d;
-          best = c;
+      // boundary is the exact continuation. A run kept to CORE_JOIN_DEPTH inside AREA can start on
+      // the core piece's own first point (the I-5 ramp to S Lander St), and snapping to that end
+      // spliced the run to a straight chord. The join is the end that faces the run and lies ahead
+      // of it or on it; failing that, the nearest.
+      const sameWay = (ok: (c: End) => boolean) => {
+        let found: End | null = null;
+        let bestD = 45;
+        for (const c of endsByWay.get(road.way.id) ?? []) {
+          const d = dist2(x, z, c.x, c.z);
+          if (d < bestD && ok(c)) {
+            bestD = d;
+            found = c;
+          }
         }
-      }
+        return found;
+      };
+      let best = sameWay((c) => rdx * c.dx + rdz * c.dz <= -0.2
+        && ((c.x - x) * rdx + (c.z - z) * rdz >= -0.5 || road.pts.some(([px, pz]) => dist2(px, pz, c.x, c.z) < 2.5)))
+        ?? sameWay(() => true);
       if (!best) {
         // Otherwise join geometrically: the nearest core end that points the other way, so the
         // region road carries on from the core's clipped endpoint instead of beginning 40 m
@@ -2404,11 +2456,13 @@ function joinCore(roads: RegRoad[], core: Road[]): number {
         road.pin[e] = best.h;
         road.joinCore[e] = true;
         joined++;
-      } else {
+      } else if ((endUses.get(endKey(x, z)) ?? 0) < 2) {
         // No core road here: close this end with a barricade instead of running into AREA.
         road.joinCore[e] = false;
         road.force[e] = true;
       }
+      // Otherwise the end is a joint between region runs just outside AREA (S McClellan St
+      // runs 18 m south of the city's S Lander St edge): the street carries on, no barricade.
     }
   }
   return joined;
@@ -3942,9 +3996,10 @@ export async function buildRegion(coreTerrain: Float32Array, coreRoads: Road[], 
 
   const roads = selectRoads(osm, coreRoads);
   // The floating span is the part of the named floating bridges whose whole run sits over the
-  // lake mask. I-90's approach viaducts share the names but climb to the tunnel portals, so they
-  // stay ordinary bridges pinned to the floating level at their lake end. SR 520 is split at
-  // the east transition, so only the true floating span (west of it) rides the lake.
+  // lake mask. I-90's approach viaducts share the names but descend from the tunnel portals out
+  // over the lake to I90_FLOAT_WEST_X, so they stay ordinary bridges pinned to the floating level
+  // at their lake end. SR 520 is split at the east transition, so only the true floating span
+  // (west of it) rides the lake.
   for (const road of roads) {
     if (!road.bridge) continue;
     const i90 = /Murrow|Hadley/.test(road.name);
@@ -3954,6 +4009,7 @@ export async function buildRegion(coreTerrain: Float32Array, coreRoads: Road[], 
     for (const [x, z] of road.pts) if (grid.water[cellIndex(x, z)]) wet++;
     if (wet < road.pts.length * 0.85) continue;
     if (sr520 && roadMid(road)[0] > SR520_EAST_X - 0.5) continue;
+    if (i90 && roadMid(road)[0] < I90_FLOAT_WEST_X) continue;
     road.floating = true;
   }
   const joined = joinCore(roads, coreRoads);
@@ -3970,8 +4026,8 @@ export async function buildRegion(coreTerrain: Float32Array, coreRoads: Road[], 
   for (const road of roads) {
     for (const e of [0, 1] as const) {
       const [x, z] = road.pts[e === 0 ? 0 : road.pts.length - 1];
-      if (x < X0 - 40 || x > X1 + 40 || z < Z0 - 40 || z > Z1 + 40) continue;
-      if (!road.joinCore[e]) console.log(`region core edge unresolved: ${road.label || road.name || road.way.tags.highway} way ${road.way.id} ${e ? 'end' : 'start'} at ${Math.round(x)},${Math.round(z)}`);
+      if (!atCoreSeam(x, z, 40)) continue;
+      if (!road.joinCore[e] && road.barricade[e]) console.log(`region core edge unresolved: ${road.label || road.name || road.way.tags.highway} way ${road.way.id} ${e ? 'end' : 'start'} at ${Math.round(x)},${Math.round(z)}`);
     }
   }
   // fill any heights that the solve skipped (a road with a single point, or an ended run)
@@ -4150,7 +4206,7 @@ export async function buildRegion(coreTerrain: Float32Array, coreRoads: Road[], 
     let c = n;
     for (const e of [0, 1] as const) {
       const [x, z] = r.pts[e === 0 ? 0 : r.pts.length - 1];
-      if (x > X0 - 40 && x < X1 + 40 && z > Z0 - 40 && z < Z1 + 40) c++;
+      if (atCoreSeam(x, z, 40)) c++;
     }
     return c;
   }, 0);

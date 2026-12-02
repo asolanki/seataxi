@@ -17,13 +17,18 @@ import { pathToFileURL } from 'node:url';
  * Washington Park Arboretum and the Japanese Garden, Madrona and its 34th Ave
  * shops, Leschi Park and marina, Colman Park and the Lake Washington Blvd
  * shoreline. The east edge sits a little way into the lake so the water meets
- * the core at the same level the highway region already uses.
+ * the core at the same level the highway region already uses. South it runs
+ * past Pioneer Square to S Lander St: the Chinatown-International District,
+ * Lumen Field and T-Mobile Park, SoDo's warehouses and the Starbucks Center,
+ * north Beacon Hill and Mount Baker, and the I-5/I-90 interchange with I-90 out
+ * to 23rd Ave S. From there the Mount Baker Ridge tunnel and the floating
+ * bridges stay the highway region's (REGION_I90).
  *
  * A metro cell build replaces it with its cell plus halo: MAP_AREA="south,west,north,east"
  * (scripts/metro-build.ts sets it together with MAP_GRID, the same rectangle in game metres).
  */
 export const AREA = envArea() ?? {
-  south: 47.6008,
+  south: 47.5785,
   west: -122.357,
   north: 47.668,
   east: -122.278,
@@ -38,13 +43,13 @@ function envArea() {
 }
 
 /**
- * The highway region around the playable city: I-90 from I-5 through the Mount Baker Ridge tunnel
- * across the floating bridge to Mercer Island, and whatever freeway corridors lie outside AREA
- * (I-5 south of the city edge, I-90 east), with every exit. I-5 north over the Ship Canal Bridge
- * to NE 50th is inside AREA now and belongs to the core street pipeline, so the region has no
- * land north of AREA to build; its north edge is the far field's inner rectangle, level with the
- * city's own north edge. Outside AREA only the highways, their ramps and the streets the ramps
- * land on are drivable.
+ * The highway region around the playable city: I-90 from its cut west of the Mount Baker Ridge
+ * tunnel (REGION_I90, inside AREA) through the bores and across the floating bridges to Mercer
+ * Island and on east, with every exit. I-5 north over the Ship Canal Bridge and I-5/I-90 from
+ * Pioneer Square through the interchange are inside AREA and belong to the core street pipeline,
+ * so this rectangle has no land north or south of AREA to build (its edges are the far field's
+ * cached frame; REGION_SOUTH carries the freeways on south). Outside AREA only the highways,
+ * their ramps and the streets the ramps land on are drivable.
  */
 export const REGION = {
   south: 47.583,
@@ -68,8 +73,36 @@ export const REGION_EAST = {
   east: -122.173,
 };
 
+/**
+ * The south leg: I-5, SR 99 and the SoDo streets carried on past the city's S Lander St edge for
+ * half a kilometre, so a freeway leaving the city runs on to a barricade instead of ending at
+ * the map edge. Its north edge is REGION's south edge (they share a border) and it spans AREA's
+ * width, so the core's whole south side faces region ground.
+ */
+export const REGION_SOUTH = {
+  south: 47.574,
+  west: AREA.west,
+  north: REGION.south,
+  east: AREA.east,
+};
+
+/**
+ * The one stretch of freeway inside AREA the region still owns: I-90 from just west of the Mount
+ * Baker Ridge tunnel's west portals (its cut with the core, at 23rd Ave S) through the three
+ * bores, over Lakeside Ave S and out onto the floating bridges. The core has no drivable bore
+ * (its ground is a heightfield, its tunnels are never driven), so motorways inside this box are
+ * the region's, built by highways.ts exactly as before AREA grew, and the core leaves them out;
+ * everything else in the box (streets, buildings, the lid parks) is the core's.
+ */
+export const REGION_I90 = {
+  south: 47.586,
+  west: -122.303,
+  north: 47.5925,
+  east: AREA.east,
+};
+
 /** Every rectangle of the highway region; its ground is their union. */
-export const REGION_RECTS = [REGION, REGION_EAST] as const;
+export const REGION_RECTS = [REGION, REGION_EAST, REGION_SOUTH] as const;
 
 /**
  * Metro cell builds (scripts/metro-build.ts) run this pipeline once per 2 km cell, each in its own

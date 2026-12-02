@@ -32,6 +32,9 @@ const MAP_OPACITY = 0.62;
 const MAP_SPAN = 2800;
 /** Closest full-map zoom, metres across the shorter side. */
 const MAP_SPAN_MIN = 600;
+/** Full-map zoom per wheel pixel: one 100 px mouse notch is a 12% step; a trackpad's small
+ * deltas zoom smoothly in proportion. */
+const WHEEL_ZOOM = Math.log(1.12) / 100;
 /** A dragged map returns to the taxi after this long without map input... */
 const PAN_HOLD_MS = 4000;
 /** ... or once the taxi has driven this far from where the pan started. */
@@ -144,7 +147,11 @@ export class Minimap {
     this.full.addEventListener('wheel', (e) => {
       if (!this.expanded) return;
       e.preventDefault();
-      this.zoom(e.deltaY < 0 ? 1.12 : 1 / 1.12);
+      // Holding Shift (the peek) turns a mouse wheel sideways on macOS: deltaY is 0 and the
+      // notch arrives as deltaX. Line and page deltas are scaled to pixels.
+      const raw = e.deltaY || e.deltaX;
+      const delta = raw * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1);
+      if (delta) this.zoom(Math.exp(-Math.max(-200, Math.min(200, delta)) * WHEEL_ZOOM));
     }, { passive: false });
     let drag: { id: number; x: number; y: number; cx: number; cz: number; taxiX: number; taxiZ: number } | null = null;
     this.full.addEventListener('pointerdown', (e) => {
@@ -353,7 +360,8 @@ export class Minimap {
     this.pumpChunks(x, z, now);
     this.calls.minimap = this.gl.calls;
     // The N marker rides the ring at north; the compass turns, the letter stays upright.
-    if (Math.abs(theta - this.compassAngle) > 0.002) {
+    // compassAngle starts as NaN, and any comparison with NaN is false: test "not close" instead.
+    if (!(Math.abs(theta - this.compassAngle) <= 0.002)) {
       this.compassAngle = theta;
       this.compass.style.transform = `rotate(${theta}rad)`;
       this.north.style.transform = `rotate(${-theta}rad)`;

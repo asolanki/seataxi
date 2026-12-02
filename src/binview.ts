@@ -7,17 +7,18 @@
 export interface BufferView {
   offset: number;
   length: number;
-  type: 'Int16Array' | 'Uint16Array' | 'Uint8Array' | 'Uint32Array' | 'Float32Array';
+  type: 'Int16Array' | 'Uint16Array' | 'Uint8Array' | 'Int32Array' | 'Uint32Array' | 'Float32Array';
   /** The payload is byte planes of cumulative 16/32-bit deltas, not the typed array itself. */
   packed?: { width: 2 | 4; count: number; signed: boolean };
 }
 
 /** Typed-array view of a section at `base` bytes into the buffer (sections are 4-byte aligned). */
-export function viewOf<T extends Int16Array | Uint16Array | Uint8Array | Uint32Array | Float32Array>(bin: ArrayBuffer, b: BufferView, base = 0): T {
+export function viewOf<T extends Int16Array | Uint16Array | Uint8Array | Int32Array | Uint32Array | Float32Array>(bin: ArrayBuffer, b: BufferView, base = 0): T {
   const at = base + b.offset;
   switch (b.type) {
     case 'Int16Array': return new Int16Array(bin, at, b.length) as T;
     case 'Uint16Array': return new Uint16Array(bin, at, b.length) as T;
+    case 'Int32Array': return new Int32Array(bin, at, b.length) as T;
     case 'Uint32Array': return new Uint32Array(bin, at, b.length) as T;
     case 'Float32Array': return new Float32Array(bin, at, b.length) as T;
     default: return new Uint8Array(bin, at, b.length) as T;
