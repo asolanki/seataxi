@@ -40,6 +40,7 @@ import { buildCoreFreewayBarriers, buildEdgeBarricades, buildRoads, buildStreetM
 import { buildPassages, buildPiers, buildPortals, buildTrusses, buildTubes, raiseLids } from './lib/structures.ts';
 import { buildBuildings, collectFootprints, footprintRaster, NEIGHBORHOODS, placeTrees, residentialLand, SHOPFRONT_AREA, StreetPoints, type ResidentialLand } from './lib/city.ts';
 import { buildLandmarks, LANDMARK_BUILDING_NAMES, northSites, PARK_LANDMARK_WAYS, RESERVOIR_WAY, type ParkLandmarks, type PikeCorner, type PoolRing } from './lib/landmarks.ts';
+import { trollReady } from './lib/troll.ts';
 import { buildRoutes, poiSigns } from './lib/routes.ts';
 import { buildParks } from './lib/parks.ts';
 import { Prop } from './lib/parktypes.ts';
@@ -872,7 +873,10 @@ async function main() {
   for (const [name, ring] of Object.entries(park)) {
     if (!ring) console.log(`landmarks: no OSM outline for ${name}, the hand-built version is skipped`);
   }
-  const landmarks = buildLandmarks(terrain, piers, monorailLines, canStand, pioneer, poolRings, park, northSites(osm, roads));
+  // 3DEP bare earth: the troll's bank is laid back on it, and the grade audit reads it.
+  const dem = await rawDem();
+  await trollReady;
+  const landmarks = buildLandmarks(terrain, piers, monorailLines, canStand, pioneer, poolRings, park, northSites(osm, roads), { mesh: buildings.mesh, dem });
   console.log(`landmarks: ${landmarks.names.join(', ')}`);
 
   // The park pass: footpaths, plazas, courts, playgrounds, furniture and the hand-built park sites.
@@ -935,7 +939,7 @@ async function main() {
   }
   console.log(`trees: ${trees.length}, signals: ${signals.length}, lamps: ${lamps.length}, signs: ${signs.length}, hydrants: ${hydrants.length}, bins: ${bins.length}`);
   // Every terrain edit is done: compare the street grades the car drives against the raw lidar.
-  const grades = auditGrades(roads, terrain, await rawDem());
+  const grades = auditGrades(roads, terrain, dem);
   console.log(grades.summary);
   if (process.env.GRADE_DETAIL) console.log(grades.lines.join('\n'));
 

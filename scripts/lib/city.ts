@@ -710,6 +710,7 @@ export const enum Facade {
   Tiled = 8, // fine mosaic cladding (Sutton Place's lavender tile) under a ribbon window grid
   House = 9, // painted lap siding, punched sash windows and a door (Seattle's house blocks)
   Neon = 10, // lit signage and lanterns: the colour itself glows (Public Market sign, tower lanterns)
+  Lit = 11, // a sculpture's baked light: u = daylight lift, v = night floodlight, both x1000 (the Fremont Troll)
 }
 
 /**
