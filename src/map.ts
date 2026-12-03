@@ -60,8 +60,9 @@ export interface MapMeta {
   /** The core grid and every street's extent: what the full map fits at its widest. */
   streetBounds: { x0: number; z0: number; x1: number; z1: number };
   /**
-   * Squares the far field must not draw over (a metro join's cells, which stand where the core's
-   * far field was built; scripts/metro-build.ts `assemble`). Absent on a whole-map build.
+   * Squares the far field and the highway region must not draw or collide over (a metro join's
+   * cells, which stand where the core's far field and region were built; scripts/metro-build.ts
+   * `assemble`). Absent on a whole-map build.
    */
   farHoles?: { x0: number; z0: number; x1: number; z1: number }[];
   places: Place[];
@@ -423,7 +424,7 @@ export function buildMap(
         if (loaded && meta.region) {
           await meshDecoderReady;
           const [bin, extra] = loaded;
-          const part = createRegion(scene, physics, gradient, { ...meta.region, ...extra }, bin, renderer.capabilities.getMaxAnisotropy());
+          const part = createRegion(scene, physics, gradient, { ...meta.region, ...extra }, bin, renderer.capabilities.getMaxAnisotropy(), meta.farHoles ?? []);
           far.push(part);
           await runSliced(part.steps, deferMs);
         }

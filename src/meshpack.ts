@@ -94,6 +94,26 @@ export function dequantize(shader: THREE.WebGLProgramParametersWithUniforms, lay
     .replace('#include <begin_vertex>', '#include <begin_vertex>\n\ttransformed = transformed * qScale + qOffset;');
 }
 
+/** A square the streamed city's cells now cover (MapMeta.farHoles), in world metres. */
+export interface Hole { x0: number; z0: number; x1: number; z1: number }
+
+/**
+ * GLSL that tells a world xz point inside any of `holes` ('' for none). A material that discards
+ * there (discardHoles) bakes it into its source, so its program cache key must carry it too.
+ */
+export const holeTest = (holes: readonly Hole[]) =>
+  holes.map((h) => `(p.x >= ${h.x0.toFixed(1)} && p.x < ${h.x1.toFixed(1)} && p.y >= ${h.z0.toFixed(1)} && p.y < ${h.z1.toFixed(1)})`).join(' || ');
+
+/** Patch a deferred layer's shader to discard its fragments inside `test` (holeTest), to the pixel, whichever draw unit they belong to. */
+export function discardHoles(shader: THREE.WebGLProgramParametersWithUniforms, test: string) {
+  shader.vertexShader = shader.vertexShader
+    .replace('#include <common>', '#include <common>\nvarying vec2 vHoleWorld;')
+    .replace('#include <project_vertex>', '#include <project_vertex>\n\tvHoleWorld = (modelMatrix * vec4(transformed, 1.0)).xz;');
+  shader.fragmentShader = shader.fragmentShader
+    .replace('#include <common>', `#include <common>\nvarying vec2 vHoleWorld;\nbool inHole(vec2 p) { return ${test}; }`)
+    .replace('#include <clipping_planes_fragment>', '#include <clipping_planes_fragment>\n\tif (inHole(vHoleWorld)) discard;');
+}
+
 /** Drop a buffer's typed array once WebGL has its copy (three's types do not admit the null). */
 function releaseOnUpload(buffer: THREE.InterleavedBuffer | THREE.BufferAttribute) {
   const held: { array: unknown } = buffer;
@@ -123,15 +143,20 @@ export function unitGeometry(unit: PackedUnit, box: THREE.Box3): THREE.BufferGeo
 
 /**
  * Collider `c` of a collision table as a Rapier trimesh in world space, decoded straight into the
- * arrays Rapier copies. `base` is where the table's stream offsets count from inside `bin`.
+ * arrays Rapier copies. `base` is where the table's stream offsets count from inside `bin`. With
+ * `cut` (the squares a metro join's cells now cover), the triangles whose centre lies where it
+ * holds are left out, and null comes back when none is left: the region's ground and decks reach
+ * into a cell in colliders that also cover its own ground, which would stand invisible in the cell.
  */
-export function colliderDesc(bin: ArrayBuffer, base: number, table: Int32Array, c: number): RAPIER.ColliderDesc {
+export function colliderDesc(bin: ArrayBuffer, base: number, table: Int32Array, c: number): RAPIER.ColliderDesc;
+export function colliderDesc(bin: ArrayBuffer, base: number, table: Int32Array, c: number, cut: (x: number, z: number) => boolean): RAPIER.ColliderDesc | null;
+export function colliderDesc(bin: ArrayBuffer, base: number, table: Int32Array, c: number, cut?: (x: number, z: number) => boolean): RAPIER.ColliderDesc | null {
   const w = c * COLLISION_WORDS;
   const n = table[w];
   const count = table[w + 1];
   const lanes = new Uint16Array(n * 4);
   MeshoptDecoder.decodeVertexBuffer(new Uint8Array(lanes.buffer), n, COLLIDER_STRIDE, new Uint8Array(bin, base + table[w + 2], table[w + 3]));
-  const indices = new Uint32Array(count);
+  let indices = new Uint32Array(count);
   MeshoptDecoder.decodeIndexBuffer(new Uint8Array(indices.buffer), count, 4, new Uint8Array(bin, base + table[w + 4], table[w + 5]));
   const ox = table[w + 6], oy = table[w + 7], oz = table[w + 8];
   const vertices = new Float32Array(n * 3);
@@ -139,6 +164,17 @@ export function colliderDesc(bin: ArrayBuffer, base: number, table: Int32Array, 
     vertices[i * 3] = (lanes[i * 4] + ox) * COLLISION_GRID_XZ;
     vertices[i * 3 + 1] = (lanes[i * 4 + 1] + oy) * COLLISION_GRID_Y;
     vertices[i * 3 + 2] = (lanes[i * 4 + 2] + oz) * COLLISION_GRID_XZ;
+  }
+  if (cut) {
+    let kept = 0;
+    for (let t = 0; t < count; t += 3) {
+      const [a, b, d] = [indices[t] * 3, indices[t + 1] * 3, indices[t + 2] * 3];
+      if (cut((vertices[a] + vertices[b] + vertices[d]) / 3, (vertices[a + 2] + vertices[b + 2] + vertices[d + 2]) / 3)) continue;
+      indices.copyWithin(kept, t, t + 3);
+      kept += 3;
+    }
+    if (!kept) return null;
+    if (kept < count) indices = indices.slice(0, kept);
   }
   return RAPIER.ColliderDesc.trimesh(vertices, indices, table[w + 9] ? RAPIER.TriMeshFlags.FIX_INTERNAL_EDGES : undefined);
 }

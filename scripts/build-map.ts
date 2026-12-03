@@ -31,11 +31,11 @@ import * as THREE from 'three';
 import { existsSync } from 'node:fs';
 import { CACHE_DIR, OUT_DIR } from './area.ts';
 import {
-  buildTerrain, CELL, COLS, DEPTH, LAKE_LEVEL, lakeLevelRings, MeshData, pointInRing, project, rawDem, ringMask, ROWS, sampleGrid, SEABED, signedArea, UPLAND_LAKE_DEPTH, uplandLakes, waterHoles, WIDTH, wayRing, X0, X1, Z0, Z1, loadOsm,
+  buildTerrain, CELL, COLS, DEPTH, LAKE_LEVEL, MeshData, pointInRing, project, rawDem, ringMask, ROWS, sampleGrid, SEABED, signedArea, UPLAND_LAKE_DEPTH, uplandLakes, waterHoles, waterLevelRings, WIDTH, wayRing, X0, X1, Z0, Z1, loadOsm,
   type Ring, type UplandLake,
 } from './lib/mapdata.ts';
 import { BUILDINGS_FILE, BuildingIndex, decodeBuildings, ringCentroid } from './lib/buildingdata.ts';
-import { buildCoreFreewayBarriers, buildEdgeBarricades, buildRoads, buildStreetMesh, carveRoads, exportStreets, freewayRoads, groundBridges, moveRoadbeds, parkRings, placeFurniture, roadRoughness, SegmentIndex, sinkCoveredFreeway, spanCovers, type Road } from './lib/streets.ts';
+import { buildCoreFreewayBarriers, buildEdgeBarricades, buildRoads, buildStreetMesh, carveRoads, exportStreets, freewayRoads, groundBridges, metroDecks, moveRoadbeds, parkRings, placeFurniture, roadRoughness, SegmentIndex, sinkCoveredFreeway, spanCovers, type Road } from './lib/streets.ts';
 import { buildPassages, buildPiers, buildPortals, buildTrusses, buildTubes, raiseLids } from './lib/structures.ts';
 import { buildBuildings, collectFootprints, footprintRaster, NEIGHBORHOODS, placeTrees, residentialLand, SHOPFRONT_AREA, StreetPoints, type ResidentialLand } from './lib/city.ts';
 import { buildLandmarks, LANDMARK_BUILDING_NAMES, northSites, PARK_LANDMARK_WAYS, RESERVOIR_WAY, type ParkLandmarks, type PikeCorner, type PoolRing } from './lib/landmarks.ts';
@@ -57,7 +57,7 @@ import { BinWriter, container, packBits, packDeltas, type Section } from './lib/
 import { packLakes } from './lib/districts.ts';
 import { packOverview, writeDistricts } from './lib/mapindex.ts';
 import { CELL_M, cellOf, METRO_X0, METRO_Z0 } from './lib/metro.ts';
-import { cellSpawn, HEIGHT_RANGE, OWNER, owns } from './lib/tiling.ts';
+import { cellSpawn, HEIGHT_RANGE, OPEN_EDGES, OWNER, owns } from './lib/tiling.ts';
 import { seatRegionI90 } from './lib/i90cut.ts';
 
 /**
@@ -800,19 +800,24 @@ async function main() {
 
   // Lake Union and the Ship Canal are hydro-flattened in 3DEP at ~5 m, so without this they read
   // as land. Drop their cells to the bay floor and give the runtime the polygons; it raises a
-  // second water surface over them at LAKE_LEVEL.
-  const lakes = lakeLevelRings(osm, terrain);
+  // second water surface over them at LAKE_LEVEL. The tidal Duwamish, flattened at ~1.6 m, is the
+  // sea's: its cells drop to the bed too, under the bay's own surface.
+  const { lakes, tidal } = waterLevelRings(osm, terrain);
   const lakeCells = ringMask(lakes);
+  const tidalCells = ringMask(tidal);
   // Islands and marsh inside a lake are inner rings of its multipolygon: their terrain stays, and
   // the lake plane covers only the part of them that really lies below the surface.
   const lakeHoles = ringMask(waterHoles(osm));
   let lakeArea = 0;
+  let tidalArea = 0;
   for (let k = 0; k < terrain.length; k++) {
-    if (!lakeCells[k] || lakeHoles[k]) continue;
+    if (lakeHoles[k] || !(lakeCells[k] || tidalCells[k])) continue;
     terrain[k] = SEABED;
-    lakeArea++;
+    if (lakeCells[k]) lakeArea++;
+    else tidalArea++;
   }
   console.log(`lakes: ${lakes.length} lake-level polygons, ${lakeArea} cells dropped to the lake bed`);
+  if (tidal.length) console.log(`tidal water: ${tidal.length} polygons at sea level, ${tidalArea} cells dropped to the sea bed`);
   // Lakes above lake level (Green Lake) are hydro-flattened at their own surface, well above the
   // runtime's lake plane: each gets a water sheet at its level (waterSheet, with the markings) and
   // the terrain under it drops UPLAND_LAKE_DEPTH, so the sheet never fights the flat DEM.
@@ -837,6 +842,14 @@ async function main() {
   const streetField = carveRoads(terrain, roads, lids.locked, lids.tubes);
   console.log(`street surface roughness: natural ${rough} → carved ${roadRoughness(roads, terrain)}`);
   console.log(`roads: ${roads.length} ways (${roads.filter((r) => r.bridge).length} bridges, ${grounded} OSM bridges on the ground, ${coverSpans} street spans over covered freeway), ${parks.length} parks`);
+  // A metro deck solve (scripts/metro-build.ts `decks`) wants its structures' solved decks only.
+  if (process.env.MAP_DECKS_OUT) {
+    const ways = new Set(JSON.parse(await readFile(process.env.MAP_DECKS_WAYS!, 'utf8')) as number[]);
+    const decks = metroDecks(roads, ways);
+    await writeFile(process.env.MAP_DECKS_OUT, JSON.stringify(decks));
+    console.log(`metro decks: ${Object.keys(decks).length} of ${ways.size} ways solved (${Object.values(decks).filter((d) => d === 'ground').length} grounded)`);
+    return;
+  }
 
   const marks = new MeshData();
   for (const lake of upland) waterSheet(marks, lake);
@@ -851,8 +864,10 @@ async function main() {
       `core freeway lane audit: ${Object.entries(barrierAudit.counts).map(([k, v]) => `${k} ${v}`).join(', ') || 'clear'} ` +
       `(${barrierAudit.left} live-lane barrier triangles)${barrierAudit.samples.length ? ` — ${barrierAudit.samples.join(' | ')}` : ''}`,
   );
-  // Where no region continues past the map (north and west today), roads end at a barricade.
-  console.log(`map-edge barricades: ${buildEdgeBarricades(roads, decks)}`);
+  // Where no region continues past the map (north and west today), roads end at a barricade; in a
+  // metro cell build, where they cross a side of the cell with no map beyond it (MAP_EDGES).
+  const edgeBarricades = buildEdgeBarricades(roads, decks);
+  console.log(`map-edge barricades: ${edgeBarricades.ends}${OPEN_EDGES.length ? `, ${edgeBarricades.sides} where roads cross the cell's open sides` : ''}`);
   const streetIndex = new SegmentIndex();
   for (const r of roads) streetIndex.add(r);
   const portalCount = buildPortals(lids.portals, terrain, decks);

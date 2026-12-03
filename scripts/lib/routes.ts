@@ -693,7 +693,9 @@ export function buildRoutes(roads: Road[], osm: OsmData, spawn: { x: number; z: 
     places.push({ name: c.name, node: at.node });
   }
   console.log(`routing: ${homes} home addresses on their own streets (${homeless} with no drivable frontage within ${HOME_SNAP} m skipped)`);
-  if (places.length < 2) throw new Error('Fares need at least two reachable mapped places');
+  // A metro cell's places are a share of the joined map's (scripts/metro-build.ts joinGraphs): an
+  // industrial cell (Harbor Island and the West Seattle Bridge) owns one home or none.
+  if (!OWNER && places.length < 2) throw new Error('Fares need at least two reachable mapped places');
   const regionReached = [...reached].filter((id) => id >= coreNodes).length;
   console.log(
     `routing: ${connected.nodes.length} nodes, ${connected.edges.length} edges, ${places.length} reachable places; ` +
