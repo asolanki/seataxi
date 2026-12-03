@@ -1,6 +1,6 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
-import { buildingMaterial, fieldTexture, flatMaterial, GROUND_COLORS, terrainMaterial, type ArtUniforms } from './materials';
+import { BUILDING_DEPTH, buildingMaterial, fieldTexture, flatMaterial, GROUND_COLORS, terrainMaterial, type ArtUniforms } from './materials';
 import { decodeLetters, type GlyphAtlasMeta, type LetterRunsView } from './lettering';
 import { COLLISION_WORDS, colliderDesc } from './meshpack';
 import { decodeDeltas, viewOf } from './tables';
@@ -1604,6 +1604,8 @@ export class StreamWorld implements HeightSampler {
     const material = name === 'buildings' ? (this.artMaterials.get(stage.meta.id)?.material ?? this.materials.buildings) : this.materials[name];
     const mesh = new THREE.Mesh(geo, material);
     mesh.castShadow = CASTS[name];
+    // Lettering and traced-art quads cast nothing (their fields cut them out only in colour).
+    if (name === 'buildings') mesh.customDepthMaterial = BUILDING_DEPTH;
     mesh.receiveShadow = true;
     mesh.matrixAutoUpdate = false;
     this.scene.add(mesh);

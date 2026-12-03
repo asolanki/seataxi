@@ -400,6 +400,24 @@ export function buildingMaterial(gradient: THREE.Texture, art: ArtUniforms = NO_
 }
 
 /**
+ * The building meshes' shadow pass: three's depth material, except that lettering and traced-art
+ * quads (Facade.Lettering without the board-face flag) cast nothing. Their fields cut the letters
+ * out only in the colour pass, so the stock depth material would cast each quad as a full
+ * rectangle onto its board, wall or glass a few centimetres behind. The quads collapse to a point
+ * in the vertex shader, which keeps the pass free of discard.
+ */
+export const BUILDING_DEPTH = new THREE.MeshDepthMaterial();
+BUILDING_DEPTH.onBeforeCompile = (shader) => {
+  shader.vertexShader = `attribute vec4 aFacade;\n${shader.vertexShader}`.replace(
+    '#include <begin_vertex>',
+    `#include <begin_vertex>
+     float facadeFlags = floor(aFacade.w / 16.0 + 0.01);
+     if (abs(mod(aFacade.w, 16.0) - 13.0) < 0.5 && mod(floor(facadeFlags / 4.0), 2.0) < 0.5) transformed = vec3(0.0);`,
+  );
+};
+BUILDING_DEPTH.customProgramCacheKey = () => 'seataxi-facade-depth-v1';
+
+/**
  * Ground shader: draws roadway, gutters, curbs and sidewalks from the street field
  * (two signed distance fields plus the nearest street's direction), so curb lines are crisp at
  * any distance and corners wrap around junctions without any per-street geometry.
