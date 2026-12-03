@@ -11,6 +11,7 @@
     "preview": "vite preview",
     "check:daily": "tsx scripts/daily-check.ts",
     "storefronts": "tsx scripts/storefronts.ts",
+    "storefronts:svg": "tsx scripts/storefront-svg.ts",
     "map:fetch": "tsx scripts/fetch-data.ts",
     "map:build": "tsx scripts/build-map.ts",
     "release": "pnpm build && tsx scripts/release.ts",

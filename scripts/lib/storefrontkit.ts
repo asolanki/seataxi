@@ -1,53 +1,60 @@
 /**
- * The storefront kit: parametric shopfront parts drawn from a business's look record
- * (scripts/data/storefronts.json) onto its frontage (storefronts.ts), into the building layer, so
- * they stream and batch per tile with the buildings and cost no draw call of their own.
+ * The storefront kit: parametric shopfront parts drawn from a business's look record (the zone
+ * files in scripts/data/storefronts/) onto its frontage (storefronts.ts), into the building layer,
+ * so they stream and batch per tile with the buildings and cost no draw call of their own.
  *
  * Parts: a ground-floor surround in the shop's paint, shop glazing with its frame, transom and
  * door (Facade.ShopGlass, drawn by the facade shader, lit from inside at night), a bulkhead, signs
- * (fascia board, lightbox, painted wall or window lettering, projecting blade, each with lettering
- * from the build-time lettering atlas: Facade.Lettering), awnings (fixed or retractable, plain or
- * striped, valance lettering), and extras (string lights and neon tubes as Facade.Neon, mural
- * bands). A business without a record still gets its own name on its own frontage: a dark fascia
- * board in sans lettering, today's storefront look, on the right wall.
+ * (fascia board, lightbox, channel letters, window lettering, projecting blade), awnings (fixed or
+ * retractable, plain or striped, valance lettering), and extras (string lights and neon tubes as
+ * Facade.Neon, mural bands). A business without a record still gets its own name on its own
+ * frontage: a dark fascia board in sans lettering, on the right wall.
  *
- * The lettering atlas (public/map/storefronts.bin) is one byte of coverage per texel, like the
- * street-blade atlas (signatlas.ts); the mesh carries each glyph quad's atlas texels and its
- * colours, so the runtime only binds the texture.
+ * Lettering is glyph runs over the constant SDF glyph atlas (glyphatlas.ts): each line rides in its
+ * tile as a baseline, a size, colours and a glyph index and advance per letter, and the runtime
+ * (src/lettering.ts) makes the quads. Traced signs (`art`, storefrontart.ts) are fields rendered
+ * here, one per colour, packed per stream tile into the tile's art page (pageArt); neon art tubes
+ * are geometry. Both are Facade.Lettering: cut out of their quad by the field, so they sit on any
+ * board, wall or glass; sign boards' own faces are Facade.Lettering too, so they light with them.
  */
 import * as THREE from 'three';
-import { readFileSync } from 'node:fs';
-import { gzipSync } from 'node:zlib';
+import { readdirSync, readFileSync } from 'node:fs';
 import { Facade } from './city.ts';
+import { foldText, LETTER_STYLES, packFields, type GlyphAtlas, type LetterStyle } from './glyphatlas.ts';
 import { MeshData, sampleGrid } from './mapdata.ts';
-import { fillText, Font, layoutText, Raster, type TextLayout } from './signatlas.ts';
-import type { Frontage, FrontageOverride } from './storefronts.ts';
+import { artLayers, artSize, parsePath, type ArtLayer, type ArtPiece } from './storefrontart.ts';
+import type { Frontage, FrontageOverride, ZoneBlock, ZoneBox } from './storefronts.ts';
 
 // ---------- the record ----------
-export type LetterStyle = 'sans' | 'serif' | 'slab' | 'script' | 'display';
-const STYLES: LetterStyle[] = ['sans', 'serif', 'slab', 'script', 'display'];
 export type SignKind = 'fascia' | 'box' | 'channel' | 'window' | 'blade' | 'marquee';
 const SIGN_KINDS: SignKind[] = ['fascia', 'box', 'channel', 'window', 'blade', 'marquee'];
 
-/** Every observed field names its source (a `sources` id) and the date the source shows. */
+/** Every observed field names its source (a `sources` id of its zone) and the date the source shows. */
 export interface Sourced { src: string; date: string }
 export interface LetterLine { text: string; style: LetterStyle; colour: string; /** Letter (cap) height, m. */ size?: number; /** Ink glows at night (neon tubes). */ neon?: boolean }
 export interface SignRecord extends Sourced {
   kind: SignKind;
-  lines: LetterLine[];
+  /** Lettering in a type class; may be left out when `art` carries the sign. */
+  lines?: LetterLine[];
   /** Board or wall colour behind the lettering. */
   board?: string;
   /** Lit from inside: the whole face glows after dark (lightboxes, marquees). */
   lit?: boolean;
   /** Centre along the tenant's share, 0 = its left end seen from the street; default the middle. */
   at?: number;
-  /** Board width along the wall (blade: out from the wall) and height, m; default fitted to the lettering. */
+  /** Board width along the wall (blade: out from the wall) and height, m; default fitted to the lettering or the art. */
   width?: number;
   height?: number;
   /** Bottom edge above the sidewalk, m. */
   y?: number;
   /** Neon tube outline round the board. */
   tube?: string;
+  /** The sign itself, traced: vector pieces in metres on its face, y down from the face's top-left (storefrontart.ts). */
+  art?: ArtPiece[];
+  /** Where the art came from: the business's own vector logo ('logo') or a trace of a photo ('photo'). */
+  artSource?: 'logo' | 'photo';
+  /** The photo crop the art is checked against (`pnpm storefronts --sheet`): a source with an `image`, and the sign face's corners in it, px, top-left, top-right, bottom-right, bottom-left. */
+  artFrom?: { src: string; corners: [number, number][] };
 }
 export interface AwningRecord extends Sourced {
   type: 'none' | 'fixed' | 'retractable';
@@ -93,52 +100,96 @@ export interface StorefrontRecord {
   vision?: string[];
   notes?: string;
 }
-export interface SourceRecord { title: string; url: string; author?: string; licence: string; date: string }
-export interface StorefrontData { sources: Record<string, SourceRecord>; records: Record<string, StorefrontRecord> }
+export interface SourceRecord { title: string; url: string; author?: string; licence: string; date: string; /** Direct image URL (tracing and review crops). */ image?: string }
 
-const DATA_FILE = new URL('../data/storefronts.json', import.meta.url);
+/** One zone file: scripts/data/storefronts/<zone>.json. */
+export interface ZoneFile {
+  zone: string;
+  about?: string;
+  /** Lon/lat boxes whose named businesses get frontages; zones never overlap. */
+  boxes: ZoneBox[];
+  /** Named address ranges the report breaks the match rate down by. */
+  blocks?: ZoneBlock[];
+  sources: Record<string, SourceRecord>;
+  records: Record<string, StorefrontRecord>;
+}
+export interface Zone extends ZoneFile { file: string }
+export interface Looks { zones: Zone[]; /** Every zone's records by OSM key. */ records: Record<string, StorefrontRecord>; problems: string[] }
+
+const ZONE_DIR = new URL('../data/storefronts/', import.meta.url);
 const HEX = /^#[0-9a-f]{6}$/i;
 
-/** The look records, with every problem (bad colour, unknown source, bad style) listed, not thrown. */
-export function loadRecords(): StorefrontData & { problems: string[] } {
-  const data = JSON.parse(readFileSync(DATA_FILE, 'utf8')) as StorefrontData;
+/** Every zone file and its records, with every problem (bad colour, unknown source, bad path) listed, not thrown. */
+export function loadZones(): Looks {
+  const zones: Zone[] = readdirSync(ZONE_DIR).filter((f) => f.endsWith('.json')).sort()
+    .map((file) => ({ ...(JSON.parse(readFileSync(new URL(file, ZONE_DIR), 'utf8')) as ZoneFile), file }));
   const problems: string[] = [];
-  for (const [key, r] of Object.entries(data.records)) {
-    const where = `${key} (${r.name})`;
-    const sourced = (field: string, s: Sourced) => {
-      if (!data.sources[s.src]) problems.push(`${where}: ${field} cites unknown source ${s.src}`);
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(s.date)) problems.push(`${where}: ${field} has no date`);
-    };
-    const colour = (field: string, c: string | undefined) => {
-      if (c !== undefined && !HEX.test(c)) problems.push(`${where}: ${field} colour ${c} is not #rrggbb`);
-    };
-    const line = (field: string, l: LetterLine) => {
-      if (!STYLES.includes(l.style)) problems.push(`${where}: ${field} style ${l.style}`);
-      colour(field, l.colour);
-    };
-    r.signs?.forEach((s, i) => {
-      sourced(`sign ${i}`, s);
-      if (!SIGN_KINDS.includes(s.kind)) problems.push(`${where}: sign ${i} kind ${s.kind}`);
-      colour(`sign ${i} board`, s.board);
-      colour(`sign ${i} tube`, s.tube);
-      s.lines.forEach((l) => line(`sign ${i}`, l));
-    });
-    if (r.awning) {
-      sourced('awning', r.awning);
-      colour('awning', r.awning.colour);
-      colour('awning stripe', r.awning.stripe);
-      if (r.awning.valance) line('valance', r.awning.valance);
+  const records: Record<string, StorefrontRecord> = {};
+  for (const z of zones) {
+    if (!z.zone || !z.boxes?.length) problems.push(`${z.file}: needs a zone name and at least one box`);
+    for (const b of z.boxes ?? []) {
+      if (!(b.south < b.north && b.west < b.east)) problems.push(`${z.file}: box ${JSON.stringify(b)} is not south < north, west < east`);
+      for (const other of zones) {
+        if (other === z) continue;
+        for (const o of other.boxes ?? []) {
+          if (b.south < o.north && o.south < b.north && b.west < o.east && o.west < b.east && z.file < other.file) problems.push(`${z.file}: a box overlaps ${other.file}'s`);
+        }
+      }
     }
-    if (r.storefront) {
-      sourced('storefront', r.storefront);
-      colour('frame', r.storefront.frame);
-      colour('surround', r.storefront.surround);
-      colour('bulkhead', r.storefront.bulkhead?.colour);
+    for (const [key, r] of Object.entries(z.records ?? {})) {
+      const where = `${z.file} ${key} (${r.name})`;
+      if (records[key]) problems.push(`${where}: also recorded in another zone`);
+      records[key] = r;
+      const sourced = (field: string, s: Sourced) => {
+        if (!z.sources[s.src]) problems.push(`${where}: ${field} cites unknown source ${s.src}`);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(s.date)) problems.push(`${where}: ${field} has no date`);
+      };
+      const colour = (field: string, c: string | undefined) => {
+        if (c !== undefined && !HEX.test(c)) problems.push(`${where}: ${field} colour ${c} is not #rrggbb`);
+      };
+      const line = (field: string, l: LetterLine) => {
+        if (!LETTER_STYLES.includes(l.style)) problems.push(`${where}: ${field} style ${l.style}`);
+        if (!foldText(l.text).trim()) problems.push(`${where}: ${field} text ${JSON.stringify(l.text)} has no letters the glyph atlas carries`);
+        colour(field, l.colour);
+      };
+      r.signs?.forEach((s, i) => {
+        sourced(`sign ${i}`, s);
+        if (!SIGN_KINDS.includes(s.kind)) problems.push(`${where}: sign ${i} kind ${s.kind}`);
+        if (!s.lines?.length && !s.art?.length) problems.push(`${where}: sign ${i} has neither lines nor art`);
+        colour(`sign ${i} board`, s.board);
+        colour(`sign ${i} tube`, s.tube);
+        s.lines?.forEach((l) => line(`sign ${i}`, l));
+        if (s.art?.length) {
+          if (s.artSource !== 'logo' && s.artSource !== 'photo') problems.push(`${where}: sign ${i} art needs artSource 'logo' or 'photo'`);
+          s.art.forEach((p, k) => {
+            colour(`sign ${i} art ${k}`, p.colour);
+            if (p.kind !== 'fill' && p.kind !== 'tube') problems.push(`${where}: sign ${i} art ${k} kind ${p.kind}`);
+            try {
+              if (!parsePath(p.d).length) problems.push(`${where}: sign ${i} art ${k} has an empty path`);
+            } catch (error) {
+              problems.push(`${where}: sign ${i} art ${k}: ${(error as Error).message}`);
+            }
+          });
+        }
+        if (s.artFrom && !z.sources[s.artFrom.src]?.image) problems.push(`${where}: sign ${i} artFrom cites ${s.artFrom.src}, which has no image`);
+      });
+      if (r.awning) {
+        sourced('awning', r.awning);
+        colour('awning', r.awning.colour);
+        colour('awning stripe', r.awning.stripe);
+        if (r.awning.valance) line('valance', r.awning.valance);
+      }
+      if (r.storefront) {
+        sourced('storefront', r.storefront);
+        colour('frame', r.storefront.frame);
+        colour('surround', r.storefront.surround);
+        colour('bulkhead', r.storefront.bulkhead?.colour);
+      }
+      if (r.upper) { sourced('upper', r.upper); colour('upper', r.upper.colour); }
+      r.extras?.forEach((e, i) => { sourced(`extra ${i}`, e); e.colours?.forEach((c) => colour(`extra ${i}`, c)); });
     }
-    if (r.upper) { sourced('upper', r.upper); colour('upper', r.upper.colour); }
-    r.extras?.forEach((e, i) => { sourced(`extra ${i}`, e); e.colours?.forEach((c) => colour(`extra ${i}`, c)); });
   }
-  return { ...data, problems };
+  return { zones, records, problems };
 }
 
 /** What a record changes about matching, for matchFrontages. */
@@ -146,9 +197,9 @@ export const matchOverrides = (records: Record<string, StorefrontRecord>): Recor
   Object.fromEntries(Object.entries(records).filter(([, r]) => r.match).map(([key, r]) => [key, r.match!]));
 
 /** The in-game credit for the photographs the records were read from (share-alike licences ask for it). */
-export function lookCredit(sources: Record<string, SourceRecord>): string {
+export function lookCredit(zones: Zone[]): string {
   const byLicence = new Map<string, Set<string>>();
-  for (const s of Object.values(sources)) {
+  for (const s of zones.flatMap((z) => Object.values(z.sources))) {
     if (!s.author) continue;
     const list = byLicence.get(s.licence) ?? new Set<string>();
     list.add(s.author);
@@ -157,122 +208,15 @@ export function lookCredit(sources: Record<string, SourceRecord>): string {
   return [...byLicence].map(([licence, authors]) => ` · Storefront looks: photos by ${[...authors].join(', ')} (${licence})`).join('');
 }
 
-// ---------- the lettering atlas ----------
-/** Slot height in texels; a slot is one line of one style. */
-export const LETTER_SLOT_PX = 48;
-/** At most 4096 on either side, like the blade atlas, so every WebGL2 device takes it. */
-const LETTER_ATLAS_WIDTH = 4096;
-/** The em box in a slot: cap height comes to about CAP_SHARE of the slot. */
-const LETTER_EM = 0.62;
-const CAP_SHARE = 0.45;
-const LETTER_PAD = 5;
-const FONT_FILES: Record<LetterStyle, string> = {
-  sans: 'overpass/files/overpass-latin-800-normal.woff',
-  serif: 'libre-baskerville/files/libre-baskerville-latin-700-normal.woff',
-  slab: 'roboto-slab/files/roboto-slab-latin-700-normal.woff',
-  script: 'pacifico/files/pacifico-latin-400-normal.woff',
-  display: 'alfa-slab-one/files/alfa-slab-one-latin-400-normal.woff',
-};
-
-export interface LetterAtlas {
-  width: number;
-  height: number;
-  /** Per `${style}|${text}`: pixel x, y (top) and width of its slot. */
-  slots: Map<string, [x: number, y: number, w: number]>;
-  bytes: Uint8Array;
-  gzip: Uint8Array;
-  summary: string;
-}
-
-const slotKey = (style: LetterStyle, text: string) => `${style}|${text}`;
-
-export function buildLetterAtlas(lines: { style: LetterStyle; text: string }[]): LetterAtlas {
-  const t0 = performance.now();
-  const fonts = new Map<LetterStyle, Font>();
-  const font = (style: LetterStyle) => {
-    let f = fonts.get(style);
-    if (!f) fonts.set(style, (f = new Font(readFileSync(new URL(`../../node_modules/@fontsource/${FONT_FILES[style]}`, import.meta.url)))));
-    return f;
-  };
-  const unique = [...new Map(lines.map((l) => [slotKey(l.style, l.text), l])).values()];
-  const layouts = unique.map((l) => {
-    const f = font(l.style);
-    const scale = (LETTER_SLOT_PX * LETTER_EM) / f.unitsPerEm;
-    const layout: TextLayout = layoutText(f, l.text, l.style);
-    // Never wider than the atlas: a very long name squeezes horizontally (drawn at its true aspect from the slot width).
-    const width = layout.width * scale;
-    return { ...l, f, scale, layout, w: Math.min(LETTER_ATLAS_WIDTH, Math.ceil(width + LETTER_PAD * 2)) };
-  });
-  const order = layouts.map((_, i) => i).sort((a, b) => layouts[b].w - layouts[a].w || (layouts[a].text < layouts[b].text ? -1 : 1));
-  const rowFill: number[] = [];
-  const place: [number, number][] = new Array(layouts.length);
-  for (const i of order) {
-    let row = rowFill.findIndex((used) => used + layouts[i].w <= LETTER_ATLAS_WIDTH);
-    if (row < 0) { row = rowFill.length; rowFill.push(0); }
-    place[i] = [rowFill[row], row * LETTER_SLOT_PX];
-    rowFill[row] += layouts[i].w;
-  }
-  const width = LETTER_ATLAS_WIDTH;
-  // 4096 rows at most (MAX_TEXTURE_SIZE); the facade attribute's 0.1-texel Uint16 packing would take 6,400.
-  const height = Math.max(1, rowFill.length) * LETTER_SLOT_PX;
-  if (height > 4096) throw new Error(`storefront atlas: ${height} rows overflow 4096`);
-  const bytes = new Uint8Array(width * height);
-  const slots = new Map<string, [number, number, number]>();
-  layouts.forEach((l, i) => {
-    const [px, py] = place[i];
-    const raster = new Raster(l.w, LETTER_SLOT_PX);
-    const textW = l.layout.width * l.scale;
-    // Squeeze a line wider than the atlas into it.
-    const squeeze = Math.min(1, (l.w - LETTER_PAD * 2) / textW);
-    const baseline = LETTER_SLOT_PX / 2 + ((l.f.ascent - l.f.descent) / 2) * l.scale * 0.92;
-    fillText(raster, l.f, { ...l.layout, xs: l.layout.xs.map((x) => x * squeeze) }, LETTER_PAD + (l.w - LETTER_PAD * 2 - textW * squeeze) / 2, baseline, l.scale);
-    const cov = raster.coverage();
-    for (let y = 0; y < LETTER_SLOT_PX; y++) {
-      for (let x = 0; x < l.w; x++) bytes[(py + y) * width + px + x] = Math.round(255 * cov[y * l.w + x]);
-    }
-    slots.set(slotKey(l.style, l.text), [px, py, l.w]);
-  });
-  const gzip = gzipSync(bytes, { level: 9 });
-  const summary = `storefront atlas: ${unique.length} lines in ${fonts.size} styles, ${width}x${height} R8, ` +
-    `${(bytes.length / 1e6).toFixed(2)} MB raw / ${(gzip.length / 1e6).toFixed(3)} MB gzip in ${((performance.now() - t0) / 1000).toFixed(1)}s`;
-  return { width, height, slots, bytes, gzip, summary };
-}
-
-// ---------- the parts ----------
-const FALLBACK_BOARD = '#1e2427';
-const FALLBACK_INK = '#f2eee2';
-/** Window lettering sits on shop glass: the shader's dark glass, as sRGB. */
-const GLASS_BG = '#2b333a';
-const DEFAULT_HEAD = 3.3;
-const WALL_LIFT = 0.04;
-
-/** A sign's lettering lines as atlas entries; fallbacks letter the OSM name. */
-export function letteringOf(frontages: Frontage[], records: Record<string, StorefrontRecord>): { style: LetterStyle; text: string }[] {
-  const out: { style: LetterStyle; text: string }[] = [];
-  for (const f of frontages) {
-    const r = records[f.business.key];
-    if (r?.signs?.length) for (const s of r.signs) out.push(...s.lines);
-    else out.push({ style: 'sans', text: signName(f.business.name) });
-    if (r?.awning?.valance) out.push(r.awning.valance);
-  }
-  return out;
-}
-
 /**
  * The name as a sign would carry it: no branch suffix ("Via Tribunali - Capitol Hill"), accents
- * folded ("Sadō" to "Sado") and only the Latin-1 the sign fonts carry.
+ * folded where the glyph atlas lacks them ("Sadō" to "Sado").
  */
-export const signName = (name: string) =>
-  name.replace(/\s+[-–]\s+.*$/, '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\x20-\x7e\u00a0-\u00ff\u2018-\u201d]/g, '').trim();
+export const signName = (name: string) => foldText(name.replace(/\s+[-–]\s+.*$/, '')).trim();
 
 const colourOf = (hex: string) => new THREE.Color(hex);
-/** sRGB 5:6:5 of a colour, as the facade seed carries a lettering quad's background. */
-function rgb565(hex: string): number {
-  const v = parseInt(hex.slice(1), 16);
-  return (Math.round(((v >> 16) & 255) / 255 * 31) << 11) | (Math.round(((v >> 8) & 255) / 255 * 63) << 5) | Math.round((v & 255) / 255 * 31);
-}
 
-export interface HostInfo { top: number; /** sRGB hex of its drawn wall. */ wall: string; skip: boolean }
+export interface HostInfo { top: number; skip: boolean }
 
 /**
  * Building wall colours from look records: a record's `upper` colours its host when the business
@@ -287,12 +231,168 @@ export function wallColoursOf(frontages: Frontage[], records: Record<string, Sto
   return out;
 }
 
+// ---------- lettering runs and art pages ----------
+/** Lettering flags, in Facade.Lettering's high bits (the facade shader's kind-13 branch). */
+const NEON_INK = 1;
+/** Lit from behind: a lightbox face and its letters. */
+const LIT_FACE = 2;
+/** A sign board's own face: solid in its vertex colour, lamp-lit after dark. */
+const BOARD_FACE = 4;
+/** Traced art: the field comes from the tile's art page, not the glyph atlas. */
+const ART = 8;
+
+/** One line of lettering as it rides in its tile (src/lettering.ts makes the quads). */
+export interface LetterRun {
+  /** Baseline start, world. */
+  x: number;
+  y: number;
+  z: number;
+  /** Facing, unit and level. */
+  fx: number;
+  fz: number;
+  /** Em size, m. */
+  em: number;
+  ink: string;
+  flags: number;
+  style: LetterStyle;
+  glyphs: number[];
+  advances: number[];
+  /** The run's middle, for the tile it rides in. */
+  cx: number;
+  cz: number;
+}
+
+/** A tile's runs as the stream tile stores them (src/lettering.ts reads the same layout). */
+export interface PackedRuns {
+  /** Baseline start x, y, z per line. */
+  origin: Float32Array;
+  /** Per line: facing as a turn (0..65535 from +z towards +x), em size in mm, glyph count. */
+  line: Uint16Array;
+  /** Per line: ink sRGB. */
+  ink: Uint8Array;
+  /** Per line: flags | style index << 4. */
+  kind: Uint8Array;
+  /** Per glyph: atlas character index, advance in 1/ADVANCE_UNITS em. */
+  glyph: Uint8Array;
+}
+
+export function packRuns(runs: LetterRun[]): PackedRuns {
+  const glyphs = runs.reduce((n, r) => n + r.glyphs.length, 0);
+  const out: PackedRuns = {
+    origin: new Float32Array(runs.length * 3),
+    line: new Uint16Array(runs.length * 3),
+    ink: new Uint8Array(runs.length * 3),
+    kind: new Uint8Array(runs.length),
+    glyph: new Uint8Array(glyphs * 2),
+  };
+  let g = 0;
+  runs.forEach((r, i) => {
+    out.origin.set([r.x, r.y, r.z], i * 3);
+    const turn = Math.atan2(r.fx, r.fz) / (2 * Math.PI);
+    out.line.set([Math.round((turn - Math.floor(turn)) * 65536) & 65535, Math.round(r.em * 1000), r.glyphs.length], i * 3);
+    const ink = parseInt(r.ink.slice(1), 16);
+    out.ink.set([(ink >> 16) & 255, (ink >> 8) & 255, ink & 255], i * 3);
+    out.kind[i] = r.flags | (LETTER_STYLES.indexOf(r.style) << 4);
+    r.glyphs.forEach((c, k) => {
+      if (r.advances[k] > 255) throw new Error(`lettering: an advance of ${r.advances[k]} in ${r.style} overflows a byte`);
+      out.glyph[g++] = c;
+      out.glyph[g++] = r.advances[k];
+    });
+  });
+  return out;
+}
+
+/** One stream tile's art page: the fields its traced signs use, packed in rows. */
+export interface ArtPage { width: number; height: number; layers: number; bytes: Uint8Array }
+
+/**
+ * Pack each tile's art fields into its own page and point the art quads at it. `tileOf` is the
+ * map build's tile rule (a triangle goes to the tile holding its centroid). A quad whose two
+ * triangles fall in two tiles gets its own vertices in each: a vertex carries one page's texels.
+ */
+export function pageArt(mesh: MeshData, layers: ArtLayer[], artVerts: Map<number, number>, tileOf: (x: number, z: number) => string): Map<string, ArtPage> {
+  const { pos, attr, idx } = mesh;
+  const tiles = new Map<string, Map<number, number>>();
+  const owner = new Map<number, string>();
+  const copies = new Map<string, number>();
+  const triangles = idx.length;
+  for (let t = 0; t < triangles; t += 3) {
+    const layer = artVerts.get(idx[t]);
+    if (layer === undefined) continue;
+    const [a, b, c] = [idx[t], idx[t + 1], idx[t + 2]];
+    const key = tileOf((pos[a * 3] + pos[b * 3] + pos[c * 3]) / 3, (pos[a * 3 + 2] + pos[b * 3 + 2] + pos[c * 3 + 2]) / 3);
+    let verts = tiles.get(key);
+    if (!verts) tiles.set(key, (verts = new Map()));
+    for (let k = 0; k < 3; k++) {
+      let v = idx[t + k];
+      const held = owner.get(v);
+      if (held === undefined) owner.set(v, key);
+      else if (held !== key) {
+        const copyKey = `${v}|${key}`;
+        v = copies.get(copyKey) ?? mesh.copyVert(v);
+        copies.set(copyKey, v);
+        owner.set(v, key);
+        idx[t + k] = v;
+      }
+      verts.set(v, layer);
+    }
+  }
+  const pages = new Map<string, ArtPage>();
+  for (const [key, verts] of tiles) {
+    const used = [...new Set(verts.values())];
+    const fields = used.map((l) => ({ w: layers[l].fw, h: layers[l].fh }));
+    // The narrowest power-of-two width that keeps the page no taller than wide (4096 at most).
+    let width = 256;
+    while (width < Math.max(...fields.map((f) => f.w)) + 1) width *= 2;
+    let packed = packFields(fields, width);
+    while (packed.height > width && width < 4096) packed = packFields(fields, (width *= 2));
+    if (packed.height > 4096) throw new Error(`storefront art: tile ${key} needs a ${width}x${packed.height} page`);
+    const bytes = new Uint8Array(width * packed.height);
+    const at = new Map<number, [number, number]>();
+    used.forEach((l, i) => {
+      const [px, py] = packed.place[i];
+      const { field, fw, fh } = layers[l];
+      for (let y = 0; y < fh; y++) bytes.set(field.subarray(y * fw, (y + 1) * fw), (py + y) * width + px);
+      at.set(l, [px, py]);
+    });
+    for (const [v, l] of verts) {
+      const [px, py] = at.get(l)!;
+      attr[v * 4] += px;
+      attr[v * 4 + 1] += py;
+    }
+    pages.set(key, { width, height: packed.height, layers: used.length, bytes });
+  }
+  return pages;
+}
+
+// ---------- the parts ----------
+const FALLBACK_BOARD = '#1e2427';
+const FALLBACK_INK = '#f2eee2';
+const DEFAULT_HEAD = 3.3;
+const WALL_LIFT = 0.04;
+/** The main line of a street-facing sign is at least this tall (cap height, m), width permitting, so it reads from across the street. */
+const MIN_CAP = 0.26;
+const MIN_BLADE_CAP = 0.2;
+const TUBE_WIDTH = 0.025;
+
 /** A local frame on one frontage: along-wall right `d`, outward `n`, sidewalk `g`. */
 interface Frame { ax: number; az: number; dx: number; dz: number; nx: number; nz: number; g: number; t0: number; t1: number }
 
+/** A sign board's faces: its front, or a blade's two ends, and the flags their lettering carries. */
+interface SignFace { flags: number; ends: boolean }
+
+/** Where a sign face's art goes: its top-left corner (world), and right and facing (level unit vectors). */
+interface ArtPlace { x: number; y: number; z: number; rx: number; rz: number; fx: number; fz: number }
+
 class Kit {
   quads = 0;
-  constructor(readonly mesh: MeshData, private readonly atlas: LetterAtlas) {}
+  readonly runs: LetterRun[] = [];
+  readonly layers: ArtLayer[] = [];
+  /** Art quads' vertices and the layer each samples. */
+  readonly artVerts = new Map<number, number>();
+  private readonly layersOf = new Map<ArtPiece[], number[]>();
+
+  constructor(readonly mesh: MeshData, private readonly glyphs: GlyphAtlas) {}
 
   private p(f: Frame, t: number, out: number, y: number): [number, number, number] {
     return [f.ax + f.dx * t + f.nx * out, y, f.az + f.dz * t + f.nz * out];
@@ -310,51 +410,129 @@ class Kit {
     this.quads++;
   }
 
-  /** An axis-aligned (to the frontage) box: along t0..t1, up y0..y1, out o0..o1; no back face. */
-  box(f: Frame, t0: number, t1: number, y0: number, y1: number, o0: number, o1: number, colour: THREE.Color, kind = Facade.Plain + 16) {
+  /**
+   * An axis-aligned (to the frontage) box: along t0..t1, up y0..y1, out o0..o1; no back face. A
+   * sign board's faces (`sign`) are Facade.Lettering board faces, so they light with their letters.
+   */
+  box(f: Frame, t0: number, t1: number, y0: number, y1: number, o0: number, o1: number, colour: THREE.Color, kind = Facade.Plain + 16, sign?: SignFace) {
     const m = this.mesh;
-    const v = (t: number, y: number, o: number) => { const [x, , z] = this.p(f, t, o, 0); return m.vert(x, y, z, colour, 0, 0, 0, kind); };
-    m.quad(v(t0, y0, o1), v(t1, y0, o1), v(t1, y1, o1), v(t0, y1, o1)); // front
-    m.quad(v(t0, y1, o0), v(t0, y1, o1), v(t1, y1, o1), v(t1, y1, o0)); // top
-    m.quad(v(t0, y0, o0), v(t1, y0, o0), v(t1, y0, o1), v(t0, y0, o1)); // bottom
-    m.quad(v(t0, y0, o0), v(t0, y0, o1), v(t0, y1, o1), v(t0, y1, o0)); // left
-    m.quad(v(t1, y0, o1), v(t1, y0, o0), v(t1, y1, o0), v(t1, y1, o1)); // right
+    const vert = (k: number) => (t: number, y: number, o: number) => { const [x, , z] = this.p(f, t, o, 0); return m.vert(x, y, z, colour, 0, 0, 0, k); };
+    const plain = vert(kind);
+    const faced = sign ? vert(Facade.Lettering + 16 * (sign.flags | BOARD_FACE)) : plain;
+    const front = sign && !sign.ends ? faced : plain;
+    const end = sign?.ends ? faced : plain;
+    m.quad(front(t0, y0, o1), front(t1, y0, o1), front(t1, y1, o1), front(t0, y1, o1));
+    m.quad(plain(t0, y1, o0), plain(t0, y1, o1), plain(t1, y1, o1), plain(t1, y1, o0)); // top
+    m.quad(plain(t0, y0, o0), plain(t1, y0, o0), plain(t1, y0, o1), plain(t0, y0, o1)); // bottom
+    m.quad(end(t0, y0, o0), end(t0, y0, o1), end(t0, y1, o1), end(t0, y1, o0)); // left
+    m.quad(end(t1, y0, o1), end(t1, y0, o0), end(t1, y1, o0), end(t1, y1, o1)); // right
     this.quads += 5;
   }
 
   /** Width (m) a line takes at cap height `size`. */
   lineWidth(l: { style: LetterStyle; text: string }, size: number): number {
-    const slot = this.atlas.slots.get(slotKey(l.style, l.text))!;
-    return (size / CAP_SHARE) * (slot[2] / LETTER_SLOT_PX);
+    return this.glyphs.layout(l.style, l.text).width * (size / this.glyphs.cap(l.style));
   }
 
-  /**
-   * One lettered line: a quad centred at (cx, cy, cz) facing (fx, fz), its texels from the atlas.
-   * `bg` is the colour behind the ink; flags: 1 ink glows (neon), 2 the face is lit from behind.
-   */
-  line(l: LetterLine, size: number, cx: number, cy: number, cz: number, fx: number, fz: number, bg: string, flags: number) {
-    const [sx, sy, sw] = this.atlas.slots.get(slotKey(l.style, l.text))!;
-    const h = size / CAP_SHARE;
-    const w = h * (sw / LETTER_SLOT_PX);
-    // Text runs to the right as seen by someone facing the quad: right = (fz, -fx).
-    const rx = fz;
-    const rz = -fx;
-    const ink = colourOf(l.colour);
-    const seed = rgb565(bg) / 1000;
-    const kind = Facade.Lettering + 16 * flags;
+  /** One lettered line centred at (cx, cy, cz), facing (fx, fz): a run of glyphs for its tile. */
+  line(l: LetterLine, size: number, cx: number, cy: number, cz: number, fx: number, fz: number, flags: number) {
+    const run = this.glyphs.layout(l.style, l.text);
+    const em = size / this.glyphs.cap(l.style);
+    const half = (run.width * em) / 2;
+    // Text runs to the right as seen by someone facing it: right = (fz, -fx).
+    this.runs.push({
+      x: cx - fz * half, y: cy - size / 2, z: cz + fx * half, fx, fz, em, ink: l.colour, flags: flags | (l.neon ? NEON_INK : 0),
+      style: l.style, glyphs: run.glyphs, advances: run.advances, cx, cz,
+    });
+  }
+
+  /** A sign's traced art on one face: a quad per colour field, and the neon tubes as geometry. */
+  art(pieces: ArtPiece[], at: ArtPlace, flags: number) {
+    let ids = this.layersOf.get(pieces);
+    if (!ids) {
+      ids = artLayers(pieces).map((l) => this.layers.push(l) - 1);
+      this.layersOf.set(pieces, ids);
+    }
     const m = this.mesh;
-    const vert = (s: number, t: number, u: number, v: number) => m.vert(cx + rx * s, cy + t, cz + rz * s, ink, u, v, seed, kind);
-    m.quad(vert(-w / 2, -h / 2, sx, sy + LETTER_SLOT_PX), vert(w / 2, -h / 2, sx + sw, sy + LETTER_SLOT_PX), vert(w / 2, h / 2, sx + sw, sy), vert(-w / 2, h / 2, sx, sy));
-    this.quads++;
+    ids.forEach((id, i) => {
+      const l = this.layers[id];
+      const out = 0.012 + 0.004 * i;
+      const ink = colourOf(l.colour);
+      const kind = Facade.Lettering + 16 * (flags | ART);
+      const vert = (sx: number, sy: number, u: number, v: number) => {
+        const v0 = m.vert(at.x + at.rx * sx + at.fx * out, at.y - sy, at.z + at.rz * sx + at.fz * out, ink, u, v, 0, kind);
+        this.artVerts.set(v0, id);
+        return v0;
+      };
+      m.quad(vert(l.x, l.y + l.h, 0, l.fh), vert(l.x + l.w, l.y + l.h, l.fw, l.fh), vert(l.x + l.w, l.y, l.fw, 0), vert(l.x, l.y, 0, 0));
+      this.quads++;
+    });
+    for (const p of pieces) {
+      if (p.kind !== 'tube') continue;
+      const r = (p.width ?? TUBE_WIDTH) / 2;
+      const out = 0.015 + r;
+      for (const poly of parsePath(p.d)) {
+        const pts = poly.pts.map(([sx, sy]): [number, number, number] => [at.x + at.rx * sx + at.fx * out, at.y - sy, at.z + at.rz * sx + at.fz * out]);
+        this.tube(pts, poly.closed, r, colourOf(p.colour), at.fx, at.fz);
+      }
+    }
+  }
+
+  /** A neon tube along a polyline in a sign's plane: a square section turned 45°, so a ridge faces the street. */
+  private tube(pts: [number, number, number][], closed: boolean, r: number, colour: THREE.Color, fx: number, fz: number) {
+    const m = this.mesh;
+    const n = pts.length;
+    if (n < 2) return;
+    const ring: number[] = [];
+    for (let i = 0; i < n; i++) {
+      const a = pts[closed ? (i - 1 + n) % n : Math.max(0, i - 1)];
+      const b = pts[closed ? (i + 1) % n : Math.min(n - 1, i + 1)];
+      // Along the tube (in the sign's plane), then across it in the plane: across = facing x along.
+      let tx = b[0] - a[0];
+      let ty = b[1] - a[1];
+      let tz = b[2] - a[2];
+      const tl = Math.hypot(tx, ty, tz) || 1;
+      tx /= tl; ty /= tl; tz /= tl;
+      const sx = -fz * ty;
+      const sy = fz * tx - fx * tz;
+      const sz = fx * ty;
+      const [px, py, pz] = pts[i];
+      ring.push(
+        m.vert(px + fx * r, py, pz + fz * r, colour, 0, 0, 0, Facade.Neon),
+        m.vert(px + sx * r, py + sy * r, pz + sz * r, colour, 0, 0, 0, Facade.Neon),
+        m.vert(px - fx * r, py, pz - fz * r, colour, 0, 0, 0, Facade.Neon),
+        m.vert(px - sx * r, py - sy * r, pz - sz * r, colour, 0, 0, 0, Facade.Neon),
+      );
+    }
+    for (let i = 0; i < (closed ? n : n - 1); i++) {
+      const a = i * 4;
+      const b = ((i + 1) % n) * 4;
+      for (let k = 0; k < 4; k++) {
+        m.quad(ring[a + k], ring[b + k], ring[b + ((k + 1) % 4)], ring[a + ((k + 1) % 4)]);
+        this.quads++;
+      }
+    }
   }
 }
 
-/** Cap heights of a sign's lines, scaled down together so the widest fits `maxWidth`. */
-function fitLines(kit: Kit, lines: LetterLine[], maxWidth: number, fallbackSize: number): number[] {
-  const sizes = lines.map((l) => l.size ?? fallbackSize);
+/** Cap heights of a sign's lines: the main line raised to `floor` if it is smaller, then all scaled down together so the widest fits `maxWidth`. */
+function fitLines(kit: Kit, lines: LetterLine[], maxWidth: number, fallbackSize: number, floor = 0): number[] {
+  let sizes = lines.map((l) => l.size ?? fallbackSize);
+  const main = Math.max(...sizes);
+  if (main < floor) sizes = sizes.map((s) => (s * floor) / main);
   const widest = Math.max(...lines.map((l, i) => kit.lineWidth(l, sizes[i])));
   const k = widest > maxWidth ? maxWidth / widest : 1;
   return sizes.map((s) => s * k);
+}
+
+export interface Drawn {
+  drawn: number;
+  recorded: number;
+  traced: number;
+  quads: number;
+  runs: LetterRun[];
+  layers: ArtLayer[];
+  artVerts: Map<number, number>;
 }
 
 /**
@@ -365,13 +543,14 @@ export function drawStorefronts(
   mesh: MeshData,
   frontages: Frontage[],
   records: Record<string, StorefrontRecord>,
-  atlas: LetterAtlas,
+  glyphs: GlyphAtlas,
   terrain: Float32Array,
   hosts: Map<number, HostInfo>,
-): { drawn: number; recorded: number; quads: number } {
-  const kit = new Kit(mesh, atlas);
+): Drawn {
+  const kit = new Kit(mesh, glyphs);
   let drawn = 0;
   let recorded = 0;
+  let traced = 0;
   mesh.visualOnly(() => {
     for (const fr of frontages) {
       const host = hosts.get(fr.run.host);
@@ -390,15 +569,16 @@ export function drawStorefronts(
       if (host.top - g < 3) continue;
       const f: Frame = { ax: run.ax, az: run.az, dx: run.dx, dz: run.dz, nx, nz, g, t0: fr.t0, t1: fr.t1 };
       const r = records[fr.business.key];
-      drawFrontage(kit, f, fr, r, host.top - g, host.wall);
+      drawFrontage(kit, f, fr, r, host.top - g);
       drawn++;
       if (r) recorded++;
+      if (r?.signs?.some((s) => s.art?.length)) traced++;
     }
   });
-  return { drawn, recorded, quads: kit.quads };
+  return { drawn, recorded, traced, quads: kit.quads, runs: kit.runs, layers: kit.layers, artVerts: kit.artVerts };
 }
 
-function drawFrontage(kit: Kit, f: Frame, fr: Frontage, r: StorefrontRecord | undefined, wallHeight: number, hostWall: string) {
+function drawFrontage(kit: Kit, f: Frame, fr: Frontage, r: StorefrontRecord | undefined, wallHeight: number) {
   const share = f.t1 - f.t0;
   const at = (x: number) => f.t0 + share * x;
   const sf = r?.storefront;
@@ -412,12 +592,11 @@ function drawFrontage(kit: Kit, f: Frame, fr: Frontage, r: StorefrontRecord | un
     const h = sizes.reduce((s, x) => s + x * 1.6, 0.16);
     const w = Math.max(...lines.map((l, i) => kit.lineWidth(l, sizes[i]))) + 0.2;
     const t = (f.t0 + f.t1) / 2;
-    kit.box(f, t - w / 2, t + w / 2, g + 2.3, g + 2.3 + h, WALL_LIFT, 0.09, colourOf(board));
+    kit.box(f, t - w / 2, t + w / 2, g + 2.3, g + 2.3 + h, WALL_LIFT, 0.09, colourOf(board), undefined, { flags: 0, ends: false });
     let y = g + 2.3 + h - 0.08;
     lines.forEach((l, i) => {
       y -= sizes[i] * 0.8;
-      const [cx, , cz] = [f.ax + f.dx * t + f.nx * 0.1, 0, f.az + f.dz * t + f.nz * 0.1];
-      kit.line(l, sizes[i], cx, y, cz, f.nx, f.nz, board, l.neon ? 1 : 0);
+      kit.line(l, sizes[i], f.ax + f.dx * t + f.nx * 0.1, y, f.az + f.dz * t + f.nz * 0.1, f.nx, f.nz, 0);
       y -= sizes[i] * 0.8;
     });
     return;
@@ -426,7 +605,7 @@ function drawFrontage(kit: Kit, f: Frame, fr: Frontage, r: StorefrontRecord | un
   // Shopfront: surround, bulkhead, glass.
   if (sf) {
     // The surround runs up through the sign band, and behind any lettering painted on it.
-    const lettered = (r?.signs ?? []).filter((s) => s.kind === 'channel').map((s) => (s.y ?? head + 0.12) + (s.height ?? s.lines.reduce((a, l) => a + (l.size ?? 0.34) * 1.55, 0)) + 0.25);
+    const lettered = (r?.signs ?? []).filter((s) => s.kind === 'channel').map((s) => (s.y ?? head + 0.12) + (s.height ?? (s.lines ?? []).reduce((a, l) => a + (l.size ?? 0.34) * 1.55, 0)) + 0.25);
     const top = Math.min(Math.max(head + 1.2, ...lettered), wallHeight - 0.3);
     if (sf.surround) kit.panel(f, f.t0 + 0.05, f.t1 - 0.05, g - 0.3, g + top, WALL_LIFT, colourOf(sf.surround), Facade.Plain + 16);
     const glassW = Math.max(1.2, share * Math.min(1, sf.glazing) - 0.3);
@@ -445,9 +624,8 @@ function drawFrontage(kit: Kit, f: Frame, fr: Frontage, r: StorefrontRecord | un
   // Signs: the record's, or the name on a dark fascia board.
   const signs: SignRecord[] = r?.signs?.length
     ? r.signs
-    : [{ kind: 'fascia', lines: [{ text: signName(fr.business.name), style: 'sans', colour: FALLBACK_INK, size: 0.3 }], board: FALLBACK_BOARD, src: 'osm', date: '' }];
-  // Channel letters and wall paint stand on the surround if there is one, else on the building's own wall.
-  for (const s of signs) drawSign(kit, f, s, at(s.at ?? 0.5), head, wallHeight, share, sf?.surround ?? hostWall);
+    : [{ kind: 'fascia', lines: [{ text: signName(fr.business.name), style: 'sans', colour: FALLBACK_INK, size: 0.36 }], board: FALLBACK_BOARD, src: 'osm', date: '' }];
+  for (const s of signs) drawSign(kit, f, s, at(s.at ?? 0.5), head, wallHeight, share);
 
   if (r?.awning && r.awning.type !== 'none') drawAwning(kit, f, r.awning, at(r.awning.from ?? 0.04), at(r.awning.to ?? 0.96), head);
   for (const e of r?.extras ?? []) {
@@ -468,31 +646,39 @@ function drawFrontage(kit: Kit, f: Frame, fr: Frontage, r: StorefrontRecord | un
   }
 }
 
-function drawSign(kit: Kit, f: Frame, s: SignRecord, t: number, head: number, wallHeight: number, share: number, wallBg: string) {
+function drawSign(kit: Kit, f: Frame, s: SignRecord, t: number, head: number, wallHeight: number, share: number) {
   const g = f.g;
-  const board = s.board ?? FALLBACK_BOARD;
-  const flags = (s.lit ? 2 : 0);
+  const lines = s.lines ?? [];
+  const art = s.art?.length ? s.art : null;
+  const [artW, artH] = art ? artSize(art) : [0, 0];
+  const flags = s.lit ? LIT_FACE : 0;
   if (s.kind === 'blade') {
     // Projecting from the wall, lettered on both faces; never lower than a box truck.
-    const maxW = s.width ?? 1.6;
-    const sizes = fitLines(kit, s.lines, maxW - 0.2, 0.32);
+    const maxW = s.width ?? (art ? artW : 1.6);
+    const sizes = lines.length ? fitLines(kit, lines, maxW - 0.2, 0.32, MIN_BLADE_CAP) : [];
     const textH = sizes.reduce((a, x) => a + x * 1.55, 0);
-    const width = s.width ?? Math.max(...s.lines.map((l, i) => kit.lineWidth(l, sizes[i]))) + 0.3;
-    const height = s.height ?? textH + 0.3;
+    const width = s.width ?? (art ? artW : Math.max(...lines.map((l, i) => kit.lineWidth(l, sizes[i]))) + 0.3);
+    const height = s.height ?? (art ? artH : textH + 0.3);
     const y0 = g + Math.max(3.0, Math.min(s.y ?? head + 0.2, wallHeight - height - 0.3));
     const o0 = 0.3;
     const o1 = o0 + width;
     // The board in the wall's own frame: its faces look along ±d.
-    kit.box(f, t - 0.06, t + 0.06, y0, y0 + height, o0, o1, colourOf(board));
+    if (s.board || !art) kit.box(f, t - 0.06, t + 0.06, y0, y0 + height, o0, o1, colourOf(s.board ?? FALLBACK_BOARD), undefined, { flags, ends: true });
     kit.box(f, t - 0.025, t + 0.025, y0 + height - 0.1, y0 + height - 0.05, 0.02, o0, colourOf('#2b2b2b'));
     const oc = (o0 + o1) / 2;
     for (const side of [1, -1]) {
-      const cx = f.ax + f.dx * (t + side * 0.075) + f.nx * oc;
-      const cz = f.az + f.dz * (t + side * 0.075) + f.nz * oc;
+      const fx = f.dx * side;
+      const fz = f.dz * side;
+      const cx = f.ax + f.dx * (t + side * 0.06) + f.nx * oc;
+      const cz = f.az + f.dz * (t + side * 0.06) + f.nz * oc;
+      if (art) {
+        // Right as seen facing this face: (fz, -fx); the art's origin is the board face's top-left.
+        kit.art(art, { x: cx - fz * (width / 2), y: y0 + height, z: cz + fx * (width / 2), rx: fz, rz: -fx, fx, fz }, flags);
+      }
       let y = y0 + height / 2 + textH / 2;
-      s.lines.forEach((l, i) => {
+      lines.forEach((l, i) => {
         y -= sizes[i] * 0.775;
-        kit.line(l, sizes[i], cx, y, cz, f.dx * side, f.dz * side, board, flags | (l.neon ? 1 : 0));
+        kit.line(l, sizes[i], cx + fx * 0.015, y, cz + fz * 0.015, fx, fz, flags);
         y -= sizes[i] * 0.775;
       });
     }
@@ -510,10 +696,10 @@ function drawSign(kit: Kit, f: Frame, s: SignRecord, t: number, head: number, wa
   const window = s.kind === 'window';
   const flat = s.kind === 'channel' || window;
   const maxW = Math.min(s.width ?? share - 0.4, share - 0.2);
-  const sizes = fitLines(kit, s.lines, maxW - (flat ? 0 : 0.3), window ? 0.16 : 0.34);
+  const sizes = lines.length ? fitLines(kit, lines, maxW - (flat ? 0 : 0.3), window ? 0.18 : 0.34, window ? 0 : MIN_CAP) : [];
   const textH = sizes.reduce((a, x) => a + x * 1.55, 0);
-  const width = s.width ?? Math.min(share - 0.2, Math.max(...s.lines.map((l, i) => kit.lineWidth(l, sizes[i]))) + (flat ? 0 : 0.4));
-  const height = s.height ?? textH + (flat ? 0 : 0.25);
+  const width = s.width ?? (art ? artW : Math.min(share - 0.2, Math.max(...lines.map((l, i) => kit.lineWidth(l, sizes[i]))) + (flat ? 0 : 0.4)));
+  const height = s.height ?? (art ? artH : textH + (flat ? 0 : 0.25));
   // A sign may stand up past a low building's parapet, as Big Mario's box does.
   const y0 = g + Math.min(s.y ?? (window ? head - height - 0.3 : head + 0.12), wallHeight + 0.8 - height);
   const half = width / 2;
@@ -521,20 +707,23 @@ function drawSign(kit: Kit, f: Frame, s: SignRecord, t: number, head: number, wa
   let face = 0.1;
   if (!flat) {
     const depth = s.kind === 'box' || s.kind === 'marquee' ? 0.25 : 0.08;
-    kit.box(f, tc - half, tc + half, y0, y0 + height, WALL_LIFT, WALL_LIFT + depth, colourOf(board));
+    kit.box(f, tc - half, tc + half, y0, y0 + height, WALL_LIFT, WALL_LIFT + depth, colourOf(s.board ?? FALLBACK_BOARD), undefined, { flags, ends: false });
     face = WALL_LIFT + depth + 0.03;
   } else if (window) {
     face = 0.12;
-    // A painted window panel behind the lettering (Linda's disc), when the record sizes one.
-    if (s.board && s.width) kit.panel(f, tc - half, tc + half, y0, y0 + height, face - 0.015, colourOf(s.board), Facade.Plain + 16);
+    // A painted window panel behind the lettering (a disc, a backing card), when the record sizes one.
+    if (s.board && (s.width || art)) kit.panel(f, tc - half, tc + half, y0, y0 + height, face - 0.015, colourOf(s.board), Facade.Lettering + 16 * (flags | BOARD_FACE));
   }
-  const bg = window && !s.board ? GLASS_BG : s.kind === 'channel' ? wallBg : board;
   const cx = f.ax + f.dx * tc + f.nx * face;
   const cz = f.az + f.dz * tc + f.nz * face;
+  if (art) {
+    // Right as seen from the street is d; the art's origin is the sign face's top-left.
+    kit.art(art, { x: cx - f.dx * half, y: y0 + height, z: cz - f.dz * half, rx: f.dx, rz: f.dz, fx: f.nx, fz: f.nz }, flags);
+  }
   let y = y0 + height / 2 + textH / 2;
-  s.lines.forEach((l, i) => {
+  lines.forEach((l, i) => {
     y -= sizes[i] * 0.775;
-    kit.line(l, sizes[i], cx, y, cz, f.nx, f.nz, bg, flags | (l.neon ? 1 : 0));
+    kit.line(l, sizes[i], cx, y, cz, f.nx, f.nz, flags);
     y -= sizes[i] * 0.775;
   });
   if (s.tube) {
@@ -579,6 +768,6 @@ function drawAwning(kit: Kit, f: Frame, a: AwningRecord, t0: number, t1: number,
     const size = Math.min(valH * 0.55, a.valance.size ?? valH * 0.55);
     const sizes = fitLines(kit, [a.valance], t1 - t0 - 0.2, size);
     const tc = (t0 + t1) / 2;
-    kit.line(a.valance, sizes[0], f.ax + f.dx * tc + f.nx * (AWNING_DEPTH + 0.03), yOut - valH / 2, f.az + f.dz * tc + f.nz * (AWNING_DEPTH + 0.03), f.nx, f.nz, a.stripe ? '#808080' : (a.colour ?? '#6b2a2a'), 0);
+    kit.line(a.valance, sizes[0], f.ax + f.dx * tc + f.nx * (AWNING_DEPTH + 0.03), yOut - valH / 2, f.az + f.dz * tc + f.nz * (AWNING_DEPTH + 0.03), f.nx, f.nz, 0);
   }
 }

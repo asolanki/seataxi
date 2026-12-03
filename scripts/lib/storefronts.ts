@@ -14,19 +14,11 @@
  */
 import { pointInRing, ringBounds, signedArea, type OsmData, type Ring, type Tags } from './mapdata.ts';
 
-// ---------- the corridors ----------
-/** Commercial corridors whose businesses get frontages (lon/lat boxes). Add a corridor here. */
-export const CORRIDORS: { name: string; south: number; west: number; north: number; east: number }[] = [
-  { name: 'Pike/Pine', south: 47.6105, west: -122.3295, north: 47.6205, east: -122.3115 },
-  // Broadway E north of the Pike/Pine box: the Broadway Market block and its neighbours.
-  { name: 'Broadway', south: 47.6205, west: -122.3225, north: 47.6245, east: -122.3195 },
-];
-/** The hand-recorded pilot blocks (address ranges on one street, both sides). */
-export const PILOTS = [
-  { name: 'E Pike, Broadway to 11th', street: 'East Pike Street', from: 900, to: 1099 },
-  { name: "E Pine 700 block (Linda's)", street: 'East Pine Street', from: 700, to: 799 },
-  { name: 'Broadway Market block', street: 'Broadway East', from: 400, to: 499 },
-];
+// ---------- the zones ----------
+/** A lon/lat box of a commercial zone (scripts/data/storefronts/<zone>.json `boxes`). */
+export interface ZoneBox { south: number; west: number; north: number; east: number }
+/** A named address range on one street, both sides, that the match report breaks out. */
+export interface ZoneBlock { name: string; street: string; from: number; to: number }
 
 const AMENITIES = new RegExp(
   '^(restaurant|bar|cafe|fast_food|nightclub|pub|ice_cream|biergarten|bank|pharmacy|theatre|cinema|public_bath|dentist|clinic|doctors|' +
@@ -41,7 +33,7 @@ export const isBusiness = (t: Tags) =>
     LEISURE.test(t.leisure ?? '') || /^(hotel|gallery|museum|hostel)$/.test(t.tourism ?? ''));
 
 export interface Business {
-  /** `n<id>` or `w<id>`: the storefronts.json key. */
+  /** `n<id>` or `w<id>`: the look record's key in its zone file. */
   key: string;
   name: string;
   /** amenity / shop / craft value. */
@@ -54,7 +46,8 @@ export interface Business {
   level: number;
   /** OSM `check_date`, or '' when the element was never re-surveyed. */
   checked: string;
-  corridor: string;
+  /** The zone whose box holds it. */
+  zone: string;
 }
 
 /** Normalised street name: "E Pike St" and "East Pike Street" compare equal. */
@@ -72,16 +65,16 @@ function levelOf(t: Tags): number {
   return Number.isFinite(unit) && unit >= 200 ? 1 : 0;
 }
 
-export function collectBusinesses(osm: OsmData): Business[] {
+/** Every named business inside a zone's boxes, tagged with its zone. */
+export function collectBusinesses(osm: OsmData, zones: { zone: string; boxes: ZoneBox[] }[]): Business[] {
   const out: Business[] = [];
-  const inCorridor = (lon: number, lat: number) => CORRIDORS.find((c) => lat >= c.south && lat <= c.north && lon >= c.west && lon <= c.east);
   const push = (key: string, t: Tags, x: number, z: number, lon: number, lat: number) => {
-    const corridor = inCorridor(lon, lat);
-    if (!corridor || !isBusiness(t)) return;
+    const zone = zones.find((zn) => zn.boxes.some((c) => lat >= c.south && lat <= c.north && lon >= c.west && lon <= c.east));
+    if (!zone || !isBusiness(t)) return;
     out.push({
       key, name: t.name, kind: t.amenity ?? t.shop ?? t.craft ?? t.office ?? t.leisure ?? t.tourism ?? '', x, z,
       street: t['addr:street'] ?? '', number: parseInt(t['addr:housenumber'] ?? '', 10) || 0, level: levelOf(t),
-      checked: t.check_date ?? '', corridor: corridor.name,
+      checked: t.check_date ?? '', zone: zone.zone,
     });
   };
   for (const [id, t] of osm.nodeTags) {

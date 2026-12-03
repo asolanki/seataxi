@@ -397,8 +397,14 @@ export function layoutText(font: Font, text: string, fontName: string): TextLayo
   return { text, glyphs, xs, width: pen };
 }
 
+/** What fillText draws into: a coverage raster, or anything else that takes lines and quadratics in pixels. */
+export interface OutlineSink {
+  line(x0: number, y0: number, x1: number, y1: number): void;
+  quad(x0: number, y0: number, cx: number, cy: number, x1: number, y1: number): void;
+}
+
 /** Accumulate a laid-out line into `raster`, its pen origin at (left, baseline) px, `scale` px per font unit. */
-export function fillText(raster: Raster, font: Font, layout: TextLayout, left: number, baseline: number, scale: number) {
+export function fillText(raster: OutlineSink, font: Font, layout: TextLayout, left: number, baseline: number, scale: number) {
   layout.glyphs.forEach((glyph, g) => {
     const ox = left + layout.xs[g] * scale;
     for (const { pts, on } of font.outline(glyph)) {

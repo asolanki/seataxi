@@ -50,7 +50,8 @@ import { buildFarField, FAR_CACHE_FILES, type FarBlock, type FarLayer } from './
 import { buildRegion, REG_X0, REG_X1, REG_Z0, REG_Z1, type RegionBuild } from './lib/highways.ts';
 import { buildVectorMap, type VectorField, type VectorMapInput } from './lib/mapvector.ts';
 import { buildSignAtlas } from './lib/signatlas.ts';
-import { buildLetterAtlas, drawStorefronts, letteringOf, loadRecords, lookCredit, matchOverrides, wallColoursOf } from './lib/storefrontkit.ts';
+import { buildGlyphAtlas } from './lib/glyphatlas.ts';
+import { drawStorefronts, loadZones, lookCredit, matchOverrides, packRuns, pageArt, wallColoursOf, type ArtPage, type LetterRun } from './lib/storefrontkit.ts';
 import { collectBusinesses, matchFrontages, namedStreets } from './lib/storefronts.ts';
 import { placeSitters } from './lib/sitters.ts';
 import { buildStadiums, onStadiumSite, type StadiumBuild } from './lib/stadiums.ts';
@@ -268,6 +269,10 @@ interface TileHeader {
    * cell out): COLLISION_WORDS Int32 per trimesh collider, like `collision`.
    */
   groundCollision?: Section;
+  /** Storefront lettering runs (storefrontkit.ts packRuns; src/lettering.ts reads them). */
+  letters?: { lines: number; origin: Section; line: Section; ink: Section; kind: Section; glyph: Section };
+  /** The tile's traced-sign fields, one byte per texel (storefrontkit.ts pageArt). */
+  art?: Section & { width: number; height: number };
 }
 
 /** One tile's 2 m terrain crop, in detail-grid cells plus its world origin. */
@@ -582,7 +587,9 @@ function packTile(
   quant: { y0: number; yScale: number },
   ground: Uint8Array,
   holes: Uint8Array | null,
-): { payload: Buffer; collisionBytes: number } {
+  runs: LetterRun[] | undefined,
+  art: ArtPage | undefined,
+): { payload: Buffer; collisionBytes: number; letterBytes: number } {
   const writer = new BinWriter();
   const header: TileHeader = { id, x: i * TILE, z: j * TILE, layers: {} };
   for (const name of CORE_LAYERS) {
@@ -679,11 +686,22 @@ function packTile(
     header.field = { ...writer.add('field', field), cols, rows };
     header.kind = { ...writer.add('kind', kind), cols, rows };
   }
+  // Storefront lettering (a few bytes a letter) and the traced signs' art page.
+  let letterBytes = 0;
+  if (runs?.length) {
+    const p = packRuns(runs);
+    letterBytes = p.origin.byteLength + p.line.byteLength + p.ink.byteLength + p.kind.byteLength + p.glyph.byteLength;
+    header.letters = {
+      lines: runs.length, origin: writer.add('letters.origin', p.origin), line: writer.add('letters.line', p.line),
+      ink: writer.add('letters.ink', p.ink), kind: writer.add('letters.kind', p.kind), glyph: writer.add('letters.glyph', p.glyph),
+    };
+  }
+  if (art) header.art = { ...writer.add('art', art.bytes), width: art.width, height: art.height };
   const head = Buffer.from(JSON.stringify(header));
   const prefix = Buffer.alloc(4);
   prefix.writeUInt32LE(head.length, 0);
   const pad = Buffer.alloc((4 - ((4 + head.length) % 4)) % 4);
-  return { payload: Buffer.concat([prefix, head, pad, writer.buffer()]), collisionBytes };
+  return { payload: Buffer.concat([prefix, head, pad, writer.buffer()]), collisionBytes, letterBytes };
 }
 
 async function main() {
@@ -828,11 +846,11 @@ async function main() {
       if (f.data) matched++;
     }
   }
-  // Corridor storefronts (scripts/lib/storefronts.ts): every named business on its own frontage, its
-  // sign, awning and shopfront from scripts/data/storefronts.json where it has a look record.
-  const looks = loadRecords();
-  if (looks.problems.length) throw new Error(`scripts/data/storefronts.json:\n  ${looks.problems.join('\n  ')}`);
-  const businesses = collectBusinesses(osm);
+  // Commercial-zone storefronts (scripts/lib/storefronts.ts): every named business on its own
+  // frontage, its sign, awning and shopfront from its zone's look records (scripts/data/storefronts/).
+  const looks = loadZones();
+  if (looks.problems.length) throw new Error(`scripts/data/storefronts/:\n  ${looks.problems.join('\n  ')}`);
+  const businesses = collectBusinesses(osm, looks.zones);
   const fronts = matchFrontages(businesses, outlines, namedStreets(osm), matchOverrides(looks.records));
   // Named shops from the POI passes: their buildings get shopfronts and painted signs, unless the
   // business now has its own frontage.
@@ -843,11 +861,21 @@ async function main() {
     (f) => skip.has(f.tags.name ?? '') || onStadiumSite(...ringCentroid(f.outer)), shopSigns,
     new Set(fronts.frontages.map((f) => f.run.host)), wallColoursOf(fronts.frontages, looks.records),
   );
-  const letterAtlas = buildLetterAtlas(letteringOf(fronts.frontages, looks.records));
-  const kit = drawStorefronts(buildings.mesh, fronts.frontages, looks.records, letterAtlas, terrain, buildings.hosts);
+  const glyphAtlas = buildGlyphAtlas();
+  const kit = drawStorefronts(buildings.mesh, fronts.frontages, looks.records, glyphAtlas, terrain, buildings.hosts);
+  // Lettering rides in the tile holding the middle of its line; traced fields in their tile's art page.
+  const artPages = pageArt(buildings.mesh, kit.layers, kit.artVerts, tileKey);
+  const tileRuns = new Map<string, LetterRun[]>();
+  for (const run of kit.runs) {
+    const key = tileKey(run.cx, run.cz);
+    const list = tileRuns.get(key);
+    if (list) list.push(run);
+    else tileRuns.set(key, [run]);
+  }
   console.log(
-    `storefronts: ${businesses.length} corridor businesses, ${fronts.frontages.length} on a frontage, ${fronts.skipped.length} skipped as duplicates; ` +
-      `${kit.drawn} drawn (${kit.recorded} from look records), ${kit.quads} quads; ${letterAtlas.summary}`,
+    `storefronts: ${businesses.length} businesses in ${looks.zones.length} zones, ${fronts.frontages.length} on a frontage, ${fronts.skipped.length} skipped as duplicates; ` +
+      `${kit.drawn} drawn (${kit.recorded} from look records, ${kit.traced} with traced signs), ${kit.quads} quads, ` +
+      `${kit.runs.length} lettering lines of ${kit.runs.reduce((n, r) => n + r.glyphs.length, 0)} glyphs, ${kit.layers.length} art fields on ${artPages.size} tile pages; ${glyphAtlas.summary}`,
   );
   // People sitting on the pilot blocks' sidewalks (sitters.ts); the runtime rolls who is there.
   const sitters = placeSitters(fronts.frontages, terrain, streetIndex);
@@ -1111,15 +1139,33 @@ async function main() {
     if (packed) for (const rec of packed.tiles) cells.add(rec.key);
   }
   for (const key of corePieces.keys()) cells.add(key);
+  for (const key of [...tileRuns.keys(), ...artPages.keys()]) cells.add(key);
   const cellsSorted = [...cells].map((key) => key.split(',').map(Number)).sort((a, b) => a[1] - b[1] || a[0] - b[0]);
   const tileList: { id: string; x: number; z: number; bytes: number; terrain?: { x: number; z: number; cols: number; rows: number } }[] = [];
   let tileGzTotal = 0;
   let tileTerrainRaw = 0;
   let tileCollisionBytes = 0;
+  const letterTiles: string[] = [];
+  let letterRaw = 0;
+  let letterGz = 0;
+  let artGz = 0;
   for (const [i, j] of cellsSorted) {
     const id = `x${i}z${j}`;
-    const { payload, collisionBytes } = packTile(id, i, j, layerPacks, corePieces.get(`${i},${j}`), streetField, heights, { y0, yScale }, ground, i90?.holes ?? null);
+    const runs = tileRuns.get(`${i},${j}`);
+    const art = artPages.get(`${i},${j}`);
+    const { payload, collisionBytes, letterBytes } = packTile(id, i, j, layerPacks, corePieces.get(`${i},${j}`), streetField, heights, { y0, yScale }, ground, i90?.holes ?? null, runs, art);
     tileCollisionBytes += collisionBytes;
+    if (runs || art) {
+      // What lettering and traced art cost this tile on the wire, gzipped on their own.
+      const p = runs ? packRuns(runs) : null;
+      const runGz = p ? gzipSync(Buffer.concat([p.origin, p.line, p.ink, p.kind, p.glyph].map((a) => Buffer.from(a.buffer, a.byteOffset, a.byteLength))), { level: 9 }).length : 0;
+      const pageGz = art ? gzipSync(art.bytes, { level: 9 }).length : 0;
+      letterRaw += letterBytes;
+      letterGz += runGz;
+      artGz += pageGz;
+      letterTiles.push(`${id} ${runs?.length ?? 0} lines/${runs?.reduce((n, r) => n + r.glyphs.length, 0) ?? 0} glyphs ${(runGz / 1024).toFixed(1)} KB` +
+        (art ? `, art ${art.width}x${art.height} (${art.layers} fields) ${(pageGz / 1024).toFixed(1)} KB` : ''));
+    }
     const gz = gzipSync(payload, { level: 9 });
     await writeFile(new URL(`${id}.bin`, tileDir), payload);
     await writeFile(new URL(`${id}.bin.gz`, tileDir), gz);
@@ -1131,6 +1177,7 @@ async function main() {
     tileList.push({ id, x: i * TILE, z: j * TILE, bytes: gz.length, ...(terrain ? { terrain } : {}) });
     tileGzTotal += gz.length;
   }
+  console.log(`storefront lettering in tiles: ${(letterRaw / 1024).toFixed(0)} KB raw, ${(letterGz / 1024).toFixed(0)} KB gzip; art pages ${(artGz / 1024).toFixed(0)} KB gzip; ${letterTiles.join('; ')}`);
 
   const coreBytes = core.buffer();
   const farBytes = farBin.buffer();
@@ -1166,8 +1213,8 @@ async function main() {
     tables: { ...tables.meta, sections: tablesBin.sections, bytes: tablesBytes.length },
     signs,
     signAtlas: signAtlas.atlas,
-    // The storefront lettering atlas (storefronts.bin): the building mesh carries each glyph quad's texels.
-    storefrontAtlas: { width: letterAtlas.width, height: letterAtlas.height },
+    // The storefront glyph atlas (glyphs.bin): where each character's field sits, per sign font.
+    glyphs: glyphAtlas.meta,
     sitters: sitters.spots,
     parkProps,
     neighborhoods: NEIGHBORHOODS,
@@ -1181,7 +1228,7 @@ async function main() {
       : null,
     // Building heights, roofs and colours (buildings.bin): USGS 3DEP lidar and USDA NAIP are public
     // domain; King County lets its assessor data be copied and redistributed but not sold.
-    attribution: `© OpenStreetMap contributors (ODbL) · Elevation: USGS 3DEP${measured ? ' · Buildings: USGS 3DEP lidar, USDA NAIP, King County Assessor' : ''}${lookCredit(looks.sources)}`,
+    attribution: `© OpenStreetMap contributors (ODbL) · Elevation: USGS 3DEP${measured ? ' · Buildings: USGS 3DEP lidar, USDA NAIP, King County Assessor' : ''}${lookCredit(looks.zones)}`,
   };
 
   const json = Buffer.from(JSON.stringify(meta));
@@ -1218,8 +1265,8 @@ async function main() {
   await writeFile(new URL('signs.bin', OUT_DIR), signAtlas.bytes);
   await writeFile(new URL('signs.bin.gz', OUT_DIR), signAtlas.gzip);
   console.log(signAtlas.summary);
-  await writeFile(new URL('storefronts.bin', OUT_DIR), letterAtlas.bytes);
-  await writeFile(new URL('storefronts.bin.gz', OUT_DIR), letterAtlas.gzip);
+  await writeFile(new URL('glyphs.bin', OUT_DIR), glyphAtlas.bytes);
+  await writeFile(new URL('glyphs.bin.gz', OUT_DIR), glyphAtlas.gzip);
 
   const mb = (n: number) => (n / 1e6).toFixed(2);
   const sectionMb = (section: Section) => {
