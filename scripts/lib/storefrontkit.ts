@@ -100,7 +100,13 @@ export interface StorefrontRecord {
   vision?: string[];
   notes?: string;
 }
-export interface SourceRecord { title: string; url: string; author?: string; licence: string; date: string; /** Direct image URL (tracing and review crops). */ image?: string }
+export interface SourceRecord {
+  title: string; url: string; author?: string; licence: string; date: string;
+  /** Direct image URL (tracing and review crops). */
+  image?: string;
+  /** A Mapillary image id: the review sheet looks up its current 2048 px image (Mapillary's image URLs expire). */
+  mapillary?: string;
+}
 
 /** One zone file: scripts/data/storefronts/<zone>.json. */
 export interface ZoneFile {
@@ -171,7 +177,7 @@ export function loadZones(): Looks {
             }
           });
         }
-        if (s.artFrom && !z.sources[s.artFrom.src]?.image) problems.push(`${where}: sign ${i} artFrom cites ${s.artFrom.src}, which has no image`);
+        if (s.artFrom && !z.sources[s.artFrom.src]?.image && !z.sources[s.artFrom.src]?.mapillary) problems.push(`${where}: sign ${i} artFrom cites ${s.artFrom.src}, which has no image`);
       });
       if (r.awning) {
         sourced('awning', r.awning);
@@ -633,10 +639,12 @@ function drawFrontage(kit: Kit, f: Frame, fr: Frontage, r: StorefrontRecord | un
     kit.panel(f, g0, g0 + glassW, g + bh, g + head, 0.08, colourOf(sf.frame), kind, 0, glassW, 0, H, seed);
   }
 
-  // Signs: the record's, or the name on a dark fascia board.
+  // Signs: the record's, or (unless its awning carries the name) the name on a dark fascia board.
   const signs: SignRecord[] = r?.signs?.length
     ? r.signs
-    : [{ kind: 'fascia', lines: [{ text: signName(fr.business.name), style: 'sans', colour: FALLBACK_INK, size: 0.36 }], board: FALLBACK_BOARD, src: 'osm', date: '' }];
+    : r?.awning?.valance && r.awning.type !== 'none'
+      ? []
+      : [{ kind: 'fascia', lines: [{ text: signName(fr.business.name), style: 'sans', colour: FALLBACK_INK, size: 0.36 }], board: FALLBACK_BOARD, src: 'osm', date: '' }];
   for (const s of signs) drawSign(kit, f, s, at(s.at ?? 0.5), head, wallHeight, share);
 
   if (r?.awning && r.awning.type !== 'none') drawAwning(kit, f, r.awning, at(r.awning.from ?? 0.04), at(r.awning.to ?? 0.96), head);

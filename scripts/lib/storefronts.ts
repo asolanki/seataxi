@@ -94,7 +94,7 @@ export function collectBusinesses(osm: OsmData, zones: { zone: string; boxes: Zo
 }
 
 // ---------- frontage matching ----------
-export interface HostOutline { id: number; outer: Ring }
+export interface HostOutline { id: number; outer: Ring; tags?: Tags }
 export interface NamedStreet { name: string; pts: [number, number][] }
 
 /**
@@ -128,12 +128,20 @@ export interface Frontage {
 export interface Unmatched { business: Business; reason: string }
 
 const NEAR_HOST = 6;
+/** A business with no building within NEAR_HOST m takes the building that carries its own address, this near. */
+const ADDRESS_REACH = 40;
 const FACING_REACH = 26;
+/** A wall faces a street when the street lies within this of its outward normal (cos, ~32°)... */
+const FACING_COS = 0.85;
+/** ...or, when none of the host's walls does, within this (~49°): a grid-aligned block on a diagonal street (Olive Way, Madison). */
+const DIAGONAL_COS = 0.65;
 const MIN_WALL = 1.5;
 /** Walls meeting the run's first wall at less than this turn continue the run. */
 const RUN_TURN = Math.cos((12 * Math.PI) / 180);
 /** One tenant's share never exceeds this, centred on its door: OSM lists only some of a long block's shops. */
 const MAX_SHARE = 16;
+/** Neighbouring ground-floor doors on one run sit at least this far apart (a narrow shop's width), room permitting. */
+const MIN_DOOR_GAP = 3.5;
 
 /** What a look record says about matching: a duplicate OSM point, a basement bar, a known frontage width. */
 export interface FrontageOverride { skip?: string; secondary?: boolean; width?: number }
@@ -179,6 +187,31 @@ function nearestOnPolyline(pts: [number, number][], x: number, z: number): { d: 
   return best;
 }
 
+/**
+ * The buildings a business may front: every outline, and every building:part that is also tagged
+ * a building and stands in no outline (King County's blocks tagged `building=retail` +
+ * `building:part=yes`, like the Harvard Market under the Broadway QFC): those are drawn as
+ * buildings of their own.
+ */
+export function frontageHosts(outlines: HostOutline[], parts: HostOutline[]): HostOutline[] {
+  const grid = new Grid<HostOutline & { minX: number; minZ: number; maxX: number; maxZ: number }>(60);
+  for (const o of outlines) {
+    const b = ringBounds(o.outer);
+    grid.add(b.minX, b.minZ, b.maxX, b.maxZ, { ...o, ...b });
+  }
+  const standalone = parts.filter((p) => {
+    if (!p.tags?.building || p.tags.building === 'no') return false;
+    const n = p.outer.length;
+    const cx = p.outer.reduce((s, q) => s + q[0], 0) / n;
+    const cz = p.outer.reduce((s, q) => s + q[1], 0) / n;
+    for (const o of grid.near(cx, cz, 0)) {
+      if (cx >= o.minX && cx <= o.maxX && cz >= o.minZ && cz <= o.maxZ && pointInRing(cx, cz, o.outer)) return false;
+    }
+    return true;
+  });
+  return [...outlines, ...standalone];
+}
+
 /** Named street centrelines from OSM (any highway with a name, sidewalks and paths aside). */
 export function namedStreets(osm: OsmData): NamedStreet[] {
   const out: NamedStreet[] = [];
@@ -215,9 +248,9 @@ export function matchFrontages(
     return false;
   };
   const runsOf = new Map<string, WallRun[]>();
-  /** The host's wall runs facing `street` (key), nearest first. */
-  const facingRuns = (host: HostOutline, street: string): WallRun[] => {
-    const cacheKey = `${host.id}|${street}`;
+  /** The host's wall runs facing `street` (key) within `minCos` of square, nearest first. */
+  const facingRuns = (host: HostOutline, street: string, minCos = FACING_COS): WallRun[] => {
+    const cacheKey = `${host.id}|${street}|${minCos}`;
     const cached = runsOf.get(cacheKey);
     if (cached) return cached;
     const ring = signedArea(host.outer) < 0 ? host.outer : host.outer.slice().reverse();
@@ -248,7 +281,7 @@ export function matchFrontages(
         }
         if (near.d > FACING_REACH) continue;
         const cos = ((near.qx - px) * nx + (near.qz - pz) * nz) / (near.d || 1);
-        if (cos < 0.85) continue;
+        if (cos < minCos) continue;
         if (insideOther(px + nx * 1.2, pz + nz * 1.2, host.id)) continue;
         ok++;
         dist += near.d;
@@ -340,9 +373,20 @@ export function matchFrontages(
         }
       }
     }
-    if (!host) { unmatched.push({ business: b, reason: 'no building within 6 m' }); continue; }
-    // Its own street first; without addr:street (or with no wall on it), the nearest named street the host faces.
-    let run: WallRun | undefined = b.street ? facingRuns(host, streetKey(b.street))[0] : undefined;
+    if (!host && b.street && b.number) {
+      // Drawn far out on the sidewalk or in the street: the building that carries its address.
+      const street = streetKey(b.street);
+      let nearest = ADDRESS_REACH;
+      for (const h of hosts.near(b.x, b.z, ADDRESS_REACH)) {
+        if (+(h.tags?.['addr:housenumber'] ?? NaN) !== b.number || streetKey(h.tags?.['addr:street'] ?? '') !== street) continue;
+        const d = nearestOnPolyline([...h.outer, h.outer[0]], b.x, b.z).d;
+        if (d < nearest) { nearest = d; host = h; }
+      }
+    }
+    if (!host) { unmatched.push({ business: b, reason: `no building within ${NEAR_HOST} m` }); continue; }
+    // Its own street first (squarely, else at a diagonal street's angle); without addr:street (or
+    // with no wall on it), the nearest named street the host faces.
+    let run: WallRun | undefined = b.street ? (facingRuns(host, streetKey(b.street))[0] ?? facingRuns(host, streetKey(b.street), DIAGONAL_COS)[0]) : undefined;
     if (!run) {
       const names = new Set([...streetGrid.near(b.x, b.z, FACING_REACH + 20)].map((s) => streetKey(s.name)));
       const options = [...names].flatMap((s) => facingRuns(host!, s).map((r) => ({ r, d: Math.abs((b.x - r.ax) * -r.dz + (b.z - r.az) * r.dx) })));
@@ -362,7 +406,7 @@ export function matchFrontages(
   }
   for (const [run, list] of byRun) {
     const ground = list.filter((f) => !f.secondary);
-    // Two OSM points at one door (a renamed shop left behind): they share it.
+    // Two OSM points at one door keep their order by address.
     ground.sort((a, b) => a.door - b.door || a.business.number - b.business.number);
     const numbered = ground.filter((f) => f.business.number);
     const rising = numbered.length > 1 && numbered[numbered.length - 1].business.number >= numbered[0].business.number;
@@ -375,6 +419,11 @@ export function matchFrontages(
         ground.splice(0, ground.length, ...byNumber);
       }
     }
+    // Doors closer than a shop's width (points drawn deep inside a mall block, or bunched on the
+    // sidewalk) spread apart along the run, keeping their order, until each has its own share.
+    const gap = Math.min(MIN_DOOR_GAP, run.length / Math.max(1, ground.length));
+    for (let i = 0; i < ground.length; i++) ground[i].door = Math.max(ground[i].door, i ? ground[i - 1].door + gap : gap / 2);
+    for (let i = ground.length - 1; i >= 0; i--) ground[i].door = Math.min(ground[i].door, i + 1 < ground.length ? ground[i + 1].door - gap : run.length - gap / 2);
     ground.forEach((f, i) => {
       const share = Math.min(MAX_SHARE, overrides[f.business.key]?.width ?? MAX_SHARE);
       const lo = i > 0 ? (ground[i - 1].door + f.door) / 2 : 0;

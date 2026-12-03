@@ -1275,7 +1275,8 @@ export function buildBuildings(
     const recorded = wallColours.get(s.f.id);
     if (recorded) style.wall = new THREE.Color(recorded);
     const facade = extrude(mesh, s, terrain, streets, style, signed.get(s.f.id), storefrontHosts.has(s.f.id));
-    if (!s.f.tags['building:part']) {
+    // Outlines, and parts tagged buildings themselves (a storefront host when no outline holds them: frontageHosts).
+    if (!s.f.tags['building:part'] || (s.f.tags.building && s.f.tags.building !== 'no')) {
       hosts.set(s.f.id, { top: Math.max(s.top, hosts.get(s.f.id)?.top ?? -Infinity), skip: !!s.passage || s.overhead });
     }
     if (facade === Facade.House) houses++;
