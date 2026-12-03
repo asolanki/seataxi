@@ -37,7 +37,7 @@ Fix a single odd case with the record's `match`, not the rules.
 ## The record
 
 - `match`: `skip` (a duplicate OSM point, with why), `secondary` (basement or upstairs: a plaque by the door),
-  `width` (the frontage's real width, m).
+  `width` (the frontage's real width, m; it may exceed the 16 m default share, as Elliott Bay's 25 m does).
 - `signs[]`: `kind` (`fascia`, `box`, `channel`, `window`, `blade`, `marquee`), `lines[]` (`text`, `style`:
   `sans`/`serif`/`slab`/`script`/`display`, `colour`, `size` = cap height m, `neon`), `board`, `lit` (lightbox),
   `at` (centre along the frontage, 0..1 from its left seen from the street), `width`, `height`, `y` (bottom, m),
