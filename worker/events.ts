@@ -1,6 +1,7 @@
 /** POST /api/events: a batch of client telemetry, one Analytics Engine data point per event (schema.ts). */
-import { clientIp, error, finite, isRecord, readJson, targetFor, type Env } from './index';
+import { clientIp, error, readJson, targetFor, type Env } from './index';
 import { EVENTS, type EventType } from './schema';
+import { finite, isRecord, SESSION_RE, VERSION_RE } from './validate';
 
 const MAX_EVENTS = 50;
 const MAX_BYTES = 16 * 1024;
@@ -12,9 +13,6 @@ interface Batch {
   device: { tier: 'desktop' | 'phone'; w: number; h: number; dpr: number; ua?: string };
   events: { t: string; at: number; [field: string]: unknown }[];
 }
-
-export const SESSION_RE = /^[A-Za-z0-9_-]{8,64}$/;
-export const VERSION_RE = /^[\w.+-]{1,40}$/;
 
 /** The batch, or a reason it was refused. */
 export function parseBatch(body: unknown): Batch | string {
