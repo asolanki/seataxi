@@ -1,6 +1,7 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
-import { buildingMaterial, flatMaterial, GROUND_COLORS, terrainMaterial } from './materials';
+import { buildingMaterial, fieldTexture, flatMaterial, GROUND_COLORS, terrainMaterial, type ArtUniforms } from './materials';
+import { decodeLetters, type GlyphAtlasMeta, type LetterRunsView } from './lettering';
 import { COLLISION_WORDS, colliderDesc } from './meshpack';
 import { decodeDeltas, viewOf } from './tables';
 
@@ -97,6 +98,10 @@ interface TileHeader {
   holes?: number[];
   /** With holes: the ground's collision mesh, built at map build in place of the heightfield. */
   groundCollision?: BufferView;
+  /** Storefront lettering as glyph runs (src/lettering.ts). */
+  letters?: LetterRunsView;
+  /** The tile's traced-sign fields, one byte per texel, for its own building material. */
+  art?: BufferView & { width: number; height: number };
 }
 
 /** Decoded geometry for one layer of one tile, ready for three.js and Rapier. */
@@ -166,7 +171,14 @@ export interface StreamTileData {
   kind?: RasterData;
   heights?: HeightCrop;
   ground?: GroundCrop;
+  /** Storefront lettering quads, merged into the buildings mesh. */
+  letters?: MeshTileData;
+  /** The traced-sign page, bound to this tile's building material. */
+  art?: ArtPageData;
 }
+
+/** One tile's traced-sign fields (scripts/lib/storefrontkit.ts pageArt). */
+export interface ArtPageData { data: Uint8Array; width: number; height: number }
 
 /** Read-only terrain heights for the game's non-rendering consumers. */
 export interface HeightSampler {
@@ -188,6 +200,8 @@ export interface StreamMapMeta {
   /** The whole-map 4 m ground class, for the coarse chunks' vertex colours. */
   ground: TerrainGrid;
   tiles: { size: number; list: StreamTileMeta[] };
+  /** Where each glyph sits in the storefront glyph atlas, for the tiles' lettering. */
+  glyphs: GlyphAtlasMeta;
 }
 
 /** Resident radius of the first drive, shared with the build log (`RESIDENT_RADIUS` there). */
@@ -305,8 +319,14 @@ export function decodeTileGround(opened: OpenedTile): GroundCrop | undefined {
   };
 }
 
+/** A tile's traced-sign page, or nothing when it has no traced signs. */
+export function decodeTileArt(opened: OpenedTile): ArtPageData | undefined {
+  const view = opened.header.art;
+  return view ? { data: viewOf<Uint8Array>(opened.buffer, opened.base, view), width: view.width, height: view.height } : undefined;
+}
+
 /** Convenience for the spawn ring: decode every layer of a tile in one call. */
-export function decodeStreamTile(buffer: ArrayBuffer, meta: StreamTileMeta): StreamTileData {
+export function decodeStreamTile(buffer: ArrayBuffer, meta: StreamTileMeta, glyphs: GlyphAtlasMeta): StreamTileData {
   const opened = openStreamTile(buffer, meta);
   const layers: StreamTileData['layers'] = {};
   for (const name of LAYER_ORDER) {
@@ -324,6 +344,8 @@ export function decodeStreamTile(buffer: ArrayBuffer, meta: StreamTileMeta): Str
     kind: decodeTileRaster(opened, 'kind'),
     heights: decodeTileHeights(opened),
     ground: decodeTileGround(opened),
+    letters: decodeLetters(opened, glyphs),
+    art: decodeTileArt(opened),
   };
 }
 
@@ -673,6 +695,8 @@ interface StagedTile {
   meta: StreamTileMeta;
   opened?: OpenedTile;
   data: Partial<Record<CoreLayerName, MeshTileData>>;
+  /** Storefront lettering quads, merged into the buildings mesh. */
+  letters?: MeshTileData;
   meshes: THREE.Mesh[];
   colliders: RAPIER.Collider[];
   remaining: number;
@@ -789,6 +813,8 @@ export class StreamWorld implements HeightSampler {
   /** Shared by every layer: the same material objects the eager build used. */
   private readonly materials: Record<CoreLayerName, THREE.Material>;
   private readonly fallback: THREE.Material;
+  /** A building material per resident tile with traced signs, each binding that tile's art page. */
+  private readonly artMaterials = new Map<string, { material: THREE.Material; texture: THREE.Texture }>();
   private readonly staticBody: RAPIER.RigidBody;
   private readonly focus = new THREE.Vector2();
   private readonly velocity = new THREE.Vector2();
@@ -818,6 +844,7 @@ export class StreamWorld implements HeightSampler {
     coarseGround: Uint8Array,
     private readonly fetchTile: (meta: StreamTileMeta) => Promise<ArrayBuffer>,
     spawn: { x: number; z: number },
+    private readonly anisotropy: number,
   ) {
     this.grid = map.terrain;
     this.groundGrid = { ...map.ground, data: coarseGround };
@@ -1252,6 +1279,8 @@ export class StreamWorld implements HeightSampler {
         if (layer) stage.data[name] = layer;
       });
     }
+    if (opened.header.letters) push('decode letters', () => { stage.letters = decodeLetters(opened, this.map.glyphs); });
+    if (opened.header.art) push('art page', () => this.bindArt(meta, decodeTileArt(opened)));
     /**
      * One mesh per tile, built a fixed slice per job and re-queued until complete: the merged
      * buildings/decks/landmarks, and lane paint as its own no-shadow draw. The decode jobs run
@@ -1270,13 +1299,14 @@ export class StreamWorld implements HeightSampler {
       };
       advance();
     };
-    if (opened.header.layers.buildings || opened.header.layers.decks || opened.header.layers.landmarks) {
+    if (opened.header.layers.buildings || opened.header.layers.decks || opened.header.layers.landmarks || opened.header.letters) {
       buildMesh('buildings', true, () => {
         const parts: MeshTileData[] = [];
         for (const name of ['buildings', 'decks', 'landmarks'] as const) {
           const part = stage.data[name];
           if (part) parts.push(part);
         }
+        if (stage.letters) parts.push(stage.letters);
         return parts;
       });
     }
@@ -1304,6 +1334,12 @@ export class StreamWorld implements HeightSampler {
         mesh.geometry.dispose();
       }
       for (const collider of tile.colliders) this.physics.removeCollider(collider, false);
+      const art = this.artMaterials.get(id);
+      if (art) {
+        art.material.dispose();
+        art.texture.dispose();
+        this.artMaterials.delete(id);
+      }
       this.releaseTerrain(tile.meta);
       this.bytes -= tile.bytes;
       this.loaded.delete(id);
@@ -1352,10 +1388,12 @@ export class StreamWorld implements HeightSampler {
       const build = this.startSolid(stage, [marks], 'marks', false);
       while (this.stepSolid(build)) { /* keep slicing */ }
     }
+    if (tile.art) this.bindArt(meta, tile.art);
     const parts: MeshTileData[] = [];
     if (tile.layers.buildings) parts.push(tile.layers.buildings);
     if (tile.layers.decks) parts.push(tile.layers.decks);
     if (tile.layers.landmarks) parts.push(tile.layers.landmarks);
+    if (tile.letters) parts.push(tile.letters);
     if (parts.length) {
       // The spawn ring is attached behind the loading screen, so a whole tile can be built in
       // one go; the slices still run, just back to back.
@@ -1563,12 +1601,21 @@ export class StreamWorld implements HeightSampler {
   }
 
   private addGeometry(stage: StagedTile, name: CoreLayerName, geo: THREE.BufferGeometry) {
-    const mesh = new THREE.Mesh(geo, this.materials[name]);
+    const material = name === 'buildings' ? (this.artMaterials.get(stage.meta.id)?.material ?? this.materials.buildings) : this.materials[name];
+    const mesh = new THREE.Mesh(geo, material);
     mesh.castShadow = CASTS[name];
     mesh.receiveShadow = true;
     mesh.matrixAutoUpdate = false;
     this.scene.add(mesh);
     stage.meshes.push(mesh);
+  }
+
+  /** Give a tile with traced signs its own building material, bound to its art page. */
+  private bindArt(meta: StreamTileMeta, page: ArtPageData | undefined) {
+    if (!page || this.artMaterials.has(meta.id)) return;
+    const texture = fieldTexture(page.data, page.width, page.height, this.anisotropy);
+    const art: ArtUniforms = { atlas: { value: texture }, texel: { value: new THREE.Vector2(1 / page.width, 1 / page.height) } };
+    this.artMaterials.set(meta.id, { material: buildingMaterial(this.gradient, art), texture });
   }
 
   /** Swap a tile's high-resolution street surface (field + kind) onto its terrain chunk. */

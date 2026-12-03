@@ -1,7 +1,8 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { NIGHT, bindStorefrontAtlas, flatMaterial } from './materials';
+import { NIGHT, bindGlyphAtlas, flatMaterial } from './materials';
+import type { GlyphAtlasMeta } from './lettering';
 import { parkPropParts, parkPropScale } from './parkprops';
 import { buildSigns, type SignAtlas, type SignData } from './signs';
 import type { Neighborhood } from './streets';
@@ -50,8 +51,8 @@ export interface MapMeta {
   signs: SignData[];
   /** Slot table of the prebaked blade atlas, public/map/signs.bin. */
   signAtlas: SignAtlas;
-  /** Size of the storefront lettering atlas, public/map/storefronts.bin (scripts/lib/storefrontkit.ts). */
-  storefrontAtlas: { width: number; height: number };
+  /** Where each character sits in the storefront glyph atlas, public/map/glyphs.bin (scripts/lib/glyphatlas.ts). */
+  glyphs: GlyphAtlasMeta;
   /** Sidewalk spots where someone may be sitting or lying: 8 floats each (scripts/lib/sitters.ts, src/sitters.ts). */
   sitters: number[];
   /** Park furniture and play equipment, flat `[kind, x, y, z, yaw, size]` tuples (PARK_PROPS). */
@@ -211,7 +212,7 @@ export async function loadMap(report?: LoadReport): Promise<MapPayload> {
     const buffer = await fetchStreamTile(tile);
     tileLoaded += tile.bytes;
     report?.(Math.min(tileLoaded, tileTotal), tileTotal, 'Bringing in the city');
-    return decodeStreamTile(buffer, tile);
+    return decodeStreamTile(buffer, tile, meta.glyphs);
   }));
   // The spawn tiles' colliders decode with the meshopt decoder when they are attached.
   const [bin, tiles, tablesBin] = await Promise.all([binPromise, tilesPromise, tablesPromise, meshDecoderReady]);
@@ -344,7 +345,7 @@ export function buildMap(
   // heightfield colliders, the resident building/deck/landmark tiles and their colliders, and the
   // street-surface rasters. The spawn ring is already decoded, so the taxi lands on a finished
   // street before the first frame is drawn.
-  const stream = new StreamWorld(scene, physics, gradient, meta, data.heights, data.ground, fetchStreamTile, meta.spawn);
+  const stream = new StreamWorld(scene, physics, gradient, meta, data.heights, data.ground, fetchStreamTile, meta.spawn, renderer.capabilities.getMaxAnisotropy());
   stream.addInitial(tiles);
   performance.mark('seataxi-stream-ready');
 
@@ -357,8 +358,8 @@ export function buildMap(
   scene.add(props.group);
   // The blade atlas (about 1 MB gzip) arrives on its own; the posts stand meanwhile.
   scene.add(buildSigns(meta.signs, meta.signAtlas, fetchPacked('/map/signs.bin.gz', '/map/signs.bin'), renderer.capabilities.getMaxAnisotropy()));
-  // Shop sign lettering: blank boards until its atlas arrives.
-  bindStorefrontAtlas(meta.storefrontAtlas, fetchPacked('/map/storefronts.bin.gz', '/map/storefronts.bin'), renderer.capabilities.getMaxAnisotropy());
+  // Shop sign lettering: cut away until the glyph atlas (about 110 KB gzip) arrives.
+  bindGlyphAtlas(meta.glyphs, fetchPacked('/map/glyphs.bin.gz', '/map/glyphs.bin'), renderer.capabilities.getMaxAnisotropy());
   performance.mark('seataxi-scene-ready');
 
   // Low-detail land and building masses around the playable map arrive after the first frame.

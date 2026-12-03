@@ -46,39 +46,50 @@ export const LOOK = { ao: 1, bloom: 1, grade: 1, sky: 1, water: 1, pools: 1 };
 if (import.meta.env.DEV) (window as unknown as Record<string, unknown>).__look = LOOK;
 
 /**
- * The storefront lettering atlas (public/map/storefronts.bin, scripts/lib/storefrontkit.ts): one
- * coverage byte per texel. Blank until the file arrives; the building shader samples it for
- * Facade.Lettering quads, whose u/v are atlas texels. Shared by reference.
+ * The storefront glyph atlas (public/map/glyphs.bin, scripts/lib/glyphatlas.ts): every sign
+ * font's glyphs as one signed distance field, a byte per texel. Blank until the file arrives; the
+ * building shader samples it for Facade.Lettering glyphs, whose u/v are atlas texels. Shared by
+ * every building material.
  */
-export const STOREFRONT_ATLAS: { value: THREE.Texture } = { value: blankAtlas() };
+export const GLYPH_ATLAS: { value: THREE.Texture } = { value: blankField() };
 /** 1 / the atlas size in texels. */
-export const STOREFRONT_TEXEL = { value: new THREE.Vector2(1, 1) };
+export const GLYPH_TEXEL = { value: new THREE.Vector2(1, 1) };
 
-function blankAtlas(): THREE.DataTexture {
+/** A one-texel field: outside everything, so lettering is cut away until its field arrives. */
+function blankField(): THREE.DataTexture {
   const texture = new THREE.DataTexture(new Uint8Array(1), 1, 1, THREE.RedFormat, THREE.UnsignedByteType);
   texture.needsUpdate = true;
   return texture;
 }
 
-/** Bind the lettering atlas once its bytes arrive; the GPU keeps the only copy. */
-export function bindStorefrontAtlas(size: { width: number; height: number }, pixels: Promise<ArrayBuffer>, anisotropy: number) {
+/** A signed distance field (R8) with mips; the GPU keeps the only copy. */
+export function fieldTexture(data: Uint8Array, width: number, height: number, anisotropy: number): THREE.DataTexture {
+  const texture = new THREE.DataTexture(data, width, height, THREE.RedFormat, THREE.UnsignedByteType);
+  texture.internalFormat = 'R8';
+  texture.generateMipmaps = true;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  texture.anisotropy = anisotropy;
+  texture.needsUpdate = true;
+  texture.onUpdate = () => {
+    texture.image.data = null;
+  };
+  return texture;
+}
+
+/** Bind the glyph atlas once its bytes arrive. */
+export function bindGlyphAtlas(size: { width: number; height: number }, pixels: Promise<ArrayBuffer>, anisotropy: number) {
   pixels
     .then((buffer) => {
-      const texture = new THREE.DataTexture(new Uint8Array(buffer), size.width, size.height, THREE.RedFormat, THREE.UnsignedByteType);
-      texture.internalFormat = 'R8';
-      texture.generateMipmaps = true;
-      texture.minFilter = THREE.LinearMipmapLinearFilter;
-      texture.magFilter = THREE.LinearFilter;
-      texture.anisotropy = anisotropy;
-      texture.needsUpdate = true;
-      texture.onUpdate = () => {
-        texture.image.data = null;
-      };
-      STOREFRONT_ATLAS.value = texture;
-      STOREFRONT_TEXEL.value.set(1 / size.width, 1 / size.height);
+      GLYPH_ATLAS.value = fieldTexture(new Uint8Array(buffer), size.width, size.height, anisotropy);
+      GLYPH_TEXEL.value.set(1 / size.width, 1 / size.height);
     })
-    .catch((error) => console.warn('SeaTaxi: storefront lettering atlas failed to load', error));
+    .catch((error) => console.warn('SeaTaxi: storefront glyph atlas failed to load', error));
 }
+
+/** A stream tile's traced-sign fields (its art page) for that tile's building material. */
+export interface ArtUniforms { atlas: { value: THREE.Texture }; texel: { value: THREE.Vector2 } }
+const NO_ART: ArtUniforms = { atlas: { value: blankField() }, texel: { value: new THREE.Vector2(1, 1) } };
 /**
  * Facade shader. Per-vertex aFacade = (u, v, seed, w) where u/v are meters along the wall
  * and above street level, and w packs the facade kind (low 4 bits) and the wall height.
@@ -90,7 +101,7 @@ const FACADE_GLSL = /* glsl */ `
   float u = vFacade.x;
   float v = vFacade.y;
   float seed = vFacade.z;
-  // Screen derivatives of u/v, taken here (uniform control flow) for the lettering atlas's mip.
+  // Screen derivatives of u/v, taken here (uniform control flow) for the lettering fields' mips and edges.
   vec4 atlasGrad = vec4(dFdx(vFacade.xy), dFdy(vFacade.xy));
   vec3 base = diffuseColor.rgb;
   vec3 skyGlass = vec3(0.50, 0.62, 0.72);
@@ -100,6 +111,7 @@ const FACADE_GLSL = /* glsl */ `
   float neon = 0.0; // lit signage and lanterns: their own colour, brighter at night
   vec3 lit = vec3(0.0); // a sculpture's baked light (kind 11)
   float selfLit = 0.0; // lightbox faces: the surface itself glows, brighter at night
+  float wash = 0.0; // sign faces and lettering in their lamps' light after dark
   if (kind > 0.5 && kind < 3.5) {
     // ---- windowed walls: punched (1), curtain (2), storefront (3) ----
     bool curtain = kind > 1.5 && kind < 2.5;
@@ -165,17 +177,30 @@ const FACADE_GLSL = /* glsl */ `
     // ---- parapet: plain, with a light coping on top ----
     diffuseColor.rgb = mix(base, base * 1.25, smoothstep(wallH - 0.2, wallH - 0.15, v));
   } else if (kind > 12.5) {
-    // ---- storefront lettering (kind 13): atlas coverage mixes the ink (vertex colour) over the background
-    // the seed packs as sRGB 5:6:5; w's high bits are flags: 1 the ink is neon, 2 the face is lit ----
-    float cov = textureGrad(storefrontAtlas, vec2(u, v) * storefrontTexel, atlasGrad.xy * storefrontTexel, atlasGrad.zw * storefrontTexel).r;
-    // Up close the bilinear coverage ramp is sharpened back to an edge; far off it stays averaged.
-    float edge = clamp(fwidth(cov) * 0.75, 0.02, 0.5);
-    cov = smoothstep(0.5 - edge, 0.5 + edge, cov);
-    float packedBg = floor(seed * 1000.0 + 0.5);
-    vec3 bg = vec3(floor(packedBg / 2048.0) / 31.0, mod(floor(packedBg / 32.0), 64.0) / 63.0, mod(packedBg, 32.0) / 31.0);
-    diffuseColor.rgb = mix(pow(bg, vec3(2.2)), base, cov);
-    neon = mod(wallH, 2.0) * cov;
-    selfLit = step(1.5, wallH) * 0.6;
+    // ---- storefront lettering, traced sign art and sign board faces (kind 13). w's high bits are flags:
+    // 1 neon ink, 2 lit from behind, 4 a board face (solid, its vertex colour), 8 traced art (the tile's
+    // art page; else the glyph atlas). Glyphs and art are cut out of their quad by the signed distance
+    // field, antialiased through alpha to coverage, so they sit on any board, wall or glass ----
+    float flags = wallH;
+    float neonInk = mod(flags, 2.0);
+    float litFace = mod(floor(flags / 2.0), 2.0);
+    if (mod(floor(flags / 4.0), 2.0) < 0.5) {
+      bool art = mod(floor(flags / 8.0), 2.0) > 0.5;
+      vec2 texel = art ? artTexel : glyphTexel;
+      vec2 st = vec2(u, v) * texel;
+      vec4 g = atlasGrad * texel.xyxy;
+      float field = art ? textureGrad(artAtlas, st, g.xy, g.zw).r : textureGrad(glyphAtlas, st, g.xy, g.zw).r;
+      // Distance to the outline in field texels (positive inside), then in screen pixels.
+      float dist = (field * 255.0 - 128.0) * SDF_SPREAD / 127.0;
+      float px = max(length(atlasGrad.xy), length(atlasGrad.zw));
+      float cov = clamp(dist / max(px, 1e-3) + 0.5, 0.0, 1.0);
+      // After dark neon glows a little past its tube.
+      diffuseColor.a = max(cov, neonInk * night * smoothstep(-SDF_SPREAD, 0.0, dist) * 0.55);
+      if (diffuseColor.a < 0.01) discard;
+      neon = neonInk;
+    }
+    selfLit = litFace * 0.6;
+    wash = (1.0 - neonInk) * SIGN_WASH;
   } else if (kind > 11.5) {
     // ---- storefront kit glazing (kind 12): frame in the vertex colour, mullions, a transom bar and the door;
     // the seed packs the door's centre and the glass height (dm), w the panel width (dm) ----
@@ -194,7 +219,10 @@ const FACADE_GLSL = /* glsl */ `
     float frame = clamp(max(max(1.0 - inner, mull), max(transom, doorFrame)), 0.0, 1.0);
     vec3 glass = mix(darkGlass, skyGlass * 0.7, clamp(v / max(glassH, 0.5) * 0.5 + 0.08, 0.0, 1.0));
     diffuseColor.rgb = mix(glass, base, frame);
-    glow = (1.0 - frame) * 0.9;
+    // After dark the shop is lit from its ceiling: brightest under the transom, falling off toward
+    // the floor, and not every bay alike, so a lit front reads as a room, not a lamp.
+    float lamps = mix(0.3, 0.55, smoothstep(0.1, 0.9, v / max(glassH, 0.5))) * mix(0.7, 1.0, h21(vec2(floor(u / bayW), seed * 13.0)));
+    glow = (1.0 - frame) * lamps;
   } else if (kind > 10.5) {
     // ---- lit sculpture (kind 11): light baked per vertex where the toon ramp has none to give, a daylight
     // lift in u (a statue in a bridge's shade) and warm floodlights in v at night, both x1000 ----
@@ -324,26 +352,41 @@ const FACADE_GLSL = /* glsl */ `
   totalEmissiveRadiance += base * neon * mix(0.35, 1.6, night);
   totalEmissiveRadiance += diffuseColor.rgb * lit;
   totalEmissiveRadiance += diffuseColor.rgb * selfLit * mix(0.25, 1.0, night);
+  totalEmissiveRadiance += diffuseColor.rgb * wash * night;
 `;
 
 const FACADE_HELPERS = /* glsl */ `
   varying vec4 vFacade;
   uniform float night;
-  uniform sampler2D storefrontAtlas;
-  uniform vec2 storefrontTexel;
+  uniform sampler2D glyphAtlas;
+  uniform vec2 glyphTexel;
+  uniform sampler2D artAtlas;
+  uniform vec2 artTexel;
   const float WINDOW_GLOW = 0.75;
+  // Sign faces and their lettering after dark, as if in their own lamps' light.
+  const float SIGN_WASH = 0.45;
+  // The fields' reach either side of an outline, texels (SDF_SPREAD in scripts/lib/glyphatlas.ts).
+  const float SDF_SPREAD = 3.0;
   float h21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
   // Anti-aliased 1D box: 1 inside [a, b].
   float box1(float x, float a, float b, float w) { return smoothstep(a - w, a + w, x) * (1.0 - smoothstep(b - w, b + w, x)); }
 `;
 
-export function buildingMaterial(gradient: THREE.Texture) {
+/**
+ * The building material. `art` is a stream tile's own traced-sign page; tiles without one share
+ * a material whose page is blank. Every instance compiles to the same program.
+ */
+export function buildingMaterial(gradient: THREE.Texture, art: ArtUniforms = NO_ART) {
   // Double-sided so parapets, awnings and rooftop units read from every angle.
   const material = new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: gradient, side: THREE.DoubleSide });
+  // Lettering and traced art are cut out by their fields; with MSAA their edges stay smooth.
+  material.alphaToCoverage = true;
   material.onBeforeCompile = (shader) => {
     shader.uniforms.night = NIGHT;
-    shader.uniforms.storefrontAtlas = STOREFRONT_ATLAS;
-    shader.uniforms.storefrontTexel = STOREFRONT_TEXEL;
+    shader.uniforms.glyphAtlas = GLYPH_ATLAS;
+    shader.uniforms.glyphTexel = GLYPH_TEXEL;
+    shader.uniforms.artAtlas = art.atlas;
+    shader.uniforms.artTexel = art.texel;
     shader.vertexShader = `attribute vec4 aFacade;\nvarying vec4 vFacade;\n${shader.vertexShader}`.replace(
       '#include <begin_vertex>',
       `#include <begin_vertex>
@@ -352,7 +395,7 @@ export function buildingMaterial(gradient: THREE.Texture) {
     shader.fragmentShader = `${FACADE_HELPERS}\n${shader.fragmentShader}`.replace('#include <color_fragment>', `#include <color_fragment>\n${FACADE_GLSL}`);
   };
   // Cache key changes whenever FACADE_GLSL does; the shader is patched in, so three.js can't tell.
-  material.customProgramCacheKey = () => 'seataxi-facade-v9';
+  material.customProgramCacheKey = () => 'seataxi-facade-v10';
   return material;
 }
 
