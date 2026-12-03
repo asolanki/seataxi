@@ -802,7 +802,8 @@ export class StreetLife {
       let node = endNode[self];
       if (endsFirst[node + 1] - endsFirst[node] < 2 && hop[node] >= 0) node = hop[node];
       corner = endsFirst[node + 1] - endsFirst[node] >= 3;
-      const bit = 1 << a.kind;
+      // Scooters on the sidewalk keep to the streets people walk.
+      const bit = 1 << (a.onWalk && a.kind === Kind.Scooter ? Kind.Ped : a.kind);
       let total = 0;
       let chosen = -1;
       // Weighted reservoir pick, favoring straight on.

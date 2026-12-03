@@ -5723,8 +5723,10 @@ const WALK_HEADROOM = 4;
 /** The lines a walker keeps (src/streetlife.ts WALK_EDGE_MIN past the curb; the back of the walk less this). */
 const WALK_INNER = 1.7;
 const WALK_BACK = 0.3;
-/** Unwalkable runs shorter than this (m) stay open: a sample grazing a ramp's flare, not a walk on it. */
+/** Unwalkable runs shorter than this (m) stay open, unless they reach the road's end (its corner): a sample grazing a ramp's flare. */
 const CLOSED_RUN = 6;
+/** A road shorter than this (m) is a stub (a junction to a bridge's abutment): one blocked station closes its side. */
+const CLOSED_STUB = 12;
 const BLOCKER_CELL = 16;
 /** Ends of two freeways or decks this close (m) join; an end joining none lands on a street (a terminal). */
 const TERMINAL_JOIN = 3;
@@ -5840,20 +5842,27 @@ export function closeSidewalks(roads: Road[], terrain: Float32Array, freeways: S
       let shut = 0;
       let best = 0;
       let bestAt = 0;
+      // A stub (a junction to a bridge's abutment) closes whole where any of it is blocked.
+      const stub = weight.reduce((a, b) => a + b, 0) < CLOSED_STUB;
       for (let i = 0; i < n; ) {
-        if (!why[i]) { i++; continue; }
+        if (!why[i] && !(stub && why.some((w) => w))) { i++; continue; }
         let j = i;
+        while (j < n && (why[j] || stub)) j++;
+        // A run at the road's end is its corner, however short: it closes the end segment.
+        const from = i === 0 || j < n ? i : Math.max(0, i - 1);
+        const to = j === n || i > 0 ? j : Math.min(n, j + 1);
         let run = 0;
-        while (j < n && why[j]) run += weight[j++];
-        if (run >= CLOSED_RUN || (i === 0 && j === n)) {
-          for (let k = i; k < j; k++) {
+        for (let k = from; k < to; k++) run += weight[k];
+        if (run >= CLOSED_RUN || from === 0 || to === n) {
+          for (let k = from; k < to; k++) {
             closed[k] |= bit;
-            by[why[k]!] += weight[k];
+            const w = why[k] ?? why.find((v) => v)!;
+            by[w] += weight[k];
           }
           shut += run;
           if (run > best) {
             best = run;
-            bestAt = (i + j) >> 1;
+            bestAt = (from + to) >> 1;
           }
         }
         i = j;
