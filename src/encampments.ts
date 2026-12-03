@@ -1,8 +1,9 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
-import type { Districts, Road } from './districts';
+import { ANCHORS, NALOXONE, REACH, SITES, type Site } from './campsites';
+import type { Districts } from './districts';
 import type { HeightSampler } from './streamtiles';
-import { streetBudget } from './streets';
+import type { DistrictTables } from './tables';
 
 /**
  * Where people live outside: tents and tarps on the sidewalks under I-5, by City Hall Park and on
@@ -13,36 +14,15 @@ import { streetBudget } from './streets';
  * Between shifts the city sweeps one or two sites: the camp reappears a block down the same street.
  * The sweep is announced on dispatch; the housing never is.
  *
- * Sites are real places where encampments have stood (game meters, projected from lon/lat);
- * each one lays its tents along the sidewalk of the nearest city street. A camp is laid out only
- * while every district and stream tile around it is in (its streets complete, the 2 m building
- * footprints known) and is taken down when they leave.
+ * Sites are real places where encampments have stood (game meters, projected from lon/lat;
+ * src/campsites.ts); each one lays its tents along the sidewalk of the nearest city street, from
+ * the camp streets each district ships. A camp is laid out only while every district and stream
+ * tile around it is in (its streets complete, the 2 m building footprints known) and is taken
+ * down when they leave.
  */
-
-interface Site {
-  name: string;
-  x: number;
-  z: number;
-  tents: number;
-  tarps: number;
-  rvs: number;
-}
-
-const SITES: Site[] = [
-  { name: 'Cherry St under I-5', x: 521, z: 945, tents: 14, tarps: 4, rvs: 0 },
-  { name: 'City Hall Park', x: 266, z: 1134, tents: 12, tarps: 3, rvs: 0 },
-  { name: '3rd Ave & Blanchard', x: -746, z: -200, tents: 8, tarps: 2, rvs: 0 },
-  { name: 'Seneca St under I-5', x: 566, z: 478, tents: 10, tarps: 3, rvs: 0 },
-  { name: 'Dexter Ave N', x: -603, z: -890, tents: 2, tarps: 1, rvs: 5 },
-];
-/** Public Health's naloxone vending machine, 3rd & Yesler. */
-const NALOXONE = { x: 191, z: 1190 };
 
 /** A sweep moves a camp this far down the same street (one Seattle block). */
 const SWEEP_BLOCK = 90;
-/** Roads a camp can line: no freeways, bridges or alleys. */
-const MIN_RANK = 2;
-const MAX_RANK = 5;
 const SEARCH = 70;
 /** Tents sit this far past the curb, on the sidewalk. */
 const SIDEWALK_OFFSET = 1.7;
@@ -52,25 +32,9 @@ const TENT_SPACING = 3.6;
 const RV_SPACING = 9;
 /** The taxi counts as passing a camp within this distance of its center. */
 const NEAR = 26;
-/**
- * Everything a site's layout reads lies within this of it (m): a sweep block, the street search,
- * the spread of tents and RVs along the curb, and the widest camp street's half width.
- */
-const REACH = 300;
 /** Frames between rechecks of one site's districts and tiles (round robin): tiles come and go too. */
 const CHECK_FRAMES = 8;
-/** A layout (~1 ms) starts only with this much of the frame's street budget left (see streetBudget). */
-const LAYOUT_MS = 1.5;
-/** Where each site, then the naloxone machine, looks for its street. */
-const ANCHORS = [...SITES.map((s) => ({ x: s.x, z: s.z })), NALOXONE];
 const MACHINE = SITES.length;
-/** The anchors' bounds: a segment whose REACH box misses them misses every anchor. */
-const AREA = {
-  x0: Math.min(...ANCHORS.map((a) => a.x)),
-  x1: Math.max(...ANCHORS.map((a) => a.x)),
-  z0: Math.min(...ANCHORS.map((a) => a.z)),
-  z1: Math.max(...ANCHORS.map((a) => a.z)),
-};
 
 /** A street segment a camp can line: its road (id), its index along the road and the road's width. */
 interface Seg { x1: number; z1: number; x2: number; z2: number; road: number; i: number; w: number }
@@ -140,6 +104,8 @@ export class Encampments {
   private readonly ready = ANCHORS.map(() => false);
   /** Segments of loaded camp streets near any anchor, in road id order. */
   private segs: Seg[] = [];
+  /** Camp streets by road id: how many loaded districts carry them (their segments are in `segs` while any does). */
+  private readonly campRoads = new Map<number, number>();
   /** The layout is stale: a street near the anchors or an anchor's readiness changed. */
   private dirty = false;
   /** Districts came or went: recheck every anchor at the next update. */
@@ -156,9 +122,9 @@ export class Encampments {
     private readonly ground: CampGround,
     gradient: THREE.Texture,
   ) {
-    this.takeRoads(districts.roads.values(), []);
-    districts.onRoads((added, removed) => {
-      if (this.takeRoads(added, removed)) this.dirty = true;
+    for (const t of districts.tables) if (t && this.takeDistrict(t, true)) this.dirty = true;
+    districts.onChange((t, attached) => {
+      if (this.takeDistrict(t, attached)) this.dirty = true;
       this.recheck = true;
     });
     const capacity: Record<Kind, number> = { tent: 0, tarp: 0, cart: 0, rv: 0, van: 1, machine: 1 };
@@ -179,22 +145,17 @@ export class Encampments {
   }
 
   /**
-   * Per frame: lay the camps out again once their streets or tiles have come or gone, in a turn of
-   * the shared street budget. Every anchor is rechecked after a district change, else one every
-   * CHECK_FRAMES frames (for the tiles).
+   * Per frame: lay the camps out again once their streets or tiles have come or gone. Every anchor
+   * is rechecked after a district change, else one every CHECK_FRAMES frames (for the tiles).
    */
   update() {
-    const ms = streetBudget.take(this, LAYOUT_MS);
-    if (!ms) return;
-    const t0 = performance.now();
     if (this.recheck) {
       this.recheck = false;
       for (let k = 0; k < ANCHORS.length; k++) this.refresh(k);
     } else if (++this.frame % CHECK_FRAMES === 0) {
       this.refresh((this.frame / CHECK_FRAMES) % ANCHORS.length);
     }
-    if (this.dirty && ms >= LAYOUT_MS) this.layout();
-    streetBudget.spend(performance.now() - t0);
+    if (this.dirty) this.layout();
   }
 
   /**
@@ -223,26 +184,36 @@ export class Encampments {
     return SITES[i].name;
   }
 
-  /** Keep the camp-street segments near the anchors as roads come and go; true if they changed. */
-  private takeRoads(added: Iterable<Road>, removed: Road[]): boolean {
-    const before = this.segs.length;
-    if (removed.length) {
-      const gone = new Set(removed.map((road) => road.id));
-      this.segs = this.segs.filter((s) => !gone.has(s.road));
-    }
-    let changed = this.segs.length !== before;
-    for (const road of added) {
-      if (road.k < MIN_RANK || road.k > MAX_RANK || road.b) continue;
-      const p = road.p;
-      for (let i = 2; i < p.length; i += 2) {
-        const x1 = p[i - 2], z1 = p[i - 1], x2 = p[i], z2 = p[i + 1];
-        const minX = Math.min(x1, x2) - REACH, maxX = Math.max(x1, x2) + REACH;
-        const minZ = Math.min(z1, z2) - REACH, maxZ = Math.max(z1, z2) + REACH;
-        if (maxX < AREA.x0 || minX > AREA.x1 || maxZ < AREA.z0 || minZ > AREA.z1) continue;
-        if (!ANCHORS.some((a) => a.x >= minX && a.x <= maxX && a.z >= minZ && a.z <= maxZ)) continue;
-        this.segs.push({ x1, z1, x2, z2, road: road.id, i: i / 2 - 1, w: road.w });
-        changed = true;
+  /** Keep the camp-street segments near the anchors as districts come and go; true if they changed. */
+  private takeDistrict(t: DistrictTables, attached: boolean): boolean {
+    const { camp, point, pts, roadId, start, width } = t;
+    const gone = new Set<number>();
+    let changed = false;
+    // A district lists its camp segments road by road (each road's in order along it).
+    for (let k = 0; k < camp.length;) {
+      const r = point[camp[k]];
+      let end = k + 1;
+      while (end < camp.length && point[camp[end]] === r) end++;
+      const id = roadId[r];
+      const carried = this.campRoads.get(id) ?? 0;
+      if (attached) {
+        this.campRoads.set(id, carried + 1);
+        for (let m = k; m < end && !carried; m++) {
+          const o = camp[m] * 2;
+          this.segs.push({ x1: pts[o], z1: pts[o + 1], x2: pts[o + 2], z2: pts[o + 3], road: id, i: camp[m] - start[r], w: width[r] });
+          changed = true;
+        }
+      } else if (carried > 1) {
+        this.campRoads.set(id, carried - 1);
+      } else {
+        this.campRoads.delete(id);
+        gone.add(id);
       }
+      k = end;
+    }
+    if (gone.size) {
+      this.segs = this.segs.filter((s) => !gone.has(s.road));
+      changed = true;
     }
     // Whole-map order (road id, then along the road): nearestSegment keeps the first of equals.
     if (changed) this.segs.sort((a, b) => a.road - b.road || a.i - b.i);

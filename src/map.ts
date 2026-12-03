@@ -11,7 +11,8 @@ import {
   type HeightSampler, type StreamStats, type StreamTileData, type StreamTileMeta,
 } from './streamtiles';
 import { Router, type Place, type RouteBackbone } from './routing';
-import { decodeBackbone, decodeDistrict, Districts, type DecodedDistrict, type DistrictMeta, type DistrictsMeta, type RouteMeta } from './districts';
+import { decodeBackbone, Districts, type DistrictMeta, type DistrictsMeta, type RouteMeta } from './districts';
+import { decodeDistrict, type DistrictTables } from './tables';
 import { decodeDeltas, decodeInt32, viewOf, type BufferView } from './binview';
 import type { VectorChunksMeta } from './minimap';
 
@@ -90,8 +91,8 @@ export interface MapPayload {
   data: MapData;
   /** The spawn ring's tiles, decoded before the first frame so the taxi lands on a built street. */
   tiles: StreamTileData[];
-  /** The spawn ring's districts: streets, signals and local graph under the taxi from frame one. */
-  districts: DecodedDistrict[];
+  /** The spawn ring's districts: street tables and local graph under the taxi from frame one. */
+  districts: DistrictTables[];
   /** performance.now() when the map had finished downloading and decoding. */
   loadedAt: number;
 }

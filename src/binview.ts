@@ -7,20 +7,22 @@
 export interface BufferView {
   offset: number;
   length: number;
-  type: 'Int16Array' | 'Uint16Array' | 'Uint8Array' | 'Int32Array' | 'Uint32Array' | 'Float32Array';
+  type: 'Int8Array' | 'Int16Array' | 'Uint16Array' | 'Uint8Array' | 'Int32Array' | 'Uint32Array' | 'Float32Array' | 'Float64Array';
   /** The payload is byte planes of cumulative 16/32-bit deltas, not the typed array itself. */
   packed?: { width: 2 | 4; count: number; signed: boolean };
 }
 
-/** Typed-array view of a section at `base` bytes into the buffer (sections are 4-byte aligned). */
-export function viewOf<T extends Int16Array | Uint16Array | Uint8Array | Int32Array | Uint32Array | Float32Array>(bin: ArrayBuffer, b: BufferView, base = 0): T {
+/** Typed-array view of a section at `base` bytes into the buffer (sections are 4-byte aligned, 8 for Float64). */
+export function viewOf<T extends Int8Array | Int16Array | Uint16Array | Uint8Array | Int32Array | Uint32Array | Float32Array | Float64Array>(bin: ArrayBuffer, b: BufferView, base = 0): T {
   const at = base + b.offset;
   switch (b.type) {
+    case 'Int8Array': return new Int8Array(bin, at, b.length) as T;
     case 'Int16Array': return new Int16Array(bin, at, b.length) as T;
     case 'Uint16Array': return new Uint16Array(bin, at, b.length) as T;
     case 'Int32Array': return new Int32Array(bin, at, b.length) as T;
     case 'Uint32Array': return new Uint32Array(bin, at, b.length) as T;
     case 'Float32Array': return new Float32Array(bin, at, b.length) as T;
+    case 'Float64Array': return new Float64Array(bin, at, b.length) as T;
     default: return new Uint8Array(bin, at, b.length) as T;
   }
 }
@@ -47,10 +49,20 @@ export function decodeDeltas(bin: ArrayBuffer, b: BufferView, base = 0): Int16Ar
   return width === 2 ? accumulate(new Uint16Array(count)) as Uint16Array : accumulate(new Uint32Array(count)) as Uint32Array;
 }
 
-/** A packed Int32 section (shipped as its Uint32 bit pattern). */
+/**
+ * A packed 32-bit section as Int32 (the bits of the Uint32 or Int32 the build packed), the delta
+ * planes undone in one monomorphic pass: the page decodes these before the JIT has warmed up.
+ */
 export function decodeInt32(bin: ArrayBuffer, b: BufferView, base = 0): Int32Array {
-  const u = decodeDeltas(bin, b, base) as Uint32Array;
-  return new Int32Array(u.buffer, u.byteOffset, u.length);
+  const n = b.packed!.count;
+  const bytes = new Uint8Array(bin, base + b.offset, n * 4);
+  const out = new Int32Array(n);
+  let previous = 0;
+  for (let i = 0; i < n; i++) {
+    previous = (previous + (bytes[i] | (bytes[n + i] << 8) | (bytes[2 * n + i] << 16) | (bytes[3 * n + i] << 24))) | 0;
+    out[i] = previous;
+  }
+  return out;
 }
 
 /** Split a self-describing payload (u32 header length, JSON header, padding) into header and data base. */
@@ -58,4 +70,26 @@ export function openContainer<H>(buffer: ArrayBuffer): { header: H; base: number
   const length = new DataView(buffer).getUint32(0, true);
   const header = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 4, length))) as H;
   return { header, base: 4 + length + ((4 - ((4 + length) % 4)) % 4) };
+}
+
+/** Element types by the code a sectioned blob's directory stores (scripts/lib/binpack.ts `sectioned`). */
+export const SECTION_TYPES = ['Int8Array', 'Uint8Array', 'Int16Array', 'Uint16Array', 'Int32Array', 'Uint32Array', 'Float32Array', 'Float64Array'] as const;
+
+/**
+ * The sections of a blob described by a binary directory instead of a JSON header: a u32 section
+ * count, then 16 bytes per section (u32 offset from the blob's start, u32 length, u8 type code,
+ * u8 packed width or 0, u8 signed, u8 0, u32 packed count). Both sides know the sections' order.
+ */
+export function readSections(buffer: ArrayBuffer): BufferView[] {
+  const view = new DataView(buffer);
+  const n = view.getUint32(0, true);
+  const out: BufferView[] = [];
+  for (let k = 0; k < n; k++) {
+    const at = 4 + k * 16;
+    const section: BufferView = { offset: view.getUint32(at, true), length: view.getUint32(at + 4, true), type: SECTION_TYPES[view.getUint8(at + 8)] };
+    const width = view.getUint8(at + 9);
+    if (width) section.packed = { width: width as 2 | 4, count: view.getUint32(at + 12, true), signed: view.getUint8(at + 10) === 1 };
+    out.push(section);
+  }
+  return out;
 }

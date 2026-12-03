@@ -1098,8 +1098,7 @@ renderer.setAnimationLoop((now) => {
   ferries.update(dt);
   world.updateProps(camera.position);
   world.districts.update(camera.position.x, camera.position.z);
-  // Index newly arrived roads and place or take down camps, a few milliseconds' budget per frame.
-  streets.update();
+  // Place or take down camps as their districts and tiles come and go.
   encampments.update();
 
   profiler.section('hud');

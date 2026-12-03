@@ -10,7 +10,8 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
 import { Router, type RouteBackbone, type RouteGraphData, type RouteOverlay } from '../src/routing.ts';
-import { decodeBackbone, decodeDistrict } from '../src/districts.ts';
+import { decodeBackbone } from '../src/districts.ts';
+import { decodeDistrict } from '../src/tables.ts';
 import { MinHeap, partitionRoutes, planDistricts } from './lib/districts.ts';
 import type { StreetNetwork } from './lib/streets.ts';
 

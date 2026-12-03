@@ -1213,7 +1213,7 @@ async function main() {
   // always true for today's map); scripts/metro-build.ts joins the cells' graphs and redoes this.
   const ownStreets = exportStreets(roads.filter((r) => !r.pts.length || owns(r.pts[0][0], r.pts[0][1])));
   const streets = region ? mergeStreets(ownStreets, region.streets) : ownStreets;
-  const districts = await writeDistricts(new URL('districts/', OUT_DIR), core, routes.graph, routes.places, streets, signals);
+  const districts = await writeDistricts(new URL('districts/', OUT_DIR), core, routes.graph, routes.places, { streets, signals, terrain: { cols: COLS, rows: ROWS, cell: CELL, x0: X0, z0: Z0 } });
   console.log(districts.summary);
   const districtList = districts.meta.list;
   // A metro build (scripts/metro-build.ts sets MAP_JOIN) also writes what its join needs to redo

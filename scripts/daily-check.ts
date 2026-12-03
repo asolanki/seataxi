@@ -8,7 +8,8 @@ import { addDays, BoardError, checkHandle, dailyShift, fetchBoard, postScore, se
 import { FareGame } from '../src/fares.ts';
 import { DAILY_STARTS, DAILY_THEMES, SCENARIOS } from '../src/lore.ts';
 import { Router, type Place } from '../src/routing.ts';
-import { decodeBackbone, decodeDistrict, type DistrictsMeta, type RouteMeta } from '../src/districts.ts';
+import { decodeBackbone, type DistrictsMeta, type RouteMeta } from '../src/districts.ts';
+import { decodeDistrict } from '../src/tables.ts';
 
 // fares.ts reads SeaTaxi's autonomy level from localStorage.
 const store = new Map<string, string>();

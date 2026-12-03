@@ -1,8 +1,9 @@
 /**
  * The packed binary containers the runtime reads (map.bin, stream tiles, district blobs, far.bin,
  * region.bin): named typed-array sections, 4-byte aligned (8 for Float64), optionally delta
- * byte-planed. Mirrored by the decoders in src/map.ts, src/streamtiles.ts and src/districts.ts.
+ * byte-planed. Mirrored by the decoders in src/binview.ts, src/map.ts, src/streamtiles.ts and src/tables.ts.
  */
+import { SECTION_TYPES } from '../../src/binview.ts';
 
 /** Byte planes of cumulative integer deltas: gzip sees smooth high bytes instead of noise. */
 export interface PackedDelta {
@@ -46,6 +47,12 @@ export class BinWriter {
     return this.add(name, data, packed);
   }
 
+  /** Delta byte-plane 32-bit integers, keeping whether they are signed (the page reads them back as such). */
+  addPacked(name: string, values: Int32Array | Uint32Array): Section {
+    const { data, packed } = packDeltas(values);
+    return this.add(name, data, packed);
+  }
+
   buffer(): Buffer {
     return Buffer.concat(this.chunks);
   }
@@ -58,6 +65,35 @@ export function container(header: unknown, writer: BinWriter): Buffer {
   prefix.writeUInt32LE(head.length, 0);
   const pad = Buffer.alloc((4 - ((4 + head.length) % 4)) % 4);
   return Buffer.concat([prefix, head, pad, writer.buffer()]);
+}
+
+const TYPE_CODES: readonly string[] = SECTION_TYPES;
+
+/**
+ * One payload whose sections are listed by a binary directory instead of a JSON header (read by
+ * src/binview.ts readSections): the writer's sections, exactly `order` and in that order.
+ */
+export function sectioned(writer: BinWriter, order: readonly string[]): Buffer {
+  const names = Object.keys(writer.sections);
+  const odd = [...names.filter((n) => !order.includes(n)), ...order.filter((n) => !names.includes(n))];
+  if (odd.length) throw new Error(`sectioned: sections ${odd.join(', ')} do not match the order`);
+  // The directory keeps the data 8-byte aligned for Float64 sections.
+  const headBytes = Math.ceil((4 + order.length * 16) / 8) * 8;
+  const head = Buffer.alloc(headBytes);
+  head.writeUInt32LE(order.length, 0);
+  order.forEach((name, k) => {
+    const s = writer.sections[name];
+    const at = 4 + k * 16;
+    const type = TYPE_CODES.indexOf(s.type);
+    if (type < 0) throw new Error(`sectioned: ${name} is a ${s.type}`);
+    head.writeUInt32LE(headBytes + s.offset, at);
+    head.writeUInt32LE(s.length, at + 4);
+    head.writeUInt8(type, at + 8);
+    head.writeUInt8(s.packed?.width ?? 0, at + 9);
+    head.writeUInt8(s.packed?.signed ? 1 : 0, at + 10);
+    head.writeUInt32LE(s.packed?.count ?? 0, at + 12);
+  });
+  return Buffer.concat([head, writer.buffer()]);
 }
 
 /** Pack 0/1 or 0..3 cell rasters at 1 or 2 bits per cell. */

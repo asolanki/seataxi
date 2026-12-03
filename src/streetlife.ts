@@ -1,8 +1,8 @@
 import * as THREE from 'three';
-import type { Districts, Road } from './districts';
+import type { Districts } from './districts';
 import { FLAG, InstanceSet, POSE, STREETLIFE_UNIFORMS, blobMesh, humanFarGeometry, humanGeometry, packLook, rigMaterial, rigMesh, vehicleGeometry } from './streetlife-rig';
 import type { HeightSampler } from './streamtiles';
-import { NetworkRebuild } from './streets';
+import { cellKey, LIFE_CELL } from './tables';
 
 export interface StreetLifeMix {
   /** Target counts kept alive around the taxi (within ~220 m). */
@@ -54,42 +54,10 @@ const SPAWN_TRIES = 10;
 const SPAWN_AHEAD_SHARE = 0.7;
 /** The taxi moving this far in one frame (reset, teleport) refills the city from scratch. */
 const TELEPORT_DISTANCE = 80;
-const GRID_CELL = 40;
-/** A dead-end road end this close to another road's end hops over to it. */
-const HOP_RADIUS = 8;
-/**
- * Time (ms) a rebuild of the walking graph may take per frame once the loaded roads change (see
- * NetworkRebuild in streets.ts); people keep walking the previous graph until it is done.
- */
-const REBUILD_SLICE_MS = 1.5;
 
 // ---- movement ----
 const SPEED: [number, number][] = [[1.1, 1.55], [5.5, 6.6], [4.5, 5.5], [1.5, 1.7]];
 const JOG_SPEED: [number, number] = [2.7, 3.4];
-/** Sidewalk per side by OSM highway (mirrors scripts/lib/streets.ts); missing = no foot traffic. */
-const SIDEWALK: Record<string, number> = {
-  primary: 3.6, secondary: 3.4, tertiary: 3.2, unclassified: 2.8, residential: 2.8,
-  living_street: 0, pedestrian: 0,
-};
-const CYCLE_ROADS: Record<string, true> = {
-  primary: true, secondary: true, tertiary: true, unclassified: true, residential: true, living_street: true,
-};
-/**
- * Classes where nobody walks or rides: freeways, their ramps, and link slip lanes (a freeway
- * ramp may be tagged primary_link rather than motorway_link, and OSM decides).
- */
-const NO_FOOT: Record<string, true> = {
-  motorway: true, motorway_link: true, trunk: true, trunk_link: true,
-  primary_link: true, secondary_link: true, tertiary_link: true,
-};
-/**
- * A road must lie this far inside the core heightfield for agents to use it. The street network
- * is the core plus the highway region, but the only ground this class can read is the core
- * heightfield: outside it `groundY` clamps to the map edge, so people on the region's ramp-end
- * streets already stand metres above or below the road. It covers the widest sidewalk offset
- * (a 24 m arterial plus its footway) as well as the centerline.
- */
-const CORE_MARGIN = 16;
 /** Walkers keep this far beyond the curb (clear of the tree/lamp line at ~1.3 m), and this far off the frontage. */
 const WALK_EDGE_MIN = 1.7;
 const WALK_EDGE_PAD = 0.5;
@@ -254,115 +222,6 @@ const range = (r: readonly [number, number]) => r[0] + Math.random() * (r[1] - r
 const chance = (p: number) => Math.random() < p;
 
 /**
- * Everything StreetLife indexes by road or road end, built over a snapshot of the loaded roads and
- * swapped in whole. A road's local index is its position in `roads` (ascending id).
- */
-interface WalkNet {
-  roads: Road[];
-  /** Road id -> local index. */
-  local: Map<number, number>;
-  /** Roads that left while this graph was in use: never entered again, and their agents dropped. */
-  dead: Uint8Array;
-  /** Per road: the kinds that may use it (1 << Kind). */
-  mask: Uint8Array;
-  sidewalk: Float32Array;
-  /** Node id per road end (road * 2 + end), end 0 = first point. */
-  endNode: Int32Array;
-  nodeEnds: number[][];
-  /** For dead-end nodes: a nearby node to hop to, or -1. */
-  nodeHop: number[];
-  segRoad: number[];
-  segIndex: number[];
-  segGrid: Map<number, number[]>;
-}
-
-function cellKey(x: number, z: number) {
-  return (Math.floor(x / GRID_CELL) + 4096) * 8192 + Math.floor(z / GRID_CELL) + 4096;
-}
-
-/** Road ends at one point share a node; a dead end within HOP_RADIUS of another node hops to it. */
-function* buildNodes(net: WalkNet, late: () => boolean): Generator<void, void, void> {
-  const { roads, mask, endNode, nodeEnds, nodeHop } = net;
-  const ids = new Map<number, number>();
-  const xs: number[] = [];
-  const zs: number[] = [];
-  for (let r = 0; r < roads.length; r++) {
-    if (late()) yield;
-    if (!mask[r]) continue;
-    const p = roads[r].p;
-    for (let end = 0; end < 2; end++) {
-      const j = end === 0 ? 0 : p.length - 2;
-      const x = p[j];
-      const z = p[j + 1];
-      // The half-metre lattice point, exact anywhere within 32 km of the origin.
-      const key = (Math.round(x * 2) + 65536) * 131072 + Math.round(z * 2) + 65536;
-      let id = ids.get(key);
-      if (id === undefined) {
-        id = xs.push(x) - 1;
-        zs.push(z);
-        ids.set(key, id);
-        nodeEnds.push([]);
-      }
-      endNode[r * 2 + end] = id;
-      nodeEnds[id].push(r * 2 + end);
-    }
-  }
-  const cells = new Map<number, number[]>();
-  for (let i = 0; i < xs.length; i++) {
-    const key = cellKey(xs[i], zs[i]);
-    const list = cells.get(key);
-    if (list) list.push(i);
-    else cells.set(key, [i]);
-  }
-  for (let i = 0; i < xs.length; i++) {
-    if (late()) yield;
-    nodeHop.push(-1);
-    if (nodeEnds[i].length > 1) continue;
-    const x = xs[i];
-    let best = HOP_RADIUS * HOP_RADIUS;
-    for (let cz = -1; cz <= 1; cz++) {
-      for (let cx = -1; cx <= 1; cx++) {
-        for (const j of cells.get(cellKey(x + cx * GRID_CELL, zs[i] + cz * GRID_CELL)) ?? []) {
-          const d = (xs[j] - x) ** 2 + (zs[j] - zs[i]) ** 2;
-          if (j !== i && d < best) {
-            best = d;
-            nodeHop[i] = j;
-          }
-        }
-      }
-    }
-  }
-}
-
-/** Spawn grid: every usable segment in each GRID_CELL cell it crosses. */
-function* buildSegmentGrid(net: WalkNet, late: () => boolean): Generator<void, void, void> {
-  const { roads, mask, segRoad, segIndex, segGrid } = net;
-  for (let r = 0; r < roads.length; r++) {
-    if (late()) yield;
-    if (!mask[r]) continue;
-    const p = roads[r].p;
-    for (let j = 0; j + 3 < p.length; j += 2) {
-      const id = segRoad.push(r) - 1;
-      segIndex.push(j / 2);
-      const len = Math.hypot(p[j + 2] - p[j], p[j + 3] - p[j + 1]);
-      // Register at points every half cell so long segments land in every cell they cross.
-      const steps = Math.max(1, Math.ceil(len / (GRID_CELL / 2)));
-      let last = -1;
-      for (let t = 0; t <= steps; t++) {
-        const x = p[j] + ((p[j + 2] - p[j]) * t) / steps;
-        const z = p[j + 1] + ((p[j + 3] - p[j + 1]) * t) / steps;
-        const key = cellKey(x, z);
-        if (key === last) continue;
-        last = key;
-        const list = segGrid.get(key);
-        if (!list) segGrid.set(key, [id]);
-        else if (list[list.length - 1] !== id) list.push(id);
-      }
-    }
-  }
-}
-
-/**
  * Street life: pedestrians on the sidewalks (daytime lanyards and tourists, or the Capitol Hill
  * night crowd), Lime scooters and cyclists at the road edge, and six-wheeled delivery robots,
  * kept alive in a ring around the taxi. Agents walk the real street polylines at sidewalk or
@@ -370,29 +229,14 @@ function* buildSegmentGrid(net: WalkNet, late: () => boolean): Generator<void, v
  * out of the taxi's way — they can't be hit and have no colliders. Four instanced draws (people,
  * distant people, vehicles, blob shadows); limbs, glances and rain gear are posed in the vertex
  * shader, so the per-agent CPU work is the simulation plus a few float writes. The walking graph
- * covers the loaded districts only and is rebuilt as they come and go.
+ * and spawn grid are the loaded districts' tables (src/tables.ts, built with the map): an agent
+ * keeps its road by global id and leaves with it.
  */
 export class StreetLife {
   /** Things the taxi slipped past this frame within the near-miss gap. Reset each update. */
   readonly nearMisses: { id: number; label: string }[] = [];
 
-  /** Rebuilds the graph below when the loaded roads change (see NetworkRebuild). */
-  private readonly rebuild: NetworkRebuild<WalkNet>;
-  // The graph in use (see WalkNet): local road indices throughout, swapped whole by install().
-  private roads: Road[] = [];
-  private local = new Map<number, number>();
-  private dead: Uint8Array = new Uint8Array(0);
-  private mask: Uint8Array = new Uint8Array(0);
-  private sidewalk: Float32Array = new Float32Array(0);
-  /** Node id per road end (road * 2 + end), end 0 = first point. */
-  private endNode: Int32Array = new Int32Array(0);
-  private nodeEnds: number[][] = [];
-  /** For dead-end nodes: a nearby node to hop to, or -1. */
-  private nodeHop: number[] = [];
-  private segRoad: number[] = [];
-  private segIndex: number[] = [];
-  private segGrid = new Map<number, number[]>();
-  /** A road left while agents may be on it: drop those before the next step. */
+  /** A district left, maybe with roads agents are on: drop those before the next step. */
   private reap = false;
 
   private readonly pools: Agent[][];
@@ -410,20 +254,14 @@ export class StreetLife {
 
   constructor(
     scene: THREE.Scene,
-    districts: Districts,
+    private readonly districts: Districts,
     private readonly terrain: HeightSampler,
     gradient: THREE.Texture,
   ) {
     this.pools = CAPACITY.map((cap) => Array.from({ length: cap }, () => new Agent()));
-    // The graph over what is loaded now; later changes rebuild it a slice per frame in update().
-    this.rebuild = new NetworkRebuild(
-      districts,
-      REBUILD_SLICE_MS,
-      (roads, late) => this.buildNet(roads, late),
-      (net, left) => this.install(net, left),
-      (removed) => this.forget(removed),
-    );
-    this.rebuild.buildNow();
+    districts.onChange((_, attached) => {
+      if (!attached) this.reap = true;
+    });
 
     const material = rigMaterial(gradient, true);
     const humanLayout = { iPos: 4, iAnim: 4, iPalA: 4, iPalB: 4 };
@@ -442,7 +280,6 @@ export class StreetLife {
 
   update(dt: number, car: CarState, time: number) {
     dt = Math.min(dt, 0.1);
-    this.rebuild.step();
     if (this.reap) this.reapDead();
     this.nearMisses.length = 0;
     const cp = car.position;
@@ -493,109 +330,29 @@ export class StreetLife {
     this.blobs.commit(b);
   }
 
-  // ---------------------------------------------------------------- setup
+  // ---------------------------------------------------------------- the walking graph
+  // Roads by global id (loaded ones only); a walking node in the district its id names (src/tables.ts).
 
-  /** The walking graph over `roads` (ascending id), built in slices: yields whenever `late()` says so. */
-  private *buildNet(roads: Road[], late: () => boolean): Generator<void, WalkNet, void> {
-    const n = roads.length;
-    const net: WalkNet = {
-      roads,
-      local: new Map(),
-      dead: new Uint8Array(n),
-      mask: new Uint8Array(n),
-      sidewalk: new Float32Array(n),
-      endNode: new Int32Array(n * 2).fill(-1),
-      nodeEnds: [],
-      nodeHop: [],
-      segRoad: [],
-      segIndex: [],
-      segGrid: new Map(),
-    };
-    const { cols, rows, cell, x0, z0 } = this.terrain.grid;
-    const gx0 = x0 + CORE_MARGIN;
-    const gx1 = x0 + (cols - 1) * cell - CORE_MARGIN;
-    const gz0 = z0 + CORE_MARGIN;
-    const gz1 = z0 + (rows - 1) * cell - CORE_MARGIN;
-    /** The whole run must be over the heightfield: a road leaving the core has no ground to read. */
-    const inCore = (p: number[]) => {
-      for (let i = 0; i < p.length; i += 2) if (p[i] < gx0 || p[i] > gx1 || p[i + 1] < gz0 || p[i + 1] > gz1) return false;
-      return true;
-    };
-    for (let r = 0; r < n; r++) {
-      if (late()) yield;
-      const road = roads[r];
-      net.local.set(road.id, r);
-      if (road.b === 1 || road.p.length < 4 || NO_FOOT[road.h] || !inCore(road.p)) continue;
-      const walk = SIDEWALK[road.h];
-      let m = 0;
-      if (walk !== undefined) m |= 1 << Kind.Ped;
-      if (walk !== undefined || road.h === 'service') m |= 1 << Kind.Scooter;
-      if (CYCLE_ROADS[road.h]) m |= 1 << Kind.Cyclist;
-      if (walk !== undefined && walk > 0) m |= 1 << Kind.Robot;
-      net.mask[r] = m;
-      net.sidewalk[r] = walk ?? 0;
-    }
-    yield* buildNodes(net, late);
-    yield* buildSegmentGrid(net, late);
-    return net;
+  /** Sidewalk width per side (m). */
+  private sidewalk(road: number) {
+    const ref = this.districts.roadRef[road];
+    return this.districts.tables[ref >>> 16]!.life.sidewalk[ref & 0xffff];
   }
 
-  /**
-   * Swap in a rebuilt graph. Agents keep their place by road id; one whose road has left is
-   * dropped, and one whose next road has left plans again.
-   */
-  private install(net: WalkNet, left: ReadonlySet<number>) {
-    for (const id of left) {
-      const r = net.local.get(id);
-      if (r !== undefined) net.dead[r] = 1;
-    }
-    const old = this.roads;
-    this.roads = net.roads;
-    this.local = net.local;
-    this.dead = net.dead;
-    this.mask = net.mask;
-    this.sidewalk = net.sidewalk;
-    this.endNode = net.endNode;
-    this.nodeEnds = net.nodeEnds;
-    this.nodeHop = net.nodeHop;
-    this.segRoad = net.segRoad;
-    this.segIndex = net.segIndex;
-    this.segGrid = net.segGrid;
-    this.reap = false;
-    for (let k = 0; k < 4; k++) {
-      const pool = this.pools[k];
-      for (let i = this.live[k] - 1; i >= 0; i--) {
-        const a = pool[i];
-        const road = net.local.get(old[a.road].id);
-        if (road === undefined || net.dead[road]) {
-          this.despawn(k, i);
-          continue;
-        }
-        const next = net.local.get(old[a.nRoad].id);
-        a.road = road;
-        if (next === undefined || net.dead[next]) this.planNext(a);
-        else a.nRoad = next;
-      }
-    }
-  }
-
-  /** Roads that left: nothing enters them until the rebuild drops them. */
-  private forget(removed: Road[]) {
-    for (const road of removed) {
-      const r = this.local.get(road.id);
-      if (r === undefined) continue;
-      this.dead[r] = 1;
-      this.reap = true;
-    }
+  /** The walking node at a road end (end 0 = its first point), or -1. */
+  private walkingNode(road: number, end: number) {
+    const ref = this.districts.roadRef[road];
+    return this.districts.tables[ref >>> 16]!.life.endNode[(ref & 0xffff) * 2 + end];
   }
 
   /** Drop the agents on, or about to turn onto, a road that has left. */
   private reapDead() {
     this.reap = false;
+    const ref = this.districts.roadRef;
     for (let k = 0; k < 4; k++) {
       const pool = this.pools[k];
       for (let i = this.live[k] - 1; i >= 0; i--) {
-        if (this.dead[pool[i].road] || this.dead[pool[i].nRoad]) this.despawn(k, i);
+        if (ref[pool[i].road] < 0 || ref[pool[i].nRoad] < 0) this.despawn(k, i);
       }
     }
   }
@@ -634,17 +391,22 @@ export class StreetLife {
     for (let t = 0; t < SPAWN_TRIES; t++) {
       const angle = Math.random() < SPAWN_AHEAD_SHARE ? forward + (Math.random() - 0.5) * 2.4 : Math.random() * Math.PI * 2;
       const r = minR + Math.sqrt(Math.random()) * (KEEP_RADIUS - minR);
-      const list = this.segGrid.get(cellKey(cp.x + Math.sin(angle) * r, cp.z + Math.cos(angle) * r));
-      if (!list) continue;
-      const seg = list[Math.floor(Math.random() * list.length)];
-      const road = this.segRoad[seg];
-      if (!(this.mask[road] & bit) || this.dead[road]) continue;
+      const px = cp.x + Math.sin(angle) * r;
+      const pz = cp.z + Math.cos(angle) * r;
+      const d = this.districts.at(px, pz);
+      const grid = d?.life.grid;
+      const c = grid ? grid.find(cellKey(Math.floor(px / LIFE_CELL), Math.floor(pz / LIFE_CELL))) : -1;
+      if (c < 0) continue;
+      const seg = grid!.items[grid!.start[c] + Math.floor(Math.random() * (grid!.start[c + 1] - grid!.start[c]))];
+      const local = d!.point[seg];
+      if (!(d!.life.mask[local] & bit)) continue;
+      const road = d!.roadId[local];
       const a = this.pools[kind][this.live[kind]];
       a.kind = kind;
-      a.onWalk = kind === Kind.Ped || kind === Kind.Robot || (kind === Kind.Scooter && Math.random() < SCOOTER_SIDEWALK_SHARE && this.sidewalk[road] > 0);
+      a.onWalk = kind === Kind.Ped || kind === Kind.Robot || (kind === Kind.Scooter && Math.random() < SCOOTER_SIDEWALK_SHARE && d!.life.sidewalk[local] > 0);
       const rider = !a.onWalk;
-      const dir = rider && this.roads[road].o === 1 ? 1 : Math.random() < 0.5 ? 1 : -1;
-      const j = this.segIndex[seg];
+      const dir = rider && d!.oneway[local] === 1 ? 1 : Math.random() < 0.5 ? 1 : -1;
+      const j = seg - d!.start[local];
       this.setSegment(a, road, dir > 0 ? j : j + 1, dir);
       a.s = Math.random() * a.len;
       a.side = rider ? 1 : Math.random() < 0.5 ? 1 : -1;
@@ -876,7 +638,7 @@ export class StreetLife {
   }
 
   private setSegment(a: Agent, road: number, i0: number, dir: number) {
-    const p = this.roads[road].p;
+    const p = this.districts.points(road);
     a.road = road;
     a.i0 = i0;
     a.dir = dir;
@@ -891,9 +653,9 @@ export class StreetLife {
 
   /** Distance from the centerline for this agent on this road. */
   private latMagnitude(a: Agent, road: number) {
-    const half = this.roads[road].w / 2;
+    const half = this.districts.width(road) / 2;
     if (!a.onWalk) return Math.max(0.6, half - RIDE_EDGE);
-    const sw = this.sidewalk[road];
+    const sw = this.sidewalk(road);
     if (sw > 0) return half + WALK_EDGE_MIN + a.edge * Math.max(0, sw - WALK_EDGE_MIN - WALK_EDGE_PAD);
     // Pedestrian streets and living streets: walk the edge of the shared space.
     return Math.max(0.5, half - 0.7 - a.edge * Math.max(0, half - 1.5));
@@ -904,8 +666,7 @@ export class StreetLife {
    * two offset paths meet, so corners are walked around instead of through the junction.
    */
   private planNext(a: Agent) {
-    const road = this.roads[a.road];
-    const n = road.p.length / 2;
+    const n = this.districts.points(a.road).length / 2;
     const i1 = a.i0 + a.dir;
     const rider = !a.onWalk;
     let nRoad = a.road;
@@ -913,42 +674,56 @@ export class StreetLife {
     let nDir = a.dir;
     let corner = false;
     if (i1 <= 0 || i1 >= n - 1) {
-      const self = a.road * 2 + (i1 <= 0 ? 0 : 1);
-      let node = this.endNode[self];
-      let ends = this.nodeEnds[node];
-      if (ends.length < 2 && this.nodeHop[node] >= 0) {
-        node = this.nodeHop[node];
-        ends = this.nodeEnds[node];
+      // The node at this road end, in the district holding it (none past the loaded districts).
+      const selfEnd = i1 <= 0 ? 0 : 1;
+      let node = this.walkingNode(a.road, selfEnd);
+      let t = node < 0 ? null : this.districts.tables[node >>> 16];
+      if (t && t.life.endsFirst[(node & 0xffff) + 1] - t.life.endsFirst[node & 0xffff] < 2) {
+        const hop = t.life.hop[node & 0xffff];
+        const there = hop < 0 ? null : this.districts.tables[hop >>> 16];
+        if (there) {
+          node = hop;
+          t = there;
+        }
       }
-      corner = ends.length >= 3;
-      const bit = 1 << a.kind;
-      let total = 0;
       let chosen = -1;
-      // Weighted reservoir pick, favoring straight on.
-      for (const e of ends) {
-        if (e === self) continue;
-        const r = e >> 1;
-        const end = e & 1;
-        if (!(this.mask[r] & bit) || this.dead[r]) continue;
-        if (rider && end === 1 && this.roads[r].o === 1) continue;
-        const p = this.roads[r].p;
-        const j = end === 0 ? 0 : p.length - 2;
-        const k = end === 0 ? 2 : p.length - 4;
-        const ex = p[k] - p[j];
-        const ez = p[k + 1] - p[j + 1];
-        const w = 1 + 1.5 * Math.max(0, (ex * a.dx + ez * a.dz) / (Math.hypot(ex, ez) || 1));
-        total += w;
-        if (this.rand(a) * total < w) chosen = e;
+      let chosenEnd = 0;
+      if (t) {
+        const nl = node & 0xffff;
+        const { endsFirst, ends, mask } = t.life;
+        corner = endsFirst[nl + 1] - endsFirst[nl] >= 3;
+        const bit = 1 << a.kind;
+        let total = 0;
+        // Weighted reservoir pick, favoring straight on.
+        for (let k = endsFirst[nl]; k < endsFirst[nl + 1]; k++) {
+          const r = ends[k] >> 1;
+          const end = ends[k] & 1;
+          if (t.roadId[r] === a.road && end === selfEnd) continue;
+          if (!(mask[r] & bit)) continue;
+          if (rider && end === 1 && t.oneway[r] === 1) continue;
+          const o = t.start[r] * 2;
+          const last = t.start[r + 1] * 2 - 2;
+          const j = end === 0 ? o : last;
+          const q = end === 0 ? o + 2 : last - 2;
+          const ex = t.pts[q] - t.pts[j];
+          const ez = t.pts[q + 1] - t.pts[j + 1];
+          const w = 1 + 1.5 * Math.max(0, (ex * a.dx + ez * a.dz) / (Math.hypot(ex, ez) || 1));
+          total += w;
+          if (this.rand(a) * total < w) {
+            chosen = t.roadId[r];
+            chosenEnd = end;
+          }
+        }
       }
       if (chosen >= 0) {
-        nRoad = chosen >> 1;
-        nDir = chosen & 1 ? -1 : 1;
-        nI0 = chosen & 1 ? this.roads[nRoad].p.length / 2 - 1 : 0;
+        nRoad = chosen;
+        nDir = chosenEnd ? -1 : 1;
+        nI0 = chosenEnd ? this.districts.points(nRoad).length / 2 - 1 : 0;
       } else {
         nDir = -a.dir;
       }
     }
-    const p2 = this.roads[nRoad].p;
+    const p2 = this.districts.points(nRoad);
     const bx = p2[(nI0 + nDir) * 2] - p2[nI0 * 2];
     const bz = p2[(nI0 + nDir) * 2 + 1] - p2[nI0 * 2 + 1];
     const lenB = Math.max(Math.hypot(bx, bz), 1e-3);
@@ -1080,7 +855,7 @@ export class StreetLife {
           // Frontage walls stand at the back of the sidewalk: with no room there, dive across the taxi's bow instead.
           const out = Math.sign(a.lat) || 1;
           const outward = (-a.dz * qx + a.dx * qz) * out * sign * leapDist + (-a.dz * a.offX + a.dx * a.offZ) * out;
-          const room = this.roads[a.road].w / 2 + this.sidewalk[a.road] + DODGE_WALL_SLACK - Math.abs(a.lat);
+          const room = this.districts.width(a.road) / 2 + this.sidewalk(a.road) + DODGE_WALL_SLACK - Math.abs(a.lat);
           if (outward > room) {
             sign = -sign;
             leapDist = Math.min(CAR_HALF_WIDTH + DODGE_CLEARANCE + radius + Math.abs(lateral), DODGE_MAX_DIVE);
