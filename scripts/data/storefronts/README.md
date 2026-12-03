@@ -23,6 +23,17 @@ same file. The map build and `pnpm storefronts` read every file here. Code: `scr
 - A record is keyed by the business's OSM element and keeps its OSM `name` (the report flags renames).
 - Every observed field carries `src` (a source id of this file) and `date` (the date the source shows).
 
+## Matching (scripts/lib/storefronts.ts)
+
+A business lands on the smallest building holding its OSM point, else the nearest within 6 m, else the
+building carrying its own address within 40 m (points drawn out in the street). A `building:part` that is
+also tagged a building and stands in no outline (King County's `building=retail` + `building:part=yes`
+blocks, like the Harvard Market under the Broadway QFC) hosts too. Its frontage is that building's wall
+run facing its `addr:street` squarely (within ~32°), or, when no wall does, at a diagonal street's angle
+(within ~49°: grid-aligned blocks on Olive Way and Madison). Doors on one run sit at least 3.5 m apart
+where the run has room (points bunched deep inside a mall block spread along its street face).
+Fix a single odd case with the record's `match`, not the rules.
+
 ## The record
 
 - `match`: `skip` (a duplicate OSM point, with why), `secondary` (basement or upstairs: a plaque by the door),
@@ -30,7 +41,8 @@ same file. The map build and `pnpm storefronts` read every file here. Code: `scr
 - `signs[]`: `kind` (`fascia`, `box`, `channel`, `window`, `blade`, `marquee`), `lines[]` (`text`, `style`:
   `sans`/`serif`/`slab`/`script`/`display`, `colour`, `size` = cap height m, `neon`), `board`, `lit` (lightbox),
   `at` (centre along the frontage, 0..1 from its left seen from the street), `width`, `height`, `y` (bottom, m),
-  `tube` (neon outline colour), and the traced sign: `art`, `artSource`, `artFrom` (below).
+  `tube` (neon outline colour), and the traced sign: `art`, `artSource`, `artFrom` (below). A record without
+  signs gets the name on a dark board, unless its awning carries the name (`valance`).
 - `awning`: `type` (`none`/`fixed`/`retractable`), `colour`, `stripe`, `valance` (a line), `from`/`to`.
 - `storefront`: `glazing` (0..1), `door` (0..1), `head` (top of glass, m), `bulkhead` {`material`, `colour`,
   `height`}, `frame`, `surround`.
@@ -62,8 +74,9 @@ Draw the real sign wherever a source supports it. In order of preference, record
 - `tube`: neon. The path is the tube's centreline (`width` its diameter, default 0.025 m); it is built as
   geometry and glows after dark.
 - `artFrom`: `{ "src": "<source with an image>", "corners": [[x,y] top-left, top-right, bottom-right,
-  bottom-left] }`, the sign face in pixels of that source's `image` URL. `pnpm storefronts --sheet <zone>`
-  writes a review page with every traced sign beside its source crop: check every trace there.
+  bottom-left] }`, the sign face in pixels of that source's `image` URL (a Mapillary source: of its 2048 px
+  image). `pnpm storefronts --sheet <zone>` writes a review page with every traced sign beside its source
+  crop: check every trace there.
 
 Each traced fill becomes a signed distance field of at most 256 px (at most 320 px/m) in its tile's art page,
 built at map build time; nothing traced is rasterised in the browser. Keep pieces tidy: a few kilobytes of
@@ -81,8 +94,10 @@ five styles): a sign costs its tile a glyph index and an advance per letter.
 - **Mapillary**: the default photo source for zones with thin Commons coverage (CC BY-SA 4.0; `author`:
   "Mapillary contributors"). Token: `MAPILLARY_TOKEN` in `.env`, never committed or printed. Search
   `https://graph.mapillary.com/images?bbox=...&fields=id,captured_at,compass_angle,thumb_2048_url,geometry`
-  near the frontage, prefer images whose `compass_angle` faces the storefront, newest `captured_at` first;
-  `thumb_2048_url` for tracing.
+  in a small box in front of the frontage (the API returns at most 2000 images, in no useful order); prefer
+  daylight images from across the street whose `compass_angle` faces the storefront, newest `captured_at`
+  first. A panorama's `thumb_original_url` is sharp enough to trace from. Image URLs expire: the source
+  keeps the image id as `mapillary` and links `https://www.mapillary.com/app/?pKey=<id>`.
 - **The business's own site, photos and logos**: may be traced for its signs. Cite the page.
 - **OpenStreetMap** tags (ODbL): the `osm` source.
 - Google Street View may be looked at; nothing may be derived from it.

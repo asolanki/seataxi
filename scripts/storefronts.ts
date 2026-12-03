@@ -10,12 +10,13 @@
  *   pnpm storefronts --sheet pike-pine [out.html]
  *       # review sheet: every traced sign's art beside its source crop (default /tmp/storefronts-<zone>.html)
  */
+import { existsSync, readFileSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { collectFootprints } from './lib/city.ts';
 import { loadOsm } from './lib/mapdata.ts';
 import { parsePath } from './lib/storefrontart.ts';
 import { loadZones, matchOverrides, type SignRecord, type Zone } from './lib/storefrontkit.ts';
-import { collectBusinesses, matchFrontages, namedStreets, streetKey, type Business } from './lib/storefronts.ts';
+import { collectBusinesses, frontageHosts, matchFrontages, namedStreets, streetKey, type Business } from './lib/storefronts.ts';
 
 const arg = (name: string) => {
   const i = process.argv.indexOf(name);
@@ -27,18 +28,18 @@ if (sheetZone) {
   const zone = looks.zones.find((z) => z.file === `${sheetZone}.json` || z.zone === sheetZone);
   if (!zone) throw new Error(`no zone ${sheetZone}: ${looks.zones.map((z) => z.file).join(', ')}`);
   const out = process.argv[process.argv.indexOf('--sheet') + 2] ?? `/tmp/storefronts-${zone.file.replace(/\.json$/, '')}.html`;
-  await writeFile(out, reviewSheet(zone));
+  await writeFile(out, reviewSheet(zone, await mapillaryImages(zone)));
   console.log(`review sheet: ${out}`);
   process.exit(0);
 }
 
 const osm = await loadOsm();
 const byId = new Map(osm.ways.map((w) => [w.id, w]));
-const { outlines } = collectFootprints(osm.ways, osm.relations, osm.nodes, byId);
+const { outlines, parts } = collectFootprints(osm.ways, osm.relations, osm.nodes, byId);
 const only = arg('--zone');
 const zones = looks.zones.filter((z) => !only || z.file === `${only}.json` || z.zone === only);
 const businesses = collectBusinesses(osm, looks.zones);
-const { frontages, unmatched, skipped } = matchFrontages(businesses, outlines, namedStreets(osm), matchOverrides(looks.records));
+const { frontages, unmatched, skipped } = matchFrontages(businesses, frontageHosts(outlines, parts), namedStreets(osm), matchOverrides(looks.records));
 const own = (b: Business, street: string) => !b.street || streetKey(b.street) === street;
 const pct = (a: number, b: number) => `${a}/${b} (${((a / Math.max(1, b)) * 100).toFixed(0)}%)`;
 const byKey = new Map(businesses.map((b) => [b.key, b]));
@@ -90,10 +91,29 @@ if (out) {
 }
 
 /**
+ * The current image URL of every Mapillary source a traced sign cites (MAPILLARY_TOKEN from the
+ * environment or the repo's .env; without it those crops are left out).
+ */
+async function mapillaryImages(zone: Zone): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  const envFile = new URL('../.env', import.meta.url);
+  const token = process.env.MAPILLARY_TOKEN ?? (existsSync(envFile) ? /^MAPILLARY_TOKEN=["']?([^"'\n]+)/m.exec(readFileSync(envFile, 'utf8'))?.[1] : undefined);
+  const ids = new Set(Object.values(zone.records).flatMap((r) => (r.signs ?? []).map((s) => (s.artFrom ? zone.sources[s.artFrom.src]?.mapillary : undefined))));
+  if (!token) return out;
+  for (const id of ids) {
+    if (!id) continue;
+    const res = await fetch(`https://graph.mapillary.com/${id}?fields=thumb_2048_url`, { headers: { Authorization: `OAuth ${token}` } });
+    const body: unknown = res.ok ? await res.json() : null;
+    if (body && typeof body === 'object' && 'thumb_2048_url' in body && typeof body.thumb_2048_url === 'string') out.set(id, body.thumb_2048_url);
+  }
+  return out;
+}
+
+/**
  * Traced signs beside the photos they were traced from: the source crop warped square (CSS
  * matrix3d from the four corners) and the art as SVG (fills filled, tubes stroked at their width).
  */
-function reviewSheet(zone: Zone): string {
+function reviewSheet(zone: Zone, mapillary: Map<string, string>): string {
   const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
   const H = 220;
   const cards: string[] = [];
@@ -113,10 +133,11 @@ function reviewSheet(zone: Zone): string {
           : `<path d="${esc(p.d)}" fill="none" stroke="${p.colour}" stroke-width="${p.width ?? 0.025}" stroke-linecap="round" stroke-linejoin="round"/>`).join('') + '</svg>';
       let crop = '<div class="none">no artFrom crop</div>';
       const src = s.artFrom ? zone.sources[s.artFrom.src] : undefined;
-      if (s.artFrom && src?.image) {
+      const image = src?.image ?? (src?.mapillary ? mapillary.get(src.mapillary) : undefined);
+      if (s.artFrom && image) {
         const cw = Math.round(w * scale);
         const m = homography(s.artFrom.corners, [[0, 0], [cw, 0], [cw, H], [0, H]]);
-        crop = `<div class="crop" style="width:${cw}px;height:${H}px"><img src="${esc(src.image)}" style="transform:matrix3d(${[m[0], m[3], 0, m[6], m[1], m[4], 0, m[7], 0, 0, 1, 0, m[2], m[5], 0, 1].map((v) => +v.toFixed(9)).join(',')})"></div>`;
+        crop = `<div class="crop" style="width:${cw}px;height:${H}px"><img src="${esc(image)}" style="transform:matrix3d(${[m[0], m[3], 0, m[6], m[1], m[4], 0, m[7], 0, 0, 1, 0, m[2], m[5], 0, 1].map((v) => +v.toFixed(9)).join(',')})"></div>`;
       }
       const source = zone.sources[s.src];
       cards.push(`<figure><figcaption>${esc(r.name)} <small>${key} sign ${i} · ${s.artSource} · ${esc(source?.title ?? s.src)}</small></figcaption><div class="pair">${crop}${svg}</div></figure>`);

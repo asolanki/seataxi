@@ -52,7 +52,7 @@ import { buildVectorMap, type VectorField, type VectorMapInput } from './lib/map
 import { buildSignAtlas } from './lib/signatlas.ts';
 import { buildGlyphAtlas } from './lib/glyphatlas.ts';
 import { drawStorefronts, loadZones, lookCredit, matchOverrides, packRuns, pageArt, wallColoursOf, type ArtPage, type LetterRun } from './lib/storefrontkit.ts';
-import { collectBusinesses, matchFrontages, namedStreets } from './lib/storefronts.ts';
+import { collectBusinesses, frontageHosts, matchFrontages, namedStreets } from './lib/storefronts.ts';
 import { placeSitters } from './lib/sitters.ts';
 import { buildStadiums, onStadiumSite, type StadiumBuild } from './lib/stadiums.ts';
 import { meshEncoderReady, packMeshLayer, type SectionSink } from './lib/meshpack.ts';
@@ -851,7 +851,7 @@ async function main() {
   const looks = loadZones();
   if (looks.problems.length) throw new Error(`scripts/data/storefronts/:\n  ${looks.problems.join('\n  ')}`);
   const businesses = collectBusinesses(osm, looks.zones);
-  const fronts = matchFrontages(businesses, outlines, namedStreets(osm), matchOverrides(looks.records));
+  const fronts = matchFrontages(businesses, frontageHosts(outlines, parts), namedStreets(osm), matchOverrides(looks.records));
   // Named shops from the POI passes: their buildings get shopfronts and painted signs, unless the
   // business now has its own frontage.
   const shopSigns = poiSigns(osm).filter((s) => !fronts.frontages.some((f) => Math.hypot(f.business.x - s.x, f.business.z - s.z) < 3));
