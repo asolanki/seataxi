@@ -1173,7 +1173,7 @@ export class ResultsScreen {
         ? `${plural(clips, 'clip', 'clips')}${shortcuts > 0 ? ` incl. ${plural(shortcuts, 'route optimization', 'route optimizations')}` : ''}${bestStreak > 1 ? ` · best streak ×${bestStreak}` : ''}`
         : 'no clips sold',
       deductibles: strikes.length > 0
-        ? `${plural(strikes.length, 'strike', 'strikes')}: ${strikes.map((f) => money(f)).join(' + ')}${retrainings > 0 ? ` · ${plural(retrainings, 'retraining module', 'retraining modules')}` : ''}`
+        ? `${plural(strikes.length, 'strike', 'strikes')}: ${strikes.map((f) => (f > 0 ? money(f) : 'warning')).join(' + ')}${retrainings > 0 ? ` · ${plural(retrainings, 'retraining module', 'retraining modules')}` : ''}`
         : '',
       damage: crashes > 0 ? plural(crashes, 'crash', 'crashes') : '',
     };
@@ -1181,8 +1181,9 @@ export class ResultsScreen {
     for (const line of this.lines) {
       const key = line.el.dataset.row ?? '';
       const value = values[key] ?? 0;
-      // Zero lines are noise on a printed statement; the fixed three always print.
-      const fixed = key === 'lease' || key === 'insurance' || key === 'charging';
+      // Zero lines are noise on a printed statement; the fixed three always print, and so do
+      // licence strikes once there is one (a lone warning prints at $0.00).
+      const fixed = key === 'lease' || key === 'insurance' || key === 'charging' || (key === 'deductibles' && strikes.length > 0);
       line.value = value;
       line.big = value >= SHAKE_MIN;
       line.start = 0;

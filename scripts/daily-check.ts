@@ -132,10 +132,11 @@ function offerTimeline(d: DailyShift, at: Place, n: number, strikes: number) {
   return { game, fines, pausedDeals, offers: [...seen.values()].slice(0, n) };
 }
 const calm = offerTimeline(day, fixed, 8, 0);
-const struck = offerTimeline(day, fixed, 8, 4);
-console.log(`\nFour strikes at the start of ${day.date}: fines ${struck.fines.join(', ')}; first offers at ${calm.offers.map((o) => o.t).join(', ')} s unpaused, ${struck.offers.map((o) => o.t).join(', ')} s after the strikes`);
-check(struck.fines.join() === '25,50,100,100', 'licence strike fines escalate $25, $50, $100 and stay at $100');
-check(struck.game.retrainings === 2 && struck.game.strikeFines.length === 4, 'the third and fourth strikes each start a retraining module');
+const struck = offerTimeline(day, fixed, 8, 5);
+console.log(`\nFive strikes at the start of ${day.date}: fines ${struck.fines.join(', ')}; first offers at ${calm.offers.map((o) => o.t).join(', ')} s unpaused, ${struck.offers.map((o) => o.t).join(', ')} s after the strikes`);
+check(struck.fines.join() === '0,25,50,100,100', 'the first licence strike is a warning, then fines escalate $25, $50, $100 and stay at $100');
+check(struck.game.retrainings === 2 && struck.game.strikeFines.length === 5, 'the third and fourth fines each start a retraining module');
+check(offerTimeline(day, fixed, 4, 3).game.retrainings === 0, 'a warning and two fines do not pause dispatch');
 check(struck.pausedDeals === 3, 'no riders are dealt during the retraining module (only the three already waiting)');
 check(JSON.stringify(struck.offers.map((o) => o.line)) === JSON.stringify(calm.offers.map((o) => o.line)), 'the retraining pause deals the same riders as an unpaused shift of the same day');
 check(struck.offers.slice(3).every((o, i) => o.t - calm.offers[i + 3].t === 20), 'every later rider is dealt exactly the 20 s pause later');

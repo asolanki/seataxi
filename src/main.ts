@@ -336,20 +336,25 @@ stunts.onCrash = (impact, lostStreak, voided) => {
   audio.chime('disengage');
 };
 // A person leapt clear of a taxi that would have hit them in a crosswalk or on a sidewalk:
-// training data for SeaTaxi, a licence strike and an escalating fine for you.
+// training data for SeaTaxi, a licence strike (a warning, then an escalating fine) for you.
 stunts.onIncident = (label, where, dataValue, lostStreak, voided) => {
   track('incident', { ...whereTaxi(), label });
   challenges.noteIncident();
   const retraining = game.retrainings;
+  const strikes = game.strikeFines.length;
   const fine = game.incident(label, where, dataValue);
+  const strike = game.strikeFines.length;
   const notes = [streakLost(lostStreak), voided ? `${BOUNTIES[voided].label.toLowerCase()} lost` : ''].filter(Boolean);
   const detail = `${label} ${FOOTING_TEXT[where]}`;
-  if (fine) {
-    moneyFeed.ledger.add({ key: 'person', amount: -fine, reason: `Fine · licence strike ${game.strikeFines.length}`, detail, notes, sold: dataValue });
-    if (game.retrainings > retraining) {
-      moneyFeed.ledger.add({ key: 'retraining', amount: 0, tone: 'note', reason: 'Dispatch paused', detail: `mandatory retraining module · ${Math.round(game.retraining)} s` });
-    }
+  if (fine) moneyFeed.ledger.add({ key: 'person', amount: -fine, reason: `Fine · licence strike ${strike}`, detail, notes, sold: dataValue });
+  else if (strike > strikes) {
+    // The shift's first strike: a warning, no fine.
+    const fines = DRIVER_COSTS.STRIKE_FINES;
+    moneyFeed.ledger.add({ key: 'warning', amount: 0, tone: 'note', reason: `Warning: strike ${strike}`, detail, notes: [...notes, `next one $${fines[Math.min(strike, fines.length - 1)]}`], sold: dataValue });
   } else moneyFeed.ledger.add({ key: 'person', amount: 0, tone: 'note', reason: 'Incident', detail, notes, sold: dataValue });
+  if (game.retrainings > retraining) {
+    moneyFeed.ledger.add({ key: 'retraining', amount: 0, tone: 'note', reason: 'Dispatch paused', detail: `mandatory retraining module · ${Math.round(game.retraining)} s` });
+  }
   audio.chime('disengage');
 };
 // A person leapt clear but you weren't at fault: SeaTaxi sells the footage anyway, you get nothing.
@@ -572,8 +577,11 @@ function updateFareHud(dt: number) {
   if (strikes !== shownStrikes) {
     shownStrikes = strikes;
     const fines = DRIVER_COSTS.STRIKE_FINES;
-    licenceStrikes.innerHTML = Array.from({ length: Math.max(DRIVER_COSTS.RETRAINING_STRIKE, strikes) }, (_, i) => `<i class="${i < strikes ? 'on' : ''}"></i>`).join('');
-    licenceNext.textContent = `next $${fines[Math.min(strikes, fines.length - 1)]}`;
+    // A warning strike (no fine) is amber; fined ones red.
+    licenceStrikes.innerHTML = Array.from({ length: Math.max(DRIVER_COSTS.RETRAINING_STRIKE, strikes) }, (_, i) =>
+      `<i class="${i < strikes ? 'on' : ''}${fines[Math.min(i, fines.length - 1)] ? '' : ' warn'}"></i>`).join('');
+    const next = `next $${fines[Math.min(strikes, fines.length - 1)]}`;
+    licenceNext.textContent = strikes && !game.strikeFines[strikes - 1] ? `WARNING · ${next}` : next;
     if (strikes) restart(licence);
   }
   retrainingEl.hidden = !(active && game.retraining > 0);
