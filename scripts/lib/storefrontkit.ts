@@ -639,8 +639,10 @@ function drawFrontage(kit: Kit, f: Frame, fr: Frontage, r: StorefrontRecord | un
     kit.panel(f, g0, g0 + glassW, g + bh, g + head, 0.08, colourOf(sf.frame), kind, 0, glassW, 0, H, seed);
   }
 
-  // Signs: the record's, or (unless its awning carries the name) the name on a dark fascia board.
-  const signs: SignRecord[] = r?.signs?.length
+  // Signs: the record's (an empty list: the door carries no sign, like the Pink Door's, or its sign is
+  // built by hand, like a theatre's marquee), or (unless its awning carries the name) the name on a
+  // dark fascia board.
+  const signs: SignRecord[] = r?.signs
     ? r.signs
     : r?.awning?.valance && r.awning.type !== 'none'
       ? []

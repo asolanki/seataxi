@@ -31,18 +31,24 @@ also tagged a building and stands in no outline (King County's `building=retail`
 blocks, like the Harvard Market under the Broadway QFC) hosts too. Its frontage is that building's wall
 run facing its `addr:street` squarely (within ~32°), or, when no wall does, at a diagonal street's angle
 (within ~49°: grid-aligned blocks on Olive Way and Madison). Doors on one run sit at least 3.5 m apart
-where the run has room (points bunched deep inside a mall block spread along its street face).
-Fix a single odd case with the record's `match`, not the rules.
+where the run has room (points bunched deep inside a mall block spread along its street face). Canopies
+(`building=roof`/`carport`: the Market's sidewalk roofs, gas-station canopies) host a business only when no
+building holds its point, and never hide a wall from the street. Fix a single odd case with the record's
+`match`, not the rules.
 
 ## The record
 
 - `match`: `skip` (a duplicate OSM point, with why), `secondary` (basement or upstairs: a plaque by the door),
-  `width` (the frontage's real width, m; it may exceed the 16 m default share, as Elliott Bay's 25 m does).
+  `width` (the frontage's real width, m; it may exceed the 16 m default share, as Elliott Bay's 25 m does),
+  `host` (the OSM way id of the building whose street wall it really fronts, when its point sits in the
+  building behind: the Main Arcade's tenants front the low arcade along Pike Place).
 - `signs[]`: `kind` (`fascia`, `box`, `channel`, `window`, `blade`, `marquee`), `lines[]` (`text`, `style`:
   `sans`/`serif`/`slab`/`script`/`display`, `colour`, `size` = cap height m, `neon`), `board`, `lit` (lightbox),
   `at` (centre along the frontage, 0..1 from its left seen from the street), `width`, `height`, `y` (bottom, m),
   `tube` (neon outline colour), and the traced sign: `art`, `artSource`, `artFrom` (below). A record without
-  signs gets the name on a dark board, unless its awning carries the name (`valance`).
+  signs gets the name on a dark board, unless its awning carries the name (`valance`); an empty `signs` list
+  draws none (a door with no sign, like the Pink Door's, or one whose sign the map builds by hand, like a
+  theatre's marquee).
 - `awning`: `type` (`none`/`fixed`/`retractable`), `colour`, `stripe`, `valance` (a line), `from`/`to`.
 - `storefront`: `glazing` (0..1), `door` (0..1), `head` (top of glass, m), `bulkhead` {`material`, `colour`,
   `height`}, `frame`, `surround`.
