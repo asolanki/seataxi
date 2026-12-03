@@ -10,7 +10,8 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
 import { Router, type RouteBackbone, type RouteGraphData, type RouteOverlay } from '../src/routing.ts';
-import { decodeBackbone, decodeDistrict } from '../src/districts.ts';
+import { decodeBackbone } from '../src/districts.ts';
+import { decodeDistrict } from '../src/tables.ts';
 import { MinHeap, partitionRoutes, planDistricts } from './lib/districts.ts';
 import type { StreetNetwork } from './lib/streets.ts';
 
@@ -29,7 +30,8 @@ const len = (a: number, b: number) => {
   const q = old.graph.nodes[b];
   return Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
 };
-const fastest = Math.max(29, ...speed);
+// A loop, not Math.max(...speed): the joined graph's 187k nodes overflow the argument stack.
+const fastest = speed.reduce((m, s) => Math.max(m, s), 29);
 function reference(from: number, to: number): { cost: number; length: number } | null {
   const cost = new Float64Array(N).fill(Infinity);
   const dist = new Float64Array(N);

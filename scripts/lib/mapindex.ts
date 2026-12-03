@@ -1,14 +1,14 @@
 /**
  * The streamed map's index, written the same way by a whole-map build (scripts/build-map.ts) and
  * by a metro join of cell builds (scripts/metro-build.ts `assemble`): the whole-map overview
- * rasters and the route backbone in map.bin, and the 2 km district blobs (streets, signal poles,
- * local route graph) under districts/.
+ * rasters and the route backbone in map.bin, and the 2 km district blobs (street tables, local
+ * route graph) under districts/.
  */
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { gzipSync } from 'node:zlib';
 import { type BinWriter, bytePlanes, packBits, packDeltas } from './binpack.ts';
-import { packDistrict, partitionRoutes, planarPairs, planDistricts, splitStreets } from './districts.ts';
-import type { StreetNetwork } from './streets.ts';
+import { packDistrict, partitionRoutes, planarPairs, planDistricts, splitRoads } from './districts.ts';
+import { buildTables, type TablesInput } from './tables.ts';
 import type { RouteGraphData } from '../../src/routing.ts';
 
 /** The whole-map overview rasters, all on one 16 m lattice (see build-map.ts COARSE_CELL). */
@@ -33,21 +33,21 @@ export function packOverview(core: BinWriter, overview: Overview) {
 export interface DistrictEntry { id: string; i: number; j: number; bytes: number; first: number; count: number }
 
 /**
- * Cut the street network and the route graph into 2 km districts: write every district's blob
- * (and its gzip sibling) to `dir`, and the backbone (transit positions, speeds, districts, the
- * cross-district hops and every district's shortcut clique) into map.bin.
+ * Cut the street network, its tables and the route graph into 2 km districts: write every
+ * district's blob (and its gzip sibling) to `dir`, and the backbone (transit positions, speeds,
+ * districts, the cross-district hops and every district's shortcut clique) into map.bin.
  */
 export async function writeDistricts(
   dir: URL,
   core: BinWriter,
   graph: RouteGraphData,
   places: { name: string; node: number }[],
-  streets: StreetNetwork,
-  signals: { x: number; z: number }[],
+  input: TablesInput,
 ) {
-  const plan = planDistricts(graph, streets);
+  const plan = planDistricts(graph, input.streets);
   const split = partitionRoutes(graph, places, plan);
-  const districtStreets = splitStreets(streets, signals, plan);
+  const tables = buildTables(input, plan);
+  const districtRoads = splitRoads(input.streets, plan);
   await rm(dir, { recursive: true, force: true });
   await mkdir(dir, { recursive: true });
   const list: DistrictEntry[] = [];
@@ -56,13 +56,13 @@ export async function writeDistricts(
   for (let k = 0; k < plan.list.length; k++) {
     const { id, i, j } = plan.list[k];
     const range = split.backbone.districts[k];
-    const payload = packDistrict(id, i, j, districtStreets[k], split.overlays[k], split.overlayCm[k], range);
+    const payload = packDistrict(tables, plan, k, districtRoads[k], split.overlays[k], split.overlayCm[k]);
     const gz = gzipSync(payload, { level: 9 });
     await writeFile(new URL(`${id}.bin`, dir), payload);
     await writeFile(new URL(`${id}.bin.gz`, dir), gz);
     list.push({ id, i, j, bytes: gz.length, first: range.first, count: range.count });
     gzTotal += gz.length;
-    roads += districtStreets[k].roads.length;
+    roads += districtRoads[k].length;
   }
   // Half the clique entries are pruned (a detour through another member beats them), so the
   // cliques ship as a presence bitmask over the concatenated n x n matrices plus the kept entries:
@@ -95,10 +95,10 @@ export async function writeDistricts(
     length: core.add('route.length', bytePlanes(cliqueLength)),
   };
   return {
-    meta: { size: plan.size, x0: plan.x0, z0: plan.z0, list },
+    meta: { size: plan.size, x0: plan.x0, z0: plan.z0, cols: plan.cols, rows: plan.rows, roads: input.streets.roads.length, kinds: tables.kinds, list },
     route,
     places: split.places,
-    summary: split.summary,
+    summary: `${split.summary}\n${tables.summary}`,
     gzTotal,
     roads,
   };

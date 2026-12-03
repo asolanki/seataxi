@@ -913,7 +913,7 @@ async function assemble(): Promise<void> {
   // map.bin and districts/: the same writers a whole-map build uses (lib/mapindex.ts).
   const bin = new BinWriter();
   packOverview(bin, { coarse: coarse.values, ground: ground.values, shore: shore.values });
-  const districts = await writeDistricts(new URL('districts/', out), bin, joined.graph, joined.places, streets, signals);
+  const districts = await writeDistricts(new URL('districts/', out), bin, joined.graph, joined.places, { streets, signals, terrain: { cols, rows, cell, x0: gx0, z0: gz0 } });
   const lakeRings = packLakes(lakes, bin);
   const binBytes = bin.buffer();
   const bounds = { x0: gx0, z0: gz0, x1: gx1, z1: gz1 };

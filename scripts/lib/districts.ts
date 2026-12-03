@@ -1,7 +1,7 @@
 /**
  * Districts: the 2 km cells of the metro lattice (scripts/lib/metro.ts, 4x4 stream tiles each)
  * that carry the area-proportional street data the runtime streams instead of shipping in
- * map.json: the street network, the traffic-signal poles and the local route graph.
+ * map.json: the street network and its tables (scripts/lib/tables.ts) and the local route graph.
  *
  * The route graph splits into transit nodes (both ends of every hop that crosses a district edge,
  * plus every place a rider stands) that ship with the first drive, and each district's local
@@ -9,15 +9,15 @@
  * (cheapest crossing through the district's own streets), so the runtime router (src/routing.ts)
  * finds exactly the whole-graph route whatever is loaded.
  */
-import { CELL_M, cellOf, METRO_X0, METRO_Z0 } from './metro.ts';
-import { BinWriter, container } from './binpack.ts';
+import { CELL_M, cellOf, METRO_COLS, METRO_ROWS, METRO_X0, METRO_Z0 } from './metro.ts';
+import { BinWriter, sectioned } from './binpack.ts';
+import { writeDistrictTables, type MapTables } from './tables.ts';
 import type { StreetNetwork } from './streets.ts';
+import { DISTRICT_SECTIONS } from '../../src/tables.ts';
 import type { Clique, Place, RouteBackbone, RouteGraphData, RouteOverlay } from '../../src/routing.ts';
 
 /** A road joins every district its polyline passes within this of: lookups near an edge still see it. */
 const ROAD_MARGIN = 60;
-/** Traffic lights within this of a district join it (traffic matches poles to junctions within 15 m). */
-const SIGNAL_MARGIN = 30;
 /** The slowest a hop is costed at (m/s); mirrors src/routing.ts. */
 const MIN_SPEED = 3;
 const NONE = 0xffff;
@@ -26,6 +26,9 @@ export interface DistrictPlan {
   size: number;
   x0: number;
   z0: number;
+  /** The lattice's columns and rows: a point past its edge belongs to the edge's district. */
+  cols: number;
+  rows: number;
   /** Sorted by row then column. */
   list: { id: string; i: number; j: number }[];
   /** Index into `list` of the district at (x, z); -1 when none. */
@@ -46,7 +49,7 @@ export function planDistricts(graph: RouteGraphData, streets: StreetNetwork): Di
   const list = [...keys.values()].sort((a, b) => a.j - b.j || a.i - b.i).map(({ i, j }) => ({ id: districtKey(i, j), i, j }));
   const index = new Map(list.map((d, k) => [d.id, k]));
   return {
-    size: CELL_M, x0: METRO_X0, z0: METRO_Z0, list,
+    size: CELL_M, x0: METRO_X0, z0: METRO_Z0, cols: METRO_COLS, rows: METRO_ROWS, list,
     at(x, z) {
       const c = cellOf(x, z);
       return index.get(districtKey(c.i, c.j)) ?? -1;
@@ -268,10 +271,19 @@ export function partitionRoutes(graph: RouteGraphData, places: { name: string; n
       for (let c = 0; c < 3; c++) p[k * 3 + c] = pos[(first + k) * 3 + c];
       s[k] = spd[first + k] * 2;
     }
+    // The router's adjacency over search slots (local nodes, then the district's transit members),
+    // each slot's hops in (from, to) order: what Router.attach used to count out at load.
+    const tFirst = tStart[d];
+    const slots = count + transitOf[d].length;
+    const slotOf = (id: number) => (id < transit ? count + id - tFirst : id - first);
     const pairs = sortPairs(inside[d]);
-    const edges = new Uint32Array(pairs.length * 2);
-    pairs.forEach(([a, b], k) => { edges[2 * k] = a; edges[2 * k + 1] = b; });
-    overlays.push({ district: d, pos: p, speed: s, edges });
+    const start = new Uint32Array(slots + 1);
+    for (const [a] of pairs) start[slotOf(a) + 1]++;
+    for (let i = 0; i < slots; i++) start[i + 1] += start[i];
+    const hops = new Uint32Array(pairs.length);
+    const fill = start.slice(0, slots);
+    for (const [a, b] of pairs) hops[fill[slotOf(a)]++] = b;
+    overlays.push({ district: d, pos: p, speed: s, start, next: hops });
     overlayCm.push(planar(ids));
   });
 
@@ -354,31 +366,16 @@ export class MinHeap {
   }
 }
 
-/** One district's roads (resolved names, stable ids) and signal poles. */
-export interface DistrictStreets {
-  roads: { id: number; name: string; k: number; w: number; b: number; o: number; h: string; p: number[] }[];
-  /** x, z pairs (cm-rounded metres). */
-  signals: number[];
-}
-
-export function splitStreets(streets: StreetNetwork, signals: { x: number; z: number }[], plan: DistrictPlan): DistrictStreets[] {
-  const out: DistrictStreets[] = plan.list.map(() => ({ roads: [], signals: [] }));
+/** Each district's roads: the global ids (ascending) of every road passing within ROAD_MARGIN of it. */
+export function splitRoads(streets: StreetNetwork, plan: DistrictPlan): number[][] {
+  const out: number[][] = plan.list.map(() => []);
   const index = new Map(plan.list.map((d, k) => [d.id, k]));
   streets.roads.forEach((road, id) => {
-    const name = road.n >= 0 ? streets.names[road.n] : '';
     for (const { i, j } of roadCells(road.p)) {
       const d = index.get(districtKey(i, j));
-      if (d !== undefined) out[d].roads.push({ id, name, k: road.k, w: road.w, b: road.b, o: road.o, h: road.h, p: road.p });
+      if (d !== undefined) out[d].push(id);
     }
   });
-  for (const s of signals) {
-    plan.list.forEach((d, k) => {
-      const x0 = plan.x0 + d.i * plan.size - SIGNAL_MARGIN;
-      const z0 = plan.z0 + d.j * plan.size - SIGNAL_MARGIN;
-      const span = plan.size + 2 * SIGNAL_MARGIN;
-      if (s.x >= x0 && s.x < x0 + span && s.z >= z0 && s.z < z0 + span) out[k].signals.push(Math.round(s.x * 100) / 100, Math.round(s.z * 100) / 100);
-    });
-  }
   return out;
 }
 
@@ -428,18 +425,18 @@ export function packLakes(rings: [number, number][][], writer: BinWriter) {
   return { counts, x: writer.addDeltas('lakes.x', Int32Array.from(xs)), z: writer.addDeltas('lakes.z', Int32Array.from(zs)) };
 }
 
-/** One district blob: JSON header (roads, signals, graph section views) + the graph sections. */
-export function packDistrict(id: string, i: number, j: number, streets: DistrictStreets, overlay: RouteOverlay, cm: Int32Array, range: { first: number; count: number }): Buffer {
+/**
+ * One district blob: its street tables (scripts/lib/tables.ts) and its share of the route graph,
+ * behind a binary section directory in the order src/tables.ts reads them.
+ */
+export function packDistrict(tables: MapTables, plan: DistrictPlan, d: number, roads: number[], overlay: RouteOverlay, cm: Int32Array): Buffer {
   const writer = new BinWriter();
-  const graph = {
-    first: range.first,
-    count: range.count,
-    pos: writer.addDeltas('pos', cm),
-    speed: writer.add('speed', overlay.speed),
-    // Hops as planar (from..., to...) so the sorted sources delta down to almost nothing.
-    edges: writer.addDeltas('edges', planarPairs(overlay.edges)),
-  };
-  return container({ id, i, j, roads: streets.roads, signals: streets.signals, graph }, writer);
+  writeDistrictTables(writer, tables, plan, d, roads);
+  writer.addPacked('route.pos', cm);
+  writer.add('route.speed', overlay.speed);
+  writer.addPacked('route.start', overlay.start);
+  writer.addPacked('route.next', overlay.next);
+  return sectioned(writer, DISTRICT_SECTIONS);
 }
 
 /** (a0, b0, a1, b1, ...) -> (a0, a1, ..., b0, b1, ...). */

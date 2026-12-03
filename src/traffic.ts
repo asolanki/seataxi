@@ -1,9 +1,9 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import type { Districts, Road } from './districts';
+import type { Districts } from './districts';
 import type { HeightSampler } from './streamtiles';
-import { NetworkRebuild } from './streets';
+import { LIGHT_CYCLE, roadCum, TRAFFIC_CELL, type DistrictTables } from './tables';
 
 /**
  * Counts kept alive around the taxi, per archetype. `night` (0..1) turns headlights on; it is the
@@ -58,23 +58,6 @@ const SPAWN_GAP = 11;
  */
 const STOP_END_CLEARANCE = 30;
 
-const SEG_CELL = 40;
-const NODE_CELL = 12;
-const NODE_MERGE = 6;
-/**
- * Time (ms) a rebuild of the junction graph may take per frame once the loaded roads change (see
- * NetworkRebuild in streets.ts); cars keep driving the previous graph until it is done.
- */
-const REBUILD_SLICE_MS = 2;
-/**
- * A road end also joins any other road whose pavement it touches, even where the export kept no
- * vertex: the centreline simplification drops junction vertices on straight runs (Boren Ave at
- * Spring St is 0.1 m off its own chord but 20 m from a kept vertex), and OSM leaves dual
- * carriageways and small loops a few metres apart. Two pavements meet within half of each
- * roadway's width; the cap keeps a car from sliding across a lot.
- */
-const LINK_REACH_MIN = 6;
-const LINK_REACH_MAX = 12;
 /** A car waits this long at a real dead end, then creeps round at this speed. */
 const U_TURN_PAUSE = 0.8;
 const U_TURN_SPEED = 2.5;
@@ -92,9 +75,7 @@ const NEAR_MISS_COOLDOWN = 4;
 const TAXI_HALF_W = 0.95;
 const TAXI_HALF_L = 2.15;
 
-const SIGNAL_RADIUS = 15;
 const SIGNAL_SEARCH = 0.55;
-const LIGHT_CYCLE = 24;
 const GREEN_TIME = 10;
 const YELLOW_TIME = 2;
 
@@ -108,18 +89,12 @@ const HONK_INTERVAL = 2.6;
 const SWAY_SPEED = 5;
 const SWAY_CLEARANCE = 0.45;
 
-/** Speed limit by road rank (m/s): service up to motorway. */
-const RANK_SPEED = [0, 4, 9, 11, 13, 16, 21, 26];
-
 /**
  * Freeways: lane geometry, speed and the wider ring the taxi's 60 mph needs. Region roads are
  * exported with rank 1 (city traffic skips them), so the motorway tag picks the freeways out.
  */
 const FREEWAY_LANE = 3.6;
 const FREEWAY_MAX_LANES = 5;
-/** 60 mph mainline and 35 mph ramps, before each driver's pace (m/s). */
-const FREEWAY_SPEED = 26.8;
-const FREEWAY_RAMP_SPEED = 15.6;
 /**
  * At 27 m/s a 300 m ring is 11 s of road, so freeway cars appear 500 m ahead, well past the
  * distance where a car is more than a few pixels, and stay until 820 m behind.
@@ -216,343 +191,6 @@ const SPECS: ArchSpec[] = [
 
 /** Wiring data per archetype, indexed by Arch. */
 const HEIGHT = SPECS.map((s) => s.height);
-
-interface Link {
-  road: number;
-  /** First vertex of the segment to enter, and which way to travel from it. */
-  i0: number;
-  dir: number;
-  dx: number;
-  dz: number;
-  rank: number;
-  /** Distance from this junction to the entry vertex. */
-  dist: number;
-  /** Distance along the road from vertex i0 to the point the car actually enters at. */
-  s: number;
-  /** Freeway only: the road's far end still has a motorway to continue on. */
-  escape: number;
-}
-
-/**
- * Everything Traffic indexes by road or junction, built over a snapshot of the loaded roads and
- * swapped in whole. A road's local index is its position in `roads` (ascending id).
- */
-interface TrafficNet {
-  roads: Road[];
-  /** Road id -> local index. */
-  local: Map<number, number>;
-  /** Roads that left while this graph was in use: never entered again, and their cars dropped. */
-  dead: Uint8Array;
-  /** Drivable for cars: no service alleys, ramps, footways or living streets. */
-  eligible: Uint8Array;
-  rankLimit: Float32Array;
-  freeway: Uint8Array;
-  escape: Uint8Array;
-  endNode: Int32Array;
-  closedEnd: Uint8Array;
-  roadCum: Float32Array[];
-  deckY: (Float32Array | null)[];
-  nodeLinks: Link[][];
-  nodeSignal: Uint8Array;
-  nodeRefX: Float32Array;
-  nodeRefZ: Float32Array;
-  nodePhase: Float32Array;
-  segRoad: number[];
-  segIndex: number[];
-  segGrid: Map<number, number[]>;
-  freewayCells: Set<number>;
-}
-
-function cellKey(x: number, z: number, cell: number) {
-  return (Math.floor(x / cell) + 4096) * 8192 + Math.floor(z / cell) + 4096;
-}
-
-function addLink(net: TrafficNet, node: number, road: number, i0: number, dir: number, dist: number, s: number) {
-  const p = net.roads[road].p;
-  const a = i0 * 2;
-  const b = (i0 + dir) * 2;
-  if (b < 0 || b >= p.length) return;
-  const dx = p[b] - p[a];
-  const dz = p[b + 1] - p[a + 1];
-  const len = Math.hypot(dx, dz) || 1;
-  net.nodeLinks[node].push({
-    road, i0, dir, dx: dx / len, dz: dz / len, rank: net.roads[road].k, dist, s, escape: 0,
-  });
-}
-
-/** An OSM signal pole within SIGNAL_RADIUS of (x, z); `poles` hashes x, z pairs on a SIGNAL_RADIUS grid. */
-function signalNear(poles: Map<number, number[]>, x: number, z: number): boolean {
-  const cx = Math.floor(x / SIGNAL_RADIUS);
-  const cz = Math.floor(z / SIGNAL_RADIUS);
-  for (let dz = -1; dz <= 1; dz++) {
-    for (let dx = -1; dx <= 1; dx++) {
-      const list = poles.get((cx + dx + 4096) * 8192 + cz + dz + 4096);
-      if (!list) continue;
-      for (let k = 0; k < list.length; k += 2) {
-        if ((list[k] - x) ** 2 + (list[k + 1] - z) ** 2 < SIGNAL_RADIUS * SIGNAL_RADIUS) return true;
-      }
-    }
-  }
-  return false;
-}
-
-/**
- * Junction nodes are road ends merged within a few meters (OSM shares coordinates at most
- * intersections, but clipping and dual carriageways leave near misses). Roads that pass
- * through a junction without ending there, or that end on another road's pavement where the
- * export kept no vertex, get a link at their nearest point, so cars can turn onto them too.
- * Signals are the OSM poles within 15 m of a node. Yields whenever `late()` says the slice is spent.
- */
-function* buildGraph(net: TrafficNet, signals: { x: number; z: number }[], late: () => boolean): Generator<void, void, void> {
-  const { roads, eligible, endNode, nodeLinks, freeway, escape, closedEnd } = net;
-  const nodeX: number[] = [];
-  const nodeZ: number[] = [];
-  /** Per node: the first road end merged into it (road id * 2 + end), which keys its signal phase. */
-  const nodeSeed: number[] = [];
-  const cells = new Map<number, number[]>();
-  const findNode = (x: number, z: number, seed: number) => {
-    const cx = Math.floor(x / NODE_CELL);
-    const cz = Math.floor(z / NODE_CELL);
-    let best = -1;
-    let bestD = NODE_MERGE * NODE_MERGE;
-    for (let dz = -1; dz <= 1; dz++) {
-      for (let dx = -1; dx <= 1; dx++) {
-        const list = cells.get((cx + dx + 4096) * 8192 + cz + dz + 4096);
-        if (!list) continue;
-        for (const id of list) {
-          const d = (nodeX[id] - x) ** 2 + (nodeZ[id] - z) ** 2;
-          if (d < bestD) {
-            bestD = d;
-            best = id;
-          }
-        }
-      }
-    }
-    if (best >= 0) return best;
-    const id = nodeX.push(x) - 1;
-    nodeZ.push(z);
-    nodeSeed.push(seed);
-    const key = (cx + 4096) * 8192 + cz + 4096;
-    const list = cells.get(key);
-    if (list) list.push(id);
-    else cells.set(key, [id]);
-    return id;
-  };
-
-  for (let r = 0; r < roads.length; r++) {
-    if (late()) yield;
-    if (!eligible[r]) continue;
-    const p = roads[r].p;
-    for (let e = 0; e < 2; e++) {
-      const j = e === 0 ? 0 : p.length - 2;
-      endNode[r * 2 + e] = findNode(p[j], p[j + 1], roads[r].id * 2 + e);
-    }
-  }
-
-  const nodes = nodeX.length;
-  for (let i = 0; i < nodes; i++) nodeLinks.push([]);
-
-  for (let r = 0; r < roads.length; r++) {
-    if (late()) yield;
-    if (!eligible[r]) continue;
-    const n = roads[r].p.length / 2;
-    const oneWay = roads[r].o === 1;
-    for (let e = 0; e < 2; e++) {
-      const i0 = e === 0 ? 0 : n - 1;
-      const dir = e === 0 ? 1 : -1;
-      if (oneWay && dir < 0) continue;
-      addLink(net, endNode[r * 2 + e], r, i0, dir, 0, 0);
-    }
-  }
-
-  // Roads meeting away from their ends. The exported polyline keeps no vertex at a junction on
-  // a straight run (simplification drops it), so a side street ending on a through street, or
-  // on the far half of a dual carriageway, had no link at all: cars arriving refused to go on
-  // and turned around, which read as whole streets being closed to traffic. Project every node
-  // onto the segments of the other roads around it and link the pavement it actually touches.
-  const segCells = new Map<number, number[]>();
-  for (let r = 0; r < roads.length; r++) {
-    if (late()) yield;
-    if (!eligible[r]) continue;
-    const p = roads[r].p;
-    for (let j = 0; j + 3 < p.length; j += 2) {
-      const ax = p[j];
-      const az = p[j + 1];
-      const ex = p[j + 2] - ax;
-      const ez = p[j + 3] - az;
-      const steps = Math.max(1, Math.ceil(Math.hypot(ex, ez) / (NODE_CELL / 2)));
-      const code = r * 4096 + j / 2;
-      let last = -1;
-      for (let t = 0; t <= steps; t++) {
-        const key = cellKey(ax + (ex * t) / steps, az + (ez * t) / steps, NODE_CELL);
-        if (key === last) continue;
-        last = key;
-        const list = segCells.get(key);
-        if (list) {
-          if (list[list.length - 1] !== code) list.push(code);
-        } else segCells.set(key, [code]);
-      }
-    }
-  }
-  const nodeWidth = new Float32Array(nodes);
-  const nodeBridge = new Uint8Array(nodes);
-  for (let r = 0; r < roads.length; r++) {
-    if (!eligible[r]) continue;
-    for (let e = 0; e < 2; e++) {
-      const node = endNode[r * 2 + e];
-      if (node < 0) continue;
-      if (roads[r].w > nodeWidth[node]) nodeWidth[node] = roads[r].w;
-      if (roads[r].b === 1) nodeBridge[node] = 1;
-    }
-  }
-  const bestLink = new Map<number, { j: number; t: number; len: number; d: number }>();
-  for (let node = 0; node < nodes; node++) {
-    if (late()) yield;
-    const x = nodeX[node];
-    const z = nodeZ[node];
-    const list = segCells.get(cellKey(x, z, NODE_CELL));
-    if (!list) continue;
-    const ownBridge = nodeBridge[node] === 1;
-    for (const code of list) {
-      const r = Math.floor(code / 4096);
-      const j = code % 4096;
-      if (endNode[r * 2] === node || endNode[r * 2 + 1] === node) continue;
-      // A deck does not join the street it flies over; only roads at one level meet.
-      if ((roads[r].b === 1) !== ownBridge) continue;
-      const p = roads[r].p;
-      const a = j * 2;
-      const ex = p[a + 2] - p[a];
-      const ez = p[a + 3] - p[a + 1];
-      const len2 = ex * ex + ez * ez;
-      const t = len2 > 0 ? Math.min(1, Math.max(0, ((x - p[a]) * ex + (z - p[a + 1]) * ez) / len2)) : 0;
-      const d = Math.hypot(p[a] + ex * t - x, p[a + 1] + ez * t - z);
-      const reach = Math.min(
-        LINK_REACH_MAX,
-        Math.max(LINK_REACH_MIN, (roads[r].w + nodeWidth[node]) * 0.5),
-      );
-      if (d > reach) continue;
-      const k = node * roads.length + r;
-      const prev = bestLink.get(k);
-      if (prev && prev.d <= d) continue;
-      bestLink.set(k, { j, t, len: Math.sqrt(len2), d });
-    }
-  }
-  for (const [k, best] of bestLink) {
-    if (late()) yield;
-    const node = Math.floor(k / roads.length);
-    const r = k % roads.length;
-    const s = best.t * best.len;
-    // An entry within half a metre of a vertex starts at that vertex: no near-zero segment.
-    if (best.len - s < 0.5) addLink(net, node, r, best.j + 1, 1, best.d, 0);
-    else addLink(net, node, r, best.j, 1, best.d, s);
-    if (roads[r].o === 1) continue;
-    if (s < 0.5) addLink(net, node, r, best.j, -1, best.d, 0);
-    else addLink(net, node, r, best.j + 1, -1, best.d, best.len - s);
-  }
-
-  // A freeway link is only worth taking if the road it enters still has motorway at its far
-  // end: exit ramps land on a ROAD CLOSED street, and the last run of a stub ends at a
-  // barricade. Those ends are where a freeway car would have to turn around, so skip them.
-  for (let r = 0; r < roads.length; r++) {
-    if (!freeway[r]) continue;
-    for (let e = 0; e < 2; e++) {
-      const node = endNode[r * 2 + e];
-      if (node < 0) continue;
-      for (const l of nodeLinks[node]) {
-        if (l.road !== r && freeway[l.road]) {
-          escape[r * 2 + e] = 1;
-          break;
-        }
-      }
-    }
-  }
-  for (let node = 0; node < nodes; node++) {
-    if (late()) yield;
-    for (const l of nodeLinks[node]) {
-      if (freeway[l.road]) l.escape = escape[l.road * 2 + (l.dir > 0 ? 1 : 0)];
-    }
-  }
-
-  // A city car arriving at an end with no link but the reverse one can only turn around. A
-  // one-way end must not even try: the way back is against traffic, so it leaves the ring.
-  for (let r = 0; r < roads.length; r++) {
-    if (late()) yield;
-    if (!eligible[r] || freeway[r]) continue;
-    const oneWay = roads[r].o === 1;
-    for (let e = 0; e < 2; e++) {
-      if (oneWay && e === 0) continue;
-      const node = endNode[r * 2 + e];
-      if (node < 0) continue;
-      const dir = e === 0 ? -1 : 1;
-      let open = false;
-      for (const l of nodeLinks[node]) {
-        if (freeway[l.road] === 1) continue;
-        if (l.road === r && l.dir === -dir) continue;
-        open = true;
-        break;
-      }
-      if (!open) closedEnd[r * 2 + e] = 1;
-    }
-  }
-
-  const poles = new Map<number, number[]>();
-  for (const s of signals) {
-    const key = cellKey(s.x, s.z, SIGNAL_RADIUS);
-    const list = poles.get(key);
-    if (list) list.push(s.x, s.z);
-    else poles.set(key, [s.x, s.z]);
-  }
-  net.nodeSignal = new Uint8Array(nodes);
-  net.nodeRefX = new Float32Array(nodes);
-  net.nodeRefZ = new Float32Array(nodes);
-  net.nodePhase = new Float32Array(nodes);
-  for (let i = 0; i < nodes; i++) {
-    if (late()) yield;
-    const links = nodeLinks[i];
-    if (links.length) {
-      net.nodeRefX[i] = links[0].dx;
-      net.nodeRefZ[i] = links[0].dz;
-    } else {
-      net.nodeRefX[i] = 1;
-    }
-    if (signalNear(poles, nodeX[i], nodeZ[i])) net.nodeSignal[i] = 1;
-    // Keyed to the node's first road end rather than its index, so a light keeps its phase
-    // through every rebuild while the roads around it stay loaded.
-    net.nodePhase[i] = ((nodeSeed[i] * 0.61803398875) % 1) * LIGHT_CYCLE;
-  }
-}
-
-/** Spawn grid: every drivable segment in each SEG_CELL cell it crosses, and the freeway cells. */
-function* buildSegmentGrid(net: TrafficNet, late: () => boolean): Generator<void, void, void> {
-  const { roads, eligible, freeway, segRoad, segIndex, segGrid, freewayCells } = net;
-  for (let r = 0; r < roads.length; r++) {
-    if (late()) yield;
-    if (!eligible[r]) continue;
-    const p = roads[r].p;
-    const free = freeway[r] === 1;
-    for (let j = 0; j + 3 < p.length; j += 2) {
-      const id = segRoad.push(r) - 1;
-      segIndex.push(j / 2);
-      const x1 = p[j];
-      const z1 = p[j + 1];
-      const x2 = p[j + 2];
-      const z2 = p[j + 3];
-      const steps = Math.max(1, Math.ceil(Math.hypot(x2 - x1, z2 - z1) / (SEG_CELL / 2)));
-      let last = -1;
-      for (let t = 0; t <= steps; t++) {
-        const x = x1 + ((x2 - x1) * t) / steps;
-        const z = z1 + ((z2 - z1) * t) / steps;
-        const key = cellKey(x, z, SEG_CELL);
-        if (key === last) continue;
-        last = key;
-        if (free) freewayCells.add(key);
-        const list = segGrid.get(key);
-        if (!list) segGrid.set(key, [id]);
-        else if (list[list.length - 1] !== id) list.push(id);
-      }
-    }
-  }
-}
 
 /** One traffic car. Allocated once per pool slot and reused; no allocation while driving. */
 class Vehicle {
@@ -939,8 +577,9 @@ function archetypeGeometry(arch: Arch): THREE.BufferGeometry {
  * meshes (one draw each, shadows aside). Cars follow the real street graph in the right-hand lane,
  * obey a fixed signal cycle at OSM-tagged junctions, queue behind the taxi, and commit the small
  * sins of Seattle traffic. The nearest dozen within 60 m get kinematic Rapier bodies so the taxi
- * can crash into them for real; the rest are purely visual. The graph covers the loaded districts
- * only and is rebuilt as they come and go; cars spawn on loaded roads and leave with their road.
+ * can crash into them for real; the rest are purely visual. The junction graph and spawn grid are
+ * the loaded districts' tables (src/tables.ts, built with the map): a car keeps its road by global
+ * id, spawns on loaded roads and leaves with its road.
  */
 export class Traffic {
   /** Cars the taxi just slipped past; refreshed every update, fed to the stunt tracker. */
@@ -948,46 +587,21 @@ export class Traffic {
   /** Times a blocked car has honked since the last read (parent wires audio, then zero it). */
   honks = 0;
 
-  /** Rebuilds the graph below when the loaded roads change (see NetworkRebuild). */
-  private readonly rebuild: NetworkRebuild<TrafficNet>;
-  // The graph in use (see TrafficNet): local road indices throughout, swapped whole by install().
-  private roads: Road[] = [];
-  private local = new Map<number, number>();
-  private dead: Uint8Array = new Uint8Array(0);
-  private rankLimit: Float32Array = new Float32Array(0);
-  private endNode: Int32Array = new Int32Array(0);
-  /** Per road end: a city car arriving there has no way on but to turn around. */
-  private closedEnd: Uint8Array = new Uint8Array(0);
-  private nodeLinks: Link[][] = [];
-  private nodeSignal: Uint8Array = new Uint8Array(0);
-  private nodeRefX: Float32Array = new Float32Array(0);
-  private nodeRefZ: Float32Array = new Float32Array(0);
-  private nodePhase: Float32Array = new Float32Array(0);
-  /** Per road: distance along it (m) at each polyline point, for the stop rule. */
-  private roadCum: Float32Array[] = [];
-
-  private segRoad: number[] = [];
-  private segIndex: number[] = [];
-  private segGrid = new Map<number, number[]>();
-
+  /** Cars on each road, by road id, rebuilt every update. */
   private readonly buckets: (Vehicle[] | undefined)[] = [];
   private readonly usedBuckets: number[] = [];
 
-  /** Roads outside the city that are motorways: their own cars, lanes, speeds and deck heights. */
-  private freeway: Uint8Array = new Uint8Array(0);
-  /** Per road end: another freeway road leaves that node (used to skip dead-end ramps and stubs). */
-  private escape: Uint8Array = new Uint8Array(0);
-  /** Road surface height (m) at each polyline vertex of a deck, probed off fixed colliders; null until sampled. */
-  private deckY: (Float32Array | null)[] = [];
-  /** The same profiles by road id: a rebuild keeps them for as long as the road stays loaded. */
-  private readonly deckById = new Map<number, Float32Array>();
-  /** A road left while cars may be on it: drop those before the next step. */
+  /** Road surface height (m) at each polyline vertex of a deck, by road id, probed off fixed colliders while the road is loaded. */
+  private readonly deckY = new Map<number, Float32Array>();
+  /** A district left, maybe with roads cars are on: drop those before the next step. */
   private reap = false;
-  private freewayCells = new Set<number>();
   private readonly deckRay = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 });
   private readonly fixedOnly = (collider: RAPIER.Collider) => collider.parent()?.isFixed() === true;
   private deckBudget = 0;
   private freewayNear = false;
+  /** A link's heading (unit x, z), set by `linkHeading`. */
+  private linkDx = 0;
+  private linkDz = 0;
 
   private readonly pools: Vehicle[][];
   private readonly live = new Int32Array(ARCH_COUNT);
@@ -1025,15 +639,9 @@ export class Traffic {
     gradient: THREE.Texture,
   ) {
     this.pools = CAPACITY.map((cap) => Array.from({ length: cap }, () => new Vehicle()));
-    // The graph over what is loaded now; later changes rebuild it a slice per frame in update().
-    this.rebuild = new NetworkRebuild(
-      districts,
-      REBUILD_SLICE_MS,
-      (roads, late) => this.buildNet(roads, late),
-      (net, left) => this.install(net, left),
-      (removed) => this.forget(removed),
-    );
-    this.rebuild.buildNow();
+    districts.onChange((_, attached) => {
+      if (!attached) this.reap = true;
+    });
 
     const material = new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: gradient });
     material.onBeforeCompile = (shader) => {
@@ -1117,146 +725,69 @@ export class Traffic {
   }
 
   // ---------------------------------------------------------------- street graph
+  // Roads by global id (loaded ones only); a junction in the district its id names (src/tables.ts).
 
-  /** The graph over `roads` (ascending id), built in slices: yields whenever `late()` says so. */
-  private *buildNet(roads: Road[], late: () => boolean): Generator<void, TrafficNet, void> {
-    const n = roads.length;
-    const net: TrafficNet = {
-      roads,
-      local: new Map(),
-      dead: new Uint8Array(n),
-      eligible: new Uint8Array(n),
-      rankLimit: new Float32Array(n),
-      freeway: new Uint8Array(n),
-      escape: new Uint8Array(n * 2),
-      endNode: new Int32Array(n * 2).fill(-1),
-      closedEnd: new Uint8Array(n * 2),
-      roadCum: new Array<Float32Array>(n),
-      deckY: new Array<Float32Array | null>(n).fill(null),
-      nodeLinks: [],
-      nodeSignal: new Uint8Array(0),
-      nodeRefX: new Float32Array(0),
-      nodeRefZ: new Float32Array(0),
-      nodePhase: new Float32Array(0),
-      segRoad: [],
-      segIndex: [],
-      segGrid: new Map(),
-      freewayCells: new Set(),
-    };
-    // The region starts where the core terrain grid stops; any motorway point outside it marks
-    // the region's motorways (the city's I-5 stays a city road with its city traffic).
-    const { x0, z0, cols, rows, cell } = this.terrain.grid;
-    const x1 = x0 + cols * cell;
-    const z1 = z0 + rows * cell;
-    const outside = (road: Road) => {
-      for (let i = 0; i < road.p.length; i += 2) {
-        const x = road.p[i];
-        const z = road.p[i + 1];
-        if (x < x0 + 4 || x > x1 - 4 || z < z0 + 4 || z > z1 - 4) return true;
-      }
-      return false;
-    };
-    for (let r = 0; r < n; r++) {
-      if (late()) yield;
-      const road = roads[r];
-      net.local.set(road.id, r);
-      if (road.k >= 2 && road.p.length >= 4) {
-        net.eligible[r] = 1;
-        net.rankLimit[r] = RANK_SPEED[road.k];
-      }
-      if ((road.h === 'motorway' || road.h === 'motorway_link') && road.p.length >= 4 && outside(road)) {
-        net.freeway[r] = 1;
-        net.eligible[r] = 1;
-        net.rankLimit[r] = road.h === 'motorway' ? FREEWAY_SPEED : FREEWAY_RAMP_SPEED;
-      }
-      const cum = new Float32Array(road.p.length / 2);
-      for (let i = 1; i < cum.length; i++) {
-        cum[i] = cum[i - 1] + Math.hypot(road.p[i * 2] - road.p[i * 2 - 2], road.p[i * 2 + 1] - road.p[i * 2 - 1]);
-      }
-      net.roadCum[r] = cum;
-    }
-    yield* buildGraph(net, this.districts.signals(), late);
-    yield* buildSegmentGrid(net, late);
-    return net;
+  /** Speed limit (m/s), 0 where no car drives. */
+  private limit(road: number) {
+    const ref = this.districts.roadRef[road];
+    return this.districts.tables[ref >>> 16]!.traffic.limit[ref & 0xffff];
   }
 
-  /**
-   * Swap in a rebuilt graph. Cars keep their place by road id, and a junction they planned for is
-   * the same road end in the new graph; a car whose road has left is dropped, and one whose next
-   * road has left plans again.
-   */
-  private install(net: TrafficNet, left: ReadonlySet<number>) {
-    for (const id of left) {
-      const r = net.local.get(id);
-      if (r !== undefined) net.dead[r] = 1;
-    }
-    // Deck profiles probed while the graph was being built.
-    for (const [id, ys] of this.deckById) {
-      const r = net.local.get(id);
-      if (r !== undefined) net.deckY[r] = ys;
-    }
-    for (let i = 0; i < this.usedBuckets.length; i++) this.buckets[this.usedBuckets[i]]!.length = 0;
-    this.usedBuckets.length = 0;
-    if (this.buckets.length > net.roads.length) this.buckets.length = net.roads.length;
-    const old = this.roads;
-    this.roads = net.roads;
-    this.local = net.local;
-    this.dead = net.dead;
-    this.rankLimit = net.rankLimit;
-    this.freeway = net.freeway;
-    this.escape = net.escape;
-    this.endNode = net.endNode;
-    this.closedEnd = net.closedEnd;
-    this.roadCum = net.roadCum;
-    this.deckY = net.deckY;
-    this.nodeLinks = net.nodeLinks;
-    this.nodeSignal = net.nodeSignal;
-    this.nodeRefX = net.nodeRefX;
-    this.nodeRefZ = net.nodeRefZ;
-    this.nodePhase = net.nodePhase;
-    this.segRoad = net.segRoad;
-    this.segIndex = net.segIndex;
-    this.segGrid = net.segGrid;
-    this.freewayCells = net.freewayCells;
-    this.reap = false;
-    for (let a = 0; a < ARCH_COUNT; a++) {
-      const pool = this.pools[a];
-      for (let i = this.live[a] - 1; i >= 0; i--) {
-        const v = pool[i];
-        const road = net.local.get(old[v.road].id);
-        if (road === undefined || net.dead[road]) {
-          this.despawn(a, i);
-          continue;
-        }
-        const next = net.local.get(old[v.nRoad].id);
-        v.road = road;
-        if (v.nNode >= 0) v.nNode = net.endNode[road * 2 + (v.dir > 0 ? 1 : 0)];
-        if (next === undefined || net.dead[next]) {
-          v.leave = false;
-          this.planNext(v);
-        } else v.nRoad = next;
-      }
-    }
+  /** Roads outside the city that are motorways: their own cars, lanes, speeds and deck heights. */
+  private freeway(road: number) {
+    const ref = this.districts.roadRef[road];
+    return this.districts.tables[ref >>> 16]!.traffic.freeway[ref & 0xffff];
   }
 
-  /** Roads that left: their decks go, and nothing enters them until the rebuild drops them. */
-  private forget(removed: Road[]) {
-    for (const road of removed) {
-      this.deckById.delete(road.id);
-      const r = this.local.get(road.id);
-      if (r === undefined) continue;
-      this.dead[r] = 1;
-      this.reap = true;
-    }
+  /** The junction at a road end (end 0 = its first point), or -1. */
+  private junction(road: number, end: number) {
+    const ref = this.districts.roadRef[road];
+    return this.districts.tables[ref >>> 16]!.traffic.endNode[(ref & 0xffff) * 2 + end];
   }
 
-  /** Drop the cars on, or about to turn onto, a road that has left. */
+  /** A city car arriving at this road end has no way on but to turn around. */
+  private closedEnd(road: number, end: number) {
+    const ref = this.districts.roadRef[road];
+    return this.districts.tables[ref >>> 16]!.traffic.closedEnd[(ref & 0xffff) * 2 + end];
+  }
+
+  /** Another freeway road leaves this freeway road end (used to skip dead-end ramps and stubs). */
+  private escape(road: number, end: number) {
+    const ref = this.districts.roadRef[road];
+    return this.districts.tables[ref >>> 16]!.traffic.escape[(ref & 0xffff) * 2 + end];
+  }
+
+  /** Per point: distance along the road (m), for the stop rule and freeway spawns. */
+  private cum(road: number) {
+    const ref = this.districts.roadRef[road];
+    return roadCum(this.districts.tables[ref >>> 16]!, ref & 0xffff);
+  }
+
+  /** The loaded district holding a junction (its links, signal and phase), or null. */
+  private junctionTables(node: number): DistrictTables | null {
+    return node < 0 ? null : this.districts.tables[node >>> 16];
+  }
+
+  /** Into linkDx, linkDz: the unit heading of link k of `t` (along its road from the entry vertex). */
+  private linkHeading(t: DistrictTables, k: number) {
+    const a = (t.start[t.traffic.linkRoad[k]] + t.traffic.linkI0[k]) * 2;
+    const b = a + t.traffic.linkDir[k] * 2;
+    const dx = t.pts[b] - t.pts[a];
+    const dz = t.pts[b + 1] - t.pts[a + 1];
+    const len = Math.hypot(dx, dz) || 1;
+    this.linkDx = dx / len;
+    this.linkDz = dz / len;
+  }
+
+  /** Drop the cars on, or about to turn onto, a road that has left, and the decks of roads that left. */
   private reapDead() {
     this.reap = false;
+    const ref = this.districts.roadRef;
+    for (const id of this.deckY.keys()) if (ref[id] < 0) this.deckY.delete(id);
     for (let a = 0; a < ARCH_COUNT; a++) {
       const pool = this.pools[a];
       for (let i = this.live[a] - 1; i >= 0; i--) {
-        if (this.dead[pool[i].road] || this.dead[pool[i].nRoad]) this.despawn(a, i);
+        if (ref[pool[i].road] < 0 || ref[pool[i].nRoad] < 0) this.despawn(a, i);
       }
     }
   }
@@ -1264,27 +795,27 @@ export class Traffic {
   /** Lane centre, right of travel for a two-way road; one-way roads pick either lane. */
   private laneOf(a: Vehicle) {
     if (a.free) return this.freewayLat(a.road, a.laneIdx);
-    const w = this.roads[a.road].w;
+    const w = this.districts.width(a.road);
     return a.side * Math.min(Math.max(w * 0.22, 1.25), 6);
   }
 
   /** Freeway lanes across the full OSM width: 3.6 m each, shoulders left over. */
   private lanesOf(road: number) {
-    return Math.min(FREEWAY_MAX_LANES, Math.max(1, Math.floor(this.roads[road].w / FREEWAY_LANE)));
+    return Math.min(FREEWAY_MAX_LANES, Math.max(1, Math.floor(this.districts.width(road) / FREEWAY_LANE)));
   }
 
   /** Lanes for the direction of travel; a two-way freeway halves its width between directions. */
   private lanesFor(road: number) {
     const lanes = this.lanesOf(road);
-    return this.roads[road].o === 1 ? lanes : Math.max(1, Math.floor(lanes / 2));
+    return this.districts.oneway(road) === 1 ? lanes : Math.max(1, Math.floor(lanes / 2));
   }
 
   /** Lane centre right of travel: lane 0 is the right lane, whichever way the road runs. */
   private freewayLat(road: number, lane: number) {
     const lanes = this.lanesOf(road);
     const k = Math.min(lane, this.lanesFor(road) - 1);
-    if (this.roads[road].o === 1) return ((lanes - 1) / 2 - k) * FREEWAY_LANE;
-    return (k + 0.5) * (this.roads[road].w / 2 / this.lanesFor(road));
+    if (this.districts.oneway(road) === 1) return ((lanes - 1) / 2 - k) * FREEWAY_LANE;
+    return (k + 0.5) * (this.districts.width(road) / 2 / this.lanesFor(road));
   }
 
   /** Freeway lane at spawn: buses, coaches and vans keep right; cars spread with a right bias. */
@@ -1296,11 +827,14 @@ export class Traffic {
 
   /** True when a freeway segment runs within a couple of 40 m cells of the point. */
   private nearFreeway(x: number, z: number) {
-    const cx = Math.floor(x / SEG_CELL);
-    const cz = Math.floor(z / SEG_CELL);
+    const cx = Math.floor(x / TRAFFIC_CELL);
+    const cz = Math.floor(z / TRAFFIC_CELL);
     for (let dz = -2; dz <= 2; dz++) {
       for (let dx = -2; dx <= 2; dx++) {
-        if (this.freewayCells.has((cx + dx + 4096) * 8192 + cz + dz + 4096)) return true;
+        // A cell ships with every district it overlaps: ask the one holding its centre.
+        const t = this.districts.at((cx + dx + 0.5) * TRAFFIC_CELL, (cz + dz + 0.5) * TRAFFIC_CELL);
+        const c = t ? t.traffic.grid.cell(cx + dx, cz + dz) : -1;
+        if (c >= 0 && t!.traffic.gridFreeway[c]) return true;
       }
     }
     return false;
@@ -1324,11 +858,11 @@ export class Traffic {
    * still matches the most probes wins. Cached: sampling costs one raycast per vertex, once.
    */
   private deckOf(road: number): Float32Array | null {
-    const cached = this.deckY[road];
+    const cached = this.deckY.get(road);
     if (cached) return cached;
     if (this.deckBudget <= 0) return null;
     this.deckBudget--;
-    const p = this.roads[road].p;
+    const p = this.districts.points(road);
     const n = p.length >> 1;
     const sky = new Float32Array(n);
     let hits = 0;
@@ -1350,12 +884,15 @@ export class Traffic {
     for (let i = 0; i < n; i++) if (!isFinite(sky[i])) sky[i] = i > 0 ? sky[i - 1] : 0;
     // A road ends on the same deck as the road it joins; a cached neighbour is the best seed.
     const joinY = (e: number) => {
-      const node = this.endNode[road * 2 + e];
-      if (node < 0) return NaN;
-      for (const l of this.nodeLinks[node]) {
-        if (l.road === road) continue;
-        const other = this.deckY[l.road];
-        if (other) return other[l.i0];
+      const node = this.junction(road, e);
+      const t = this.junctionTables(node);
+      if (!t) return NaN;
+      const nl = node & 0xffff;
+      for (let k = t.traffic.linkFirst[nl]; k < t.traffic.linkFirst[nl + 1]; k++) {
+        const other = t.roadId[t.traffic.linkRoad[k]];
+        if (other === road) continue;
+        const ys = this.deckY.get(other);
+        if (ys) return ys[t.traffic.linkI0[k]];
       }
       return NaN;
     };
@@ -1386,8 +923,7 @@ export class Traffic {
     else if (n > 1 && Math.abs(pick[0] - pick[1]) > DECK_STEP) pick[0] = pick[1];
     if (isFinite(endJoin)) pick[n - 1] = endJoin;
     else if (n > 1 && Math.abs(pick[n - 1] - pick[n - 2]) > DECK_STEP) pick[n - 1] = pick[n - 2];
-    this.deckY[road] = pick;
-    this.deckById.set(this.roads[road].id, pick);
+    this.deckY.set(road, pick);
     return pick;
   }
 
@@ -1398,11 +934,11 @@ export class Traffic {
    * stays on the terrain and the probe is retried later.
    */
   private cityDeckOf(road: number): Float32Array | null {
-    const cached = this.deckY[road];
+    const cached = this.deckY.get(road);
     if (cached) return cached;
     const ys = this.deckOf(road);
     if (!ys) return null;
-    const p = this.roads[road].p;
+    const p = this.districts.points(road);
     let lift = 0;
     // A deck's landings sit on the ground, so the lift shows between them, not at the ends.
     for (let i = 0; i + 1 < ys.length; i++) {
@@ -1411,8 +947,7 @@ export class Traffic {
       lift = Math.max(lift, (ys[i] + ys[i + 1]) * 0.5 - this.terrain.heightAt(mx, mz));
     }
     if (lift < DECK_LIFT) {
-      this.deckY[road] = null;
-      this.deckById.delete(this.roads[road].id);
+      this.deckY.delete(road);
       return null;
     }
     return ys;
@@ -1430,7 +965,6 @@ export class Traffic {
 
   update(dt: number, car: TrafficCarState, time: number) {
     dt = Math.min(dt, 0.1);
-    this.rebuild.step();
     if (this.reap) this.reapDead();
     this.nearMisses.length = 0;
     this.timeUniform.value = time;
@@ -1545,7 +1079,7 @@ export class Traffic {
    * segment: a junction inside a polyline run enters the road partway between two vertices.
    */
   private setSegment(a: Vehicle, road: number, i0: number, dir: number, s0 = 0) {
-    const p = this.roads[road].p;
+    const p = this.districts.points(road);
     a.road = road;
     a.i0 = i0;
     a.dir = dir;
@@ -1590,10 +1124,11 @@ export class Traffic {
       }
     }
     if (!a.free && a.phantomHold > 0) target = 0;
-    if (!a.free && a.nNode >= 0 && this.nodeSignal[a.nNode] !== 0 && toStop < SIGNAL_LOOKAHEAD && toStop > -1) {
-      const node = a.nNode;
-      const phase = (time + this.nodePhase[node]) % LIGHT_CYCLE;
-      const along = Math.abs(a.dx * this.nodeRefX[node] + a.dz * this.nodeRefZ[node]) > SIGNAL_SEARCH;
+    const junction = a.free ? null : this.junctionTables(a.nNode);
+    if (junction && junction.traffic.signal[a.nNode & 0xffff] !== 0 && toStop < SIGNAL_LOOKAHEAD && toStop > -1) {
+      const node = a.nNode & 0xffff;
+      const phase = (time + junction.traffic.phase[node]) % LIGHT_CYCLE;
+      const along = Math.abs(a.dx * junction.traffic.ref[node * 2] + a.dz * junction.traffic.ref[node * 2 + 1]) > SIGNAL_SEARCH;
       const green = along
         ? phase < GREEN_TIME
         : phase >= GREEN_TIME + YELLOW_TIME && phase < LIGHT_CYCLE - YELLOW_TIME;
@@ -1660,7 +1195,7 @@ export class Traffic {
     if (a.free) {
       // Keep the lane counted from the right, so a ramp's right lane merges into the right lane.
       a.laneIdx = Math.min(a.laneIdx, this.lanesFor(a.nRoad) - 1);
-    } else if (this.roads[a.nRoad].o !== 1) {
+    } else if (this.districts.oneway(a.nRoad) !== 1) {
       a.side = 1;
     }
     a.lane = this.laneOf(a);
@@ -1679,7 +1214,7 @@ export class Traffic {
 
   /** A car already moving away on the road we mean to enter, or the taxi in the junction: wait. */
   private entryBlocked(a: Vehicle, car: TrafficCarState) {
-    const p = this.roads[a.nRoad].p;
+    const p = this.districts.points(a.nRoad);
     const j = a.nI0 + a.nDir;
     const b = j * 2;
     if (b < 0 || b + 1 >= p.length) return false;
@@ -1714,7 +1249,7 @@ export class Traffic {
   private mergeBlocked(a: Vehicle) {
     const bucket = this.buckets[a.nRoad];
     if (!bucket) return false;
-    const p = this.roads[a.nRoad].p;
+    const p = this.districts.points(a.nRoad);
     const j = a.nI0;
     const b = (j + a.nDir) * 2;
     const ex = p[b] - p[j * 2];
@@ -1781,8 +1316,8 @@ export class Traffic {
 
   /** Off bridges, and where the car comes to rest is clear of the road's ends (STOP_END_CLEARANCE). */
   private canStop(a: Vehicle) {
-    if (a.free || this.roads[a.road].b) return false;
-    const cum = this.roadCum[a.road];
+    if (a.free || this.districts.bridge(a.road)) return false;
+    const cum = this.cum(a.road);
     const total = cum[cum.length - 1];
     const from = cum[a.i0];
     const along = a.dir > 0 ? from + a.s0 + a.s : from - a.s0 - a.s;
@@ -1793,7 +1328,7 @@ export class Traffic {
 
   private speedLimit(a: Vehicle) {
     if (a.arch === Arch.Wayfare && !a.free) return 11;
-    const limit = this.rankLimit[a.road] * a.pace;
+    const limit = this.limit(a.road) * a.pace;
     return a.free ? Math.min(FREEWAY_TOP_SPEED, limit) : limit;
   }
 
@@ -1831,7 +1366,7 @@ export class Traffic {
   /** Steer around a taxi parked in the lane, if there is a clear lane on one side. */
   private pickSway(a: Vehicle, taxiLat: number, gap: number) {
     const spec = SPECS[a.arch];
-    const half = this.roads[a.road].w / 2;
+    const half = this.districts.width(a.road) / 2;
     const limit = Math.max(0, half - spec.halfW - 0.35);
     const need = spec.halfW + TAXI_HALF_W + SWAY_CLEARANCE;
     const first = taxiLat >= 0 ? -1 : 1;
@@ -1941,7 +1476,7 @@ export class Traffic {
 
   /** Choose the segment after this one and how fast the car may take the corner into it. */
   private planNext(a: Vehicle) {
-    const p = this.roads[a.road].p;
+    const p = this.districts.points(a.road);
     const n = p.length / 2;
     const i1 = a.i0 + a.dir;
     a.junctionWait = 0;
@@ -1956,38 +1491,42 @@ export class Traffic {
       a.curveLimit = this.bendLimit(a, a.road, i1, a.dir);
       return;
     }
-    const node = this.endNode[a.road * 2 + (a.dir > 0 ? 1 : 0)];
-    a.nNode = node;
+    // The junction at this road end lives in the district holding it; past the loaded districts
+    // (beyond where cars are kept) a road end has no way on.
+    const node = this.junction(a.road, a.dir > 0 ? 1 : 0);
+    const t = this.junctionTables(node);
+    a.nNode = t ? node : -1;
     if (a.free) {
-      const link = this.chooseLink(a, node);
-      if (link) {
-        a.nRoad = link.road;
-        a.nI0 = link.i0;
-        a.nDir = link.dir;
-        a.nEntry = link.s;
+      const k = t ? this.chooseLink(a, t, node & 0xffff) : -1;
+      if (k >= 0) {
+        a.nRoad = t!.roadId[t!.traffic.linkRoad[k]];
+        a.nI0 = t!.traffic.linkI0[k];
+        a.nDir = t!.traffic.linkDir[k];
+        a.nEntry = t!.traffic.linkS[k];
       } else {
         // Out of motorway: the road ends at a barricade, and the car leaves the service area
         // there rather than turning around into oncoming traffic.
         a.leave = true;
         a.curveLimit = 14;
       }
-    } else if (a.arch === Arch.Gig && this.roads[a.road].o !== 1 && Math.random() < 0.22) {
+    } else if (a.arch === Arch.Gig && this.districts.oneway(a.road) !== 1 && Math.random() < 0.22) {
       a.nRoad = a.road;
       a.nI0 = i1;
       a.nDir = -a.dir;
       a.junctionWait = 1;
       a.curveLimit = 3;
     } else {
-      const link = this.chooseLink(a, node);
-      if (link) {
-        a.nRoad = link.road;
-        a.nI0 = link.i0;
-        a.nDir = link.dir;
-        a.nEntry = link.s;
-        if (a.arch === Arch.Subaru && !this.nodeSignal[node] && this.nodeLinks[node].length >= 3) {
+      const k = t ? this.chooseLink(a, t, node & 0xffff) : -1;
+      if (k >= 0) {
+        const nl = node & 0xffff;
+        a.nRoad = t!.roadId[t!.traffic.linkRoad[k]];
+        a.nI0 = t!.traffic.linkI0[k];
+        a.nDir = t!.traffic.linkDir[k];
+        a.nEntry = t!.traffic.linkS[k];
+        if (a.arch === Arch.Subaru && !t!.traffic.signal[nl] && t!.traffic.linkFirst[nl + 1] - t!.traffic.linkFirst[nl] >= 3) {
           a.junctionWait = 2 + Math.random() * 2;
         }
-      } else if (this.roads[a.road].o === 1) {
+      } else if (this.districts.oneway(a.road) === 1) {
         // Nothing ahead on a one-way street: turning back would drive into oncoming traffic, so
         // the car leaves at the closed end (spawns never aim at one).
         a.leave = true;
@@ -2004,38 +1543,43 @@ export class Traffic {
     if (!a.leave) a.curveLimit = Math.min(a.curveLimit, this.bendLimit(a, a.nRoad, a.nI0, a.nDir));
   }
 
-  /** A random onward road, weighted straight ahead, restricted to what this archetype drives on. */
-  private chooseLink(a: Vehicle, node: number): Link | null {
+  /** A random onward link of junction `node` in `t` (or -1), weighted straight ahead, restricted to what this archetype drives on. */
+  private chooseLink(a: Vehicle, t: DistrictTables, node: number): number {
     const spec = SPECS[a.arch];
+    const { linkFirst, linkRoad, linkDir, freeway, escape } = t.traffic;
     let total = 0;
-    let chosen: Link | null = null;
-    let fallback: Link | null = null;
+    let chosen = -1;
+    let fallback = -1;
     let fallbackScore = -1;
-    for (const l of this.nodeLinks[node]) {
+    for (let k = linkFirst[node]; k < linkFirst[node + 1]; k++) {
+      const r = linkRoad[k];
       // Never reverse onto the road just used. A loop road (both ends at one node) still offers
       // its own onward link, so cars drive round the loop instead of turning around on it.
-      if (l.road === a.road && l.dir === -a.dir) continue;
-      if (this.dead[l.road]) continue;
+      if (t.roadId[r] === a.road && linkDir[k] === -a.dir) continue;
       // City cars never merge onto the freeway and freeway cars never leave it for a city street.
-      if ((this.freeway[l.road] === 1) !== a.free) continue;
-      const straight = l.dx * a.dx + l.dz * a.dz;
-      const ok = a.free ? l.escape === 1 : l.rank >= spec.minRank && l.rank <= spec.maxRank;
+      if ((freeway[r] === 1) !== a.free) continue;
+      this.linkHeading(t, k);
+      const straight = this.linkDx * a.dx + this.linkDz * a.dz;
+      // A freeway link counts only if the road it enters still has motorway at its far end.
+      const onward = a.free ? escape[r * 2 + (linkDir[k] > 0 ? 1 : 0)] : 0;
+      const rank = t.rank[r];
+      const ok = a.free ? onward === 1 : rank >= spec.minRank && rank <= spec.maxRank;
       if (ok) {
         const w = 1 + Math.max(0, straight) * 1.8;
         total += w;
-        if (Math.random() * total < w) chosen = l;
+        if (Math.random() * total < w) chosen = k;
       }
-      const score = Math.max(0, straight) * 2 + (a.free ? l.escape * 2 : l.rank * 0.1);
+      const score = Math.max(0, straight) * 2 + (a.free ? onward * 2 : rank * 0.1);
       if (score > fallbackScore) {
         fallbackScore = score;
-        fallback = l;
+        fallback = k;
       }
     }
-    return chosen ?? fallback;
+    return chosen >= 0 ? chosen : fallback;
   }
 
   private bendLimit(a: Vehicle, road: number, i0: number, dir: number) {
-    const p = this.roads[road].p;
+    const p = this.districts.points(road);
     const b = i0 + dir;
     if (b < 0 || b * 2 + 1 >= p.length) return 3;
     const e = b * 2;
@@ -2068,9 +1612,8 @@ export class Traffic {
     // (Madison St over I-5 is 70.4 m while the freeway under it is 59.7 m), and the profile is
     // where the road surface actually is. Freeway roads always use it; city streets only when
     // OSM marks them a bridge (a low one probes back to the ground and is unchanged).
-    const bridge = this.roads[v.road].b === 1;
-    const ys = v.free ? (this.deckY[v.road] ?? this.deckOf(v.road))
-      : bridge ? this.cityDeckOf(v.road) : null;
+    const ys = v.free ? (this.deckY.get(v.road) ?? this.deckOf(v.road))
+      : this.districts.bridge(v.road) === 1 ? this.cityDeckOf(v.road) : null;
     if (ys) {
       const i1 = v.i0 + v.dir;
       const t = Math.min(1, v.s / v.len);
@@ -2143,31 +1686,34 @@ export class Traffic {
    * parallel ramp, leaving the player's own lanes empty.
    */
   private heroFreeway(x: number, z: number, hx: number, hz: number) {
-    const cx = Math.floor(x / SEG_CELL);
-    const cz = Math.floor(z / SEG_CELL);
+    const cx = Math.floor(x / TRAFFIC_CELL);
+    const cz = Math.floor(z / TRAFFIC_CELL);
     let best: { road: number; i0: number; dir: number; s: number; score: number } | null = null;
     for (let dz = -1; dz <= 1; dz++) {
       for (let dx = -1; dx <= 1; dx++) {
-        const list = this.segGrid.get((cx + dx + 4096) * 8192 + cz + dz + 4096);
-        if (!list) continue;
-        for (const seg of list) {
-          const road = this.segRoad[seg];
-          if (!this.freeway[road] || this.dead[road]) continue;
-          const p = this.roads[road].p;
-          const j = this.segIndex[seg];
-          const x1 = p[j * 2];
-          const z1 = p[j * 2 + 1];
-          const ex = p[j * 2 + 2] - x1;
-          const ez = p[j * 2 + 3] - z1;
+        // A cell ships with every district it overlaps: ask the one holding its centre.
+        const t = this.districts.at((cx + dx + 0.5) * TRAFFIC_CELL, (cz + dz + 0.5) * TRAFFIC_CELL);
+        const grid = t?.traffic.grid;
+        const c = grid ? grid.cell(cx + dx, cz + dz) : -1;
+        if (c < 0) continue;
+        for (let k = grid!.start[c]; k < grid!.start[c + 1]; k++) {
+          const seg = grid!.items[k];
+          const r = t!.point[seg];
+          if (!t!.traffic.freeway[r]) continue;
+          const p = t!.pts;
+          const x1 = p[seg * 2];
+          const z1 = p[seg * 2 + 1];
+          const ex = p[seg * 2 + 2] - x1;
+          const ez = p[seg * 2 + 3] - z1;
           const len = Math.hypot(ex, ez) || 1;
-          const t = Math.max(0, Math.min(1, ((x - x1) * ex + (z - z1) * ez) / (len * len)));
-          const d = Math.hypot(x - (x1 + ex * t), z - (z1 + ez * t));
+          const s = Math.max(0, Math.min(1, ((x - x1) * ex + (z - z1) * ez) / (len * len)));
+          const d = Math.hypot(x - (x1 + ex * s), z - (z1 + ez * s));
           if (d > 45) continue;
           const align = (ex * hx + ez * hz) / len;
           if (Math.abs(align) < 0.35) continue;
           const score = d + (1 - Math.abs(align)) * 30;
           if (!best || score < best.score) {
-            best = { road, i0: j, dir: align > 0 ? 1 : -1, s: t * len, score };
+            best = { road: t!.roadId[r], i0: seg - t!.start[r], dir: align > 0 ? 1 : -1, s: s * len, score };
           }
         }
       }
@@ -2177,7 +1723,7 @@ export class Traffic {
 
   /** A point `delta` metres along the road from (i0, s0) in travel direction `dir`, same road. */
   private onRoadAt(road: number, i0: number, dir: number, s0: number, delta: number) {
-    const cum = this.roadCum[road];
+    const cum = this.cum(road);
     const total = cum[cum.length - 1];
     const along = cum[i0] + dir * (s0 + delta);
     if (along < 0 || along > total) return null;
@@ -2195,34 +1741,39 @@ export class Traffic {
   private aheadFreeway(road: number, i0: number, dir: number, s0: number, dist: number) {
     let left = dist;
     for (let hop = 0; hop < 8; hop++) {
-      const cum = this.roadCum[road];
+      const cum = this.cum(road);
       const total = cum[cum.length - 1];
       const along = cum[i0] + dir * s0;
       const toEnd = dir > 0 ? total - along : along;
       if (left <= toEnd) return this.onRoadAt(road, i0, dir, s0, left);
       left -= toEnd;
-      const node = this.endNode[road * 2 + (dir > 0 ? 1 : 0)];
-      if (node < 0) return null;
-      const p = this.roads[road].p;
+      const node = this.junction(road, dir > 0 ? 1 : 0);
+      const t = this.junctionTables(node);
+      if (!t) return null;
+      const p = this.districts.points(road);
       const n = p.length >> 1;
       const tx = dir > 0 ? p[(n - 1) * 2] - p[(n - 2) * 2] : p[0] - p[2];
       const tz = dir > 0 ? p[(n - 1) * 2 + 1] - p[(n - 2) * 2 + 1] : p[1] - p[3];
       const tl = Math.hypot(tx, tz) || 1;
-      let next: Link | null = null;
+      const { linkFirst, linkRoad, linkDir, freeway, escape } = t.traffic;
+      const nl = node & 0xffff;
+      let next = -1;
       let bestStraight = -2;
-      for (const l of this.nodeLinks[node]) {
-        if (l.road === road || !this.freeway[l.road] || l.escape === 0 || this.dead[l.road]) continue;
-        const straight = (l.dx * tx + l.dz * tz) / tl;
+      for (let k = linkFirst[nl]; k < linkFirst[nl + 1]; k++) {
+        const r = linkRoad[k];
+        if (t.roadId[r] === road || !freeway[r] || escape[r * 2 + (linkDir[k] > 0 ? 1 : 0)] === 0) continue;
+        this.linkHeading(t, k);
+        const straight = (this.linkDx * tx + this.linkDz * tz) / tl;
         if (straight > bestStraight) {
           bestStraight = straight;
-          next = l;
+          next = k;
         }
       }
-      if (!next || bestStraight < -0.5) return null;
-      road = next.road;
-      i0 = next.i0;
-      dir = next.dir;
-      s0 = next.s;
+      if (next < 0 || bestStraight < -0.5) return null;
+      road = t.roadId[linkRoad[next]];
+      i0 = t.traffic.linkI0[next];
+      dir = linkDir[next];
+      s0 = t.traffic.linkS[next];
     }
     return null;
   }
@@ -2243,7 +1794,7 @@ export class Traffic {
     if (free) {
       const hl = speed || 1;
       const hero = this.heroFreeway(cp.x, cp.z, fx / hl, fz / hl);
-      if (hero && !(this.roads[hero.road].o === 1 && hero.dir < 0)) {
+      if (hero && !(this.districts.oneway(hero.road) === 1 && hero.dir < 0)) {
         // Two tries: close behind (out of the chase camera's view, where a car can appear) and
         // far ahead (never visible as a pop). A stopped taxi still gets the behind passers by.
         for (let k = 0; k < 2; k++) {
@@ -2290,12 +1841,17 @@ export class Traffic {
           : Math.random() * Math.PI * 2;
         r = near + Math.sqrt(Math.random()) * (far - near);
       }
-      const list = this.segGrid.get(cellKey(cp.x + Math.sin(angle) * r, cp.z + Math.cos(angle) * r, SEG_CELL));
-      if (!list) continue;
-      const seg = list[Math.floor(Math.random() * list.length)];
-      const road = this.segRoad[seg];
-      const vi = this.segIndex[seg];
-      const oneWay = this.roads[road].o === 1;
+      const px = cp.x + Math.sin(angle) * r;
+      const pz = cp.z + Math.cos(angle) * r;
+      const d = this.districts.at(px, pz);
+      const grid = d?.traffic.grid;
+      const c = grid ? grid.cell(Math.floor(px / TRAFFIC_CELL), Math.floor(pz / TRAFFIC_CELL)) : -1;
+      if (c < 0) continue;
+      const seg = grid!.items[grid!.start[c] + Math.floor(Math.random() * (grid!.start[c + 1] - grid!.start[c]))];
+      const local = d!.point[seg];
+      const road = d!.roadId[local];
+      const vi = seg - d!.start[local];
+      const oneWay = d!.oneway[local] === 1;
       const dir = oneWay ? 1 : Math.random() < 0.5 ? 1 : -1;
       if (this.placeCar(arch, car, road, dir > 0 ? vi : vi + 1, dir, -1, free, behind, lo, hi)) return true;
     }
@@ -2308,17 +1864,17 @@ export class Traffic {
     free: boolean, behind: boolean, lo: number, hi: number,
   ): boolean {
     const spec = SPECS[arch];
-    // Only loaded roads: one that has left stays in the graph until the next rebuild swaps it out.
-    if (this.dead[road] || (this.freeway[road] === 1) !== free) return false;
-    if (!free && (this.roads[road].k < spec.minRank || this.roads[road].k > spec.maxRank)) return false;
+    if ((this.freeway(road) === 1) !== free) return false;
+    const rank = this.districts.rank(road);
+    if (!free && (rank < spec.minRank || rank > spec.maxRank)) return false;
     // A freeway car needs its road's deck; probing is budgeted, so a fresh road may wait a frame.
     if (free && this.deckOf(road) === null) return false;
     // Never start a car aimed at a closed end: it would have to vanish (or turn around) there.
     // A two-way dead end is a real cul-de-sac, so cars may still drive in and turn round; a
     // one-way one would send them back against traffic, so nothing is spawned at it.
-    if (free && this.escape[road * 2 + (dir > 0 ? 1 : 0)] === 0) return false;
-    const oneWay = this.roads[road].o === 1;
-    if (!free && oneWay && this.closedEnd[road * 2 + (dir > 0 ? 1 : 0)] === 1) return false;
+    if (free && this.escape(road, dir > 0 ? 1 : 0) === 0) return false;
+    const oneWay = this.districts.oneway(road) === 1;
+    if (!free && oneWay && this.closedEnd(road, dir > 0 ? 1 : 0) === 1) return false;
     const v = this.pools[arch][this.live[arch]];
     this.setSegment(v, road, i0, dir);
     v.s = s < 0 ? Math.random() * v.len : Math.min(s, v.len);
@@ -2327,7 +1883,7 @@ export class Traffic {
     v.leave = false;
     v.laneIdx = free ? this.pickLane(arch, road) : 0;
     if (behind) v.laneIdx = Math.max(1, v.laneIdx);
-    v.side = !free && oneWay && this.roads[road].w > 9 && Math.random() < 0.5 ? -1 : 1;
+    v.side = !free && oneWay && this.districts.width(road) > 9 && Math.random() < 0.5 ? -1 : 1;
     v.lane = this.laneOf(v);
     v.lat = v.lane;
     v.sway = v.swayTarget = v.parkShift = 0;
@@ -2352,7 +1908,7 @@ export class Traffic {
       v.pace = Math.max(v.pace, 1.06);
     }
     // Freeway cars appear at traffic speed: a 0 m/s car in a 60 mph lane is a hazard.
-    if (free) v.speed = Math.min(FREEWAY_TOP_SPEED, this.rankLimit[road] * v.pace * (0.9 + Math.random() * 0.12));
+    if (free) v.speed = Math.min(FREEWAY_TOP_SPEED, this.limit(road) * v.pace * (0.9 + Math.random() * 0.12));
     v.miss.id = v.id;
     v.miss.label = spec.label;
     this.paint.setHex(spec.colors[Math.floor(Math.random() * spec.colors.length)]);

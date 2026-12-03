@@ -1,31 +1,15 @@
 /**
- * The street network and the local route graph stream in 2 km districts (the metro build's cells,
- * 4x4 stream tiles each). Each district blob carries the roads that pass within 60 m of it, its
- * traffic-signal poles and its share of the route graph (scripts/lib/districts.ts). Consumers see
- * the union of the loaded districts and are told when roads come and go; the router gets each
+ * The street network, its tables and the local route graph stream in 2 km districts (the metro
+ * build's cells, 4x4 stream tiles each). Each district blob carries the roads that pass within 60 m
+ * of it with their lookup, traffic and street-life tables, and its share of the route graph, all
+ * built at map build time (scripts/lib/tables.ts, src/tables.ts). Consumers read the loaded
+ * districts' tables in place: a road by its global id (`roadRef`), a junction or walking node in
+ * the district its id names, a grid cell in the district under it. The router gets each
  * district's local graph as it attaches.
  */
-import { decodeDeltas, decodeInt32, openContainer, viewOf, type BufferView } from './binview';
-import type { Clique, RouteBackbone, RouteOverlay, Router } from './routing';
-
-/** One road of the exported street network. `id` is stable across districts (the build's index). */
-export interface Road {
-  id: number;
-  /** Display name ('' = unnamed; see StreetLookup's fallback). */
-  name: string;
-  /** Rank: 0 service .. 7 motorway (scripts/lib/streets.ts). */
-  k: number;
-  /** Carriageway width (m). */
-  w: number;
-  /** 1 = bridge or deck. */
-  b: number;
-  /** 1 = one-way. */
-  o: number;
-  /** OSM highway class. */
-  h: string;
-  /** Polyline, x, z pairs (m). */
-  p: number[];
-}
+import { decodeDeltas, decodeInt32, viewOf, type BufferView } from './binview';
+import type { Clique, RouteBackbone, Router } from './routing';
+import { decodeDistrict, positions, roadPoints, type DistrictTables } from './tables';
 
 export interface DistrictMeta {
   id: string;
@@ -42,6 +26,13 @@ export interface DistrictsMeta {
   size: number;
   x0: number;
   z0: number;
+  /** The lattice's columns and rows: a point past its edge belongs to the edge's district. */
+  cols: number;
+  rows: number;
+  /** Roads in the whole map (global ids are 0 .. roads - 1). */
+  roads: number;
+  /** The OSM highway classes a road's `kind` indexes. */
+  kinds: string[];
   list: DistrictMeta[];
 }
 
@@ -62,32 +53,8 @@ export interface RouteMeta {
   length: BufferView;
 }
 
-export type RoadListener = (added: Road[], removed: Road[]) => void;
-
-/** A district blob, decoded. */
-export interface DecodedDistrict {
-  index: number;
-  roads: Road[];
-  signals: { x: number; z: number }[];
-  route: RouteOverlay;
-  /** Decoded size, for the memory stats. */
-  bytes: number;
-}
-
-interface DistrictHeader {
-  id: string;
-  roads: Road[];
-  /** x, z pairs. */
-  signals: number[];
-  graph: { first: number; count: number; pos: BufferView; speed: BufferView; edges: BufferView };
-}
-
-/** Planar centimetre integers -> interleaved Float32 metres (the build computes the same values). */
-function positions(cm: Int32Array, count: number): Float32Array {
-  const out = new Float32Array(count * 3);
-  for (let k = 0; k < count; k++) for (let c = 0; c < 3; c++) out[k * 3 + c] = cm[c * count + k] / 100;
-  return out;
-}
+/** Told after a district attaches (`attached`), and after one leaves (its roads already gone from `roadRef`). */
+export type DistrictListener = (district: DistrictTables, attached: boolean) => void;
 
 /** Planar (from..., to...) -> interleaved pairs. */
 function pairs(planar: Uint32Array): Uint32Array {
@@ -139,21 +106,6 @@ export function decodeBackbone(meta: { route: RouteMeta; districts: DistrictsMet
   };
 }
 
-/** One district blob -> roads, signals and the router's overlay. */
-export function decodeDistrict(buffer: ArrayBuffer, index: number): DecodedDistrict {
-  const { header, base } = openContainer<DistrictHeader>(buffer);
-  const g = header.graph;
-  const signals: { x: number; z: number }[] = [];
-  for (let k = 0; k + 1 < header.signals.length; k += 2) signals.push({ x: header.signals[k], z: header.signals[k + 1] });
-  const route: RouteOverlay = {
-    district: index,
-    pos: positions(decodeInt32(buffer, g.pos, base), g.count),
-    speed: viewOf<Uint8Array>(buffer, g.speed, base).slice(),
-    edges: pairs(decodeDeltas(buffer, g.edges, base) as Uint32Array),
-  };
-  return { index, roads: header.roads, signals, route, bytes: buffer.byteLength };
-}
-
 /** Rect distance from a point to a district (0 inside). */
 function rectDistance(meta: DistrictsMeta, d: DistrictMeta, x: number, z: number): number {
   const x0 = meta.x0 + d.i * meta.size;
@@ -171,13 +123,6 @@ const MAX_INFLIGHT = 2;
 /** A failed fetch waits this long (ms) before it is tried again. */
 const RETRY_MS = 4000;
 
-interface Loaded {
-  meta: DistrictMeta;
-  roads: Road[];
-  signals: { x: number; z: number }[];
-  bytes: number;
-}
-
 export interface DistrictStats {
   total: number;
   loaded: number;
@@ -185,33 +130,35 @@ export interface DistrictStats {
   inflight: number;
   roads: number;
   routeNodes: number;
-  /** Decoded bytes of loaded districts. */
+  /** Bytes the loaded districts hold (blobs and the arrays decoded from them). */
   bytes: number;
   pinned: number;
-  /** Longest single attach (decode + router + listeners), ms. */
+  /** Longest single district step (decode, router, attach), ms. */
   worstStep: number;
 }
 
 /**
  * Loads the districts around the stream focus, attaches them to the router and the street
- * consumers one per frame, and drops them when far (unless a route still runs through them).
+ * consumers one step per frame, and drops them when far (unless a route still runs through them).
  */
 export class Districts {
-  private readonly live = new Map<number, Road>();
-  private readonly refs = new Map<number, number>();
-  /** Union of loaded districts' roads, deduped by id. Live map; do not mutate. */
-  readonly roads: ReadonlyMap<number, Road> = this.live;
-  /** Bumps on every attach/detach. */
-  version = 0;
-  private readonly loaded = new Map<number, Loaded>();
+  /** Loaded districts' tables by district index; null while a district is not loaded. */
+  readonly tables: (DistrictTables | null)[];
+  /**
+   * Per global road id: a loaded copy as `district << 16 | local road`, or -1. Every district
+   * passing near a road carries the same copy; this names the first one loaded that still is.
+   */
+  readonly roadRef: Int32Array;
+  /** District index per lattice cell (-1 where the map has none). */
+  private readonly lattice: Int16Array;
+  private roadCount = 0;
   private readonly inflight = new Set<number>();
   private readonly ready: { index: number; buffer: ArrayBuffer }[] = [];
   /** The district being attached a step per frame (see update). */
-  private staged: { district: DecodedDistrict; routed: boolean } | null = null;
+  private staged: { district: DistrictTables; routed: boolean } | null = null;
   private readonly failedAt = new Map<number, number>();
-  private readonly listeners = new Set<RoadListener>();
+  private readonly listeners = new Set<DistrictListener>();
   private readonly pins = new Map<string, Set<number>>();
-  private signalCache: { x: number; z: number }[] | null = null;
   private loadRadius = DISTRICT_LOAD;
   private unloadRadius = DISTRICT_UNLOAD;
   private worstStep = 0;
@@ -225,39 +172,94 @@ export class Districts {
     readonly meta: DistrictsMeta,
     private readonly router: Router,
     private readonly fetchDistrict: (d: DistrictMeta) => Promise<ArrayBuffer>,
-    initial: DecodedDistrict[],
+    initial: DistrictTables[],
   ) {
+    this.tables = meta.list.map(() => null);
+    this.roadRef = new Int32Array(meta.roads).fill(-1);
+    this.lattice = new Int16Array(meta.cols * meta.rows).fill(-1);
+    meta.list.forEach((d, k) => { this.lattice[d.j * meta.cols + d.i] = k; });
     for (const d of initial) this.attach(d);
   }
 
-  /** Index of the district containing (x, z), or -1 if the map has none there. */
+  /** Index of the district holding (x, z) (past the lattice's edge, the edge's), or -1 if the map has none there. */
   indexAt(x: number, z: number): number {
-    const i = Math.floor((x - this.meta.x0) / this.meta.size);
-    const j = Math.floor((z - this.meta.z0) / this.meta.size);
-    return this.meta.list.findIndex((d) => d.i === i && d.j === j);
+    const { meta } = this;
+    const i = Math.min(meta.cols - 1, Math.max(0, Math.floor((x - meta.x0) / meta.size)));
+    const j = Math.min(meta.rows - 1, Math.max(0, Math.floor((z - meta.z0) / meta.size)));
+    return this.lattice[j * meta.cols + i];
+  }
+
+  /** The loaded district holding (x, z), or null. */
+  at(x: number, z: number): DistrictTables | null {
+    const k = this.indexAt(x, z);
+    return k < 0 ? null : this.tables[k];
   }
 
   /** True when the district containing (x, z) is loaded (no district there counts as loaded). */
   loadedAt(x: number, z: number): boolean {
     const k = this.indexAt(x, z);
-    return k < 0 || this.loaded.has(k);
+    return k < 0 || this.tables[k] !== null;
   }
 
   /** True when every district within `radius` of (x, z) is loaded. */
   covered(x: number, z: number, radius: number): boolean {
-    return this.meta.list.every((d, k) => this.loaded.has(k) || rectDistance(this.meta, d, x, z) > radius);
+    return this.meta.list.every((d, k) => this.tables[k] !== null || rectDistance(this.meta, d, x, z) > radius);
   }
 
-  /** Traffic-signal poles of loaded districts (a pole near an edge may appear twice). */
-  signals(): { x: number; z: number }[] {
-    this.signalCache ??= [...this.loaded.values()].flatMap((d) => d.signals);
-    return this.signalCache;
-  }
-
-  onRoads(listener: RoadListener): () => void {
+  onChange(listener: DistrictListener): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   }
+
+  // ---------------------------------------------------------------- roads (by global id; must be loaded)
+
+  /** The district holding the loaded copy of a road. */
+  roadTables(id: number): DistrictTables {
+    return this.tables[this.roadRef[id] >>> 16]!;
+  }
+
+  /** Its points (x, z pairs), as one view into that district's point table. */
+  points(id: number): Float64Array {
+    const ref = this.roadRef[id];
+    return roadPoints(this.tables[ref >>> 16]!, ref & 0xffff);
+  }
+
+  width(id: number): number {
+    const ref = this.roadRef[id];
+    return this.tables[ref >>> 16]!.width[ref & 0xffff];
+  }
+
+  /** 0 footway/service up to 7 motorway. */
+  rank(id: number): number {
+    const ref = this.roadRef[id];
+    return this.tables[ref >>> 16]!.rank[ref & 0xffff];
+  }
+
+  oneway(id: number): number {
+    const ref = this.roadRef[id];
+    return this.tables[ref >>> 16]!.oneway[ref & 0xffff];
+  }
+
+  bridge(id: number): number {
+    const ref = this.roadRef[id];
+    return this.tables[ref >>> 16]!.bridge[ref & 0xffff];
+  }
+
+  /** The OSM highway class. */
+  kind(id: number): string {
+    const ref = this.roadRef[id];
+    return this.meta.kinds[this.tables[ref >>> 16]!.kind[ref & 0xffff]];
+  }
+
+  /** The street name, '' when unnamed. */
+  name(id: number): string {
+    const ref = this.roadRef[id];
+    const t = this.tables[ref >>> 16]!;
+    const n = t.name[ref & 0xffff];
+    return n < 0 ? '' : t.names.get(n);
+  }
+
+  // ---------------------------------------------------------------- loading
 
   /**
    * Keep these districts loaded for `owner` (a fare's ends and its route, a challenge course),
@@ -273,7 +275,7 @@ export class Districts {
   /** Resolve once every given district is loaded (the update loop must be running). */
   async whenLoaded(districts: Iterable<number>): Promise<void> {
     const want = [...districts].filter((d) => d >= 0);
-    while (!want.every((d) => this.loaded.has(d))) {
+    while (!want.every((d) => this.tables[d] !== null)) {
       await new Promise<void>((resolve) => {
         const timer = setTimeout(resolve, 120);
         requestAnimationFrame(() => { clearTimeout(timer); resolve(); });
@@ -286,7 +288,7 @@ export class Districts {
     this.unloadRadius = unloadRadius;
   }
 
-  /** Per frame, with the taxi's position: fetch, attach at most one district, drop the far ones. */
+  /** Per frame, with the taxi's position: fetch, attach at most one district step, drop the far ones. */
   update(x: number, z: number) {
     const now = performance.now();
     const dt = (now - this.lastT) / 1000;
@@ -310,7 +312,7 @@ export class Districts {
     // Fetch the nearest wanted districts first (the taxi's own before its neighbours').
     const wanted: { k: number; dist: number }[] = [];
     this.meta.list.forEach((d, k) => {
-      if (this.loaded.has(k) || this.inflight.has(k) || this.staged?.district.index === k || this.ready.some((r) => r.index === k)) return;
+      if (this.tables[k] || this.inflight.has(k) || this.staged?.district.index === k || this.ready.some((r) => r.index === k)) return;
       const failed = this.failedAt.get(k);
       if (failed !== undefined && now - failed < RETRY_MS) return;
       const dist = Math.min(rectDistance(this.meta, d, this.fx, this.fz), rectDistance(this.meta, d, x, z));
@@ -332,7 +334,7 @@ export class Districts {
         .finally(() => this.inflight.delete(k));
     }
     // One district step per frame, so no frame carries more than one of them: decode, then the
-    // router's overlay, then the roads (the street consumers index theirs in their own slices).
+    // router's overlay, then the roads and the street consumers.
     if (this.staged || this.ready.length) {
       const t0 = performance.now();
       if (!this.staged) {
@@ -350,71 +352,74 @@ export class Districts {
       return;
     }
     // At most one release per frame as well.
-    for (const [k, d] of this.loaded) {
-      if (pinned.has(k)) continue;
-      const dist = Math.min(rectDistance(this.meta, d.meta, this.fx, this.fz), rectDistance(this.meta, d.meta, x, z));
+    for (let k = 0; k < this.tables.length; k++) {
+      if (!this.tables[k] || pinned.has(k)) continue;
+      const dist = Math.min(rectDistance(this.meta, this.meta.list[k], this.fx, this.fz), rectDistance(this.meta, this.meta.list[k], x, z));
       if (dist > this.unloadRadius) {
+        const t0 = performance.now();
         this.detach(k);
+        this.worstStep = Math.max(this.worstStep, performance.now() - t0);
         return;
       }
     }
   }
 
-  private attach(d: DecodedDistrict) {
-    if (this.loaded.has(d.index)) return;
-    const added: Road[] = [];
-    for (const road of d.roads) {
-      const n = this.refs.get(road.id) ?? 0;
-      this.refs.set(road.id, n + 1);
-      if (n === 0) {
-        this.live.set(road.id, road);
-        added.push(road);
-      }
+  private attach(d: DistrictTables) {
+    if (this.tables[d.index]) return;
+    this.tables[d.index] = d;
+    const { roadId } = d;
+    for (let r = 0; r < roadId.length; r++) {
+      if (this.roadRef[roadId[r]] >= 0) continue;
+      this.roadRef[roadId[r]] = (d.index << 16) | r;
+      this.roadCount++;
     }
-    this.loaded.set(d.index, { meta: this.meta.list[d.index], roads: d.roads, signals: d.signals, bytes: d.bytes });
     this.router.attach(d.route);
-    this.signalCache = null;
-    this.version++;
-    for (const listener of this.listeners) listener(added, []);
+    for (const listener of this.listeners) listener(d, true);
   }
 
   private detach(index: number) {
-    const d = this.loaded.get(index);
+    const d = this.tables[index];
     if (!d) return;
-    const removed: Road[] = [];
-    for (const road of d.roads) {
-      const n = (this.refs.get(road.id) ?? 1) - 1;
-      if (n > 0) {
-        this.refs.set(road.id, n);
-        continue;
-      }
-      this.refs.delete(road.id);
-      const live = this.live.get(road.id);
-      if (live) removed.push(live);
-      this.live.delete(road.id);
+    this.tables[index] = null;
+    // Roads whose copy was this district's move to another loaded district carrying them, if any.
+    let moved = 0;
+    for (const id of d.roadId) {
+      if (this.roadRef[id] >>> 16 !== index) continue;
+      this.roadRef[id] = -1;
+      moved++;
     }
-    this.loaded.delete(index);
+    for (const other of this.tables) {
+      if (!other || !moved) continue;
+      const { roadId } = other;
+      for (let r = 0; r < roadId.length; r++) {
+        if (this.roadRef[roadId[r]] >= 0) continue;
+        this.roadRef[roadId[r]] = (other.index << 16) | r;
+        moved--;
+      }
+    }
+    this.roadCount -= moved;
     this.router.detach(index);
-    this.signalCache = null;
-    this.version++;
-    for (const listener of this.listeners) listener([], removed);
+    for (const listener of this.listeners) listener(d, false);
   }
 
   stats(): DistrictStats {
     let bytes = 0;
     let routeNodes = 0;
-    for (const d of this.loaded.values()) {
+    let loaded = 0;
+    this.tables.forEach((d, k) => {
+      if (!d) return;
+      loaded++;
       bytes += d.bytes;
-      routeNodes += d.meta.count;
-    }
+      routeNodes += this.meta.list[k].count;
+    });
     let pinned = 0;
     for (const set of this.pins.values()) pinned += set.size;
     return {
       total: this.meta.list.length,
-      loaded: this.loaded.size,
+      loaded,
       pending: this.ready.length,
       inflight: this.inflight.size,
-      roads: this.live.size,
+      roads: this.roadCount,
       routeNodes,
       bytes,
       pinned,

@@ -108,7 +108,7 @@ export class Surroundings {
     ctx.x = p.x; ctx.y = p.y; ctx.z = p.z;
     // Service roads (alleys, parking aisles) are mapped streets the router never plans through.
     const road = ctx.lane === 'offRoad' ? -1 : this.streets.roadAt(p.x, p.z, fwd.x, fwd.z, 0);
-    ctx.alley = road >= 0 && this.streets.road(road)?.h === 'service';
+    ctx.alley = road >= 0 && this.streets.kind(road) === 'service';
 
     // Walls: horizontal rays out of each side at three stations; terrain doesn't count.
     let gap = Infinity;

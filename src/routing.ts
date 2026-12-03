@@ -55,8 +55,12 @@ export interface RouteOverlay {
   pos: Float32Array;
   /** Local node typical speeds, half metres per second. */
   speed: Uint8Array;
-  /** Directed hops inside the district (local or transit ends), as global (from, to) pairs. */
-  edges: Uint32Array;
+  /**
+   * Hops inside the district over search slots (the local nodes, then the district's transit
+   * members in clique order): slot s's targets (global ids) are next[start[s]] .. next[start[s + 1] - 1].
+   */
+  start: Uint32Array;
+  next: Uint32Array;
 }
 
 export interface Place {
@@ -83,9 +87,10 @@ interface Loaded {
   base: number;
   pos: Float32Array;
   speed: Uint8Array;
+  /** Local node positions as tuples, each made when first asked for. */
   nodes: NodePos[];
   /** CSR over local nodes then the district's transit members (slot = count + member index). */
-  start: Int32Array;
+  start: Uint32Array;
   next: Uint32Array;
 }
 
@@ -137,21 +142,8 @@ export class Router {
   attach(overlay: RouteOverlay) {
     if (this.loaded.has(overlay.district)) return;
     const range = this.backbone.districts[overlay.district];
-    const clique = this.backbone.cliques[overlay.district];
-    const count = range.count;
-    const nodes: NodePos[] = new Array(count);
-    for (let i = 0; i < count; i++) nodes[i] = [overlay.pos[i * 3], overlay.pos[i * 3 + 1], overlay.pos[i * 3 + 2]];
-    const slots = count + clique.members.length;
-    const slotOf = (id: number) => (id < this.transit ? count + this.member[id] : id - range.first);
-    const start = new Int32Array(slots + 1);
-    const { edges } = overlay;
-    for (let k = 0; k < edges.length; k += 2) start[slotOf(edges[k]) + 1]++;
-    for (let i = 0; i < slots; i++) start[i + 1] += start[i];
-    const next = new Uint32Array(edges.length / 2);
-    const fill = start.slice(0, slots);
-    for (let k = 0; k < edges.length; k += 2) next[fill[slotOf(edges[k])]++] = edges[k + 1];
-    const entry: Loaded = { district: overlay.district, first: range.first, count, base: 0, pos: overlay.pos, speed: overlay.speed, nodes, start, next };
-    this.loaded.set(overlay.district, entry);
+    const { pos, speed, start, next } = overlay;
+    this.loaded.set(overlay.district, { district: overlay.district, first: range.first, count: range.count, base: 0, pos, speed, nodes: new Array<NodePos>(range.count), start, next });
     this.reorder();
   }
 
@@ -222,7 +214,9 @@ export class Router {
   node(id: number): NodePos | undefined {
     if (id >= 0 && id < this.transit) return this.tNodes[id];
     const d = this.localOf(id);
-    return d ? d.nodes[id - d.first] : undefined;
+    if (!d) return undefined;
+    const i = id - d.first;
+    return (d.nodes[i] ??= [d.pos[i * 3], d.pos[i * 3 + 1], d.pos[i * 3 + 2]]);
   }
 
   private speedOf(id: number): number {
