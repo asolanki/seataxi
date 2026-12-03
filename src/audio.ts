@@ -6,8 +6,8 @@ import { Road, type RoadState } from './audio/road';
 
 /**
  * Synthesized robotaxi audio: everything is generated with the Web Audio API at runtime, no samples.
- * - Motor (audio/motor.ts): a pitched voice with weight, following the rear wheels through a gear
- *   table, growling under load and whining on regen. Three voices, picked in Settings.
+ * - Motor (audio/motor.ts): an electric drivetrain with weight, following the rear wheels in one
+ *   sweep, growling under load, with inverter and gear whine. Two voices, picked in Settings.
  * - Road (audio/road.ts): tire roar, rumble, wind, pavement joints, squeal, wall scrape, rain.
  * - Boost (audio/boost.ts) and collisions by kind (audio/impacts.ts).
  * - Chimes, bounty blips and honks (here).
@@ -58,7 +58,7 @@ const MUTE_TIME = 0.08; // setTargetAtTime time constant for mute/unmute
 // It reads its input at half scale, so it never hard-clips below 2× full scale.
 const CLIP_KNEE = 0.7;
 const CLIP_CEIL = 0.97;
-const MOTOR_BUS = 0.25;
+const MOTOR_BUS = 0.125;
 const ROAD_BUS = 0.22;
 const FX_BUS = 0.4;
 const BOOST_DUCK = 0.75; // road while boosting, so the boost and the motor own the mix
@@ -83,7 +83,7 @@ export class CarAudio {
   private road!: Road;
   private boost!: Boost;
   private impacts!: Impacts;
-  private readonly ms: MotorState = { spin: 0, effort: 0, regen: 0, grounded: true };
+  private readonly ms: MotorState = { spin: 0, effort: 0, regen: 0 };
   private readonly rs: RoadState = { speed: 0, grounded: true, slip: 0, drifting: false, scrape: 0, rain: 0, wet: 0 };
   private voiceId: MotorVoice = DEFAULT_VOICE;
   private previewStart = -Infinity;
@@ -150,18 +150,16 @@ export class CarAudio {
     const ms = this.ms;
     const p = t - this.previewStart;
     if (p < PREVIEW_SECONDS) {
-      // Voice preview: a launch through two gears, then a lift-off.
+      // Voice preview: a launch, then a lift-off.
       const rev = p < 1.2;
       ms.spin = rev ? 32 * (p / 1.2) ** 0.85 : 32 - 14 * (p - 1.2);
       ms.effort = rev ? 1 : 0;
       ms.regen = rev ? 0 : 0.45;
-      ms.grounded = true;
     } else {
       const drive = Math.max(0, s.torque);
       ms.spin = s.wheelSpin ?? speed;
       ms.effort = boosting ? 1.2 : Math.max(drive, s.throttle ?? drive);
       ms.regen = clamp01(-s.torque);
-      ms.grounded = s.grounded && !airborne;
     }
     this.motor.update(t, ms);
 
