@@ -9,6 +9,7 @@ import { FareGame } from '../src/fares.ts';
 import { DAILY_STARTS, DAILY_THEMES, SCENARIOS } from '../src/lore.ts';
 import { Router, type Place } from '../src/routing.ts';
 import { decodeTables, type TablesMeta } from '../src/tables.ts';
+import { parseSubmission } from '../worker/submission.ts';
 
 // fares.ts reads SeaTaxi's autonomy level from localStorage.
 const store = new Map<string, string>();
@@ -157,6 +158,18 @@ for (const [what, fetchStub, want] of cases) {
 }
 globalThis.fetch = answer(200, '{"board":"daily-2026-11-29","entries":[{"rank":1,"handle":"Ada","score":4210,"at":0,"stats":{}}]}');
 check((await fetchBoard('daily-2026-11-29', 10))[0]?.handle === 'Ada', 'leaderboard GET parses entries');
+
+// 6. The Worker accepts exactly what the game files: a submission built the way src/main.ts builds it
+// (board and seed from the day's shift) passes the Worker's own validation; another day's seed doesn't.
+const filed = (shift: DailyShift) => ({
+  board: shift.board, handle: 'Ada', score: 4210, seed: shift.seed, v: 'dev', session: crypto.randomUUID(),
+  stats: { rides: 3, earnings: 70, clips: 9, crashes: 1, seconds: 260 },
+});
+const noonOf = (date: string) => Date.parse(`${date}T20:00:00Z`);
+const accepted = parseSubmission(filed(day), noonOf(day.date));
+check(typeof accepted !== 'string', `Worker accepts the game's daily submission${typeof accepted === 'string' ? `: ${accepted}` : ''}`);
+const swapped = { ...filed(day), seed: dailyShift(addDays(day.date, -1), places, graph).seed };
+check(parseSubmission(swapped, noonOf(day.date)) === 'seed does not match the board', "Worker refuses another day's seed");
 
 console.log(failures ? `\n${failures} failed` : '\nall passed');
 process.exit(failures ? 1 : 0);
