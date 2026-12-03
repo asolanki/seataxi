@@ -324,7 +324,7 @@ export class StreetLife {
   private readonly mask: Uint8Array;
   /** Per road: sidewalk width per side (m). */
   private readonly sidewalk: Float32Array;
-  /** Per road: closed sidewalks, bit 1 its +n side, bit 2 its -n side (LifeTables.walkClosed). */
+  /** Per point: the closed sidewalks of the segment it starts, bit 1 its +n side, bit 2 its -n side (LifeTables.walkClosed). */
   private readonly walkClosed: Uint8Array;
   /** The window lines: head at the glass, unit direction back along the line, slot count. */
   private readonly queues: { hx: number; hz: number; dx: number; dz: number; slots: number }[];
@@ -502,14 +502,14 @@ export class StreetLife {
       if (!(this.mask[road] & bit)) continue;
       const a = this.pools[kind][this.live[kind]];
       a.kind = kind;
-      a.onWalk = kind === Kind.Ped || kind === Kind.Robot || (kind === Kind.Scooter && Math.random() < SCOOTER_SIDEWALK_SHARE && this.sidewalk[road] > 0 && this.walkClosed[road] !== 3);
+      a.onWalk = kind === Kind.Ped || kind === Kind.Robot || (kind === Kind.Scooter && Math.random() < SCOOTER_SIDEWALK_SHARE && this.sidewalk[road] > 0 && (this.mask[road] & (1 << Kind.Ped)) !== 0);
       const rider = !a.onWalk;
       const dir = rider && this.net.oneway[road] === 1 ? 1 : Math.random() < 0.5 ? 1 : -1;
       const j = seg - this.net.start[road];
       this.setSegment(a, road, dir > 0 ? j : j + 1, dir);
       a.s = Math.random() * a.len;
       a.side = rider ? 1 : Math.random() < 0.5 ? 1 : -1;
-      if (!rider && this.closedSide(road, a.side, dir)) a.side = -a.side;
+      if (!rider && this.closedSide(road, a.i0, dir, a.side)) a.side = -a.side;
       a.edge = kind === Kind.Robot ? ROBOT_EDGE : Math.random();
       a.lat = a.side * this.latMagnitude(a, road);
       const x = a.ax + a.dx * a.s - a.dz * a.lat;
@@ -765,9 +765,12 @@ export class StreetLife {
     a.dz = ez / a.len;
   }
 
-  /** The sidewalk on `side` of travel along `road` in direction `dir` is closed (freeway shoulder, jersey wall, deck edge, water). */
-  private closedSide(road: number, side: number, dir: number) {
-    return (this.walkClosed[road] & (side * dir > 0 ? 1 : 2)) !== 0;
+  /**
+   * The sidewalk on `side` of travel is closed (freeway shoulder, jersey wall, deck edge, water)
+   * along the segment of `road` from point i0 toward i0 + dir.
+   */
+  private closedSide(road: number, i0: number, dir: number, side: number) {
+    return (this.walkClosed[this.net.start[road] + (dir > 0 ? i0 : i0 - 1)] & (side * dir > 0 ? 1 : 2)) !== 0;
   }
 
   /** Distance from the centerline for this agent on this road. */
@@ -865,12 +868,12 @@ export class StreetLife {
       }
       lat2 = side2 * mag2;
       cross = a.kind === Kind.Ped && corner && this.rand(a) < CROSS_CHANCE;
-      if (this.closedSide(nRoad, side2, nDir)) {
-        // Nobody walks a closed sidewalk: reach the corner at its kerb and cross to the open side.
+      if (this.closedSide(nRoad, nI0, nDir, side2)) {
+        // Nobody walks a closed sidewalk: enter the segment at its kerb and cross to the open side.
         lat2 = side2 * (this.net.width[nRoad] / 2);
         solve(lat2, ab);
         cross = true;
-      } else if (cross && this.closedSide(nRoad, -side2, nDir)) cross = false;
+      } else if (cross && this.closedSide(nRoad, nI0, nDir, -side2)) cross = false;
     }
     let trimA = ab[0];
     let trimB = ab[1];
@@ -926,7 +929,7 @@ export class StreetLife {
       this.planNext(a);
       a.jay = false;
       const room = a.switchAt - a.s - 2 * JAYWALK_END;
-      a.jayAt = a.kind === Kind.Ped && !a.crossing && this.sidewalk[a.road] > 0 && !this.closedSide(a.road, -a.side, a.dir) && room > 0 && this.rand(a) < JAYWALK_CHANCE
+      a.jayAt = a.kind === Kind.Ped && !a.crossing && this.sidewalk[a.road] > 0 && !this.closedSide(a.road, a.i0, a.dir, -a.side) && room > 0 && this.rand(a) < JAYWALK_CHANCE
         ? a.s + JAYWALK_END + this.rand(a) * room : -1;
       if (wait) {
         a.wait = WAIT_TIME[0] + this.rand(a) * (WAIT_TIME[1] - WAIT_TIME[0]);

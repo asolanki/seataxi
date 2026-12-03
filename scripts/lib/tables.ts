@@ -560,15 +560,16 @@ function trafficTables(input: TablesInput, out: BinWriter) {
 }
 
 /**
- * StreetLife's walking graph: who may use each road, which of its sidewalks are closed, road-end
- * nodes, dead-end hops, spawn grid. A street whose two sidewalks are both closed is walked by nobody.
+ * StreetLife's walking graph: who may use each road, which stretches of its sidewalks are closed
+ * (per segment, named by its first point), road-end nodes, dead-end hops, spawn grid. A street with
+ * a segment closed on both sides is walked by nobody: there is no side to cross to.
  */
 function lifeTables(input: TablesInput, out: BinWriter) {
   const roads = input.streets.roads;
   const n = roads.length;
   const mask = new Uint8Array(n);
   const sidewalk = new Float32Array(n);
-  const walkClosed = new Uint8Array(n);
+  const walkClosed = new Uint8Array(roads.reduce((sum, road) => sum + road.p.length / 2, 0));
   const endNode = new Int32Array(n * 2).fill(-1);
   const { cols, rows, cell, x0, z0 } = input.terrain;
   const gx0 = x0 + CORE_MARGIN;
@@ -580,11 +581,14 @@ function lifeTables(input: TablesInput, out: BinWriter) {
     for (let i = 0; i < p.length; i += 2) if (p[i] < gx0 || p[i] > gx1 || p[i + 1] < gz0 || p[i + 1] > gz1) return false;
     return true;
   };
+  let first = 0;
   roads.forEach((road, r) => {
+    const base = first;
+    first += road.p.length / 2;
     if (road.b === 1 || road.p.length < 4 || NO_FOOT[road.h] || !inCore(road.p)) return;
     const walk = SIDEWALK[road.h];
-    const closed = walk ? road.c ?? 0 : 0;
-    const walked = walk !== undefined && closed !== 3;
+    const closed = walk ? road.c : undefined;
+    const walked = walk !== undefined && !closed?.includes(3);
     let m = 0;
     if (walked) m |= PED;
     if (walk !== undefined || road.h === 'service') m |= SCOOTER;
@@ -592,7 +596,7 @@ function lifeTables(input: TablesInput, out: BinWriter) {
     if (walked && walk > 0) m |= ROBOT;
     mask[r] = m;
     sidewalk[r] = walk ?? 0;
-    walkClosed[r] = closed;
+    if (walked && closed) walkClosed.set(closed, base);
   });
 
   const nodeIds = new Map<number, number>();
