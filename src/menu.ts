@@ -193,9 +193,9 @@ export class Menu {
     const costs = [
       row('Crash damage', 'The autopilot always disengages first, so every crash is yours.', `$${c.DAMAGE_PER_IMPACT} per m/s`),
       row('Licence strike', 'Someone jumps clear of a taxi that would have hit them in a crosswalk or on a sidewalk or plaza (a rider in the roadway, or someone stepping off the kerb or out mid-block into your path, is not on you). ' +
-        `Ends your streak, costs the ride a star; a sidewalk strike also voids the sidewalk clip and any shortcut under way. From strike ${c.RETRAINING_STRIKE} on, dispatch pauses ${c.RETRAINING_SECONDS} s ` +
-        'for a mandatory retraining module. Strikes reset every shift.',
-        c.STRIKE_FINES.map((f) => `$${f}`).join(' → ')),
+        `Ends your streak, costs the ride a star; a sidewalk strike also voids the sidewalk clip and any shortcut under way. The first strike each shift is a warning; ` +
+        `from strike ${c.RETRAINING_STRIKE} (the third fine) on, dispatch pauses ${c.RETRAINING_SECONDS} s for a mandatory retraining module. Strikes reset every shift.`,
+        c.STRIKE_FINES.map((f) => (f ? `$${f}` : 'warning')).join(' → ')),
       row('Cleaning fee', `A rider who ends below ${c.CLEANING_COMFORT}% comfort.`, `$${c.CLEANING_FEE}`),
       row('Vehicle lease', 'Billed per hour on the shift clock.', `$${c.LEASE_PER_HOUR}/h`),
       row('Insurance', 'Commercial rideshare policy.', `$${c.INSURANCE_PER_HOUR.toFixed(2)}/h`),

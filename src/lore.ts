@@ -1271,13 +1271,13 @@ export const DRIVER_COSTS = {
   /** Body work, $ per m/s of crash impact. */
   DAMAGE_PER_IMPACT: 3,
   /**
-   * Licence strikes: taken from your cut on the spot each time someone has to jump clear of a
-   * taxi that would have hit them in a crosswalk or on a sidewalk or plaza. Each strike in a
-   * shift costs the next amount here; past the end, the last one.
+   * Licence strikes: each time someone has to jump clear of a taxi that would have hit them in a
+   * crosswalk or on a sidewalk or plaza. Each strike in a shift costs the next amount here, taken
+   * from your cut on the spot (0: the first is a warning); past the end, the last one.
    */
-  STRIKE_FINES: [25, 50, 100] as readonly number[],
-  /** From this strike in a shift on, dispatch pauses for a retraining module (no new riders). */
-  RETRAINING_STRIKE: 3,
+  STRIKE_FINES: [0, 25, 50, 100] as readonly number[],
+  /** From this strike in a shift on (the third fined one), dispatch pauses for a retraining module. */
+  RETRAINING_STRIKE: 4,
   RETRAINING_SECONDS: 20,
 };
 /** Seattle's minimum wage in 2026 ($/h); the shift statement compares your take-home to it. */

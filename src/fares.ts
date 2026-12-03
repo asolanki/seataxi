@@ -426,10 +426,10 @@ export class FareGame {
 
   /**
    * Someone had to leap clear of a taxi that would have hit them in a crosswalk or on a sidewalk
-   * or plaza. It generates training data (for SeaTaxi, not you), you get a licence strike and its
-   * fine on the spot (escalating through the shift), the rider gets a story and the ride loses a
-   * star; from the RETRAINING_STRIKE-th strike on, dispatch pauses for a retraining module.
-   * Returns the fine.
+   * or plaza. It generates training data (for SeaTaxi, not you), you get a licence strike (the
+   * first each shift a warning, then an escalating fine on the spot), the rider gets a story and
+   * the ride loses a star; from the RETRAINING_STRIKE-th strike on, dispatch pauses for a
+   * retraining module. Returns the fine.
    */
   incident(label: string, where: Footing, dataValue: number): number {
     if (this.phase !== 'pickup' && this.phase !== 'dropoff') return 0;
@@ -446,8 +446,10 @@ export class FareGame {
       this.retraining = DRIVER_COSTS.RETRAINING_SECONDS;
       this.retrainings++;
     }
+    const next = fines[Math.min(strike, fines.length - 1)];
     this.notify(`Incident report: a ${label} had to jump clear ${FOOTING_TEXT[where]}. SeaTaxi sold the footage for $${dataValue.toFixed(2)}. ` +
-      `Licence strike ${strike}: you're fined $${fine}.${retrain ? ` Dispatch paused for a mandatory retraining module (${DRIVER_COSTS.RETRAINING_SECONDS} s).` : ''}`, 'alert');
+      (fine ? `Licence strike ${strike}: you're fined $${fine}.` : `Warning: licence strike ${strike}. No fine this time; the next one is $${next}.`) +
+      (retrain ? ` Dispatch paused for a mandatory retraining module (${DRIVER_COSTS.RETRAINING_SECONDS} s).` : ''), 'alert');
     if (this.phase === 'dropoff') {
       this.rideIncidents++;
       this.comfort = Math.max(0, this.comfort - INCIDENT_COMFORT);
