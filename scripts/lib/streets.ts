@@ -5724,6 +5724,10 @@ const WALK_BACK = 0.3;
 const CLOSED_SHARE = 0.35;
 const CLOSED_RUN = 40;
 const BLOCKER_CELL = 16;
+/** Ends of two freeways or decks this close (m) join; an end joining none lands on a street (a terminal). */
+const TERMINAL_JOIN = 3;
+/** A walk within the street's own half width and sidewalk plus this (m) of a terminal is its mouth, crossed at grade. */
+const TERMINAL_CLEAR = 4;
 
 type WalkBlock = 'freeway' | 'deck' | 'water';
 
@@ -5750,9 +5754,19 @@ export function closeSidewalks(roads: Road[], terrain: Float32Array, freeways: S
   const segs: Seg[] = [];
   const cells = new Map<number, number[]>();
   const key = (cx: number, cz: number) => (cx + 32768) * 65536 + cz + 32768;
-  for (const road of roads) {
+  const blockers = roads.filter((road) => (road.bridge || freeways.has(road) || MOTORWAY.test(road.way.tags.highway ?? '')) && road.heights.length === road.pts.length);
+  // A blocker's terminals: ends that land on a street rather than on another freeway or deck (a
+  // ramp's foot, a bridge's abutment at a junction). Their mouths are crossed at grade.
+  const ends = blockers.flatMap((road) => [road.pts[0], road.pts[road.pts.length - 1]].map((p) => ({ p, road })));
+  const terminals = new Map<Road, [number, number][]>();
+  for (const e of ends) {
+    if (ends.some((o) => o.road !== e.road && Math.hypot(o.p[0] - e.p[0], o.p[1] - e.p[1]) < TERMINAL_JOIN)) continue;
+    const list = terminals.get(e.road);
+    if (list) list.push(e.p);
+    else terminals.set(e.road, [e.p]);
+  }
+  for (const road of blockers) {
     const freeway = freeways.has(road) || MOTORWAY.test(road.way.tags.highway ?? '');
-    if ((!freeway && !road.bridge) || road.heights.length !== road.pts.length) continue;
     const half = road.width / 2;
     const reach = half + WALK_REACH;
     for (let i = 1; i < road.pts.length; i++) {
@@ -5769,9 +5783,14 @@ export function closeSidewalks(roads: Road[], terrain: Float32Array, freeways: S
     }
   }
 
-  /** What makes the walk at (x, z), ground height hp, on a street of height hs heading (dx, dz) unwalkable. */
+  /**
+   * What makes the walk at (x, z), ground height hp, on street `self` (height hs, heading dx, dz)
+   * unwalkable. Alongside a freeway: its level, or the cut beside it; alongside a deck: its edge or
+   * a deck low over the walk. Across one, away from its mouth: standing on it.
+   */
   const blocked = (self: Road, x: number, z: number, hp: number, hs: number, dx: number, dz: number): WalkBlock | null => {
     if (water(x, z, hp)) return 'water';
+    const mouth = self.width / 2 + self.sidewalk + TERMINAL_CLEAR;
     for (const id of cells.get(key(Math.floor(x / BLOCKER_CELL), Math.floor(z / BLOCKER_CELL))) ?? []) {
       const s = segs[id];
       // The street's own deck where it becomes a bridge is not beside it.
@@ -5779,12 +5798,14 @@ export function closeSidewalks(roads: Road[], terrain: Float32Array, freeways: S
       const vx = s.x2 - s.x1;
       const vz = s.z2 - s.z1;
       const len2 = vx * vx + vz * vz || 1;
-      // Alongside only: a ramp meeting the street at a junction crosses its walk, as real ones do.
-      if (Math.abs(vx * dx + vz * dz) < ALONGSIDE * Math.sqrt(len2)) continue;
       const t = THREE.MathUtils.clamp(((x - s.x1) * vx + (z - s.z1) * vz) / len2, 0, 1);
       if (Math.hypot(x - s.x1 - vx * t, z - s.z1 - vz * t) - s.half > WALK_REACH) continue;
       const h = s.h1 + (s.h2 - s.h1) * t;
-      const shut = s.deck ? h - hp < WALK_HEADROOM && h - hp > -WALK_LEVEL : Math.abs(hp - h) < WALK_LEVEL || hp < hs - WALK_DROP;
+      const alongside = Math.abs(vx * dx + vz * dz) >= ALONGSIDE * Math.sqrt(len2);
+      let shut: boolean;
+      if (alongside) shut = s.deck ? h - hp < WALK_HEADROOM && h - hp > -WALK_LEVEL : Math.abs(hp - h) < WALK_LEVEL || hp < hs - WALK_DROP;
+      // A ramp meeting the street at a junction crosses its walk, as real ones do.
+      else shut = Math.abs(hp - h) < WALK_LEVEL && !(terminals.get(s.road) ?? []).some(([ex, ez]) => Math.hypot(ex - x, ez - z) < mouth);
       if (shut) return s.freeway ? 'freeway' : 'deck';
     }
     return null;
