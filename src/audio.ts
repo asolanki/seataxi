@@ -1,18 +1,17 @@
 import { Boost } from './audio/boost';
 import { Impacts, type ImpactKind } from './audio/impacts';
-import { DEFAULT_VOICE, Motor, type MotorState, type MotorVoice } from './audio/motor';
+import { Motor, type MotorState } from './audio/motor';
 import { clamp01, dispose, Nodes } from './audio/nodes';
 import { Road, type RoadState } from './audio/road';
 
 /**
  * Synthesized robotaxi audio: everything is generated with the Web Audio API at runtime, no samples.
- * - Motor (audio/motor.ts): an electric drivetrain with weight, following the rear wheels in one
- *   sweep, growling under load, with inverter and gear whine. Two voices, picked in Settings.
+ * - Motor (audio/motor.ts): an EV's low hum rising with the wheels, a soft inverter whine that
+ *   comes forward and falls with the car under regen.
  * - Road (audio/road.ts): tire roar, rumble, wind, pavement joints, squeal, wall scrape, rain.
  * - Boost (audio/boost.ts) and collisions by kind (audio/impacts.ts).
  * - Chimes, bounty blips and honks (here).
  * Graph: motor / road / fx buses → glue compressor → master (volume, mute) → soft clipper → out.
- * A voice preview bypasses the mute (the menu pauses, and pausing mutes) on its own gain.
  * update() steers persistent nodes with setTargetAtTime and allocates nothing.
  */
 
@@ -58,12 +57,12 @@ const MUTE_TIME = 0.08; // setTargetAtTime time constant for mute/unmute
 // It reads its input at half scale, so it never hard-clips below 2× full scale.
 const CLIP_KNEE = 0.7;
 const CLIP_CEIL = 0.97;
-const MOTOR_BUS = 0.125;
+const MOTOR_BUS = 0.0132;
 const ROAD_BUS = 0.22;
 const FX_BUS = 0.4;
 const BOOST_DUCK = 0.75; // road while boosting, so the boost and the motor own the mix
+const BOOST_EFFORT = 1.5; // the motor's effort while boosting: the same hum, surging
 const AIR_WIND = 1.35; // wind in the air, where it is all there is
-const PREVIEW_SECONDS = 1.9;
 
 const HONK_HZ = 392; // G4, with a B♭4 partner
 const HONK_GAIN = 0.06;
@@ -73,7 +72,6 @@ const CHIME_GAIN = 0.3;
 export class CarAudio {
   private ctx: AudioContext | null = null;
   private master!: GainNode;
-  private preview!: GainNode;
   private bus!: DynamicsCompressorNode;
   private n!: Nodes;
   private motorBus!: GainNode;
@@ -85,8 +83,6 @@ export class CarAudio {
   private impacts!: Impacts;
   private readonly ms: MotorState = { spin: 0, effort: 0, regen: 0 };
   private readonly rs: RoadState = { speed: 0, grounded: true, slip: 0, drifting: false, scrape: 0, rain: 0, wet: 0 };
-  private voiceId: MotorVoice = DEFAULT_VOICE;
-  private previewStart = -Infinity;
   private lastHonk = -Infinity;
   private isMuted = false;
   private volume = 1;
@@ -113,7 +109,6 @@ export class CarAudio {
     clip.connect(ctx.destination);
     n.count++;
     this.master = n.gain(this.masterLevel(), clip);
-    this.preview = n.gain(0, clip);
     this.bus = ctx.createDynamicsCompressor();
     this.bus.threshold.value = -16;
     this.bus.knee.value = 8;
@@ -124,10 +119,9 @@ export class CarAudio {
     n.count++;
 
     this.motorBus = n.gain(MOTOR_BUS, this.bus);
-    this.motorBus.connect(this.preview);
     this.roadBus = n.gain(ROAD_BUS, this.bus);
     this.fxBus = n.gain(FX_BUS, this.bus);
-    this.motor = new Motor(n, this.motorBus, this.voiceId);
+    this.motor = new Motor(n, this.motorBus);
     this.road = new Road(n, this.roadBus, this.fxBus);
     this.boost = new Boost(n, this.fxBus);
     this.impacts = new Impacts(ctx, this.fxBus);
@@ -148,19 +142,10 @@ export class CarAudio {
     const airborne = s.airborne === true;
 
     const ms = this.ms;
-    const p = t - this.previewStart;
-    if (p < PREVIEW_SECONDS) {
-      // Voice preview: a launch, then a lift-off.
-      const rev = p < 1.2;
-      ms.spin = rev ? 32 * (p / 1.2) ** 0.85 : 32 - 14 * (p - 1.2);
-      ms.effort = rev ? 1 : 0;
-      ms.regen = rev ? 0 : 0.45;
-    } else {
-      const drive = Math.max(0, s.torque);
-      ms.spin = s.wheelSpin ?? speed;
-      ms.effort = boosting ? 1.2 : Math.max(drive, s.throttle ?? drive);
-      ms.regen = clamp01(-s.torque);
-    }
+    const drive = Math.max(0, s.torque);
+    ms.spin = s.wheelSpin ?? speed;
+    ms.effort = boosting ? BOOST_EFFORT : Math.max(drive, s.throttle ?? drive);
+    ms.regen = clamp01(-s.torque);
     this.motor.update(t, ms);
 
     const rs = this.rs;
@@ -179,28 +164,6 @@ export class CarAudio {
   /** A collision: strength 0..1, by what was hit (a bare call is a wall). */
   impact(strength: number, kind: ImpactKind = 'wall'): void {
     if (this.ctx) this.impacts.play(kind, strength, this.ctx.currentTime);
-  }
-
-  get voice(): MotorVoice {
-    return this.voiceId;
-  }
-
-  /** Pick the motor voice (crossfaded, so switching mid-drive does not click). */
-  setVoice(voice: MotorVoice): void {
-    this.voiceId = voice;
-    if (this.ctx) this.motor.setVoice(voice, this.ctx.currentTime);
-  }
-
-  /** Play the motor alone for a moment, past the pause mute: the Settings menu's audition. */
-  previewVoice(): void {
-    const ctx = this.ctx;
-    if (!ctx || !this.isMuted) return;
-    const t = ctx.currentTime + 0.15; // after the voice swap
-    this.previewStart = t;
-    const g = this.preview.gain;
-    g.cancelScheduledValues(ctx.currentTime);
-    g.setTargetAtTime(this.masterLevel(true), t, 0.02);
-    g.setTargetAtTime(0, t + PREVIEW_SECONDS - 0.2, 0.06);
   }
 
   chime(kind: ChimeKind): void {
@@ -287,8 +250,8 @@ export class CarAudio {
   }
 
   /** The clipper reads its input at half scale, so every path into it carries a factor of 0.5. */
-  private masterLevel(ignoreMute = false): number {
-    return (this.isMuted && !ignoreMute ? 0 : MASTER_GAIN * this.volume) * 0.5;
+  private masterLevel(): number {
+    return (this.isMuted ? 0 : MASTER_GAIN * this.volume) * 0.5;
   }
 
   private applyGain(): void {
