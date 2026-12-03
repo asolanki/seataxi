@@ -7,8 +7,8 @@ import { Scenery } from './scenery';
 import { buildSigns, type SignAtlas, type SignData } from './signs';
 import type { Neighborhood } from './streets';
 import { createWater, type Water } from './water';
-import { createFarField } from './farfield';
-import { createRegion, type RegionMeta } from './highways';
+import { createFarField, farStandIns } from './farfield';
+import { createRegion, regionStandIns, type RegionMeta } from './highways';
 import { meshDecoderReady, type PackedLayerMeta } from './meshpack';
 import {
   decodeStreamTile, RESIDENT_RADIUS, StreamWorld, tileDistance,
@@ -125,6 +125,8 @@ export interface MapRuntime {
   setNight(n: number): void;
   /** The whole-map coarse heights (see MapData). */
   heights: Float32Array;
+  /** Stand-ins for the deferred region's and far field's materials, for the loading screen's shader warm-up. */
+  standIns(): THREE.Object3D[];
   /**
    * Terrain heights for traffic, people and camps: 2 m detail where a tile is resident, else the
    * 8 m coarse grid. `grid` carries the full-resolution bounds.
@@ -433,6 +435,7 @@ export function buildMap(
     updateProps,
     setNight,
     heights: data.heights,
+    standIns: () => [...(meta.region ? regionStandIns(meta.region, gradient) : []), ...(meta.far ? farStandIns(meta.far, gradient) : [])],
     terrain: stream,
     loadFarField,
     streamHold: (x, z) => stream.streamHold(x, z),

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { flatMaterial } from './materials';
+import { flatMaterial, standIn } from './materials';
 import { UNIT_BOUNDS, UnitMeshes, decodeUnit, dequantize, unitBounds, unitGeometry, unitWords, type PackedLayerMeta } from './meshpack';
 
 /**
@@ -53,6 +53,29 @@ const carriesSeaSkirt = (bounds: Float32Array) => {
   return false;
 };
 
+/** A layer's material: vertex colours, flat-shaded unless it ships normals, dequantized, in the far haze. */
+function layerMaterial(layer: PackedLayerMeta, gradient: THREE.Texture): THREE.Material {
+  // three honours flatShading on any lit material; MeshToonMaterial's parameter type omits it.
+  const material = Object.assign(flatMaterial(gradient, { fog: false }), { flatShading: !layer.normals });
+  material.onBeforeCompile = (shader) => {
+    dequantize(shader, layer);
+    shader.uniforms.hazeColor = haze.color;
+    shader.uniforms.hazeScale = haze.scale;
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <fog_pars_fragment>', FAR_HAZE_PARS)
+      .replace('#include <fog_fragment>', FAR_HAZE);
+  };
+  return material;
+}
+
+/**
+ * Stand-ins for the far field's materials, so their programs compile behind the loading screen
+ * instead of stalling the frame each layer first shows (PostFX.warm).
+ */
+export function farStandIns(layers: PackedLayerMeta[], gradient: THREE.Texture): THREE.Object3D[] {
+  return [...layers.map((layer) => standIn(layerMaterial(layer, gradient), { color: true, normal: layer.normals })), seaSkirt()];
+}
+
 function seaSkirt(): THREE.Mesh {
   const pos: number[] = [];
   const idx: number[] = [];
@@ -86,16 +109,7 @@ function seaSkirt(): THREE.Mesh {
 export function createFarField(layer: PackedLayerMeta, bin: ArrayBuffer, gradient: THREE.Texture) {
   const group = new THREE.Group();
   group.name = 'farfield';
-  // three honours flatShading on any lit material; MeshToonMaterial's parameter type omits it.
-  const material = Object.assign(flatMaterial(gradient, { fog: false }), { flatShading: !layer.normals });
-  material.onBeforeCompile = (shader) => {
-    dequantize(shader, layer);
-    shader.uniforms.hazeColor = haze.color;
-    shader.uniforms.hazeScale = haze.scale;
-    shader.fragmentShader = shader.fragmentShader
-      .replace('#include <fog_pars_fragment>', FAR_HAZE_PARS)
-      .replace('#include <fog_fragment>', FAR_HAZE);
-  };
+  const material = layerMaterial(layer, gradient);
   const words = unitWords(bin, layer);
   const bounds = unitBounds(bin, layer);
   const units = new UnitMeshes();

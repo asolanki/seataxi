@@ -95,7 +95,7 @@ export function dequantize(shader: THREE.WebGLProgramParametersWithUniforms, lay
 }
 
 /** Drop a buffer's typed array once WebGL has its copy (three's types do not admit the null). */
-function releaseOnUpload(buffer: THREE.InterleavedBuffer | THREE.BufferAttribute) {
+export function releaseOnUpload(buffer: THREE.InterleavedBuffer | THREE.BufferAttribute) {
   const held: { array: unknown } = buffer;
   buffer.onUpload(() => {
     held.array = null;

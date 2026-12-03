@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { flatMaterial } from './materials';
+import { releaseOnUpload } from './meshpack';
 import { coloured, sceneryTemplates, SCENERY_CELL, type SceneryView, type Template, type TemplateKind } from './scenerykit';
 import { viewOf } from './tables';
 
@@ -29,14 +30,6 @@ interface Cell {
   z: number;
   draws: Draw[];
   shown: boolean;
-}
-
-/**
- * Drop the CPU copy once the GPU has it: nothing reads instance arrays back. three calls this
- * with the attribute as `this`; its typings cannot say the array may go null.
- */
-function release(this: { array: unknown }) {
-  this.array = null;
 }
 
 /**
@@ -82,11 +75,14 @@ export class Scenery {
     for (const cellView of view.cells) {
       const cell: Cell = { x: cellView.x, z: cellView.z, draws: [], shown: true };
       for (const { group, count, sphere } of cellView.groups) {
-        const instanceMatrix = new THREE.InstancedBufferAttribute(matrix.subarray(m * 16, (m + count) * 16), 16).onUpload(release);
+        // Nothing reads instance arrays back: the CPU copies go once the GPU has them.
+        const instanceMatrix = new THREE.InstancedBufferAttribute(matrix.subarray(m * 16, (m + count) * 16), 16);
+        releaseOnUpload(instanceMatrix);
         m += count;
         let instanceColor: THREE.InstancedBufferAttribute | null = null;
         if (coloured(group) && color) {
-          instanceColor = new THREE.InstancedBufferAttribute(color.subarray(c * 3, (c + count) * 3), 3).onUpload(release);
+          instanceColor = new THREE.InstancedBufferAttribute(color.subarray(c * 3, (c + count) * 3), 3);
+          releaseOnUpload(instanceColor);
           c += count;
         }
         const bounds = new THREE.Sphere(new THREE.Vector3(sphere[0], sphere[1], sphere[2]), sphere[3]);

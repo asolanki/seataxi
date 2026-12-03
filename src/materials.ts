@@ -14,6 +14,20 @@ export function flatMaterial(gradient: THREE.Texture, opts: THREE.MeshToonMateri
 }
 
 /**
+ * A one-triangle mesh that is never drawn: it lets PostFX.warm compile `material` for a draw that
+ * arrives later (the region, the far field). A program depends on which vertex attributes the
+ * real geometry carries, so the stand-in carries the same ones.
+ */
+export function standIn(material: THREE.Material, attributes: { normal?: boolean; color?: boolean; uv?: boolean } = {}): THREE.Mesh {
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 1, 0, 0, 0, 0, 1], 3));
+  if (attributes.normal) geometry.setAttribute('normal', new THREE.Float32BufferAttribute([0, 1, 0, 0, 1, 0, 0, 1, 0], 3));
+  if (attributes.color) geometry.setAttribute('color', new THREE.Float32BufferAttribute([1, 1, 1, 1, 1, 1, 1, 1, 1], 3));
+  if (attributes.uv) geometry.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1], 2));
+  return new THREE.Mesh(geometry, material);
+}
+
+/**
  * Terrain ground-class colours, indexed by the class packed in map.bin: urban pavement, park
  * green, seabed, residential yard (lawn). The terrain shader classifies the ground from the
  * green cast of these colours, so the classic three keep their bytes; `Ground.Lawn` in
