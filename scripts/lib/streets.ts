@@ -122,8 +122,11 @@ export interface Road {
   overCover?: boolean;
   /** A deck end (start, end) that cannot land where OSM ends it and is closed by a barricade (layDecks). */
   closed?: [boolean, boolean];
-  /** Its +n and -n sidewalks are not walkable (closeSidewalks): freeway shoulder, jersey wall, deck edge, water. */
-  walkClosed?: [boolean, boolean];
+  /**
+   * Per station, its closed sidewalks (closeSidewalks): bit 1 the +n side, bit 2 the -n side, where
+   * the walk lies on a freeway's shoulder, at a jersey wall or deck edge, or on water. Absent when none.
+   */
+  walkClosed?: Uint8Array;
 }
 
 /** A road's width from its tags; `shoulders: false` leaves out a ramp's shoulders (its carriageway). */
@@ -5720,9 +5723,8 @@ const WALK_HEADROOM = 4;
 /** The lines a walker keeps (src/streetlife.ts WALK_EDGE_MIN past the curb; the back of the walk less this). */
 const WALK_INNER = 1.7;
 const WALK_BACK = 0.3;
-/** A side closes when this share of its length, or one unwalkable run this long (m), is unwalkable. */
-const CLOSED_SHARE = 0.35;
-const CLOSED_RUN = 40;
+/** Unwalkable runs shorter than this (m) stay open: a sample grazing a ramp's flare, not a walk on it. */
+const CLOSED_RUN = 6;
 const BLOCKER_CELL = 16;
 /** Ends of two freeways or decks this close (m) join; an end joining none lands on a street (a terminal). */
 const TERMINAL_JOIN = 3;
@@ -5732,22 +5734,23 @@ const TERMINAL_CLEAR = 4;
 type WalkBlock = 'freeway' | 'deck' | 'water';
 
 export interface ClosedSidewalks {
-  /** Sides judged (two per walked street with heights) and sides closed, by what closed most of them. */
+  /** Sides judged (two per walked street with heights), sides with a closed stretch, by what closed most of it, and their closed length (m). */
   sides: number;
   closed: number;
   by: Record<WalkBlock, number>;
-  /** Closed sides, longest closed run first: "name (x, z) +n freeway 62 m". */
+  length: number;
+  /** Closed stretches, longest first: "name (x, z) +n freeway 62 m". */
   where: string[];
 }
 
 /**
- * Which sides of each walked street really have a sidewalk. A walk that runs on a freeway's
- * shoulder or pad, against its jersey wall or over the cut it drops into, at the edge of (or under
- * a low) deck, or on water is not one: its side is closed (Road.walkClosed) and nobody walks it
- * (src/streetlife.ts). OSM draws the frontage streets along I-5 a few metres off its ribbon, so the
- * walk on their freeway side lay on the freeway. Needs the final terrain (where a walker stands is
- * its height) and every road's final heights. `water(x, z, h)`: ground of height h at (x, z) is
- * under water.
+ * Where each walked street really has a sidewalk. A walk that runs on a freeway's shoulder or
+ * pad, against its jersey wall or over the cut it drops into, at the edge of (or under a low)
+ * deck, or on water is not one: that stretch of that side is closed (Road.walkClosed) and nobody
+ * walks it (src/streetlife.ts). OSM draws the frontage streets along I-5 a few metres off its
+ * ribbon, so the walk on their freeway side lay on the freeway. Needs the final terrain (where a
+ * walker stands is its height) and every road's final heights. `water(x, z, h)`: ground of
+ * height h at (x, z) is under water.
  */
 export function closeSidewalks(roads: Road[], terrain: Float32Array, freeways: Set<Road>, water: (x: number, z: number, h: number) => boolean): ClosedSidewalks {
   interface Seg { x1: number; z1: number; x2: number; z2: number; h1: number; h2: number; half: number; deck: boolean; freeway: boolean; road: Road }
@@ -5811,66 +5814,68 @@ export function closeSidewalks(roads: Road[], terrain: Float32Array, freeways: S
     return null;
   };
 
-  const out: ClosedSidewalks = { sides: 0, closed: 0, by: { freeway: 0, deck: 0, water: 0 }, where: [] };
+  const out: ClosedSidewalks = { sides: 0, closed: 0, by: { freeway: 0, deck: 0, water: 0 }, length: 0, where: [] };
   const found: { run: number; line: string }[] = [];
   for (const road of roads) {
     if (road.bridge || road.sidewalk <= 0 || !FOOT_STREET.test(road.way.tags.highway ?? '') || road.heights.length !== road.pts.length || road.pts.length < 2) continue;
     const half = road.width / 2;
     const offsets = [half + Math.min(WALK_INNER, road.sidewalk), half + road.sidewalk - WALK_BACK];
     const n = road.pts.length;
-    let length = 0;
-    const closed: [boolean, boolean] = [false, false];
-    for (const [k, side] of [[0, 1], [1, -1]] as const) {
+    // Each station stands for half of each segment beside it.
+    const weight = road.pts.map(([x, z], i) => ((i > 0 ? Math.hypot(x - road.pts[i - 1][0], z - road.pts[i - 1][1]) : 0) + (i < n - 1 ? Math.hypot(road.pts[i + 1][0] - x, road.pts[i + 1][1] - z) : 0)) / 2);
+    const closed = new Uint8Array(n);
+    for (const [bit, side] of [[1, 1], [2, -1]] as const) {
       out.sides++;
-      let shut = 0;
-      let run = 0;
-      let best = 0;
-      let bestAt = 0;
-      const by: Record<WalkBlock, number> = { freeway: 0, deck: 0, water: 0 };
-      length = 0;
-      for (let i = 0; i < n; i++) {
-        // Each station stands for half of each segment beside it.
-        const [x, z] = road.pts[i];
-        const w = ((i > 0 ? Math.hypot(x - road.pts[i - 1][0], z - road.pts[i - 1][1]) : 0) + (i < n - 1 ? Math.hypot(road.pts[i + 1][0] - x, road.pts[i + 1][1] - z) : 0)) / 2;
-        length += w;
+      const why: (WalkBlock | null)[] = road.pts.map(([x, z], i) => {
         const [nx, nz] = stationNormal(road, i);
-        let why: WalkBlock | null = null;
         for (const off of offsets) {
           const px = x + nx * side * off;
           const pz = z + nz * side * off;
-          why = blocked(road, px, pz, sampleGrid(terrain, px, pz), road.heights[i], nz, -nx);
-          if (why) break;
+          const block = blocked(road, px, pz, sampleGrid(terrain, px, pz), road.heights[i], nz, -nx);
+          if (block) return block;
         }
-        if (!why) {
-          run = 0;
-          continue;
+        return null;
+      });
+      const by: Record<WalkBlock, number> = { freeway: 0, deck: 0, water: 0 };
+      let shut = 0;
+      let best = 0;
+      let bestAt = 0;
+      for (let i = 0; i < n; ) {
+        if (!why[i]) { i++; continue; }
+        let j = i;
+        let run = 0;
+        while (j < n && why[j]) run += weight[j++];
+        if (run >= CLOSED_RUN || (i === 0 && j === n)) {
+          for (let k = i; k < j; k++) {
+            closed[k] |= bit;
+            by[why[k]!] += weight[k];
+          }
+          shut += run;
+          if (run > best) {
+            best = run;
+            bestAt = (i + j) >> 1;
+          }
         }
-        by[why] += w;
-        shut += w;
-        run += w;
-        if (run > best) {
-          best = run;
-          bestAt = i;
-        }
+        i = j;
       }
-      if (shut < CLOSED_SHARE * length && best < CLOSED_RUN) continue;
-      closed[k] = true;
+      if (!shut) continue;
       out.closed++;
-      const why = (Object.keys(by) as WalkBlock[]).reduce((a, b) => (by[b] > by[a] ? b : a));
-      out.by[why]++;
-      const [x, z] = road.pts[Math.max(0, bestAt - Math.round(best / PROFILE_STEP / 2))];
-      found.push({ run: shut, line: `${road.name || `way ${road.way.id}`} (${Math.round(x)}, ${Math.round(z)}) ${side > 0 ? '+n' : '-n'} ${why} ${Math.round(shut)}/${Math.round(length)} m` });
+      out.length += shut;
+      const reason = (Object.keys(by) as WalkBlock[]).reduce((a, b) => (by[b] > by[a] ? b : a));
+      out.by[reason]++;
+      const [x, z] = road.pts[bestAt];
+      found.push({ run: best, line: `${road.name || `way ${road.way.id}`} (${Math.round(x)}, ${Math.round(z)}) ${side > 0 ? '+n' : '-n'} ${reason} ${Math.round(best)} m` });
     }
-    if (closed[0] || closed[1]) road.walkClosed = closed;
+    if (closed.some((c) => c)) road.walkClosed = closed;
   }
   out.where = found.sort((a, b) => b.run - a.run).map((f) => f.line);
   return out;
 }
 
 // ---------- street network export (HUD street names, minimap, routing) ----------
-/** Douglas-Peucker: drop points within `tol` meters of the simplified line. */
-function simplify(pts: [number, number][], tol: number): [number, number][] {
-  if (pts.length < 3) return pts;
+/** Douglas-Peucker: the indices of the points that stay more than `tol` meters off the simplified line. */
+function simplify(pts: [number, number][], tol: number): number[] {
+  if (pts.length < 3) return pts.map((_, i) => i);
   const keep = new Uint8Array(pts.length);
   keep[0] = keep[pts.length - 1] = 1;
   const stack: [number, number][] = [[0, pts.length - 1]];
@@ -5893,16 +5898,17 @@ function simplify(pts: [number, number][], tol: number): [number, number][] {
       stack.push([a, at], [at, b]);
     }
   }
-  return pts.filter((_, i) => keep[i]);
+  return pts.flatMap((_, i) => (keep[i] ? [i] : []));
 }
 
 export interface StreetNetwork {
   names: string[];
   /**
    * n: name index (-1 unnamed), k: rank, w: roadway width, b: bridge, o: one-way, h: highway class, p: flat x,z list (0.1 m),
-   * c: closed sidewalks (Road.walkClosed; bit 1 the +n side, (-dz, dx) from p's direction, bit 2 the -n side), absent when none.
+   * c: closed sidewalks per segment of p (Road.walkClosed; bit 1 its +n side, (-dz, dx) from p's direction, bit 2 its -n side),
+   * absent when none.
    */
-  roads: { n: number; k: number; w: number; b: number; o: number; h: string; p: number[]; c?: number }[];
+  roads: { n: number; k: number; w: number; b: number; o: number; h: string; p: number[]; c?: number[] }[];
 }
 
 export function exportStreets(roads: Road[]): StreetNetwork {
@@ -5919,9 +5925,16 @@ export function exportStreets(roads: Road[]): StreetNetwork {
       }
       n = index.get(label)!;
     }
-    const p = simplify(r.pts, 0.75).flatMap(([x, z]) => [Math.round(x * 10) / 10, Math.round(z * 10) / 10]);
-    const c = (r.walkClosed?.[0] ? 1 : 0) | (r.walkClosed?.[1] ? 2 : 0);
-    out.push({ n, k: r.rank, w: Math.round(r.width * 10) / 10, b: r.bridge ? 1 : 0, o: r.oneway ? 1 : 0, h: r.way.tags.highway, p, ...(c ? { c } : {}) });
+    const keep = simplify(r.pts, 0.75);
+    const p = keep.flatMap((i) => [Math.round(r.pts[i][0] * 10) / 10, Math.round(r.pts[i][1] * 10) / 10]);
+    // A kept segment's side is closed where any station-to-station stretch of it is closed at both ends.
+    const wc = r.walkClosed;
+    const c = wc && keep.slice(1).map((b, j) => {
+      let bits = 0;
+      for (let i = keep[j]; i < b; i++) bits |= wc[i] & wc[i + 1];
+      return bits;
+    });
+    out.push({ n, k: r.rank, w: Math.round(r.width * 10) / 10, b: r.bridge ? 1 : 0, o: r.oneway ? 1 : 0, h: r.way.tags.highway, p, ...(c?.some((v) => v) ? { c } : {}) });
   }
   return { names, roads: out };
 }

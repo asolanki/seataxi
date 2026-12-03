@@ -187,7 +187,10 @@ export interface LifeTables {
   mask: Uint8Array;
   /** Per road: sidewalk width per side (m). */
   sidewalk: Float32Array;
-  /** Per road: bit 1 when its +n sidewalk (offset (-dz, dx) from its points' direction) is closed, bit 2 the -n one. */
+  /**
+   * Per point: the closed sidewalks of the segment it starts (bit 1 its +n side, offset (-dz, dx)
+   * from the road's point order, bit 2 its -n side): a freeway's shoulder, jersey wall, deck edge or water.
+   */
   walkClosed: Uint8Array;
   /** Per road end: its node, or -1. */
   endNode: Int32Array;

@@ -1189,7 +1189,7 @@ async function main() {
   const walks = closeSidewalks(roads, terrain, freeways, (x, z, h) => h < MAP_WATER_LEVEL
     || (h < LAKE_LEVEL && lakeBounds.some((l) => x >= l.minX && x <= l.maxX && z >= l.minZ && z <= l.maxZ && pointInRing(x, z, l.ring))));
   console.log(
-    `sidewalks: ${walks.closed} of ${walks.sides} street sides closed (freeway ${walks.by.freeway}, deck ${walks.by.deck}, water ${walks.by.water})` +
+    `sidewalks: ${walks.closed} of ${walks.sides} street sides lose a stretch (${Math.round(walks.length)} m: freeway ${walks.by.freeway}, deck ${walks.by.deck}, water ${walks.by.water} sides)` +
       `${walks.where.length ? ` — ${walks.where.slice(0, 8).join(' | ')}` : ''}`,
   );
   if (process.env.SIDEWALK_AUDIT) for (const line of walks.where) console.log(`closed sidewalk: ${line}`);
