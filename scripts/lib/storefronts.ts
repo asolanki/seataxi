@@ -143,8 +143,12 @@ const MAX_SHARE = 16;
 /** Neighbouring ground-floor doors on one run sit at least this far apart (a narrow shop's width), room permitting. */
 const MIN_DOOR_GAP = 3.5;
 
-/** What a look record says about matching: a duplicate OSM point, a basement bar, a known frontage width. */
-export interface FrontageOverride { skip?: string; secondary?: boolean; width?: number }
+/**
+ * What a look record says about matching: a duplicate OSM point, a basement bar, a known frontage
+ * width, or the building whose street wall the business really fronts (OSM way id; its point sits in
+ * the building behind, as the Main Arcade's tenants sit behind the low arcade along Pike Place).
+ */
+export interface FrontageOverride { skip?: string; secondary?: boolean; width?: number; host?: number }
 
 class Grid<T> {
   private readonly cells = new Map<string, T[]>();
@@ -212,12 +216,12 @@ export function frontageHosts(outlines: HostOutline[], parts: HostOutline[]): Ho
   return [...outlines, ...standalone];
 }
 
-/** Named street centrelines from OSM (any highway with a name, sidewalks and paths aside). */
+/** Named street centrelines from OSM (any highway with a name, pedestrian streets like Post Alley too; sidewalks and paths aside). */
 export function namedStreets(osm: OsmData): NamedStreet[] {
   const out: NamedStreet[] = [];
   for (const w of osm.ways) {
     const hw = w.tags.highway;
-    if (!hw || !w.tags.name || /^(footway|path|cycleway|steps|pedestrian|corridor|platform|bridleway|construction|proposed)$/.test(hw)) continue;
+    if (!hw || !w.tags.name || /^(footway|path|cycleway|steps|corridor|platform|bridleway|construction|proposed)$/.test(hw)) continue;
     const pts = w.nodes.map((id) => osm.nodes.get(id)).filter((p): p is [number, number] => !!p);
     if (pts.length > 1) out.push({ name: w.tags.name, pts });
   }
@@ -230,10 +234,16 @@ export function matchFrontages(
   streets: NamedStreet[],
   overrides: Record<string, FrontageOverride> = {},
 ): { frontages: Frontage[]; unmatched: Unmatched[]; skipped: Unmatched[] } {
-  const hosts = new Grid<HostOutline & { area: number; minX: number; minZ: number; maxX: number; maxZ: number }>(40);
+  const hosts = new Grid<HostOutline & { area: number; roof: boolean; minX: number; minZ: number; maxX: number; maxZ: number }>(40);
+  const byId = new Map<number, HostOutline & { area: number; roof: boolean }>();
   for (const f of outlines) {
     const b = ringBounds(f.outer);
-    hosts.add(b.minX, b.minZ, b.maxX, b.maxZ, { ...f, area: Math.abs(signedArea(f.outer)), ...b });
+    // Canopies (`building=roof`/`carport`: the Market's sidewalk roofs, gas-station canopies) host a
+    // business only when no building holds its point, and never hide the wall behind them from the street.
+    const roof = f.tags?.building === 'roof' || f.tags?.building === 'carport';
+    const h = { ...f, area: Math.abs(signedArea(f.outer)), roof, ...b };
+    hosts.add(b.minX, b.minZ, b.maxX, b.maxZ, h);
+    byId.set(f.id, h);
   }
   const streetGrid = new Grid<NamedStreet>(60);
   for (const s of streets) {
@@ -243,7 +253,7 @@ export function matchFrontages(
   }
   const insideOther = (x: number, z: number, self: number) => {
     for (const h of hosts.near(x, z, 1)) {
-      if (h.id !== self && x >= h.minX && x <= h.maxX && z >= h.minZ && z <= h.maxZ && pointInRing(x, z, h.outer)) return true;
+      if (h.id !== self && !h.roof && x >= h.minX && x <= h.maxX && z >= h.minZ && z <= h.maxZ && pointInRing(x, z, h.outer)) return true;
     }
     return false;
   };
@@ -358,10 +368,11 @@ export function matchFrontages(
   for (const b of businesses) {
     const override = overrides[b.key];
     if (override?.skip) { skipped.push({ business: b, reason: override.skip }); continue; }
-    let host: (HostOutline & { area: number }) | null = null;
-    for (const h of hosts.near(b.x, b.z, NEAR_HOST)) {
+    let host: (HostOutline & { area: number; roof: boolean }) | null = null;
+    if (override?.host) host = byId.get(override.host) ?? null;
+    for (const h of host ? [] : hosts.near(b.x, b.z, NEAR_HOST)) {
       if (b.x < h.minX || b.x > h.maxX || b.z < h.minZ || b.z > h.maxZ || !pointInRing(b.x, b.z, h.outer)) continue;
-      if (!host || h.area < host.area) host = h;
+      if (!host || (host.roof && !h.roof) || (host.roof === h.roof && h.area < host.area)) host = h;
     }
     if (!host) {
       let nearest = NEAR_HOST;
