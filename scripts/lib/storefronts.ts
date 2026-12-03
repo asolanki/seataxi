@@ -138,7 +138,7 @@ const DIAGONAL_COS = 0.65;
 const MIN_WALL = 1.5;
 /** Walls meeting the run's first wall at less than this turn continue the run. */
 const RUN_TURN = Math.cos((12 * Math.PI) / 180);
-/** One tenant's share never exceeds this, centred on its door: OSM lists only some of a long block's shops. */
+/** One tenant's share never exceeds this, centred on its door, unless its record gives the real width: OSM lists only some of a long block's shops. */
 const MAX_SHARE = 16;
 /** Neighbouring ground-floor doors on one run sit at least this far apart (a narrow shop's width), room permitting. */
 const MIN_DOOR_GAP = 3.5;
@@ -425,7 +425,7 @@ export function matchFrontages(
     for (let i = 0; i < ground.length; i++) ground[i].door = Math.max(ground[i].door, i ? ground[i - 1].door + gap : gap / 2);
     for (let i = ground.length - 1; i >= 0; i--) ground[i].door = Math.min(ground[i].door, i + 1 < ground.length ? ground[i + 1].door - gap : run.length - gap / 2);
     ground.forEach((f, i) => {
-      const share = Math.min(MAX_SHARE, overrides[f.business.key]?.width ?? MAX_SHARE);
+      const share = overrides[f.business.key]?.width ?? MAX_SHARE;
       const lo = i > 0 ? (ground[i - 1].door + f.door) / 2 : 0;
       const hi = i + 1 < ground.length ? (f.door + ground[i + 1].door) / 2 : run.length;
       f.t0 = Math.max(lo, f.door - share / 2);
