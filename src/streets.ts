@@ -1,5 +1,5 @@
 import type { Districts } from './districts';
-import { cellKey, LOOKUP_CELL, type DistrictTables } from './tables';
+import { LOOKUP_CELL, type DistrictTables } from './tables';
 
 /**
  * Street-name lookup over the loaded districts' roads: which street the car is on, the next
@@ -84,7 +84,7 @@ export class StreetLookup {
   /** The segment of `t` (by its first point) under (x, z) best matching the heading, or -1. */
   private segmentAt(t: DistrictTables, x: number, z: number, dx: number, dz: number, slack: number): number {
     const grid = t.lookup;
-    const c = grid.find(cellKey(Math.floor(x / LOOKUP_CELL), Math.floor(z / LOOKUP_CELL)));
+    const c = grid.cell(Math.floor(x / LOOKUP_CELL), Math.floor(z / LOOKUP_CELL));
     if (c < 0) return -1;
     const { pts, point, width, rank, roadId } = t;
     let best = -1;
@@ -117,7 +117,7 @@ export class StreetLookup {
     const t = this.districts.at(x, z);
     if (!t || this.districts.roadRef[road] < 0) return false;
     const grid = t.lookup;
-    const c = grid.find(cellKey(Math.floor(x / LOOKUP_CELL), Math.floor(z / LOOKUP_CELL)));
+    const c = grid.cell(Math.floor(x / LOOKUP_CELL), Math.floor(z / LOOKUP_CELL));
     if (c < 0) return false;
     const { pts, point, width, roadId } = t;
     for (let k = grid.start[c]; k < grid.start[c + 1]; k++) {

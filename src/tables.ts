@@ -1,12 +1,13 @@
-import { decodeInt32, readSections, viewOf, type BufferView } from './binview';
+import { decodeInt32, decodePlanes, readSections, viewOf, type BufferView } from './binview';
 import type { RouteOverlay } from './routing';
 
 /**
  * A district's tables: the street network, StreetLookup's segment grid, Traffic's junction graph
  * and spawn grid, StreetLife's walking graph and spawn grid, the encampment streets and the local
  * route graph, built once at map build time over the whole map (scripts/lib/tables.ts) and cut into
- * the 2 km districts the game streams. The page views them in place: nothing is parsed or indexed
- * when a district loads.
+ * the 2 km districts the game streams. The page views them in place; what is cheaper to derive
+ * than to download (each point's road, a junction's reference axis, distances along a road) is
+ * derived from them, in one pass at decode or per road when first asked for.
  *
  * Road ids are the build's global street index; a road ships with every district it passes within
  * 60 m of, and every copy is the same. Junction and walking nodes ship once, with the district
@@ -21,25 +22,20 @@ export const LOOKUP_CELL = 24;
 export const TRAFFIC_CELL = 40;
 export const LIFE_CELL = 40;
 
-/** One number per grid cell (columns and rows within ±4096 of the origin). */
-export function cellKey(cx: number, cz: number): number {
-  return (cx + 4096) * 8192 + cz + 4096;
-}
-
 /** The district a junction or walking node belongs to, and its index there. */
 export const nodeDistrict = (node: number) => node >>> 16;
 export const nodeLocal = (node: number) => node & 0xffff;
 
 /** A district blob's sections, in the order the build writes them (scripts/lib/tables.ts). */
 export const DISTRICT_SECTIONS = [
-  'road.id', 'road.start', 'road.pts', 'road.width', 'road.rank', 'road.bridge', 'road.oneway', 'road.kind', 'road.name', 'road.point',
+  'road.id', 'road.start', 'road.pts', 'road.width', 'road.rank', 'road.bridge', 'road.oneway', 'road.kind', 'road.name',
   'names.bytes', 'names.start',
-  'lookup.keys', 'lookup.start', 'lookup.items',
-  'traffic.limit', 'traffic.freeway', 'traffic.endNode', 'traffic.closedEnd', 'traffic.escape', 'traffic.cum',
-  'traffic.signal', 'traffic.ref', 'traffic.seed', 'traffic.linkFirst', 'traffic.linkRoad', 'traffic.linkI0', 'traffic.linkDir', 'traffic.linkS',
-  'traffic.grid.keys', 'traffic.grid.start', 'traffic.grid.items', 'traffic.gridFreeway',
+  'lookup.box', 'lookup.count', 'lookup.items',
+  'traffic.limit', 'traffic.freeway', 'traffic.endNode', 'traffic.closedEnd', 'traffic.escape',
+  'traffic.signal', 'traffic.seed', 'traffic.linkFirst', 'traffic.linkRoad', 'traffic.linkI0', 'traffic.linkDir', 'traffic.linkS',
+  'traffic.grid.box', 'traffic.grid.count', 'traffic.grid.items', 'traffic.gridFreeway',
   'life.mask', 'life.sidewalk', 'life.endNode', 'life.endsFirst', 'life.ends', 'life.hop',
-  'life.grid.keys', 'life.grid.start', 'life.grid.items',
+  'life.grid.box', 'life.grid.count', 'life.grid.items',
   'camp',
   'route.pos', 'route.speed', 'route.start', 'route.next',
 ] as const;
@@ -50,28 +46,30 @@ export type DistrictSection = (typeof DISTRICT_SECTIONS)[number];
 export const LIGHT_CYCLE = 24;
 
 /**
- * A sparse grid: sorted cell keys, and for the cell at index c the items
- * `items[start[c]] .. items[start[c + 1] - 1]` in the order the build met them.
+ * A grid over the box of a district's non-empty cells (`box`: first column and row, columns,
+ * rows); cell c (row by row) holds `items[start[c]] .. items[start[c + 1] - 1]`, in the order the
+ * build met them.
  */
 export class CellGrid {
-  constructor(
-    readonly keys: Uint32Array,
-    readonly start: Uint32Array,
-    readonly items: Uint16Array | Uint32Array,
-  ) {}
+  readonly start: Uint32Array;
+  private readonly cx0: number;
+  private readonly cz0: number;
+  private readonly cols: number;
+  private readonly rows: number;
 
-  /** Index of the cell with this key, or -1 when the cell is empty. */
-  find(key: number): number {
-    let lo = 0;
-    let hi = this.keys.length - 1;
-    while (lo <= hi) {
-      const mid = (lo + hi) >> 1;
-      const k = this.keys[mid];
-      if (k < key) lo = mid + 1;
-      else if (k > key) hi = mid - 1;
-      else return mid;
-    }
-    return -1;
+  constructor(box: Int32Array, count: Uint16Array, readonly items: Uint16Array | Uint32Array) {
+    [this.cx0, this.cz0, this.cols, this.rows] = box;
+    this.start = new Uint32Array(count.length + 1);
+    for (let c = 0; c < count.length; c++) this.start[c + 1] = this.start[c] + count[c];
+  }
+
+  /** Index of cell (cx, cz) (column and row of the grid's cell size), or -1 when it holds nothing. */
+  cell(cx: number, cz: number): number {
+    const x = cx - this.cx0;
+    const z = cz - this.cz0;
+    if (x < 0 || z < 0 || x >= this.cols || z >= this.rows) return -1;
+    const c = z * this.cols + x;
+    return this.start[c + 1] > this.start[c] ? c : -1;
   }
 }
 
@@ -87,11 +85,9 @@ export interface TrafficTables {
   closedEnd: Uint8Array;
   /** Per freeway road end: another freeway road leaves that node. */
   escape: Uint8Array;
-  /** Per point: distance along its road (m). */
-  cum: Float32Array;
   /** Per node: an OSM signal stands at the junction. */
   signal: Uint8Array;
-  /** Per node: x, z of the first link's heading (the signal phases' reference axis). */
+  /** Per node: x, z of the first link's heading (the signal phases' reference axis), derived at decode. */
   ref: Float32Array;
   /** Per node: its offset into the signal cycle (s). */
   phase: Float32Array;
@@ -132,7 +128,7 @@ export interface DistrictTables {
   start: Uint32Array;
   /** x, z (m) per point. */
   pts: Float64Array;
-  /** The road each point belongs to; a segment is named by its first point. */
+  /** The road each point belongs to (a segment is named by its first point), derived at decode. */
   point: Uint16Array | Uint32Array;
   /** Roadway width (m). */
   width: Float64Array;
@@ -179,9 +175,19 @@ export function roadPoints(t: DistrictTables, r: number): Float64Array {
   return (t.views[r] ??= t.pts.subarray(t.start[r] * 2, t.start[r + 1] * 2));
 }
 
-/** Road r's distance along itself (m) at each of its points, as one view. */
+/**
+ * Road r's distance along itself (m) at each of its points, summed in float32 when first asked
+ * for, exactly as the build's tables did (scripts/lib/tables.ts once shipped them).
+ */
 export function roadCum(t: DistrictTables, r: number): Float32Array {
-  return (t.cums[r] ??= t.traffic.cum.subarray(t.start[r], t.start[r + 1]));
+  let cum = t.cums[r];
+  if (cum) return cum;
+  const first = t.start[r];
+  const p = t.pts;
+  cum = new Float32Array(t.start[r + 1] - first);
+  for (let i = 1, a = first * 2; i < cum.length; i++, a += 2) cum[i] = cum[i - 1] + Math.hypot(p[a + 2] - p[a], p[a + 3] - p[a + 1]);
+  t.bytes += cum.byteLength;
+  return (t.cums[r] = cum);
 }
 
 /**
@@ -207,8 +213,10 @@ export function positions(cm: Int32Array, count: number): Float32Array {
 const SECTION_INDEX = new Map<string, number>(DISTRICT_SECTIONS.map((name, k) => [name, k]));
 
 /**
- * View one district blob. Delta-packed sections (offsets, sorted keys, positions) are unpacked and
- * road points and widths divided back into metres; everything else is a view into `buffer`.
+ * View one district blob. Packed sections (offsets, road ids, positions; node ids, road
+ * indices as byte planes) are unpacked, road points and widths divided back into metres, the grids'
+ * cell offsets summed and each point's road and each junction's reference axis derived; everything
+ * else is a view into `buffer`.
  */
 export function decodeDistrict(buffer: ArrayBuffer, index: number): DistrictTables {
   const views = readSections(buffer);
@@ -217,16 +225,48 @@ export function decodeDistrict(buffer: ArrayBuffer, index: number): DistrictTabl
   const read = <T extends Int8Array | Int16Array | Uint16Array | Uint8Array | Int32Array | Uint32Array | Float32Array | Float64Array>(name: DistrictSection): T => {
     const view: BufferView = views[SECTION_INDEX.get(name)!];
     if (!view.packed) return viewOf<T>(buffer, view);
+    if (view.packed.raw) {
+      const planes = decodePlanes(buffer, view);
+      decoded += planes.byteLength;
+      return planes as T;
+    }
     const out = decodeInt32(buffer, view);
     decoded += out.byteLength;
     return (view.packed.signed ? out : new Uint32Array(out.buffer, out.byteOffset, out.length)) as T;
   };
-  const grid = (name: 'lookup' | 'traffic.grid' | 'life.grid') => new CellGrid(read(`${name}.keys`), read(`${name}.start`), read(`${name}.items`));
+  const grid = (name: 'lookup' | 'traffic.grid' | 'life.grid') => {
+    const cells = new CellGrid(read(`${name}.box`), read(`${name}.count`), read(`${name}.items`));
+    decoded += cells.start.byteLength;
+    return cells;
+  };
   const roadId = read<Uint32Array>('road.id');
+  const start = read<Uint32Array>('road.start');
   const pts = exact(read<Int32Array>('road.pts'), ROAD_SCALE, 2);
+  const point = roadId.length <= 0x10000 ? new Uint16Array(start[roadId.length]) : new Uint32Array(start[roadId.length]);
+  for (let r = 0; r < roadId.length; r++) point.fill(r, start[r], start[r + 1]);
   const seed = read<Uint32Array>('traffic.seed');
   const phase = new Float32Array(seed.length);
   for (let i = 0; i < seed.length; i++) phase[i] = ((seed[i] * 0.61803398875) % 1) * LIGHT_CYCLE;
+  // A junction's reference axis: its first link's heading (scripts/lib/tables.ts addLink), or +x.
+  const linkFirst = read<Uint32Array>('traffic.linkFirst');
+  const linkRoad = read<Uint16Array | Uint32Array>('traffic.linkRoad');
+  const linkI0 = read<Uint16Array | Uint32Array>('traffic.linkI0');
+  const linkDir = read<Int8Array>('traffic.linkDir');
+  const ref = new Float32Array(seed.length * 2);
+  for (let i = 0; i < seed.length; i++) {
+    const k = linkFirst[i];
+    if (k === linkFirst[i + 1]) {
+      ref[i * 2] = 1;
+      continue;
+    }
+    const a = (start[linkRoad[k]] + linkI0[k]) * 2;
+    const b = a + linkDir[k] * 2;
+    const dx = pts[b] - pts[a];
+    const dz = pts[b + 1] - pts[a + 1];
+    const len = Math.hypot(dx, dz) || 1;
+    ref[i * 2] = dx / len;
+    ref[i * 2 + 1] = dz / len;
+  }
   const routeCm = read<Int32Array>('route.pos');
   const routeCount = routeCm.length / 3;
   const route: RouteOverlay = {
@@ -237,13 +277,16 @@ export function decodeDistrict(buffer: ArrayBuffer, index: number): DistrictTabl
     next: read('route.next'),
   };
   const width = exact(read<Uint16Array>('road.width'), ROAD_SCALE);
-  decoded += pts.byteLength + width.byteLength + phase.byteLength + route.pos.byteLength;
+  decoded += pts.byteLength + point.byteLength + width.byteLength + phase.byteLength + ref.byteLength + route.pos.byteLength;
+  const lookup = grid('lookup');
+  const trafficGrid = grid('traffic.grid');
+  const lifeGrid = grid('life.grid');
   return {
     index,
     roadId,
-    start: read('road.start'),
+    start,
     pts,
-    point: read('road.point'),
+    point,
     width,
     rank: read('road.rank'),
     bridge: read('road.bridge'),
@@ -251,23 +294,22 @@ export function decodeDistrict(buffer: ArrayBuffer, index: number): DistrictTabl
     kind: read('road.kind'),
     name: read('road.name'),
     names: new NameTable(read('names.bytes'), read('names.start')),
-    lookup: grid('lookup'),
+    lookup,
     traffic: {
       limit: read('traffic.limit'),
       freeway: read('traffic.freeway'),
       endNode: read('traffic.endNode'),
       closedEnd: read('traffic.closedEnd'),
       escape: read('traffic.escape'),
-      cum: read('traffic.cum'),
       signal: read('traffic.signal'),
-      ref: read('traffic.ref'),
+      ref,
       phase,
-      linkFirst: read('traffic.linkFirst'),
-      linkRoad: read('traffic.linkRoad'),
-      linkI0: read('traffic.linkI0'),
-      linkDir: read('traffic.linkDir'),
+      linkFirst,
+      linkRoad,
+      linkI0,
+      linkDir,
       linkS: read('traffic.linkS'),
-      grid: grid('traffic.grid'),
+      grid: trafficGrid,
       gridFreeway: read('traffic.gridFreeway'),
     },
     life: {
@@ -277,7 +319,7 @@ export function decodeDistrict(buffer: ArrayBuffer, index: number): DistrictTabl
       endsFirst: read('life.endsFirst'),
       ends: read('life.ends'),
       hop: read('life.hop'),
-      grid: grid('life.grid'),
+      grid: lifeGrid,
     },
     camp: read('camp'),
     route,

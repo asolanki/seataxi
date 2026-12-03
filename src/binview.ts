@@ -8,8 +8,8 @@ export interface BufferView {
   offset: number;
   length: number;
   type: 'Int8Array' | 'Int16Array' | 'Uint16Array' | 'Uint8Array' | 'Int32Array' | 'Uint32Array' | 'Float32Array' | 'Float64Array';
-  /** The payload is byte planes of cumulative 16/32-bit deltas, not the typed array itself. */
-  packed?: { width: 2 | 4; count: number; signed: boolean };
+  /** The payload is byte planes of cumulative 16/32-bit deltas (or, `raw`, of the values themselves), not the typed array itself. */
+  packed?: { width: 2 | 4; count: number; signed: boolean; raw?: boolean };
 }
 
 /** Typed-array view of a section at `base` bytes into the buffer (sections are 4-byte aligned, 8 for Float64). */
@@ -65,6 +65,20 @@ export function decodeInt32(bin: ArrayBuffer, b: BufferView, base = 0): Int32Arr
   return out;
 }
 
+/** A `raw` byte-planed section (values, not deltas) back as the 16- or 32-bit array the build planed. */
+export function decodePlanes(bin: ArrayBuffer, b: BufferView, base = 0): Uint16Array | Int32Array | Uint32Array {
+  const { width, count: n, signed } = b.packed!;
+  const bytes = new Uint8Array(bin, base + b.offset, n * width);
+  if (width === 2) {
+    const out = new Uint16Array(n);
+    for (let i = 0; i < n; i++) out[i] = bytes[i] | (bytes[n + i] << 8);
+    return out;
+  }
+  const out = new Int32Array(n);
+  for (let i = 0; i < n; i++) out[i] = bytes[i] | (bytes[n + i] << 8) | (bytes[2 * n + i] << 16) | (bytes[3 * n + i] << 24);
+  return signed ? out : new Uint32Array(out.buffer);
+}
+
 /** Split a self-describing payload (u32 header length, JSON header, padding) into header and data base. */
 export function openContainer<H>(buffer: ArrayBuffer): { header: H; base: number } {
   const length = new DataView(buffer).getUint32(0, true);
@@ -78,7 +92,8 @@ export const SECTION_TYPES = ['Int8Array', 'Uint8Array', 'Int16Array', 'Uint16Ar
 /**
  * The sections of a blob described by a binary directory instead of a JSON header: a u32 section
  * count, then 16 bytes per section (u32 offset from the blob's start, u32 length, u8 type code,
- * u8 packed width or 0, u8 signed, u8 0, u32 packed count). Both sides know the sections' order.
+ * u8 packed width or 0, u8 signed, u8 raw planes (1) or deltas (0), u32 packed count). Both sides
+ * know the sections' order.
  */
 export function readSections(buffer: ArrayBuffer): BufferView[] {
   const view = new DataView(buffer);
@@ -88,7 +103,10 @@ export function readSections(buffer: ArrayBuffer): BufferView[] {
     const at = 4 + k * 16;
     const section: BufferView = { offset: view.getUint32(at, true), length: view.getUint32(at + 4, true), type: SECTION_TYPES[view.getUint8(at + 8)] };
     const width = view.getUint8(at + 9);
-    if (width) section.packed = { width: width as 2 | 4, count: view.getUint32(at + 12, true), signed: view.getUint8(at + 10) === 1 };
+    if (width) {
+      section.packed = { width: width as 2 | 4, count: view.getUint32(at + 12, true), signed: view.getUint8(at + 10) === 1 };
+      if (view.getUint8(at + 11) === 1) section.packed.raw = true;
+    }
     out.push(section);
   }
   return out;

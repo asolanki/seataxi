@@ -1,7 +1,8 @@
 /**
  * The packed binary containers the runtime reads (map.bin, stream tiles, district blobs, far.bin,
- * region.bin): named typed-array sections, 4-byte aligned (8 for Float64), optionally delta
- * byte-planed. Mirrored by the decoders in src/binview.ts, src/map.ts, src/streamtiles.ts and src/tables.ts.
+ * region.bin): named typed-array sections, 4-byte aligned (8 for Float64), optionally byte-planed
+ * (deltas, or for district blobs also the values themselves).
+ * Mirrored by the decoders in src/binview.ts, src/map.ts, src/streamtiles.ts and src/tables.ts.
  */
 import { SECTION_TYPES } from '../../src/binview.ts';
 
@@ -10,6 +11,8 @@ export interface PackedDelta {
   width: 2 | 4;
   count: number;
   signed: boolean;
+  /** The planes hold the values themselves, not deltas (district blobs only: src/binview.ts decodePlanes). */
+  raw?: true;
 }
 
 export interface Section {
@@ -53,6 +56,18 @@ export class BinWriter {
     return this.add(name, data, packed);
   }
 
+  /**
+   * Byte-plane integers without deltas, for values that jump around (node ids, road indices):
+   * the high planes are near constant, where deltas would scatter them.
+   */
+  addPlanes(name: string, values: Uint16Array | Int32Array | Uint32Array): Section {
+    const width = values instanceof Uint16Array ? 2 : 4;
+    const count = values.length;
+    const data = new Uint8Array(count * width);
+    for (let i = 0; i < count; i++) for (let b = 0; b < width; b++) data[b * count + i] = (values[i] >>> (8 * b)) & 0xff;
+    return this.add(name, data, { width, count, signed: values instanceof Int32Array, raw: true });
+  }
+
   buffer(): Buffer {
     return Buffer.concat(this.chunks);
   }
@@ -91,6 +106,7 @@ export function sectioned(writer: BinWriter, order: readonly string[]): Buffer {
     head.writeUInt8(type, at + 8);
     head.writeUInt8(s.packed?.width ?? 0, at + 9);
     head.writeUInt8(s.packed?.signed ? 1 : 0, at + 10);
+    head.writeUInt8(s.packed?.raw ? 1 : 0, at + 11);
     head.writeUInt32LE(s.packed?.count ?? 0, at + 12);
   });
   return Buffer.concat([head, writer.buffer()]);

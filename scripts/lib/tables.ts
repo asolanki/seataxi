@@ -18,7 +18,7 @@
  * point answers for that point's cell.
  */
 import { campSegment, campStreet } from '../../src/campsites.ts';
-import { cellKey, LIFE_CELL, LOOKUP_CELL, ROAD_SCALE, TRAFFIC_CELL } from '../../src/tables.ts';
+import { LIFE_CELL, LOOKUP_CELL, ROAD_SCALE, TRAFFIC_CELL } from '../../src/tables.ts';
 import type { BinWriter } from './binpack.ts';
 import type { DistrictPlan } from './districts.ts';
 import type { StreetNetwork } from './streets.ts';
@@ -116,19 +116,43 @@ const push = (cells: Map<number, number[]>, key: number, id: number) => {
   else cells.set(key, [id]);
 };
 
-/** A sparse cell grid as sorted keys, each with its run of items (insertion order kept). */
-function writeGrid(out: BinWriter, name: string, cells: Map<number, number[]>): number[] {
-  const keys = [...cells.keys()].sort((a, b) => a - b);
-  const start = new Uint32Array(keys.length + 1);
+/** One number per grid cell (columns and rows within ±4096 of the origin). */
+function cellKey(cx: number, cz: number): number {
+  return (cx + 4096) * 8192 + cz + 4096;
+}
+
+/**
+ * A cell grid as the page reads it (src/tables.ts CellGrid): the bounding box of the non-empty
+ * cells (first column and row, columns, rows), the item count of every cell in it row by row, and
+ * the items cell after cell (insertion order kept). Returns the box's cell count and each key's cell.
+ */
+function writeGrid(out: BinWriter, name: string, cells: Map<number, number[]>): { size: number; index: (key: number) => number } {
+  let cx0 = Infinity, cz0 = Infinity, cx1 = -Infinity, cz1 = -Infinity;
+  for (const key of cells.keys()) {
+    const cx = Math.floor(key / 8192);
+    const cz = key % 8192;
+    cx0 = Math.min(cx0, cx);
+    cx1 = Math.max(cx1, cx);
+    cz0 = Math.min(cz0, cz);
+    cz1 = Math.max(cz1, cz);
+  }
+  const cols = cells.size ? cx1 - cx0 + 1 : 0;
+  const rows = cells.size ? cz1 - cz0 + 1 : 0;
+  const index = (key: number) => (key % 8192 - cz0) * cols + Math.floor(key / 8192) - cx0;
+  const lists: number[][] = new Array(cols * rows);
+  for (const [key, list] of cells) lists[index(key)] = list;
+  const count = new Uint16Array(cols * rows);
   const items: number[] = [];
-  keys.forEach((key, i) => {
-    for (const item of cells.get(key)!) items.push(item);
-    start[i + 1] = items.length;
-  });
-  out.addPacked(`${name}.keys`, Uint32Array.from(keys));
-  out.addPacked(`${name}.start`, start);
+  for (let c = 0; c < lists.length; c++) {
+    const list = lists[c] ?? [];
+    if (list.length > 0xffff) throw new Error(`tables: a ${name} cell holds ${list.length} items`);
+    count[c] = list.length;
+    for (const item of list) items.push(item);
+  }
+  out.add(`${name}.box`, Int32Array.of(cells.size ? cx0 - 4096 : 0, cells.size ? cz0 - 4096 : 0, cols, rows));
+  out.addPlanes(`${name}.count`, count);
   out.add(`${name}.items`, ids(items));
-  return keys;
+  return { size: cols * rows, index };
 }
 
 const cellAt = (x: number, z: number, cell: number) => cellKey(Math.floor(x / cell), Math.floor(z / cell));
@@ -519,10 +543,6 @@ function numberNodes(xs: number[], zs: number[], plan: DistrictPlan, what: strin
 /** Whole-map tables, ready to be cut into districts. */
 export interface MapTables {
   input: TablesInput;
-  /** Point offset of each road (global). */
-  start: Uint32Array;
-  /** Per point: distance along its road (m), summed in float32 as the runtime did. */
-  cum: Float32Array;
   /** The OSM highway classes `road.kind` indexes. */
   kinds: string[];
   kind: Uint8Array;
@@ -537,13 +557,6 @@ export interface MapTables {
 
 export function buildTables(input: TablesInput, plan: DistrictPlan): MapTables {
   const roads = input.streets.roads;
-  const start = new Uint32Array(roads.length + 1);
-  roads.forEach((road, r) => { start[r + 1] = start[r] + road.p.length / 2; });
-  const cum = new Float32Array(start[roads.length]);
-  roads.forEach((road, r) => {
-    const base = start[r];
-    for (let i = 1; i < road.p.length / 2; i++) cum[base + i] = cum[base + i - 1] + Math.hypot(road.p[i * 2] - road.p[i * 2 - 2], road.p[i * 2 + 1] - road.p[i * 2 - 1]);
-  });
   const kinds: string[] = [];
   const kindIndex = new Map<string, number>();
   const kind = new Uint8Array(roads.length);
@@ -558,9 +571,10 @@ export function buildTables(input: TablesInput, plan: DistrictPlan): MapTables {
   const l = numberNodes(life.nodeX, life.nodeZ, plan, 'walking');
   const links = traffic.links.reduce((sum, list) => sum + list.length, 0);
   const signals = traffic.signal.reduce((sum, v) => sum + v, 0);
+  const points = roads.reduce((sum, road) => sum + road.p.length / 2, 0);
   return {
-    input, start, cum, kinds, kind, traffic, trafficId: t.id, trafficOwned: t.owned, life, lifeId: l.id, lifeOwned: l.owned,
-    summary: `tables: ${roads.length} roads, ${start[roads.length]} points; traffic ${traffic.nodeX.length} junctions (${signals} signalled), ${links} links; ` +
+    input, kinds, kind, traffic, trafficId: t.id, trafficOwned: t.owned, life, lifeId: l.id, lifeOwned: l.owned,
+    summary: `tables: ${roads.length} roads, ${points} points; traffic ${traffic.nodeX.length} junctions (${signals} signalled), ${links} links; ` +
       `street life ${life.nodeX.length} nodes`,
   };
 }
@@ -600,7 +614,6 @@ export function writeDistrictTables(out: BinWriter, tables: MapTables, plan: Dis
   };
   const start = new Uint32Array(roads.length + 1);
   roads.forEach((g, r) => { start[r + 1] = start[r] + all[g].p.length / 2; });
-  const points = start[roads.length];
 
   // Streets.
   const nameIndex = new Map<number, number>();
@@ -613,10 +626,8 @@ export function writeDistrictTables(out: BinWriter, tables: MapTables, plan: Dis
   });
   if (names.length > 0x7fff) throw new Error(`tables: district ${plan.list[d].id} has more than 32767 street names`);
   const pts: number[] = [];
-  const pointRoad = new Uint32Array(points);
-  roads.forEach((g, r) => {
+  roads.forEach((g) => {
     for (const v of all[g].p) pts.push(v);
-    pointRoad.fill(r, start[r], start[r + 1]);
   });
   out.addPacked('road.id', Uint32Array.from(roads));
   out.addPacked('road.start', start);
@@ -627,7 +638,6 @@ export function writeDistrictTables(out: BinWriter, tables: MapTables, plan: Dis
   out.add('road.oneway', Uint8Array.from(roads, (g) => all[g].o));
   out.add('road.kind', Uint8Array.from(roads, (g) => tables.kind[g]));
   out.add('road.name', name);
-  out.add('road.point', ids(pointRoad));
   const utf8 = names.map((s) => Buffer.from(s, 'utf8'));
   const nameStart = new Uint32Array(names.length + 1);
   utf8.forEach((b, k) => { nameStart[k + 1] = nameStart[k] + b.length; });
@@ -658,12 +668,9 @@ export function writeDistrictTables(out: BinWriter, tables: MapTables, plan: Dis
   const tg = tables.traffic;
   out.add('traffic.limit', Float32Array.from(roads, (g) => tg.limit[g]));
   out.add('traffic.freeway', Uint8Array.from(roads, (g) => tg.freeway[g]));
-  out.add('traffic.endNode', shipped(roads.flatMap((g) => [tg.endNode[g * 2], tg.endNode[g * 2 + 1]]), tables.trafficId));
+  out.addPlanes('traffic.endNode', shipped(roads.flatMap((g) => [tg.endNode[g * 2], tg.endNode[g * 2 + 1]]), tables.trafficId));
   out.add('traffic.closedEnd', Uint8Array.from(roads.flatMap((g) => [tg.closedEnd[g * 2], tg.closedEnd[g * 2 + 1]])));
   out.add('traffic.escape', Uint8Array.from(roads.flatMap((g) => [tg.escape[g * 2], tg.escape[g * 2 + 1]])));
-  const cum = new Float32Array(points);
-  roads.forEach((g, r) => cum.set(tables.cum.subarray(tables.start[g], tables.start[g + 1]), start[r]));
-  out.add('traffic.cum', cum);
   const owned = tables.trafficOwned[d];
   const linkFirst = new Uint32Array(owned.length + 1);
   const links = owned.flatMap((node, k) => {
@@ -671,11 +678,10 @@ export function writeDistrictTables(out: BinWriter, tables: MapTables, plan: Dis
     return tg.links[node];
   });
   out.add('traffic.signal', Uint8Array.from(owned, (node) => tg.signal[node]));
-  out.add('traffic.ref', Float32Array.from(owned.flatMap((node) => [tg.ref[node * 2], tg.ref[node * 2 + 1]])));
   out.addPacked('traffic.seed', Uint32Array.from(owned, (node) => tg.seed[node]));
   out.addPacked('traffic.linkFirst', linkFirst);
-  out.add('traffic.linkRoad', ids(links.map((l) => localOf(l.road, 'a junction link'))));
-  out.add('traffic.linkI0', ids(links.map((l) => l.i0)));
+  out.addPlanes('traffic.linkRoad', ids(links.map((l) => localOf(l.road, 'a junction link'))));
+  out.addPlanes('traffic.linkI0', ids(links.map((l) => l.i0)));
   out.add('traffic.linkDir', Int8Array.from(links, (l) => l.dir));
   out.add('traffic.linkS', Float64Array.from(links, (l) => l.s));
   // The spawn grid: every drivable segment in each 40 m cell it crosses (sampled every half cell).
@@ -704,14 +710,16 @@ export function writeDistrictTables(out: BinWriter, tables: MapTables, plan: Dis
       }
     }
   });
-  const keys = writeGrid(out, 'traffic.grid', within(grid, domainOf(plan, d, TRAFFIC_CELL)));
-  out.add('traffic.gridFreeway', Uint8Array.from(keys, (key) => (freewayCells.has(key) ? 1 : 0)));
+  const cells = writeGrid(out, 'traffic.grid', within(grid, domainOf(plan, d, TRAFFIC_CELL)));
+  const gridFreeway = new Uint8Array(cells.size);
+  for (const key of freewayCells) if (grid.has(key)) gridFreeway[cells.index(key)] = 1;
+  out.add('traffic.gridFreeway', gridFreeway);
 
   // Street life.
   const lg = tables.life;
   out.add('life.mask', Uint8Array.from(roads, (g) => lg.mask[g]));
   out.add('life.sidewalk', Float32Array.from(roads, (g) => lg.sidewalk[g]));
-  out.add('life.endNode', shipped(roads.flatMap((g) => [lg.endNode[g * 2], lg.endNode[g * 2 + 1]]), tables.lifeId));
+  out.addPlanes('life.endNode', shipped(roads.flatMap((g) => [lg.endNode[g * 2], lg.endNode[g * 2 + 1]]), tables.lifeId));
   const lifeOwned = tables.lifeOwned[d];
   const endsFirst = new Uint32Array(lifeOwned.length + 1);
   const ends = lifeOwned.flatMap((node, k) => {
@@ -719,8 +727,8 @@ export function writeDistrictTables(out: BinWriter, tables: MapTables, plan: Dis
     return lg.ends[node].map((e) => localOf(e >> 1, 'a walking node') * 2 + (e & 1));
   });
   out.addPacked('life.endsFirst', endsFirst);
-  out.add('life.ends', ids(ends));
-  out.add('life.hop', shipped(lifeOwned.map((node) => lg.hop[node]), tables.lifeId));
+  out.addPlanes('life.ends', ids(ends));
+  out.addPlanes('life.hop', shipped(lifeOwned.map((node) => lg.hop[node]), tables.lifeId));
   // Register segments at points every half cell so long segments land in every cell they cross.
   const lifeGrid = new Map<number, number[]>();
   roads.forEach((g, r) => {

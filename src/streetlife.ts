@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type { Districts } from './districts';
 import { FLAG, InstanceSet, POSE, STREETLIFE_UNIFORMS, blobMesh, humanFarGeometry, humanGeometry, packLook, rigMaterial, rigMesh, vehicleGeometry } from './streetlife-rig';
 import type { HeightSampler } from './streamtiles';
-import { cellKey, LIFE_CELL } from './tables';
+import { LIFE_CELL } from './tables';
 
 export interface StreetLifeMix {
   /** Target counts kept alive around the taxi (within ~220 m). */
@@ -395,7 +395,7 @@ export class StreetLife {
       const pz = cp.z + Math.cos(angle) * r;
       const d = this.districts.at(px, pz);
       const grid = d?.life.grid;
-      const c = grid ? grid.find(cellKey(Math.floor(px / LIFE_CELL), Math.floor(pz / LIFE_CELL))) : -1;
+      const c = grid ? grid.cell(Math.floor(px / LIFE_CELL), Math.floor(pz / LIFE_CELL)) : -1;
       if (c < 0) continue;
       const seg = grid!.items[grid!.start[c] + Math.floor(Math.random() * (grid!.start[c + 1] - grid!.start[c]))];
       const local = d!.point[seg];

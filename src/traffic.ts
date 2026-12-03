@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { Districts } from './districts';
 import type { HeightSampler } from './streamtiles';
-import { cellKey, LIGHT_CYCLE, roadCum, TRAFFIC_CELL, type DistrictTables } from './tables';
+import { LIGHT_CYCLE, roadCum, TRAFFIC_CELL, type DistrictTables } from './tables';
 
 /**
  * Counts kept alive around the taxi, per archetype. `night` (0..1) turns headlights on; it is the
@@ -833,7 +833,7 @@ export class Traffic {
       for (let dx = -2; dx <= 2; dx++) {
         // A cell ships with every district it overlaps: ask the one holding its centre.
         const t = this.districts.at((cx + dx + 0.5) * TRAFFIC_CELL, (cz + dz + 0.5) * TRAFFIC_CELL);
-        const c = t ? t.traffic.grid.find(cellKey(cx + dx, cz + dz)) : -1;
+        const c = t ? t.traffic.grid.cell(cx + dx, cz + dz) : -1;
         if (c >= 0 && t!.traffic.gridFreeway[c]) return true;
       }
     }
@@ -1694,7 +1694,7 @@ export class Traffic {
         // A cell ships with every district it overlaps: ask the one holding its centre.
         const t = this.districts.at((cx + dx + 0.5) * TRAFFIC_CELL, (cz + dz + 0.5) * TRAFFIC_CELL);
         const grid = t?.traffic.grid;
-        const c = grid ? grid.find(cellKey(cx + dx, cz + dz)) : -1;
+        const c = grid ? grid.cell(cx + dx, cz + dz) : -1;
         if (c < 0) continue;
         for (let k = grid!.start[c]; k < grid!.start[c + 1]; k++) {
           const seg = grid!.items[k];
@@ -1845,7 +1845,7 @@ export class Traffic {
       const pz = cp.z + Math.cos(angle) * r;
       const d = this.districts.at(px, pz);
       const grid = d?.traffic.grid;
-      const c = grid ? grid.find(cellKey(Math.floor(px / TRAFFIC_CELL), Math.floor(pz / TRAFFIC_CELL))) : -1;
+      const c = grid ? grid.cell(Math.floor(px / TRAFFIC_CELL), Math.floor(pz / TRAFFIC_CELL)) : -1;
       if (c < 0) continue;
       const seg = grid!.items[grid!.start[c] + Math.floor(Math.random() * (grid!.start[c + 1] - grid!.start[c]))];
       const local = d!.point[seg];
