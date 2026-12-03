@@ -582,7 +582,7 @@ function updateFareHud(dt: number) {
     licenceStrikes.innerHTML = Array.from({ length: Math.max(DRIVER_COSTS.RETRAINING_STRIKE, strikes) }, (_, i) =>
       `<i class="${i < strikes ? 'on' : ''}${fines[Math.min(i, fines.length - 1)] ? '' : ' warn'}"></i>`).join('');
     const next = `next $${fines[Math.min(strikes, fines.length - 1)]}`;
-    licenceNext.textContent = strikes && !game.strikeFines[strikes - 1] ? `WARNING · ${next}` : next;
+    licenceNext.textContent = strikes && !game.strikeFines[strikes - 1] ? `warned · ${next}` : next;
     if (strikes) restart(licence);
   }
   retrainingEl.hidden = !(active && game.retraining > 0);
