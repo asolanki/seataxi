@@ -1005,8 +1005,6 @@ const applySettings = (s: Settings) => {
   if (preset.tier !== tier) applyTier(preset.tier);
   resolution.setFixed(preset.scale);
   audio.setVolume(s.volume);
-  // A new motor voice auditions itself through the pause menu (the menu mutes the drive).
-  if (s.voice !== audio.voice) { audio.setVoice(s.voice); audio.previewVoice(); }
 };
 menu.onChange = applySettings;
 applySettings(menu.settings);

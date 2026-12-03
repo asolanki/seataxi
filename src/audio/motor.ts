@@ -1,289 +1,121 @@
 import { clamp01, Nodes } from './nodes';
 
 /**
- * The motor voice: an electric drivetrain, one graph, two voices. A pitch source drives a pair of
- * detuned harmonic-stack oscillators (a PeriodicWave per voice: the motor's electrical orders), a
- * sub, the inverter whine, the reduction-gear whine and a cooling-air band, all locked to one
- * ConstantSource so they move together. The stack runs through a soft clipper (drive rises with
- * load: magnetic growl), three fixed formants (the body: harmonics brighten and darken as they
- * sweep through them, which keeps a pitched motor from reading as a slide whistle), a lowpass that
- * opens with load, and a torque-ripple wobble that thickens under throttle.
+ * The motor: what an EV's drivetrain sounds like from inside and just outside the car. A low,
+ * smooth hum whose pitch rises with the wheels, a sub-octave under it for body, and a soft inverter
+ * whine a couple of octaves up. Under regen (lift-off, braking) the whine comes forward a little and
+ * falls with the car, fading out cleanly as it stops. Single speed: one continuous sweep, no gears,
+ * no revs. Everything is low-passed hard so the energy sits below ~1.5 kHz; at speed the tyres and
+ * wind do most of the work.
  *
- *   pitch ─┬─> oscA, oscB ─> drive ─> shaper ─> F1 ─> F2 ─> F3 ─> lowpass ─> am ─> level ─┐
- *          ├─> sub ─────────────────────────────────────────────────────────> am         │
- *          ├─> inverter whine (load), gear whine (load + regen) ──────────────────────> fade ─> out
- *          └─> cooling air (noise band) ──────────────────────────────────────────────> ┘
- *   torque ripple ─> growl depth ─> am.gain
+ *   pitch ─┬─> hum ─> body (peaking) ─> lowpass ─> lowpass ─> am ─> level ──────────┐
+ *          ├─> sub (½) ───────────────────────────────────────────> am             ├─> out
+ *          └─> inverter whine (×4) ─> lowpass ─> whine level ─────────────────────── ┘
+ *   torque ripple ─> am.gain
  *
- * Single speed, like the real car: pitch follows the rear wheels (wheelSpin: road speed on the
- * ground, free-revving in the air) in one sweep from the idle note to the top note, both on E,
- * the key of the chimes. No firing pulses, no exhaust, no shifts.
+ * Notes land on E (E2 at rest, E4 at top speed), the key of the chimes.
  */
-
-export const MOTOR_VOICES = {
-  turbine: 'Turbine (voids the lease)',
-  robotaxi: 'SeaTaxi Hum™ (factory)',
-} as const;
-export type MotorVoice = keyof typeof MOTOR_VOICES;
-export const DEFAULT_VOICE: MotorVoice = 'turbine';
 
 /** What the motor hears each frame (CarAudio fills one, reused). */
 export interface MotorState {
   /** Rear wheel surface speed, m/s. */
   spin: number;
-  /** 0..1.2: pedal or drive torque, whichever is more; boost pushes past 1. */
+  /** 0..1.5: pedal or drive torque, whichever is more; boost pushes past 1 (a stronger surge of the hum). */
   effort: number;
   /** 0..1: regenerative braking (lift-off and brake). */
   regen: number;
 }
 
-interface Spec {
-  wave: (ctx: BaseAudioContext) => PeriodicWave;
-  detune: number;
-  /** Note at a standstill and at TOP_SPIN (Hz). */
-  range: readonly [number, number];
-  /** Free-rev ceiling, × the top note. */
-  overRev: number;
-  /** Pitch time constants rising / falling (s): the turbine spools. */
-  spool: readonly [number, number];
-  /** Pitch lean under full effort (fraction). */
-  loadBend: number;
-  formants: readonly (readonly [number, number, number])[];
-  /** Lowpass cutoff in multiples of the note: coasting, plus this much more at full effort. */
-  bright: readonly [number, number];
-  /** Soft-clipper drive, coasting / extra at full effort. */
-  drive: readonly [number, number];
-  /** Sub oscillator: ratio to the note, level. */
-  sub: readonly [number, number];
-  /** Torque ripple: playback rate (×40 Hz), depth coasting, extra depth at full effort. */
-  growl: readonly [number, number, number];
-  /** Inverter whine (follows effort, fades at speed): ratio to the note, level. */
-  inverter: readonly [number, number];
-  /** Reduction-gear whine (load and regen; it falls with the car on lift-off): ratio to the note, level. */
-  gear: readonly [number, number];
-  /** Cooling air: band centre ratio to the note, Q, level coasting, extra at full effort. */
-  air: readonly [number, number, number, number];
-  /** Level at a standstill, coasting (fraction of full effort), overall level. */
-  level: readonly [number, number, number];
-}
+const NOTE_LO = 82.41; // E2 at a standstill…
+const NOTE_HI = 329.63; // …E4 at TOP_SPIN
+const TOP_SPIN = 56;
+const OVER_REV = 1.1; // wheels spinning free in the air go a little past the top note
+const SPOOL = 0.08; // s: pitch smoothing
+const LOAD_BEND = 0.015; // pitch leans up under full load
 
-const E2 = 82.41, E3 = 164.81, E4 = 329.63, E5 = 659.26;
-const TOP_SPIN = 56; // m/s: the top note
+const BODY_HZ = 220;
+const BODY_Q = 0.9;
+const BODY_DB = 5;
+const CUTOFF_HZ = 600; // two cascaded lowpasses: 24 dB/oct above the larger of this…
+const CUTOFF_HARMONIC = 3.5; // …and this multiple of the note (so the hum keeps its colour as it rises),
+const CUTOFF_LOAD_HZ = 400; // opening this much more at full effort
+const SUB_LEVEL = 0.55;
+const RIPPLE_RATE = 0.8; // torque ripple (roughness buffer, ×40 Hz)
+const RIPPLE = 0.03; // depth coasting…
+const RIPPLE_LOAD = 0.1; // …extra at full effort
 
-/** A PeriodicWave from harmonic amplitudes (index 1 = fundamental), sine phase. */
-function waveOf(ctx: BaseAudioContext, amps: Float32Array): PeriodicWave {
-  return ctx.createPeriodicWave(new Float32Array(amps.length), amps);
-}
+const WHINE_RATIO = 4;
+const WHINE_CUTOFF_HZ = 1800;
+const WHINE_LEVEL = 0.014;
+const WHINE_REGEN = 2.2; // × the whine under full regen (lift-off, regen ~0.45, is ×1.5)
+const WHINE_FADE_SPEED = 2; // m/s: the whine fades out below this, so a stop is clean
 
-/** Factory motor: a warm falling stack with the stator's slot orders (6th, 12th) standing out. */
-function evWave(ctx: BaseAudioContext): PeriodicWave {
-  const a = new Float32Array(49);
-  for (let n = 1; n < a.length; n++) a[n] = n ** -1.2;
-  a[2] *= 1.5; a[3] *= 1.3; a[6] *= 2; a[12] *= 1.3;
-  return waveOf(ctx, a);
-}
-
-/**
- * The unlocked motor, spinning like a turbine: a thin fundamental under a cluster of slot orders
- * around the 6th. Kept below the 10th so the top of the sweep stays out of the harsh 2-5 kHz band.
- */
-function turbineWave(ctx: BaseAudioContext): PeriodicWave {
-  const a = new Float32Array(25);
-  a[1] = 0.5; a[2] = 0.35; a[3] = 0.22;
-  for (let n = 4; n < a.length; n++) a[n] = 0.04 / Math.sqrt(n - 3) + 0.4 * Math.exp(-(((n - 6) / 1.3) ** 2));
-  return waveOf(ctx, a);
-}
-
-const SPECS: Record<MotorVoice, Spec> = {
-  // The safety limiter's off: two octaves E3 → E5, slow to spool up and slower to wind down,
-  // with a big rush of cooling air under load.
-  turbine: {
-    wave: turbineWave, detune: 6, range: [E3, E5],
-    overRev: 1.15, spool: [0.35, 0.7], loadBend: 0.12,
-    formants: [[700, 1.2, 4], [1500, 2, 3], [3500, 1.4, -6]],
-    bright: [7, 9], drive: [0.12, 0.25], sub: [0.25, 0.5], growl: [0.6, 0.1, 0.25],
-    inverter: [4, 0.018], gear: [2.5, 0.025], air: [2.5, 0.8, 0.1, 0.25],
-    level: [0.5, 0.55, 1.2],
-  },
-  // Refined and low: two octaves E2 → E4, quick to answer the pedal.
-  robotaxi: {
-    wave: evWave, detune: 7, range: [E2, E4],
-    overRev: 1.12, spool: [0.03, 0.05], loadBend: 0.02,
-    formants: [[320, 1.6, 7], [1100, 2.5, 6], [3200, 1.4, -5]],
-    bright: [8, 10], drive: [0.12, 0.3], sub: [0.5, 0.25], growl: [1, 0.05, 0.3],
-    inverter: [8, 0.02], gear: [5.5, 0.03], air: [8, 1.2, 0.02, 0.1],
-    level: [0.75, 0.7, 0.86],
-  },
-};
-
+const LEVEL_REST = 0.12; // hum at a standstill (barely there, like a real EV)
+const ROLL_SPEED = 6; // m/s: the hum reaches full level by here
+const LEVEL_COAST = 0.4; // fraction of full effort while cruising light
+const LEVEL_REGEN = 0.2; // extra under full regen
 const SMOOTH = 0.05;
-const FADE = 0.02; // voice switch: fade out with this time constant…
-const SWAP_AFTER = 0.12; // …swap the voice this long after, then fade back in
-const SHAPER_K = 3;
-// Higher notes push more harmonics into the ear's sensitive range; trim them so a cruise at
-// 120 mph is about as loud as one at 30 (the road and wind carry the speed).
+// Higher notes are louder to the ear; trim them so a cruise at 120 mph is about as loud as one at 30.
 const LEVEL_REF_HZ = 150;
-const LEVEL_COMP = 0.9;
-const LEVEL_COMP_MIN = 0.45;
+const LEVEL_COMP = 0.45;
+const LEVEL_COMP_MIN = 0.5;
 const LEVEL_COMP_MAX = 1.5;
+
+/** The hum's waveform: a fundamental with a steep, smooth fall-off (no bright orders). */
+function humWave(ctx: BaseAudioContext): PeriodicWave {
+  const a = new Float32Array(13);
+  for (let n = 1; n < a.length; n++) a[n] = n ** -2;
+  a[2] = 0.4;
+  a[3] = 0.16;
+  return ctx.createPeriodicWave(new Float32Array(a.length), a);
+}
 
 export class Motor {
   private readonly pitch: ConstantSourceNode;
-  private readonly oscA: OscillatorNode;
-  private readonly oscB: OscillatorNode;
-  private readonly subRatio: GainNode;
-  private readonly subGain: GainNode;
-  private readonly inverterRatio: GainNode;
-  private readonly inverterGain: GainNode;
-  private readonly gearRatio: GainNode;
-  private readonly gearGain: GainNode;
-  private readonly airRatio: GainNode;
-  private readonly airBand: BiquadFilterNode;
-  private readonly airGain: GainNode;
-  private readonly drive: GainNode;
-  private readonly formants: BiquadFilterNode[];
-  private readonly lowpass: BiquadFilterNode;
-  private readonly growlSrc: AudioBufferSourceNode;
-  private readonly growlDepth: GainNode;
+  private readonly lowpassA: BiquadFilterNode;
+  private readonly lowpassB: BiquadFilterNode;
+  private readonly rippleDepth: GainNode;
   private readonly level: GainNode;
-  private readonly fade: GainNode;
-  private readonly waves = new Map<MotorVoice, PeriodicWave>();
-  private spec: Spec;
-  private note = 0;
-  private pending: MotorVoice | null = null;
-  private swapAt = 0;
+  private readonly whine: GainNode;
 
-  constructor(private readonly n: Nodes, out: AudioNode, private voiceId: MotorVoice) {
-    this.spec = SPECS[voiceId];
-    const ctx = n.ctx;
-    this.fade = n.gain(1, out);
-    this.level = n.gain(0, this.fade);
+  constructor(n: Nodes, out: AudioNode) {
+    this.level = n.gain(0, out);
     const am = n.gain(1, this.level);
-    this.lowpass = n.filter('lowpass', 1000, 0.8, am);
-    let next: AudioNode = this.lowpass;
-    this.formants = [];
-    for (let i = 2; i >= 0; i--) {
-      const f = n.filter('peaking', 500, 1, next);
-      this.formants[i] = f;
-      next = f;
-    }
-    const shaper = ctx.createWaveShaper();
-    n.count++;
-    const curve = new Float32Array(1025);
-    for (let i = 0; i < curve.length; i++) curve[i] = Math.tanh(SHAPER_K * (i / 512 - 1)) / Math.tanh(SHAPER_K);
-    shaper.curve = curve;
-    shaper.oversample = '2x';
-    shaper.connect(next);
-    this.drive = n.gain(0.1, shaper);
-    const body = n.gain(0.5, this.drive);
+    this.lowpassB = n.filter('lowpass', CUTOFF_HZ, 0.6, am);
+    this.lowpassA = n.filter('lowpass', CUTOFF_HZ, 0.6, this.lowpassB);
+    const body = n.filter('peaking', BODY_HZ, BODY_Q, this.lowpassA, BODY_DB);
 
-    this.pitch = n.constant(E2);
-    const unit = n.gain(1);
-    this.pitch.connect(unit);
-    const wave = this.waveFor(voiceId);
-    this.oscA = n.osc(wave, 0, body);
-    this.oscB = n.osc(wave, 0, body);
-    unit.connect(this.oscA.frequency);
-    unit.connect(this.oscB.frequency);
+    this.pitch = n.constant(NOTE_LO);
+    // One oscillator: a detuned pair beats, and with this few harmonics the beat is a loud wobble.
+    this.pitch.connect(n.osc(humWave(n.ctx), 0, body).frequency);
+    const sub = n.osc('sine', 0, n.gain(SUB_LEVEL, am));
+    this.pitch.connect(n.gain(0.5, sub.frequency));
 
-    this.subGain = n.gain(0, am);
-    const sub = n.osc('sine', 0, this.subGain);
-    this.subRatio = n.gain(0, sub.frequency);
-    this.pitch.connect(this.subRatio);
+    this.whine = n.gain(0, out);
+    const whine = n.osc('sine', 0, n.filter('lowpass', WHINE_CUTOFF_HZ, 0.7, this.whine));
+    this.pitch.connect(n.gain(WHINE_RATIO, whine.frequency));
 
-    this.inverterGain = n.gain(0, this.fade);
-    this.inverterRatio = n.gain(0, n.osc('triangle', 0, this.inverterGain).frequency);
-    this.pitch.connect(this.inverterRatio);
-    this.gearGain = n.gain(0, this.fade);
-    this.gearRatio = n.gain(0, n.osc('sine', 0, this.gearGain).frequency);
-    this.pitch.connect(this.gearRatio);
-
-    this.airGain = n.gain(0, this.fade);
-    this.airBand = n.filter('bandpass', 0, 1, this.airGain);
-    this.airBand.frequency.value = 0;
-    this.airRatio = n.gain(0, this.airBand.frequency);
-    this.pitch.connect(this.airRatio);
-    n.loop(0.37, this.airBand);
-
-    this.growlDepth = n.gain(0, am.gain);
-    this.growlSrc = n.loop(0.11, this.growlDepth, n.rough);
-    this.apply(0);
-  }
-
-  get voice(): MotorVoice {
-    return this.voiceId;
-  }
-
-  private waveFor(id: MotorVoice): PeriodicWave {
-    let w = this.waves.get(id);
-    if (!w) {
-      w = SPECS[id].wave(this.n.ctx);
-      this.waves.set(id, w);
-    }
-    return w;
-  }
-
-  /** Fade out, swap at the next update after SWAP_AFTER, fade back in: no click. */
-  setVoice(id: MotorVoice, t: number): void {
-    if (id === this.voiceId && this.pending === null) return;
-    this.pending = id;
-    this.swapAt = t + SWAP_AFTER;
-    this.fade.gain.setTargetAtTime(0, t, FADE);
-  }
-
-  /** Static settings of the current spec (called while faded out, or at build). */
-  private apply(t: number): void {
-    const sp = this.spec;
-    const wave = this.waveFor(this.voiceId);
-    this.oscA.setPeriodicWave(wave);
-    this.oscB.setPeriodicWave(wave);
-    this.oscA.detune.setValueAtTime(-sp.detune, t);
-    this.oscB.detune.setValueAtTime(sp.detune, t);
-    for (let i = 0; i < 3; i++) {
-      const [hz, q, db] = sp.formants[i];
-      this.formants[i].frequency.setValueAtTime(hz, t);
-      this.formants[i].Q.setValueAtTime(q, t);
-      this.formants[i].gain.setValueAtTime(db, t);
-    }
-    this.subRatio.gain.setValueAtTime(sp.sub[0], t);
-    this.subGain.gain.setValueAtTime(sp.sub[1], t);
-    this.inverterRatio.gain.setValueAtTime(sp.inverter[0], t);
-    this.gearRatio.gain.setValueAtTime(sp.gear[0], t);
-    this.airRatio.gain.setValueAtTime(sp.air[0], t);
-    this.airBand.Q.setValueAtTime(sp.air[1], t);
-    this.growlSrc.playbackRate.setValueAtTime(sp.growl[0], t);
-    this.note = sp.range[0];
-    this.pitch.offset.cancelScheduledValues(t);
-    this.pitch.offset.setValueAtTime(this.note, t);
+    this.rippleDepth = n.gain(RIPPLE, am.gain);
+    n.loop(0.11, this.rippleDepth, n.rough, RIPPLE_RATE);
   }
 
   update(t: number, s: MotorState): void {
-    if (this.pending !== null && t >= this.swapAt) {
-      this.voiceId = this.pending;
-      this.spec = SPECS[this.pending];
-      this.pending = null;
-      this.apply(t);
-      this.fade.gain.setTargetAtTime(1, t, FADE * 1.5);
-    }
-    const sp = this.spec;
-    const [lo, hi] = sp.range;
     const v = Math.abs(s.spin);
     const effort = s.effort;
     const load = Math.min(1, effort);
 
-    const note = Math.min(hi * sp.overRev, (lo + ((hi - lo) * v) / TOP_SPIN) * (1 + sp.loadBend * load));
-    this.pitch.offset.setTargetAtTime(note, t, note > this.note ? sp.spool[0] : sp.spool[1]);
-    this.note = note;
+    const note = Math.min(NOTE_HI * OVER_REV, (NOTE_LO + ((NOTE_HI - NOTE_LO) * v) / TOP_SPIN) * (1 + LOAD_BEND * load));
+    this.pitch.offset.setTargetAtTime(note, t, SPOOL);
 
     const comp = Math.min(LEVEL_COMP_MAX, Math.max(LEVEL_COMP_MIN, (note / LEVEL_REF_HZ) ** -LEVEL_COMP));
-    const rolling = clamp01(v / 8);
-    const level = comp * sp.level[2] * (sp.level[0] + (1 - sp.level[0]) * rolling) * (sp.level[1] + (1 - sp.level[1]) * effort + 0.25 * s.regen);
-    this.level.gain.setTargetAtTime(level, t, SMOOTH);
-    this.drive.gain.setTargetAtTime(sp.drive[0] + sp.drive[1] * effort, t, SMOOTH);
-    this.lowpass.frequency.setTargetAtTime(Math.min(12000, note * (sp.bright[0] + sp.bright[1] * effort)), t, SMOOTH);
-    this.growlDepth.gain.setTargetAtTime(sp.growl[1] + sp.growl[2] * effort, t, SMOOTH * 2);
-    this.inverterGain.gain.setTargetAtTime(sp.inverter[1] * load * (1 - 0.6 * clamp01(v / 40)), t, SMOOTH);
-    this.gearGain.gain.setTargetAtTime(sp.gear[1] * (0.4 * load + s.regen) * clamp01(v / 4), t, SMOOTH * 2);
-    this.airGain.gain.setTargetAtTime((sp.air[2] + sp.air[3] * effort) * (0.4 + 0.6 * rolling), t, SMOOTH);
+    const rolling = clamp01(v / ROLL_SPEED);
+    const drive = LEVEL_COAST + (1 - LEVEL_COAST) * effort + LEVEL_REGEN * s.regen;
+    this.level.gain.setTargetAtTime(comp * (LEVEL_REST + (1 - LEVEL_REST) * rolling) * drive, t, SMOOTH);
+    const cutoff = Math.max(CUTOFF_HZ, note * CUTOFF_HARMONIC) + CUTOFF_LOAD_HZ * load;
+    this.lowpassA.frequency.setTargetAtTime(cutoff, t, SMOOTH);
+    this.lowpassB.frequency.setTargetAtTime(cutoff, t, SMOOTH);
+    this.rippleDepth.gain.setTargetAtTime(RIPPLE + RIPPLE_LOAD * load, t, SMOOTH * 2);
+    const whine = WHINE_LEVEL * comp * clamp01(v / WHINE_FADE_SPEED) * (0.6 + 0.4 * load) * (1 + (WHINE_REGEN - 1) * s.regen);
+    this.whine.gain.setTargetAtTime(whine, t, SMOOTH);
   }
 }
