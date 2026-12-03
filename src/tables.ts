@@ -13,7 +13,7 @@ export const POS_SCALE = 100;
 export const SPEED_SCALE = 10;
 /** Road points and widths are tenths of a metre (scripts/lib/streets.ts exportStreets). */
 export const ROAD_SCALE = 10;
-/** Tree sizes and yaws are thousandths. */
+/** Tree sizes are thousandths. */
 export const TREE_SIZE_SCALE = 1000;
 
 /** Cell sizes (m) of the grids: StreetLookup, Traffic spawns, StreetLife spawns, Surroundings props. */
@@ -203,18 +203,15 @@ export interface LifeTables {
   grid: CellGrid;
 }
 
-/** Street trees: positions in centimetres, size and yaw in thousandths (exact). */
+/** Street trees: positions in centimetres, size in thousandths (exact). */
 export interface Trees {
   count: number;
   x: Int32Array;
   y: Int32Array;
   z: Int32Array;
   s: Uint16Array;
-  r: Uint16Array;
   /** 0 broadleaf, 1 conifer, 2 shrub. */
   t: Uint8Array;
-  /** Colour class (LEAF_COLORS / NEEDLE_COLORS), 0 = default. */
-  c: Uint8Array;
 }
 
 /** Street props. Posts are x, y, z, yaw per item. */
@@ -335,9 +332,7 @@ export function decodeTables(meta: TablesMeta, bin: ArrayBuffer): MapTables {
         y: trees.subarray(treeCount, treeCount * 2),
         z: trees.subarray(treeCount * 2),
         s: read('trees.s'),
-        r: read('trees.r'),
         t: read('trees.t'),
-        c: read('trees.c'),
       },
       lamps: read('props.lamps'),
       signals: read('props.signals'),

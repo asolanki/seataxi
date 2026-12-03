@@ -178,7 +178,7 @@ streetLife.setMix({ pedestrians: 130, scooters: 14, cyclists: 12, robots: 6, nig
 const traffic = new Traffic(scene, physics, streetTables, map.tables.traffic, world.terrain, gradient);
 /** Traffic near misses pay like prop near misses; offset ids so they never share a prop's cooldown. */
 const TRAFFIC_ID_OFFSET = 1e7;
-const encampments = new Encampments(scene, physics, streetTables, map.tables.lookup, world.terrain, world.footprints, gradient);
+const encampments = new Encampments(scene, physics, map.meta.encampments, gradient);
 const sitters = new Sitters(scene, physics, map.meta.sitters, gradient);
 // Who is out on the sidewalk: per time slot and calendar day, so the same slot on the same day matches.
 const sitterSlot = (slot: string) => `${slot}:${new Date().toISOString().slice(0, 10)}`;

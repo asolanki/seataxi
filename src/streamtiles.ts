@@ -3,18 +3,21 @@ import * as THREE from 'three';
 import { BUILDING_DEPTH, buildingMaterial, fieldTexture, flatMaterial, GROUND_COLORS, terrainMaterial, type ArtUniforms } from './materials';
 import { decodeLetters, type GlyphAtlasMeta, type LetterRunsView } from './lettering';
 import { COLLISION_WORDS, colliderDesc } from './meshpack';
+import type { Scenery } from './scenery';
+import type { SceneryView } from './scenerykit';
 import { decodeDeltas, viewOf } from './tables';
 
 /**
  * The core city streams in 500 m square tiles. Each tile is one small packed binary (see
  * scripts/build-map.ts) carrying its buildings, street markings, decks and landmarks, the
  * collision mesh built for its buildings, decks and landmarks (scripts/lib/collision.ts), the
- * street-surface rasters the terrain shader samples, and its own 2 m heights and ground class.
+ * street-surface rasters the terrain shader samples, its own 2 m heights and ground class, and
+ * the instance matrices of the scenery cells centred in it (src/scenery.ts).
  *
  * map.bin keeps only whole-map rasters: an 8 m coarse terrain (drawn wherever a tile is not
  * resident, and the fallback for the game's height lookups), a 4 m ground class and 2 m shore
- * heights for the minimap and water, and footprints. Each resident tile builds its own Rapier
- * heightfield collider and swaps its render chunk to 2 m; both go away when it unloads.
+ * heights for the minimap and water. Each resident tile builds its own Rapier heightfield
+ * collider and swaps its render chunk to 2 m; both go away when it unloads.
  *
  * Tiles arrive before the taxi can reach them and are released behind it, so the resident set
  * stays bounded while the city can keep growing.
@@ -102,6 +105,8 @@ interface TileHeader {
   letters?: LetterRunsView;
   /** The tile's traced-sign fields, one byte per texel, for its own building material. */
   art?: BufferView & { width: number; height: number };
+  /** Trees, street furniture and park kits of the prop cells centred in this tile. */
+  scenery?: SceneryView;
 }
 
 /** Decoded geometry for one layer of one tile, ready for three.js and Rapier. */
@@ -175,6 +180,8 @@ export interface StreamTileData {
   letters?: MeshTileData;
   /** The traced-sign page, bound to this tile's building material. */
   art?: ArtPageData;
+  /** The tile's scenery sections, still in its buffer (Scenery.add copies them out). */
+  scenery?: { bin: ArrayBuffer; base: number; view: SceneryView };
 }
 
 /** One tile's traced-sign fields (scripts/lib/storefrontkit.ts pageArt). */
@@ -346,6 +353,7 @@ export function decodeStreamTile(buffer: ArrayBuffer, meta: StreamTileMeta, glyp
     ground: decodeTileGround(opened),
     letters: decodeLetters(opened, glyphs),
     art: decodeTileArt(opened),
+    scenery: opened.header.scenery ? { bin: buffer, base: opened.base, view: opened.header.scenery } : undefined,
   };
 }
 
@@ -845,6 +853,8 @@ export class StreamWorld implements HeightSampler {
     private readonly fetchTile: (meta: StreamTileMeta) => Promise<ArrayBuffer>,
     spawn: { x: number; z: number },
     private readonly anisotropy: number,
+    /** Takes each tile's scenery cells as the tile attaches and drops them when it is released. */
+    private readonly scenery: Scenery,
   ) {
     this.grid = map.terrain;
     this.groundGrid = { ...map.ground, data: coarseGround };
@@ -1281,6 +1291,8 @@ export class StreamWorld implements HeightSampler {
     }
     if (opened.header.letters) push('decode letters', () => { stage.letters = decodeLetters(opened, this.map.glyphs); });
     if (opened.header.art) push('art page', () => this.bindArt(meta, decodeTileArt(opened)));
+    const scenery = opened.header.scenery;
+    if (scenery) push('scenery', () => this.scenery.add(meta.id, opened.buffer, opened.base, scenery));
     /**
      * One mesh per tile, built a fixed slice per job and re-queued until complete: the merged
      * buildings/decks/landmarks, and lane paint as its own no-shadow draw. The decode jobs run
@@ -1340,6 +1352,7 @@ export class StreamWorld implements HeightSampler {
         art.texture.dispose();
         this.artMaterials.delete(id);
       }
+      this.scenery.remove(id);
       this.releaseTerrain(tile.meta);
       this.bytes -= tile.bytes;
       this.loaded.delete(id);
@@ -1389,6 +1402,7 @@ export class StreamWorld implements HeightSampler {
       while (this.stepSolid(build)) { /* keep slicing */ }
     }
     if (tile.art) this.bindArt(meta, tile.art);
+    if (tile.scenery) this.scenery.add(tile.id, tile.scenery.bin, tile.scenery.base, tile.scenery.view);
     const parts: MeshTileData[] = [];
     if (tile.layers.buildings) parts.push(tile.layers.buildings);
     if (tile.layers.decks) parts.push(tile.layers.decks);
