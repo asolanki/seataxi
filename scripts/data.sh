@@ -36,14 +36,19 @@ case "${1:-}" in
     ;;
   metro-pull)
     # The metro branch's prebuilt cells (scripts/metro-build.ts `cell` outputs: gzip tiles, vector
-    # chunks, sign atlases, join.bin), pinned by data/METRO_CELLS, into scratch/metro/.
+    # chunks, sign atlases, join.bin), pinned by data/METRO_CELLS, into scratch/metro/; and the
+    # core's metro inputs they were built with (`core`: its PBF extract, deck solves, freeway set and
+    # DEM tiles, listed in build/core/inputs.txt) into data/cache/metro/.
     tag=$(cat data/METRO_CELLS)
-    mkdir -p scratch/metro
+    mkdir -p scratch/metro data/cache/metro
     gh release download "$tag" --pattern metro-cells.tar.gz --output - | tar -xzf - -C scratch/metro
+    gh release download "$tag" --pattern metro-core-inputs.tar.gz --output - | tar -xzf - -C data/cache/metro
     echo "scratch/metro <- $tag: $(cd scratch/metro && ls -d c-*/ | tr -d / | tr '\n' ' ')"
+    echo "data/cache/metro <- $tag: $(tr '\n' ' ' < data/cache/metro/build/core/inputs.txt)"
     ;;
   metro-publish)
-    # scripts/data.sh metro-publish c-1-2 c-2-2 ...: upload those cell builds and pin them.
+    # scripts/data.sh metro-publish c-1-2 c-2-2 ...: upload those cell builds and the core's metro
+    # inputs (a local `metro-build.ts core` run writes them) and pin them.
     shift
     [ $# -gt 0 ] || { echo "usage: scripts/data.sh metro-publish <cell dir>..." >&2; exit 2; }
     tag="metro-cells-$(date -u +%Y%m%d-%H%M)"
@@ -52,10 +57,11 @@ case "${1:-}" in
       echo "$d/cell.json" "$d/map.json" "$d/join.bin"
       find "$d/tiles" "$d/vector" "$d/signs" -name '*.gz'
     done))
-    du -h "$tmp/metro-cells.tar.gz"
-    gh release create "$tag" "$tmp/metro-cells.tar.gz" --prerelease --latest=false \
+    (cd data/cache/metro && tar -czf "$tmp/metro-core-inputs.tar.gz" build/core/inputs.txt $(cat build/core/inputs.txt))
+    du -h "$tmp/metro-cells.tar.gz" "$tmp/metro-core-inputs.tar.gz"
+    gh release create "$tag" "$tmp/metro-cells.tar.gz" "$tmp/metro-core-inputs.tar.gz" --prerelease --latest=false \
       --title "Metro cells $tag" \
-      --notes "Prebuilt metro cell builds ($*) for the metro branch's joined-map preview (scripts/metro-build.ts). OpenStreetMap © contributors (ODbL); USGS 3DEP elevation and lidar, USDA NAIP imagery, public domain; King County Assessor building records. Pinned by data/METRO_CELLS; fetched by \`scripts/data.sh metro-pull\`."
+      --notes "Prebuilt metro cell builds ($*) and the core's metro inputs for the metro branch's joined-map preview (scripts/metro-build.ts). OpenStreetMap © contributors (ODbL); USGS 3DEP elevation and lidar, USDA NAIP imagery, public domain; King County Assessor building records. Pinned by data/METRO_CELLS; fetched by \`scripts/data.sh metro-pull\`."
     echo "$tag" > data/METRO_CELLS
     rm -rf "$tmp"
     echo "published $tag; commit data/METRO_CELLS"

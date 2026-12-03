@@ -3,7 +3,7 @@
  * and agree with a build that saw everything?
  *
  *   reference: one build-map process over all the cells' rectangle (`metro-build.ts union`), or
- *              today's public/map for a cell that overlaps the core;
+ *              the core (`metro-build.ts core`) for the lines where cells meet it;
  *   cells:     each built alone from its own rectangle plus the halo, writing only what it owns.
  *
  * It decodes the stream tiles exactly as src/streamtiles.ts does and compares, per owned tile:
@@ -19,7 +19,7 @@
  *
  * Run: pnpm -s exec tsx scripts/metro-seams.ts <reference> <cell...>
  *   names are directories under scratch/metro/ (or a path such as public/map)
- *   e.g. metro-seams.ts u-1-2_3-2 c-1-2 c-2-2 c-3-2;  metro-seams.ts public/map c-3-2-core
+ *   e.g. metro-seams.ts u-1-2_3-2 c-1-2 c-2-2 c-3-2;  metro-seams.ts core c-3-2 c-4-2 c-3-3
  * Writes scratch/metro/seams-<cells>.json next to the printed table.
  */
 import { existsSync } from 'node:fs';
@@ -498,10 +498,10 @@ async function auditLine(line: Line, streets: Build['streets']) {
       const [x, z] = node(s, off);
       const ha = nodeHeight(ta, x, z);
       const hb = nodeHeight(tb, x, z);
-      if (ha !== null && hb !== null) terrain.add(ha - hb, 0, HEIGHT_TOL);
+      if (ha !== null && hb !== null) terrain.add(ha - hb, 0, HEIGHT_TOL, x, z);
       const fa = nodeField(ta, x, z);
       const fb = nodeField(tb, x, z);
-      if (fa && fb) field.add(Math.max(...fa.map((v, k) => Math.abs(v - fb[k]))), 0, 0);
+      if (fa && fb) field.add(Math.max(...fa.map((v, k) => Math.abs(v - fb[k]))), 0, 0, x, z);
     }
   }
   // Mapped streets crossing the line: both sides' street surface at the crossing.

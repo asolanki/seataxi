@@ -15,7 +15,7 @@ import { readFileSync } from 'node:fs';
 import * as THREE from 'three';
 import { MeshData, X0, Z0, CELL, COLS, ROWS, LAKE_LEVEL, smoothstep, sampleGrid, project, type OsmWay, type Tags, type Ring, wayRing, pointInRing, ringBounds, regionOwnsI90 } from './mapdata.ts';
 import { AREA, REGION_RECTS } from '../area.ts';
-import { OPEN_EDGES, OWNER, owns } from './tiling.ts';
+import { OPEN_EDGES, owns } from './tiling.ts';
 import {
   auditLaneClearance, BARRIER_CONCRETE, barrierRuns, BarrierRoadIndex, BarrierSoup, JERSEY_PROFILE, removeTrianglesByKind, stationNormal, sweepWall,
   type BarrierBan, type WallSink, type WallStation,
@@ -97,9 +97,9 @@ export interface Road {
   pts: [number, number][];
   heights: number[];
   /**
-   * Metro cell builds only (lib/tiling.ts OWNER): the way's resampled centreline before this run,
-   * cut off by the grid edge. Along-road spacing (alongStart) counts from the way's first OSM node,
-   * so a cell and its neighbour place the same lamps, street trees and route nodes.
+   * The way's resampled centreline before this run, cut off by the grid edge. Along-road spacing
+   * (alongStart) counts from the way's first OSM node, so neighbouring pieces of a joined map (the
+   * core and its cells) place the same lamps, street trees and route nodes.
    */
   lead?: [number, number][];
   /**
@@ -415,7 +415,7 @@ export function buildRoads(ways: OsmWay[], nodes: Map<number, [number, number]>)
         sidewalk: SIDEWALK[way.tags.highway] ?? 3,
         bike: bikeSides(way.tags),
         pts: run,
-        ...(OWNER && start > 0 ? { lead: line.slice(0, start) } : {}),
+        ...(start > 0 ? { lead: line.slice(0, start) } : {}),
         heights: [],
       });
     }
@@ -472,25 +472,15 @@ function trimMergeTapers(roads: Road[]): number {
 const DIVIDED_PARALLEL = Math.cos((15 * Math.PI) / 180);
 /** Between the two ribbons: a jersey barrier's 0.62 m foot and a little shy distance (m). */
 const DIVIDED_MEDIAN = 1;
-/** The shift eases in and out adding no more curvature (1/m) than a gentle lane change… */
+/** The shift eases in and out adding no more curvature (1/m) than a gentle lane change. */
 const DIVIDED_CURVATURE = 1 / 1000;
-/** …over a box filter radius (m) of at least this: the ease takes four of them. */
-const DIVIDED_EASE_MIN = 10;
 /**
- * Metro cell builds: one box filter radius (m) for every line, the one the largest shift on the map
- * (4 m, I-90's carriageways west of 12th Ave S) needs. A line's own peak would make the ease depend
- * on how far the line runs past this build's read area: Aurora Ave N south of N 85th St eased over
- * 99 m in one cell and 124 m in its neighbour, and the road moved by up to 1.7 m between the two.
+ * One box filter radius (m) for every line, the one the largest shift on the map (4 m, I-90's
+ * carriageways west of 12th Ave S) needs. A line's own peak would make the ease depend on how far
+ * the line runs past this build's read area: Aurora Ave N south of N 85th St eased over 99 m in one
+ * cell and 124 m in its neighbour, and the road moved by up to 1.7 m between the two.
  */
-const DIVIDED_EASE_CELL = Math.sqrt(4 / (4 * DIVIDED_CURVATURE));
-
-/** The box filter radius a line's shifts ease over: from its largest shift (DIVIDED_EASE_CELL in a cell build). */
-function easeRadius(plus: Float64Array, minus: Float64Array): number {
-  if (OWNER) return DIVIDED_EASE_CELL;
-  let peak = 0;
-  for (let k = 0; k < plus.length; k++) peak = Math.max(peak, plus[k], minus[k]);
-  return Math.max(DIVIDED_EASE_MIN, Math.sqrt(peak / (4 * DIVIDED_CURVATURE)));
-}
+const DIVIDED_EASE = Math.sqrt(4 / (4 * DIVIDED_CURVATURE));
 
 /** Centrelines this close (m) cross rather than run beside each other: neither side is the one to push to. */
 const DIVIDED_CROSS = 0.5;
@@ -787,17 +777,16 @@ function splitCarriageways(roads: Road[], nodes: Map<number, [number, number]>) 
   const coveredWays = new Set<number>();
   for (const left of covered.values()) for (const id of left.way) if (id) coveredWays.add(id);
   const base = new Map<Road, Float64Array>();
-  const shift = new Map<DividedLine, { off: Float64Array; r: number }>();
+  const shift = new Map<DividedLine, Float64Array>();
   for (const [a, need] of needs) {
     const n = a.pts.length;
-    const r = easeRadius(need.plus, need.minus);
-    const plus = easedShift(a.s, need.plus, r);
-    const minus = easedShift(a.s, need.minus, r);
+    const plus = easedShift(a.s, need.plus, DIVIDED_EASE);
+    const minus = easedShift(a.s, need.minus, DIVIDED_EASE);
     const left = covered.get(a);
     const held = [0, n - 1].filter((k) => converges(a, k)).map((k) => a.s[k]);
     for (let k = 0; k < n; k++) if (left?.way[k] || a.at[k].some(([run]) => coveredWays.has(run.way.id))) held.push(a.s[k]);
-    const off = plus.map((v, k) => held.reduce((w, s) => w * smoothstep(0, 4 * r, Math.abs(a.s[k] - s)), v - minus[k]));
-    shift.set(a, { off, r });
+    const off = plus.map((v, k) => held.reduce((w, s) => w * smoothstep(0, 4 * DIVIDED_EASE, Math.abs(a.s[k] - s)), v - minus[k]));
+    shift.set(a, off);
     for (let k = 0; k < n; k++) {
       if (off[k] === 0) continue;
       for (const [run, i] of a.at[k]) {
@@ -906,7 +895,7 @@ function splitCarriageways(roads: Road[], nodes: Map<number, [number, number]>) 
     }
     return { d: best, foot, fx, fz };
   };
-  for (const [a, { off }] of shift) {
+  for (const [a, off] of shift) {
     const now = a.pts.map(([x, z], k): [number, number] => [x + a.n[k][0] * off[k], z + a.n[k][1] * off[k]]);
     const box = [Infinity, Infinity, -Infinity, -Infinity];
     for (let k = 0; k < a.pts.length; k++) {
@@ -965,9 +954,8 @@ function splitCarriageways(roads: Road[], nodes: Map<number, [number, number]>) 
         minus[k] = Math.max(minus[k], rt[i]);
       }
     }
-    const ease = easeRadius(plus, minus);
-    const up = easedShift(s, plus, ease);
-    const down = easedShift(s, minus, ease);
+    const up = easedShift(s, plus, DIVIDED_EASE);
+    const down = easedShift(s, minus, DIVIDED_EASE);
     // Its junctions move with it (the roads there ease back to their own lines). An end the map cut,
     // one on a carriageway (which keeps its own line) and one no other road meets (a dead end, or a
     // passage into a tunnel this pass does not move) holds.
@@ -977,7 +965,7 @@ function splitCarriageways(roads: Road[], nodes: Map<number, [number, number]>) 
       return id === undefined || sums.has(id) || users.get(id)! < 2;
     });
     for (let k = 0; k < n; k++) {
-      const off = held.reduce((w, e) => w * smoothstep(0, 4 * ease, Math.abs(s[k] - s[e])), up[k] - down[k]);
+      const off = held.reduce((w, e) => w * smoothstep(0, 4 * DIVIDED_EASE, Math.abs(s[k] - s[e])), up[k] - down[k]);
       const p = pts[Math.max(0, k - 1)];
       const q = pts[Math.min(n - 1, k + 1)];
       const tl = Math.hypot(q[0] - p[0], q[1] - p[1]) || 1;
@@ -1059,7 +1047,7 @@ function splitCarriageways(roads: Road[], nodes: Map<number, [number, number]>) 
   const shifted = (l: DividedLine, k0: number, k1: number) => {
     const sh = shift.get(l)!;
     let m = 0;
-    for (let k = 0; k < l.pts.length; k++) if (l.s[k] > l.s[k0] - 4 * sh.r && l.s[k] < l.s[k1] + 4 * sh.r) m = Math.max(m, Math.abs(sh.off[k]));
+    for (let k = 0; k < l.pts.length; k++) if (l.s[k] > l.s[k0] - 4 * DIVIDED_EASE && l.s[k] < l.s[k1] + 4 * DIVIDED_EASE) m = Math.max(m, Math.abs(sh[k]));
     return m;
   };
   let places = 0;
@@ -1091,7 +1079,7 @@ function splitCarriageways(roads: Road[], nodes: Map<number, [number, number]>) 
       console.log(
         `divided carriageways: ${a.group}${a.express ? ' express' : ''} ways ${waysAt(a, k, k1)} | ${b.express ? 'express ' : ''}ways ${j0 < 0 ? '?' : waysAt(b, j0, j1)}, ` +
           `${fmt(a.pts[k])}→${fmt(a.pts[k1])} ${Math.round(a.s[k1] - a.s[k])} m, ribbons overlap up to ${over.toFixed(2)} m; ` +
-          `shifted up to ${shifted(a, k, k1).toFixed(2)} m | ${j0 < 0 ? '0' : shifted(b, j0, j1).toFixed(2)} m, eased over ${Math.round(4 * shift.get(a)!.r)} m`,
+          `shifted up to ${shifted(a, k, k1).toFixed(2)} m | ${j0 < 0 ? '0' : shifted(b, j0, j1).toFixed(2)} m, eased over ${Math.round(4 * DIVIDED_EASE)} m`,
       );
       places++;
       k = k1;
@@ -1769,7 +1757,7 @@ export function groundBridges(roads: Road[], terrain: Float32Array): number {
       continue;
     }
     if (br.overCover) continue;
-    if (OWNER && (endRuns.get(deckKey(br, true))! > 1 || endRuns.get(deckKey(br, false))! > 1)) continue;
+    if (endRuns.get(deckKey(br, true))! > 1 || endRuns.get(deckKey(br, false))! > 1) continue;
     const [h0, h1] = ends.get(br)!;
     const last = br.pts.length - 1;
     let lift = 0;
@@ -1780,14 +1768,14 @@ export function groundBridges(roads: Road[], terrain: Float32Array): number {
       lift = Math.max(lift, base - sampleGrid(terrain, x, z));
       // Clear of the streets the deck lands on, does it cross another one with room to pass
       // under? A street 1–2 m beneath is not an overpass; demoting it to a street crosses the
-      // two at grade instead of leaving a deck through a live lane. In a metro cell build a
-      // road OSM layers below the deck is passed over too: on the tideflats the bare-earth DEM
-      // is flat under a viaduct (SR 99 and the Spokane Street Viaduct over SoDo) and the streets'
-      // heights are not laid yet, so the height test alone grounded them.
+      // two at grade instead of leaving a deck through a live lane. A road OSM layers below the
+      // deck is passed over too: on the tideflats the bare-earth DEM is flat under a viaduct (SR 99
+      // and the Spokane Street Viaduct over SoDo) and the streets' heights are not laid yet, so the
+      // height test alone grounded them.
       if (i * PROFILE_STEP > 8 && (last - i) * PROFILE_STEP > 8) {
         for (const c of index.underpasses(x, z, br.way.id, dirs[i], 0.5)) {
           if (Number.isFinite(c.h) && c.h < base - 0.5 && base - c.h >= OVERPASS_CLEARANCE) over = true;
-          if (OWNER && c.layer < br.layer) over = true;
+          if (c.layer < br.layer) over = true;
         }
       }
     });
@@ -4233,18 +4221,17 @@ function layDecks(roads: Road[], terrain: Float32Array, landed: Map<string, numb
   };
   /**
    * The run a chain carries on along past joint `k`, coming from `from`'s end there, or null at a
-   * boundary. Today's map stops at every joint where ramps branch off (three or more runs), and the
-   * joint takes a height interpolated from where the runs land. A metro cell build carries the
-   * chain on along the run that continues it most nearly straight on, of its own class first (the
-   * mainline), so a viaduct is one profile across its interchange; the ramps are laid after it and
-   * land on it at the joint (`ground`). Over the flat tideflats the interpolated joints pulled
-   * SR 99 and the Spokane Street Viaduct to the ground at every ramp.
+   * boundary. Where ramps branch off (three or more runs), the chain carries on along the run that
+   * continues it most nearly straight on, of its own class first (the mainline), so a viaduct is
+   * one profile across its interchange; the ramps are laid after it and land on it at the joint
+   * (`ground`). Interpolating the joint from where the runs land pulled SR 99 and the Spokane
+   * Street Viaduct to the ground at every ramp over the flat tideflats.
    */
   const through = (k: string, from: { road: Road; atStart: boolean }) => {
     const list = at.get(k)!;
     if (ground.has(k) || list.some((e) => PINNED.has(e.road.way.id))) return null;
     if (list.length === 2) return list.find((e) => !(e.road === from.road && e.atStart === from.atStart))!;
-    if (!OWNER || list.length < 3) return null;
+    if (list.length < 3) return null;
     const [ox, oz] = into(from.road, from.atStart);
     let best: { road: Road; atStart: boolean } | null = null;
     let bestScore = -Infinity;
@@ -4261,12 +4248,9 @@ function layDecks(roads: Road[], terrain: Float32Array, landed: Map<string, numb
     }
     return best;
   };
-  // Mainlines first in a metro cell build, so ramps land on laid decks: by class, then layer,
-  // then length. Today's map takes higher layers first.
+  // Mainlines first, so ramps land on laid decks: by class, then layer, then length.
   const lengths = new Map(bridges.map((r) => [r, cumulativeLengths(r.pts)[r.pts.length - 1]]));
-  const order = OWNER
-    ? (a: Road, b: Road) => b.rank - a.rank || b.layer - a.layer || lengths.get(b)! - lengths.get(a)!
-    : (a: Road, b: Road) => b.layer - a.layer;
+  const order = (a: Road, b: Road) => b.rank - a.rank || b.layer - a.layer || lengths.get(b)! - lengths.get(a)!;
   for (const seed of [...bridges].sort(order)) {
     if (solved.has(seed)) continue;
     const chain: DeckStep[] = [deckStep(seed, deckKey(seed, true))!];
@@ -4278,9 +4262,8 @@ function layDecks(roads: Road[], terrain: Float32Array, landed: Map<string, numb
       if (!other) break;
       const prev = deckStep(other.road, deckKey(other.road, !other.atStart));
       if (!prev || chain.some((x) => x.road === prev.road)) {
-        // A metro cell build's chain that comes back on itself (ramps looping round to the
-        // mainline) ends at that joint; today's map solves the seed run alone.
-        if (!OWNER || !prev) simple = false;
+        // A chain that comes back on itself (ramps looping round to the mainline) ends at that joint.
+        if (!prev) simple = false;
         break;
       }
       chain.unshift(prev);
@@ -4293,7 +4276,7 @@ function layDecks(roads: Road[], terrain: Float32Array, landed: Map<string, numb
         if (!other) break;
         const next = deckStep(other.road, step.endKey);
         if (!next || chain.some((x) => x.road === next.road)) {
-          if (!OWNER || !next) simple = false;
+          if (!next) simple = false;
           break;
         }
         chain.push(next);
@@ -4413,25 +4396,23 @@ function layDecks(roads: Road[], terrain: Float32Array, landed: Map<string, numb
   levelParallelDecks(bridges, pinsByRoad);
   syncJoints(bridges, pinsByRoad);
   levelOverStreets(bridges, index, pinsByRoad);
-  // A metro cell build's viaducts are laid chain by chain under caps and bounds, then leveled
-  // against their other carriageway where the two ride together: where one stretch was leveled
-  // and the next was not, the deck kept a 1–3 m step mid-span (the Spokane Street Viaduct beside
-  // its ramps). Relax every free station toward its neighbours, keeping landings and joints, and
-  // let openUnderpasses dig any street a relaxed span now clears by less.
-  if (OWNER) {
-    for (const road of bridges) {
-      const n = road.pts.length;
-      if (road.heights.length !== n || n < 3) continue;
-      const pins = pinsByRoad.get(road);
-      const h = Float64Array.from(road.heights);
-      for (let pass = 0; pass < DECK_KINK_PASSES; pass++) {
-        const prev = h.slice();
-        for (let i = 1; i < n - 1; i++) if (!pins?.has(i)) h[i] = (prev[i - 1] + 2 * prev[i] + prev[i + 1]) / 4;
-      }
-      road.heights = [...h];
+  // Viaducts are laid chain by chain under caps and bounds, then leveled against their other
+  // carriageway where the two ride together: where one stretch was leveled and the next was not,
+  // the deck kept a 1–3 m step mid-span (the Spokane Street Viaduct beside its ramps). Relax every
+  // free station toward its neighbours, keeping landings and joints, and let openUnderpasses dig
+  // any street a relaxed span now clears by less.
+  for (const road of bridges) {
+    const n = road.pts.length;
+    if (road.heights.length !== n || n < 3) continue;
+    const pins = pinsByRoad.get(road);
+    const h = Float64Array.from(road.heights);
+    for (let pass = 0; pass < DECK_KINK_PASSES; pass++) {
+      const prev = h.slice();
+      for (let i = 1; i < n - 1; i++) if (!pins?.has(i)) h[i] = (prev[i - 1] + 2 * prev[i] + prev[i + 1]) / 4;
     }
-    syncJoints(bridges, pinsByRoad);
+    road.heights = [...h];
   }
+  syncJoints(bridges, pinsByRoad);
   // The final layout blends the streets that end at a deck's side into its profile.
   const found = landed ? new Map<string, number>() : findLandings(roads, ground);
   if (landed || !found.size) {

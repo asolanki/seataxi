@@ -10,7 +10,7 @@
  *   MAP_OWNER            the cell itself: only its 4x4 stream tiles and the props anchored in it
  *                        are written, region and far field are skipped;
  *   MAP_OSM_PBF          the cell's `osmium extract` (scripts/metro-cells.ts), MAP_DEM=metro the 2 m
- *                        metro DEM tiles (--inputs=core reads today's osm.json and DEM instead);
+ *                        metro DEM tiles;
  *   MAP_CACHE / MAP_OUT  data/cache/metro/build/<name>/ (its buildings.bin) and scratch/metro/<name>/;
  *   MAP_HEIGHT_RANGE     one fixed height quantization for every cell, so their tiles decode together.
  *   MAP_FREEWAYS         I-5/I-90 and their ramps, decided once over the whole metro (`freeways`).
@@ -18,14 +18,17 @@
  *                        over each structure (`solveDecks`, a build-map.ts run with MAP_DECKS_OUT).
  *
  * Run (one process per cell; builds take /tmp/seataxi-build.lock):
- *   pnpm -s exec tsx scripts/metro-build.ts cell 1,2 2,2 3,2 [--jobs=3] [--inputs=core] [--spawn=x,z]
+ *   pnpm -s exec tsx scripts/metro-build.ts cell 1,2 2,2 3,2 [--jobs=3] [--spawn=x,z]
  *   pnpm -s exec tsx scripts/metro-build.ts union 1,2 3,2 [--spawn=x,z]   one process over the rectangle
  *       of cells from the first to the last: the seam audit's reference (scripts/metro-seams.ts)
  *   pnpm -s exec tsx scripts/metro-build.ts buildings 1,2 2,2 [--union=yes]   lidar/NAIP/assessor heights
  *       for each cell's read rect, or the union's (buildings.bin; work files shared in
  *       data/cache/metro/build/buildings/)
- *   pnpm -s exec tsx scripts/metro-build.ts core   today's core (its own inputs and AREA) as a piece:
- *       the cells' fixed height quantization and join inputs, in scratch/metro/core/
+ *   pnpm -s exec tsx scripts/metro-build.ts core   the core (AREA, with the highway region, far field and
+ *       spawn) as a piece, from the cells' inputs: an extract of the metro PBF over AREA, the metro DEM,
+ *       the metro freeways and deck solves, the cells' height quantization and tree keep, in
+ *       scratch/metro/core/. Without data/cache/metro/metro.osm.pbf (CI) it reads those inputs as
+ *       `scripts/data.sh metro-pull` unpacked them (CORE_INPUTS).
  *   pnpm -s exec tsx scripts/metro-build.ts assemble <name> core <cell...>   one streamed map in
  *       scratch/metro/<name>/map/ from the pieces (see `assemble`); serve it with
  *       METRO_PUBLIC=scratch/metro/<name> pnpm exec vite --config scripts/vite.metro.mjs
@@ -279,13 +282,19 @@ async function freeways(): Promise<URL> {
 }
 
 /**
- * A structure too long for some cell that sees it to read whole: its deck and landings reach more
- * than CORRIDOR_HALO_M past that cell (the West Seattle Bridge, SR 99's viaduct, the I-5 viaducts).
- * Decided over the whole lattice, not per cell, so every cell agrees: each one lays the structure's
- * metro deck solve (`solveDecks`) rather than solving it from its own view or growing for it.
+ * A structure some piece that sees it cannot read whole: its deck and landings reach more than
+ * CORRIDOR_HALO_M past a cell that sees it (the West Seattle Bridge, SR 99's viaduct, the I-5
+ * viaducts), or past the core's AREA, whose grid cannot grow (South Lander St, the I-5 ramps at
+ * the core's south edge). Decided over the whole lattice, not per piece, so every piece agrees:
+ * each one lays the structure's metro deck solve (`solveDecks`) rather than solving it from its
+ * own view or growing for it.
  */
 function isLong(c: Corridor): boolean {
   const need = { x0: c.x0 - LANDING_M, z0: c.z0 - LANDING_M, x1: c.x1 + LANDING_M, z1: c.z1 + LANDING_M };
+  const [ax0, az0] = project(AREA.west, AREA.north);
+  const [ax1, az1] = project(AREA.east, AREA.south);
+  const seenByCore = c.x1 >= ax0 && c.x0 <= ax1 && c.z1 >= az0 && c.z0 <= az1;
+  if (seenByCore && (need.x0 < ax0 || need.z0 < az0 || need.x1 > ax1 || need.z1 > az1)) return true;
   const lo = cellOf(c.x0 - HALO_M, c.z0 - HALO_M);
   const hi = cellOf(c.x1 + HALO_M, c.z1 + HALO_M);
   for (let j = lo.j; j <= hi.j; j++) {
@@ -418,21 +427,20 @@ async function decksFor(cache: URL, grid: Rect, code: string): Promise<URL | nul
 }
 
 /** Prepare one build's cache dir and environment. */
-async function plan(name: string, owner: Rect, cellPbf: URL | null, spawnAt: string | undefined) {
-  // Today's inputs (--inputs=core) have no corridor pass: the core's own grid holds its bridges.
-  const area = cellPbf ? await readArea(owner) : null;
-  const grid = cellGrid(area?.rect ?? owner, { x: CORE_X0, z: CORE_Z0 }, area ? 0 : HALO_M);
+async function plan(name: string, owner: Rect, cellPbf: URL, spawnAt: string | undefined) {
+  const area = await readArea(owner);
+  const grid = cellGrid(area.rect, { x: CORE_X0, z: CORE_Z0 }, 0);
   let osm = cellPbf;
-  if (area?.grown.length) {
+  if (area.grown.length) {
     // The cell's own extract covers only owner + HALO_M; a grown read area gets its own.
     osm = new URL(`${name}-corridor.osm.pbf`, BUILD_CACHE);
     await extract(grid, osm);
     console.log(`${name}: read area grown for ${area.grown.join(', ')}`);
   }
-  if (area?.solved.length) console.log(`${name}: laid from the metro deck solve: ${area.solved.join(', ')}`);
+  if (area.solved.length) console.log(`${name}: laid from the metro deck solve: ${area.solved.join(', ')}`);
   const [west, north] = unproject(grid.x0, grid.z0);
   const [east, south] = unproject(grid.x1, grid.z1);
-  const cache = new URL(`${name.replace(/-core$/, '')}/`, BUILD_CACHE);
+  const cache = new URL(`${name}/`, BUILD_CACHE);
   await mkdir(cache, { recursive: true });
   // The building fetch keeps its lidar/NAIP/assessor work files under <cache>/buildings/; all cells
   // share one copy so a neighbour's halo re-reads local LAZ instead of downloading it again.
@@ -440,11 +448,8 @@ async function plan(name: string, owner: Rect, cellPbf: URL | null, spawnAt: str
   if (!existsSync(new URL('buildings', cache))) await symlink('../buildings', new URL('buildings', cache));
   const out = new URL(`${name}/`, OUT);
   await mkdir(out, { recursive: true });
-  // The map's edge along the owner's sides (metro inputs only: --inputs=core builds are compared
-  // with today's whole map, which has no cells).
-  const edges = cellPbf
-    ? openEdges(owner, MAP_CELLS.map(([i, j]) => cellAt(i, j)).filter((c) => c.x0 < owner.x0 || c.x1 > owner.x1 || c.z0 < owner.z0 || c.z1 > owner.z1))
-    : [];
+  // The map's edge along the owner's sides.
+  const edges = openEdges(owner, MAP_CELLS.map(([i, j]) => cellAt(i, j)).filter((c) => c.x0 < owner.x0 || c.x1 > owner.x1 || c.z0 < owner.z0 || c.z1 > owner.z1));
   const env: Record<string, string> = {
     MAP_GRID: [grid.x0, grid.z0, grid.x1, grid.z1].join(','),
     MAP_AREA: [south, west, north, east].join(','),
@@ -454,29 +459,29 @@ async function plan(name: string, owner: Rect, cellPbf: URL | null, spawnAt: str
     MAP_TREE_KEEP: TREE_KEEP,
     // The join inputs (join.bin) assemble redoes the district split and overview from.
     MAP_JOIN: '1',
-    // Core inputs (--inputs=core): today's osm.json and DEM from data/cache, no buildings.bin.
-    MAP_CACHE: osm ? fileURLToPath(cache) : fileURLToPath(new URL('data/cache/', REPO)),
-    ...(osm ? { MAP_OSM_PBF: fileURLToPath(osm), MAP_DEM: 'metro', MAP_FREEWAYS: fileURLToPath(await freeways()) } : {}),
+    MAP_CACHE: fileURLToPath(cache),
+    MAP_OSM_PBF: fileURLToPath(osm),
+    MAP_DEM: 'metro',
+    MAP_FREEWAYS: fileURLToPath(await freeways()),
     ...(edges.length ? { MAP_EDGES: edges.map((e) => e.join(',')).join(';') } : {}),
     ...(spawnAt ? { MAP_SPAWN: spawnAt } : {}),
   };
   return { grid, cache, out, env, osm, edges };
 }
 
-async function build(name: string, owner: Rect, cellPbf: URL | null, spawnAt: string | undefined, code: string): Promise<Built> {
+async function build(name: string, owner: Rect, cellPbf: URL, spawnAt: string | undefined, code: string): Promise<Built> {
   const { grid, cache, out, env, osm, edges } = await plan(name, owner, cellPbf, spawnAt);
-  const decks = osm ? await decksFor(cache, grid, code) : null;
+  const decks = await decksFor(cache, grid, code);
   if (decks) env.MAP_DECKS = fileURLToPath(decks);
   const t = await timed(process.execPath, ['--import', 'tsx', 'scripts/build-map.ts'], env, fileURLToPath(new URL('build.log', out)));
   // Content hashes: inputs decide whether a cached cell is still valid, tile hashes what changed.
   const inputs: Record<string, string> = { code };
-  if (osm) inputs.osm = sha(await readFile(osm));
-  else inputs.osm = sha(await readFile(new URL('data/cache/osm.json', REPO)));
-  if (osm) inputs.freeways = sha(await readFile(new URL('freeways.json', BUILD_CACHE)));
+  inputs.osm = sha(await readFile(osm));
+  inputs.freeways = sha(await readFile(new URL('freeways.json', BUILD_CACHE)));
   if (decks) inputs.decks = sha(await readFile(decks));
-  const measured = new URL('buildings.bin', osm ? cache : new URL('data/cache/', REPO));
+  const measured = new URL('buildings.bin', cache);
   inputs.buildings = existsSync(measured) ? sha(await readFile(measured)) : 'none';
-  inputs.dem = osm ? 'metro-dem ' + sha((await readFile(new URL('data/cache/metro/metro-dem.json', REPO), 'utf8'))) : sha(await readFile(new URL('data/cache/dem.json', REPO)));
+  inputs.dem = 'metro-dem ' + sha(await readFile(new URL('data/cache/metro/metro-dem.json', REPO), 'utf8'));
   inputs.edges = env.MAP_EDGES ?? 'none';
   const tiles: { id: string; gz: number; sha: string }[] = [];
   for (const f of (await readdir(new URL('tiles/', out))).sort()) {
@@ -494,7 +499,6 @@ async function build(name: string, owner: Rect, cellPbf: URL | null, spawnAt: st
 }
 
 async function runCells(): Promise<void> {
-  const core = flag('inputs') === 'core';
   const jobs = Number(flag('jobs') ?? 1);
   const code = await codeHash();
   const todo = cellArgs().map(([i, j]) => cellAt(i, j));
@@ -504,8 +508,8 @@ async function runCells(): Promise<void> {
     await Promise.all(Array.from({ length: jobs }, async () => {
       for (let c = queue.shift(); c; c = queue.shift()) {
         const pbf = new URL(`c-${c.i}-${c.j}.osm.pbf`, CELL_PBF);
-        if (!core && !existsSync(pbf)) throw new Error(`${fileURLToPath(pbf)} missing: pnpm -s exec tsx scripts/metro-cells.ts`);
-        await build(`c-${c.i}-${c.j}${core ? '-core' : ''}`, c, core ? null : pbf, flag('spawn'), code);
+        if (!existsSync(pbf)) throw new Error(`${fileURLToPath(pbf)} missing: pnpm -s exec tsx scripts/metro-cells.ts`);
+        await build(`c-${c.i}-${c.j}`, c, pbf, flag('spawn'), code);
       }
     }));
     console.log(`${todo.length} cells on ${jobs} worker(s) in ${((performance.now() - t0) / 1000).toFixed(1)} s`);
@@ -546,17 +550,60 @@ async function runBuildings(): Promise<void> {
 }
 
 /**
- * Today's core, rebuilt as a piece of a joined map: today's inputs and AREA, but the cells' fixed
- * height quantization (their tiles decode with one y0/yScale) and the join inputs written beside
- * the map (scratch/metro/core/).
+ * The core's metro inputs, relative to data/cache/metro/: what `core` reads besides data/cache's
+ * region, far-field and buildings.bin, and what `scripts/data.sh metro-publish` ships with the
+ * pinned cells (listed in CORE_INPUTS, one path per line).
+ */
+const METRO_CACHE = new URL('data/cache/metro/', REPO);
+const CORE_CACHE = new URL('core/', BUILD_CACHE);
+const CORE_INPUTS = new URL('inputs.txt', CORE_CACHE);
+
+/**
+ * The core as a piece of a joined map: AREA, its highway region, far field and spawn, built from
+ * what the cells read (an `osmium extract` of the metro PBF over AREA, the metro DEM, the metro
+ * freeway set and the metro deck solves of every long structure in it), with the cells' fixed
+ * height quantization and tree keep, and the join inputs written beside the map (scratch/metro/core/).
+ * With the metro PBF at hand the inputs are made here; without it (CI) they are the pulled ones.
  */
 async function runCore(): Promise<void> {
   const out = new URL('core/', OUT);
   await mkdir(out, { recursive: true });
   await withLock('core', async () => {
-    const env = { MAP_OUT: fileURLToPath(out), MAP_HEIGHT_RANGE: HEIGHT_RANGE, MAP_JOIN: '1' };
+    const osm = new URL('core.osm.pbf', CORE_CACHE);
+    const decksFile = new URL('decks.json', CORE_CACHE);
+    const rel = (u: URL) => fileURLToPath(u).slice(fileURLToPath(METRO_CACHE).length);
+    if (existsSync(METRO_PBF)) {
+      await mkdir(CORE_CACHE, { recursive: true });
+      const [x0, z0] = project(AREA.west, AREA.north);
+      const [x1, z1] = project(AREA.east, AREA.south);
+      // Overpass's query was AREA's bounding box; the PBF extract of the same box completes its ways and multipolygons.
+      await rm(osm, { force: true });
+      await extract({ x0, z0, x1, z1 }, osm);
+      const decks = await decksFor(CORE_CACHE, { x0, z0, x1, z1 }, await codeHash());
+      if (!decks) await rm(decksFile, { force: true });
+      const dem = JSON.parse(await readFile(new URL('metro-dem.json', METRO_CACHE), 'utf8')) as { tiles: { file: string; bbox: [number, number, number, number] }[] };
+      // The tiles build-map.ts loadDem reads: those meeting the grid and a 2 m sample around it.
+      const [west, north] = unproject(x0 - 4, z0 - 4);
+      const [east, south] = unproject(x1 + 4, z1 + 4);
+      const tiles = dem.tiles.filter(({ bbox: [w, s, e, n] }) => w <= east && e >= west && s <= north && n >= south).map((t) => t.file);
+      await writeFile(CORE_INPUTS, [rel(osm), ...(decks ? [rel(decksFile)] : []), rel(await freeways()), 'metro-dem.json', ...tiles].join('\n') + '\n');
+    }
+    const listed = (await readFile(CORE_INPUTS, 'utf8')).split('\n').filter(Boolean);
+    const missing = listed.filter((f) => !existsSync(new URL(f, METRO_CACHE)));
+    if (missing.length) throw new Error(`core inputs missing under data/cache/metro: ${missing.join(' ')} (scripts/data.sh metro-pull)`);
+    const env: Record<string, string> = {
+      MAP_OUT: fileURLToPath(out),
+      MAP_HEIGHT_RANGE: HEIGHT_RANGE,
+      MAP_TREE_KEEP: TREE_KEEP,
+      MAP_JOIN: '1',
+      MAP_OSM_PBF: fileURLToPath(osm),
+      MAP_DEM: 'metro',
+      MAP_FREEWAYS: fileURLToPath(new URL('freeways.json', BUILD_CACHE)),
+      ...(listed.includes(rel(decksFile)) ? { MAP_DECKS: fileURLToPath(decksFile) } : {}),
+    };
     const t = await timed(process.execPath, ['--import', 'tsx', 'scripts/build-map.ts'], env, fileURLToPath(new URL('build.log', out)));
-    await writeFile(new URL('cell.json', out), JSON.stringify({ name: 'core', owner: null, wallS: t.wallS, rssMB: Math.round(t.rssMB) }, null, 1));
+    const inputs = Object.fromEntries(await Promise.all(listed.filter((f) => !f.endsWith('.tif')).map(async (f) => [f, sha(await readFile(new URL(f, METRO_CACHE)))])));
+    await writeFile(new URL('cell.json', out), JSON.stringify({ name: 'core', owner: null, inputs, wallS: t.wallS, rssMB: Math.round(t.rssMB) }, null, 1));
     console.log(`core: ${t.wallS.toFixed(1)} s wall, ${t.rssMB.toFixed(0)} MB peak RSS (log ${t.log})`);
   });
 }
