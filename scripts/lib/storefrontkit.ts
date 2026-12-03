@@ -289,6 +289,8 @@ export function packRuns(runs: LetterRun[]): PackedRuns {
   runs.forEach((r, i) => {
     out.origin.set([r.x, r.y, r.z], i * 3);
     const turn = Math.atan2(r.fx, r.fz) / (2 * Math.PI);
+    // The em rides as whole millimetres in a Uint16: anything outside (0, 65.535] m would wrap.
+    if (!(r.em > 0 && r.em < 65.5)) throw new Error(`lettering: an em of ${r.em} m in ${r.style} does not fit the tile's em field`);
     out.line.set([Math.round((turn - Math.floor(turn)) * 65536) & 65535, Math.round(r.em * 1000), r.glyphs.length], i * 3);
     const ink = parseInt(r.ink.slice(1), 16);
     out.ink.set([(ink >> 16) & 255, (ink >> 8) & 255, ink & 255], i * 3);
@@ -373,6 +375,8 @@ const WALL_LIFT = 0.04;
 /** The main line of a street-facing sign is at least this tall (cap height, m), width permitting, so it reads from across the street. */
 const MIN_CAP = 0.26;
 const MIN_BLADE_CAP = 0.2;
+/** Smallest cap height (m) a line is drawn at: lines that fit their sign only smaller (a sliver of frontage) are left off. */
+const MIN_LEGIBLE_CAP = 0.06;
 const TUBE_WIDTH = 0.025;
 
 /** A local frame on one frontage: along-wall right `d`, outward `n`, sidewalk `g`. */
@@ -515,14 +519,21 @@ class Kit {
   }
 }
 
-/** Cap heights of a sign's lines: the main line raised to `floor` if it is smaller, then all scaled down together so the widest fits `maxWidth`. */
-function fitLines(kit: Kit, lines: LetterLine[], maxWidth: number, fallbackSize: number, floor = 0): number[] {
+/**
+ * Cap heights of a sign's lines: the main line raised to `floor` if it is smaller, then all scaled
+ * down together so the widest fits `maxWidth`. Null when the main line would end up under
+ * MIN_LEGIBLE_CAP (or the room is nil): the sign goes without lettering rather than a sliver or a
+ * negative size, which the tile's em field would wrap into tens of metres.
+ */
+function fitLines(kit: Kit, lines: LetterLine[], maxWidth: number, fallbackSize: number, floor = 0): number[] | null {
+  if (!lines.length) return [];
   let sizes = lines.map((l) => l.size ?? fallbackSize);
   const main = Math.max(...sizes);
   if (main < floor) sizes = sizes.map((s) => (s * floor) / main);
   const widest = Math.max(...lines.map((l, i) => kit.lineWidth(l, sizes[i])));
   const k = widest > maxWidth ? maxWidth / widest : 1;
-  return sizes.map((s) => s * k);
+  const fitted = sizes.map((s) => s * k);
+  return Math.max(...fitted) >= MIN_LEGIBLE_CAP ? fitted : null;
 }
 
 export interface Drawn {
@@ -589,6 +600,7 @@ function drawFrontage(kit: Kit, f: Frame, fr: Frontage, r: StorefrontRecord | un
     const lines = r?.signs?.[0]?.lines ?? [{ text: signName(fr.business.name), style: 'sans' as const, colour: FALLBACK_INK }];
     const board = r?.signs?.[0]?.board ?? FALLBACK_BOARD;
     const sizes = fitLines(kit, lines, Math.max(0.6, share - 0.3), 0.13);
+    if (!sizes) return;
     const h = sizes.reduce((s, x) => s + x * 1.6, 0.16);
     const w = Math.max(...lines.map((l, i) => kit.lineWidth(l, sizes[i]))) + 0.2;
     const t = (f.t0 + f.t1) / 2;
@@ -648,14 +660,17 @@ function drawFrontage(kit: Kit, f: Frame, fr: Frontage, r: StorefrontRecord | un
 
 function drawSign(kit: Kit, f: Frame, s: SignRecord, t: number, head: number, wallHeight: number, share: number) {
   const g = f.g;
-  const lines = s.lines ?? [];
   const art = s.art?.length ? s.art : null;
   const [artW, artH] = art ? artSize(art) : [0, 0];
   const flags = s.lit ? LIT_FACE : 0;
+  // Lines with no legible fit are left off; a sign left with neither lines nor art is not drawn.
+  const signLines = s.lines ?? [];
   if (s.kind === 'blade') {
     // Projecting from the wall, lettered on both faces; never lower than a box truck.
     const maxW = s.width ?? (art ? artW : 1.6);
-    const sizes = lines.length ? fitLines(kit, lines, maxW - 0.2, 0.32, MIN_BLADE_CAP) : [];
+    const sizes = fitLines(kit, signLines, maxW - 0.2, 0.32, MIN_BLADE_CAP) ?? [];
+    const lines = sizes.length ? signLines : [];
+    if (!lines.length && !art) return;
     const textH = sizes.reduce((a, x) => a + x * 1.55, 0);
     const width = s.width ?? (art ? artW : Math.max(...lines.map((l, i) => kit.lineWidth(l, sizes[i]))) + 0.3);
     const height = s.height ?? (art ? artH : textH + 0.3);
@@ -696,7 +711,9 @@ function drawSign(kit: Kit, f: Frame, s: SignRecord, t: number, head: number, wa
   const window = s.kind === 'window';
   const flat = s.kind === 'channel' || window;
   const maxW = Math.min(s.width ?? share - 0.4, share - 0.2);
-  const sizes = lines.length ? fitLines(kit, lines, maxW - (flat ? 0 : 0.3), window ? 0.18 : 0.34, window ? 0 : MIN_CAP) : [];
+  const sizes = fitLines(kit, signLines, maxW - (flat ? 0 : 0.3), window ? 0.18 : 0.34, window ? 0 : MIN_CAP) ?? [];
+  const lines = sizes.length ? signLines : [];
+  if (!lines.length && !art) return;
   const textH = sizes.reduce((a, x) => a + x * 1.55, 0);
   const width = s.width ?? (art ? artW : Math.min(share - 0.2, Math.max(...lines.map((l, i) => kit.lineWidth(l, sizes[i]))) + (flat ? 0 : 0.4)));
   const height = s.height ?? (art ? artH : textH + (flat ? 0 : 0.25));
@@ -767,6 +784,7 @@ function drawAwning(kit: Kit, f: Frame, a: AwningRecord, t0: number, t1: number,
   if (a.valance) {
     const size = Math.min(valH * 0.55, a.valance.size ?? valH * 0.55);
     const sizes = fitLines(kit, [a.valance], t1 - t0 - 0.2, size);
+    if (!sizes) return;
     const tc = (t0 + t1) / 2;
     kit.line(a.valance, sizes[0], f.ax + f.dx * tc + f.nx * (AWNING_DEPTH + 0.03), yOut - valH / 2, f.az + f.dz * tc + f.nz * (AWNING_DEPTH + 0.03), f.nx, f.nz, 0);
   }
