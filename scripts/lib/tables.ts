@@ -679,17 +679,16 @@ function lifeTables(input: TablesInput, out: BinWriter) {
 }
 
 /**
- * Street props: trees as exact centimetre/thousandth integers (the scenery's colours hash their
- * yaw; positions x plane, then y, then z), posts as Float32 x, y, z, yaw. Surroundings' 8 m grid
- * numbers them lamps, signals, hydrants, bins, then trees.
+ * Street props for Surroundings' colliders and near misses: trees as exact centimetre/thousandth
+ * integers (positions x plane, then y, then z) with their size and type, posts as Float32 x, y, z,
+ * yaw. Its 8 m grid numbers them lamps, signals, hydrants, bins, then trees. What the scenery draws
+ * is baked into the stream tiles (scripts/lib/scenery.ts).
  */
 function propTables(input: TablesInput, out: BinWriter) {
   const { trees } = input;
   packed(out, 'trees.pos', planar(quantize(Int32Array, trees.flatMap((t) => [t.x, t.y, t.z]), POS_SCALE, 'trees.pos'), 3));
   out.add('trees.s', quantize(Uint16Array, trees.map((t) => t.s), TREE_SIZE_SCALE, 'trees.s'));
-  out.add('trees.r', quantize(Uint16Array, trees.map((t) => t.r), TREE_SIZE_SCALE, 'trees.r'));
   out.add('trees.t', Uint8Array.from(trees, (t) => t.t));
-  out.add('trees.c', Uint8Array.from(trees, (t) => t.c ?? 0));
   // `+ 0` turns -0 into 0, as the JSON the page used to read did (a -0 yaw draws the same).
   const posts = (list: Post[]) => Float32Array.from(list.flatMap((p) => [p.x + 0, p.y + 0, p.z + 0, p.r + 0]));
   out.add('props.lamps', posts(input.lamps));

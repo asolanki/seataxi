@@ -1,9 +1,9 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { NIGHT, bindGlyphAtlas, flatMaterial } from './materials';
+import { NIGHT, bindGlyphAtlas } from './materials';
 import type { GlyphAtlasMeta } from './lettering';
-import { parkPropParts, parkPropScale } from './parkprops';
+import type { CampMap } from './encampments';
+import { Scenery } from './scenery';
 import { buildSigns, type SignAtlas, type SignData } from './signs';
 import type { Neighborhood } from './streets';
 import { createWater, type Water } from './water';
@@ -15,13 +15,13 @@ import {
   type BufferView, type HeightSampler, type StreamStats, type StreamTileData, type StreamTileMeta,
 } from './streamtiles';
 import type { Place } from './routing';
-import { decodeDeltas, decodeTables, POS_SCALE, TREE_SIZE_SCALE, viewOf, type MapTables, type Props, type TablesMeta } from './tables';
+import { decodeDeltas, decodeTables, viewOf, type MapTables, type TablesMeta } from './tables';
 import { decodeVectorMap, type VectorMap } from './vectormap';
 
 /**
  * The packed map index. The core city's geometry, its 2 m terrain and the street rasters are
- * streamed as 500 m tiles (see streamtiles.ts); only whole-map rasters ride in map.bin with the
- * first drive: the coarse terrain, ground class, shoreline heights and the encampments' footprints.
+ * streamed as 500 m tiles (see streamtiles.ts), with the scenery placed in them; only whole-map
+ * rasters ride in map.bin with the first drive: the coarse terrain, ground class and shoreline heights.
  */
 export interface MapMeta {
   /** The full 2 m grid the core was built on; heights are `y0 + u16 * yScale`. */
@@ -39,7 +39,7 @@ export interface MapMeta {
   /** Raw byte size of map.bin, so the loading screen can show real progress even when the host
    * serves the .gz file with Content-Encoding and the browser decodes it before we see it. */
   bytes: number;
-  /** Packed rasters: terrain height deltas, ground class, footprints. */
+  /** Packed rasters: terrain height deltas, ground class, shore heights. */
   buffers: Record<string, BufferView>;
   /** The streamed core: tile size and every tile's id, min corner and compressed size. */
   tiles: { size: number; list: StreamTileMeta[] };
@@ -55,8 +55,8 @@ export interface MapMeta {
   glyphs: GlyphAtlasMeta;
   /** Sidewalk spots where someone may be sitting or lying: 8 floats each (scripts/lib/sitters.ts, src/sitters.ts). */
   sitters: number[];
-  /** Park furniture and play equipment, flat `[kind, x, y, z, yaw, size]` tuples (PARK_PROPS). */
-  parkProps: number[];
+  /** The encampment sites in each sweep state (scripts/lib/encampments.ts). */
+  encampments: CampMap;
   neighborhoods: Neighborhood[];
   /** Fare stops: a route node, and the node a waiting rider faces. */
   places: Place[];
@@ -86,7 +86,6 @@ export interface MapData {
   ground: Uint8Array;
   /** 2 m shoreline heights, one byte per cell on meta.terrain (see meta.shore). */
   shore: Uint8Array;
-  footprints: Uint8Array;
 }
 
 /** What `loadMap` hands to `buildMap`, plus the load milestone for the boot-time budget. */
@@ -124,9 +123,8 @@ export interface MapRuntime {
   updateProps(camera: THREE.Vector3): void;
   /** 0 = day, 1 = night: lit windows and street lamps. */
   setNight(n: number): void;
-  /** Whole-map rasters (see MapData): coarse heights, and the footprints the encampments avoid. */
+  /** The whole-map coarse heights (see MapData). */
   heights: Float32Array;
-  footprints: Uint8Array;
   /**
    * Terrain heights for traffic, people and camps: 2 m detail where a tile is resident, else the
    * 8 m coarse grid. `grid` carries the full-resolution bounds.
@@ -153,9 +151,6 @@ export interface MapRuntime {
   /** Smaller rings, shorter far-field reach and fewer prop shadows for a phone; call before the first frame, or any time. */
   setBudget(budget: WorldBudget): void;
 }
-
-const LAMP_GLOW = new THREE.Color('#ffc978'); // sodium-ish warm white
-const LAMP_GLOW_INTENSITY = 1.6;
 
 /** Yield until just after the next animation frame, so deferred work runs as its own task between frames. */
 async function nextFrame(): Promise<void> {
@@ -317,13 +312,6 @@ function unpack2(packed: Uint8Array, n: number): Uint8Array {
   return out;
 }
 
-/** Expand eight 1-bit cells per byte. */
-function unpack1(packed: Uint8Array, n: number): Uint8Array {
-  const out = new Uint8Array(n);
-  for (let i = 0; i < n; i++) out[i] = (packed[i >> 3] >> (i & 7)) & 1;
-  return out;
-}
-
 /** Undo the row-major Uint16 delta encoding and scale the coarse heights in one pass. */
 function decodeHeights(meta: MapMeta, bin: ArrayBuffer): Float32Array {
   const source = meta.buffers.heights;
@@ -337,10 +325,9 @@ function decodeHeights(meta: MapMeta, bin: ArrayBuffer): Float32Array {
 /** Expand the packed rasters into the shapes the game code uses. */
 function decodeMap(meta: MapMeta, bin: ArrayBuffer): MapData {
   const ground = unpack2(viewOf<Uint8Array>(bin, 0, meta.buffers.ground), meta.ground.cols * meta.ground.rows);
-  const footprints = unpack1(viewOf<Uint8Array>(bin, 0, meta.buffers.footprints), meta.terrain.cols * meta.terrain.rows);
   // A copy, so the 6 MB map.bin buffer is not kept alive by a view into it.
   const shore = new Uint8Array(viewOf<Uint8Array>(bin, 0, meta.buffers.shore));
-  return { heights: decodeHeights(meta, bin), ground, shore, footprints };
+  return { heights: decodeHeights(meta, bin), ground, shore };
 }
 
 export function buildMap(
@@ -348,15 +335,17 @@ export function buildMap(
   physics: RAPIER.World,
   gradient: THREE.Texture,
   renderer: THREE.WebGLRenderer,
-  { meta, data, tables, tiles }: MapPayload,
+  { meta, data, tiles }: MapPayload,
   sunDir: THREE.Vector3,
   horizon: THREE.Color,
 ): MapRuntime {
   // The streamed city owns the terrain chunks (coarse until each tile arrives), the per-tile
   // heightfield colliders, the resident building/deck/landmark tiles and their colliders, and the
-  // street-surface rasters. The spawn ring is already decoded, so the taxi lands on a finished
-  // street before the first frame is drawn.
-  const stream = new StreamWorld(scene, physics, gradient, meta, data.heights, data.ground, fetchStreamTile, meta.spawn, renderer.capabilities.getMaxAnisotropy());
+  // street-surface rasters, and hands each tile's scenery cells to the props. The spawn ring is
+  // already decoded, so the taxi lands on a finished street before the first frame is drawn.
+  const props = new Scenery(gradient);
+  scene.add(props.group);
+  const stream = new StreamWorld(scene, physics, gradient, meta, data.heights, data.ground, fetchStreamTile, meta.spawn, renderer.capabilities.getMaxAnisotropy(), props);
   stream.addInitial(tiles);
   performance.mark('seataxi-stream-ready');
 
@@ -365,8 +354,6 @@ export function buildMap(
   const water = createWater(data.shore, meta.terrain, meta.shore, sunDir, horizon, meta.lakes, meta.lakeLevel);
   scene.add(water.mesh);
   if (water.lake) scene.add(water.lake);
-  const props = scenery(tables.props, meta.parkProps, gradient);
-  scene.add(props.group);
   // The blade atlas (about 1 MB gzip) arrives on its own; the posts stand meanwhile.
   scene.add(buildSigns(meta.signs, meta.signAtlas, fetchPacked('/map/signs.bin.gz', '/map/signs.bin'), renderer.capabilities.getMaxAnisotropy()));
   // Shop sign lettering: cut away until the glyph atlas (about 110 KB gzip) arrives.
@@ -446,7 +433,6 @@ export function buildMap(
     updateProps,
     setNight,
     heights: data.heights,
-    footprints: data.footprints,
     terrain: stream,
     loadFarField,
     streamHold: (x, z) => stream.streamHold(x, z),
@@ -456,344 +442,3 @@ export function buildMap(
     setBudget,
   };
 }
-
-const TILE = 300;
-/** Props (trees, lights, signals) are sub-pixel well before this; their tiles switch off past it. */
-const PROP_RANGE = 950;
-/**
- * The shadow map only covers 240 m around the car, so a prop tile beyond this contributes no
- * shadow; switching its casters off saves a shadow draw and its instances every frame.
- */
-const PROP_SHADOW_RANGE = 240;
-/** Past this distance from a tile's near edge the canopy swaps to its cheap silhouette. */
-const TREE_LOD_RANGE = 420;
-
-const tileKey = (x: number, z: number) => `${Math.floor(x / TILE)},${Math.floor(z / TILE)}`;
-
-/** One instance transform of a prop geometry (world space), with an optional per-tree colour. */
-interface Placement { x: number; z: number; matrix: THREE.Matrix4; color?: THREE.Color }
-
-/** One geometry instance baked into a tile's merged street-furniture mesh. */
-interface Baked { geo: THREE.BufferGeometry; color: THREE.Color; matrix: THREE.Matrix4; glow: boolean }
-
-/** One draw in the prop group and the tile it belongs to, for distance culling and LOD. */
-interface PropDraw {
-  mesh: THREE.Mesh | THREE.InstancedMesh;
-  x: number;
-  z: number;
-  fine?: THREE.BufferGeometry;
-  coarse?: THREE.BufferGeometry;
-  canCast: boolean;
-}
-
-/** One 300 m prop tile: canopy instances plus the street furniture baked into two draws. */
-interface PropTile {
-  x: number;
-  z: number;
-  trunks: Placement[];
-  firs: Placement[];
-  leafy: Placement[];
-  cast: Baked[];
-  soft: Baked[];
-}
-
-/**
- * Trees, signals, lights and corner props, batched per map tile. Trees stay instanced (14k of
- * them share four small geometries); the street furniture — a few dozen boxes and cylinders per
- * tile whose transforms never move — is baked into one mesh per tile so a whole block of lamps,
- * signals, hydrants and bins costs two draws instead of five. Tiles outside the view (or the
- * shadow frustum) are culled, tiles beyond PROP_RANGE switch off, and canopy swaps to a cheap
- * silhouette away from the car.
- */
-function scenery(props: Props, parkProps: number[], gradient: THREE.Texture): { group: THREE.Group; update(camera: THREE.Vector3): void; setNight(n: number): void; setShadowRange(m: number): void } {
-  const group = new THREE.Group();
-  const draws: PropDraw[] = [];
-  const up = new THREE.Vector3(0, 1, 0);
-  const q = new THREE.Quaternion();
-  const v = new THREE.Vector3();
-  const one = new THREE.Vector3(1, 1, 1);
-  const at = (x: number, y: number, z: number, r: number, scale = one) =>
-    new THREE.Matrix4().compose(v.set(x, y, z), q.setFromAxisAngle(up, r), scale);
-
-  /**
-   * Bake the tile's furniture into one draw: positions and normals transformed into world space,
-   * the per-part material colour into vertex colours, and a 1-bit glow flag for the luminaire
-   * glass (the only part that changes with night). Quantized normals/colours keep the merged
-   * mesh at ~19 bytes a vertex instead of 36.
-   */
-  const bake = (parts: Baked[], material: THREE.Material, shadow: boolean): THREE.Mesh => {
-    let verts = 0;
-    let indexCount = 0;
-    for (const p of parts) {
-      verts += p.geo.attributes.position.count;
-      indexCount += p.geo.index ? p.geo.index.count : p.geo.attributes.position.count;
-    }
-    const pos = new Float32Array(verts * 3);
-    const nor = new Int8Array(verts * 3);
-    const col = new Uint8Array(verts * 3);
-    const glow = new Uint8Array(verts);
-    const idx = new Uint32Array(indexCount);
-    const normalMatrix = new THREE.Matrix3();
-    let vBase = 0;
-    let o = 0;
-    let iAt = 0;
-    for (const p of parts) {
-      const e = p.matrix.elements;
-      normalMatrix.getNormalMatrix(p.matrix);
-      const n = normalMatrix.elements;
-      const count = p.geo.attributes.position.count;
-      const pa = p.geo.attributes.position.array as ArrayLike<number>;
-      const na = p.geo.attributes.normal.array as ArrayLike<number>;
-      for (let i = 0; i < count; i++) {
-        const x = pa[i * 3], y = pa[i * 3 + 1], z = pa[i * 3 + 2];
-        pos[o] = x * e[0] + y * e[4] + z * e[8] + e[12];
-        pos[o + 1] = x * e[1] + y * e[5] + z * e[9] + e[13];
-        pos[o + 2] = x * e[2] + y * e[6] + z * e[10] + e[14];
-        const nx = na[i * 3], ny = na[i * 3 + 1], nz = na[i * 3 + 2];
-        nor[o] = Math.round((nx * n[0] + ny * n[3] + nz * n[6]) * 127);
-        nor[o + 1] = Math.round((nx * n[1] + ny * n[4] + nz * n[7]) * 127);
-        nor[o + 2] = Math.round((nx * n[2] + ny * n[5] + nz * n[8]) * 127);
-        col[o] = Math.round(p.color.r * 255);
-        col[o + 1] = Math.round(p.color.g * 255);
-        col[o + 2] = Math.round(p.color.b * 255);
-        glow[vBase + i] = p.glow ? 255 : 0;
-        o += 3;
-      }
-      const gi = p.geo.index;
-      if (gi) {
-        const ia = gi.array as ArrayLike<number>;
-        for (let i = 0; i < gi.count; i++) idx[iAt++] = vBase + ia[i];
-      } else {
-        for (let i = 0; i < count; i++) idx[iAt++] = vBase + i;
-      }
-      vBase += count;
-    }
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3, true));
-    geo.setAttribute('color', new THREE.BufferAttribute(col, 3, true));
-    geo.setAttribute('aGlow', new THREE.BufferAttribute(glow, 1, true));
-    geo.setIndex(new THREE.BufferAttribute(idx, 1));
-    geo.computeBoundingSphere();
-    const mesh = new THREE.Mesh(geo, material);
-    mesh.castShadow = shadow;
-    mesh.receiveShadow = true;
-    mesh.matrixAutoUpdate = false;
-    group.add(mesh);
-    return mesh;
-  };
-
-  // Two canopy silhouettes: a stacked-cone Douglas fir and a lumpy broadleaf cluster. Each has a
-  // cheap variant sharing the same instance transforms, so the distance swap is one pointer.
-  const firGeo = (seg: number) => mergeGeometries([
-    new THREE.ConeGeometry(1.0, 1.35, seg).translate(0, 0.65, 0),
-    new THREE.ConeGeometry(0.78, 1.15, seg).translate(0, 1.25, 0),
-    new THREE.ConeGeometry(0.52, 1.0, seg).translate(0, 1.85, 0),
-  ]);
-  // Lumps get sphere normals (not facet normals) so the toon ramp paints soft, readable bands.
-  const lump = (detail: number, r: number, x: number, y: number, z: number) => {
-    const g = new THREE.IcosahedronGeometry(r, detail);
-    const p = g.attributes.position as THREE.BufferAttribute;
-    const n = g.attributes.normal as THREE.BufferAttribute;
-    for (let i = 0; i < p.count; i++) {
-      const v3 = new THREE.Vector3().fromBufferAttribute(p, i).normalize();
-      n.setXYZ(i, v3.x, v3.y, v3.z);
-    }
-    return g.translate(x, y, z);
-  };
-  const broadleafGeo = (detail: number) => mergeGeometries([
-    lump(detail, 0.62, 0, 0.55, 0),
-    lump(detail, 0.48, 0.42, 0.42, 0.18),
-    lump(detail, 0.46, -0.38, 0.45, -0.2),
-    lump(detail, 0.42, 0.05, 0.95, -0.1),
-  ]);
-  const trunkGeo = (seg: number) => new THREE.CylinderGeometry(0.14, 0.24, 1, seg).translate(0, 0.5, 0);
-
-  // Street furniture: one geometry per kind, then baked with a colour. The lamp is a pole plus
-  // the flat luminaire glass whose vertices carry the glow flag.
-  const signalGeo = mergeGeometries([
-    new THREE.CylinderGeometry(0.09, 0.11, 5.2, 6).translate(0, 2.6, 0),
-    new THREE.CylinderGeometry(0.07, 0.07, 4.2, 5).rotateZ(Math.PI / 2).translate(2.1, 5.05, 0),
-    new THREE.BoxGeometry(0.34, 1.0, 0.3).translate(3.7, 4.45, 0),
-  ]);
-  const poleGeo = mergeGeometries([
-    new THREE.CylinderGeometry(0.09, 0.14, 8.6, 6).translate(0, 4.3, 0),
-    new THREE.CylinderGeometry(0.05, 0.05, 2.0, 5).rotateX(Math.PI / 2 - 0.12).translate(0, 8.75, 0.95),
-  ]);
-  const luminaireGeo = new THREE.BoxGeometry(0.42, 0.16, 0.85).translate(0, 8.82, 2.05);
-  const hydrantGeo = mergeGeometries([
-    new THREE.CylinderGeometry(0.16, 0.19, 0.62, 8).translate(0, 0.31, 0),
-    new THREE.SphereGeometry(0.17, 8, 4, 0, Math.PI * 2, 0, Math.PI / 2).translate(0, 0.62, 0),
-    new THREE.CylinderGeometry(0.06, 0.06, 0.46, 6).rotateZ(Math.PI / 2).translate(0, 0.42, 0),
-  ]);
-  const binGeo = mergeGeometries([
-    new THREE.CylinderGeometry(0.32, 0.29, 0.95, 10).translate(0, 0.475, 0),
-    new THREE.CylinderGeometry(0.34, 0.34, 0.08, 10).translate(0, 0.99, 0),
-  ]);
-  const SIGNAL_COLOR = new THREE.Color('#3f4a43');
-  const POLE_COLOR = new THREE.Color('#7d8580');
-  const HYDRANT_COLOR = new THREE.Color('#e0b632');
-  const BIN_COLOR = new THREE.Color('#2f4a3a');
-
-  // Night glow on the luminaire glass. It replaces the old per-lamp emissive material, so the
-  // lamps and the street furniture can share one draw; intensity matches LAMP_GLOW_INTENSITY.
-  const glowLevel = { value: 0 };
-  const glowColor = { value: LAMP_GLOW.clone() };
-  const softMaterial = new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: gradient });
-  softMaterial.onBeforeCompile = (shader) => {
-    shader.uniforms.glowLevel = glowLevel;
-    shader.uniforms.glowColor = glowColor;
-    shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute float aGlow;\nvarying float vGlow;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvGlow = aGlow;');
-    shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying float vGlow;\nuniform float glowLevel;\nuniform vec3 glowColor;')
-      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += glowColor * vGlow * glowLevel;');
-  };
-
-  const buckets = new Map<string, PropTile>();
-  const bucketAt = (x: number, z: number): PropTile => {
-    const key = tileKey(x, z);
-    let tile = buckets.get(key);
-    if (!tile) {
-      tile = {
-        x: (Math.floor(x / TILE) + 0.5) * TILE,
-        z: (Math.floor(z / TILE) + 0.5) * TILE,
-        trunks: [], firs: [], leafy: [], cast: [], soft: [],
-      };
-      buckets.set(key, tile);
-    }
-    return tile;
-  };
-
-  // November in Seattle: evergreens stay dark, a share of the street maples have turned.
-  const AUTUMN = ['#c98a2e', '#d6a23a', '#b5532f'].map((c) => new THREE.Color(c));
-  // Colour classes the build gives mapped and curated trees (scripts/lib/species.ts: Leaf and Needle):
-  // maples, oaks, planes and ginkgos have turned; magnolia and the conifers have not. Class 0 is the
-  // default mix; shrubs without a class are glossy evergreens.
-  const LEAF_COLORS = ['', '#cf7a25', '#a8402f', '#d9b23a', '#9a6232', '#2e5a3a', '#b4743a', '#b79a58', '#4e8040'].map((c) => (c ? new THREE.Color(c) : null));
-  const NEEDLE_COLORS = ['', '#3d6560', '#477a3c', '#b4742f'].map((c) => (c ? new THREE.Color(c) : null));
-  const trees = props.trees;
-  for (let i = 0; i < trees.count; i++) {
-    const x = trees.x[i] / POS_SCALE, y = trees.y[i] / POS_SCALE, z = trees.z[i] / POS_SCALE;
-    const s = trees.s[i] / TREE_SIZE_SCALE, r = trees.r[i] / TREE_SIZE_SCALE, c = trees.c[i];
-    const tile = bucketAt(x, z);
-    const shade = 0.9 + ((r * 977) % 1) * 0.2;
-    if (trees.t[i] === 2) {
-      // A shrub: no trunk, a squat bush standing on the ground.
-      const crown = 2 * s;
-      tile.leafy.push({
-        x, z,
-        matrix: at(x, y - 0.02, z, r, new THREE.Vector3(crown, crown * 0.8, crown)),
-        color: (LEAF_COLORS[c] ?? LEAF_COLORS[5]!).clone().multiplyScalar(shade),
-      });
-    } else if (trees.t[i] === 1) {
-      const h = 7 + s * 7;
-      const needle = c ? NEEDLE_COLORS[c] : null;
-      tile.trunks.push({ x, z, matrix: at(x, y - 0.2, z, r, new THREE.Vector3(0.9, 1.6 * s, 0.9)) });
-      tile.firs.push({
-        x, z,
-        matrix: at(x, y + 1.2, z, r, new THREE.Vector3(1.9 * s, h / 2.4, 1.9 * s)),
-        color: needle ? needle.clone().multiplyScalar(shade) : new THREE.Color().setHSL(0.36 + (r % 0.3) * 0.1, 0.32, 0.17 + (s - 0.75) * 0.06),
-      });
-    } else {
-      const trunkH = 2.2 * s;
-      const crown = 3.6 * s;
-      const pick = (r * 1000) % 1;
-      const leaf = c ? LEAF_COLORS[c] : null;
-      tile.trunks.push({ x, z, matrix: at(x, y - 0.2, z, r, new THREE.Vector3(s, trunkH, s)) });
-      tile.leafy.push({
-        x, z,
-        matrix: at(x, y + trunkH - 0.4, z, r, new THREE.Vector3(crown, crown * 0.95, crown)),
-        color: leaf
-          ? leaf.clone().multiplyScalar(shade)
-          : pick < 0.16 ? AUTUMN[Math.floor(pick * 18.75) % AUTUMN.length] : new THREE.Color().setHSL(0.24 + pick * 0.05, 0.42, 0.27 + (s - 0.75) * 0.08),
-      });
-    }
-  }
-  /** Posts are x, y, z, yaw per item. */
-  const furniture = (posts: Float32Array, geo: THREE.BufferGeometry, color: THREE.Color, glow: boolean) => {
-    for (let i = 0; i < posts.length; i += 4) {
-      const tile = bucketAt(posts[i], posts[i + 2]);
-      (glow ? tile.soft : tile.cast).push({ geo, color, matrix: at(posts[i], posts[i + 1], posts[i + 2], posts[i + 3]), glow });
-    }
-  };
-  // Signals and lamp poles cast the thin street shadows; hydrants, bins and the lamp glass never
-  // did, so they stay in the no-shadow batch to keep the image identical.
-  furniture(props.signals, signalGeo, SIGNAL_COLOR, false);
-  furniture(props.lamps, poleGeo, POLE_COLOR, false);
-  furniture(props.lamps, luminaireGeo, POLE_COLOR, true);
-  furniture(props.hydrants, hydrantGeo, HYDRANT_COLOR, false);
-  furniture(props.bins, binGeo, BIN_COLOR, false);
-  // Park furniture and play equipment: kits scaled by the build's size, baked with the lamps and bins.
-  for (let i = 0; i + 5 < parkProps.length; i += 6) {
-    const [kind, x, y, z, r, size] = parkProps.slice(i, i + 6);
-    const parts = parkPropParts(kind, size);
-    if (!parts) continue;
-    const tile = bucketAt(x, z);
-    const scale = parkPropScale(kind, size);
-    for (const part of parts) (part.glow ? tile.soft : tile.cast).push({ geo: part.geo, color: part.color, matrix: at(x, y, z, r, scale), glow: part.glow });
-  }
-
-  const trunkFine = trunkGeo(5);
-  const trunkCoarse = trunkGeo(4);
-  const firFine = firGeo(7);
-  const firCoarse = firGeo(4);
-  const leafFine = broadleafGeo(1);
-  const leafCoarse = broadleafGeo(0);
-  const trunkMaterial = new THREE.MeshLambertMaterial({ color: '#4a3a2c' });
-  const toon = new THREE.MeshToonMaterial({ gradientMap: gradient });
-  const castingMaterial = flatMaterial(gradient);
-
-  for (const tile of buckets.values()) {
-    const instanced = (fine: THREE.BufferGeometry, coarse: THREE.BufferGeometry, material: THREE.Material, list: Placement[]) => {
-      if (!list.length) return;
-      const mesh = new THREE.InstancedMesh(fine, material, list.length);
-      list.forEach((p, i) => {
-        mesh.setMatrixAt(i, p.matrix);
-        if (p.color) mesh.setColorAt(i, p.color);
-      });
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-      mesh.computeBoundingSphere();
-      group.add(mesh);
-      draws.push({ mesh, x: tile.x, z: tile.z, fine, coarse, canCast: true });
-    };
-    instanced(trunkFine, trunkCoarse, trunkMaterial, tile.trunks);
-    instanced(firFine, firCoarse, toon, tile.firs);
-    instanced(leafFine, leafCoarse, toon, tile.leafy);
-    if (tile.cast.length) draws.push({ mesh: bake(tile.cast, castingMaterial, true), x: tile.x, z: tile.z, canCast: true });
-    if (tile.soft.length) draws.push({ mesh: bake(tile.soft, softMaterial, false), x: tile.x, z: tile.z, canCast: false });
-  }
-
-  /** Props farther than this from the taxi stop casting shadows (the shadow box is smaller on phones). */
-  let shadowRange = PROP_SHADOW_RANGE;
-  return {
-    group,
-    update(camera) {
-      for (const d of draws) {
-        if (Math.hypot(d.x - camera.x, d.z - camera.z) >= PROP_RANGE) {
-          if (d.mesh.visible) d.mesh.visible = false;
-          continue;
-        }
-        d.mesh.visible = true;
-        const dx = Math.max(Math.abs(d.x - camera.x) - TILE / 2, 0);
-        const dz = Math.max(Math.abs(d.z - camera.z) - TILE / 2, 0);
-        const near = Math.hypot(dx, dz);
-        if (d.fine && d.coarse) {
-          const want = near > TREE_LOD_RANGE ? d.coarse : d.fine;
-          if (d.mesh.geometry !== want) d.mesh.geometry = want;
-        }
-        const cast = d.canCast && near < shadowRange;
-        if (d.mesh.castShadow !== cast) d.mesh.castShadow = cast;
-      }
-    },
-    setNight(n) {
-      glowLevel.value = n * LAMP_GLOW_INTENSITY;
-    },
-    setShadowRange(m) {
-      shadowRange = m;
-    },
-  };
-}
-
