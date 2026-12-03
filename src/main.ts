@@ -1048,6 +1048,9 @@ if (fly) {
     car.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
   };
 }
+// Every shader program the drive needs compiles behind the loading screen (the deferred region and
+// far field through stand-ins), so no frame of the first drive stalls on a link.
+await post.warm(scene, camera, world.standIns());
 renderer.setAnimationLoop((now) => {
   profiler.beginFrame();
   const frameDt = Math.min((now - last) / 1000, STEP * MAX_STEPS_PER_FRAME);

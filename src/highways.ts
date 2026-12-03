@@ -1,7 +1,7 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { NIGHT, flatMaterial } from './materials';
+import { NIGHT, flatMaterial, standIn } from './materials';
 import { UNIT_BOUNDS, UnitMeshes, colliderDesc, decodeUnit, dequantize, unitBounds, unitGeometry, unitWords, COLLISION_WORDS, type PackedLayerMeta } from './meshpack';
 import type { BufferView } from './streamtiles';
 
@@ -157,15 +157,51 @@ function signGroup(signs: RegionSignData[], anisotropy: number): THREE.Group {
   geo.setIndex(idx);
   // FrontSide only: a DoubleSide board shows the back of the far face through the near one,
   // which reads as mirrored text from every approach.
-  group.add(new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ map: texture, side: THREE.FrontSide })));
+  group.add(new THREE.Mesh(geo, boardMaterial(texture)));
   if (postPos.length) {
     const postGeo = new THREE.BufferGeometry();
     postGeo.setAttribute('position', new THREE.Float32BufferAttribute(postPos, 3));
     postGeo.setIndex(postIdx);
     postGeo.computeVertexNormals();
-    group.add(new THREE.Mesh(postGeo, new THREE.MeshLambertMaterial({ color: '#9aa0a6', side: THREE.DoubleSide })));
+    group.add(new THREE.Mesh(postGeo, postMaterial()));
   }
   return group;
+}
+
+/** The sign boards' and posts' materials, shared with the stand-ins so both compile the same program. */
+const boardMaterial = (texture: THREE.Texture) => new THREE.MeshBasicMaterial({ map: texture, side: THREE.FrontSide });
+const postMaterial = () => new THREE.MeshLambertMaterial({ color: '#9aa0a6', side: THREE.DoubleSide });
+
+/** A draw unit's material: vertex colours, flat-shaded unless the layer ships normals, dequantized in the shader. */
+function layerMaterial(layer: PackedLayerMeta, gradient: THREE.Texture): THREE.Material {
+  // three honours flatShading on any lit material; MeshToonMaterial's parameter type omits it.
+  const material =
+    layer.name === 'glow'
+      ? new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide })
+      : Object.assign(
+          flatMaterial(gradient, {
+            side: layer.name === 'roads' || layer.name === 'ground' ? THREE.FrontSide : THREE.DoubleSide,
+            polygonOffset: layer.name === 'ground',
+            polygonOffsetFactor: layer.name === 'ground' ? -1 : 0,
+            polygonOffsetUnits: layer.name === 'ground' ? -2 : 0,
+          }),
+          { flatShading: !layer.normals },
+        );
+  material.onBeforeCompile = (shader) => dequantize(shader, layer);
+  return material;
+}
+
+/**
+ * Stand-ins for every material the region draws with, so their programs compile behind the
+ * loading screen instead of stalling the frame the region first shows (PostFX.warm).
+ */
+export function regionStandIns(meta: RegionMeta, gradient: THREE.Texture): THREE.Object3D[] {
+  return [
+    ...meta.layers.map((layer) => standIn(layerMaterial(layer, gradient), { color: true, normal: layer.normals })),
+    standIn(boardMaterial(new THREE.Texture()), { uv: true }),
+    standIn(postMaterial(), { normal: true }),
+    lampGroup([], gradient).group,
+  ];
 }
 
 /** Region lamps: instanced cobra heads, lit at night like the core's street lights. */
@@ -231,20 +267,7 @@ export function createRegion(
       yield;
     }
     for (const layer of meta.layers) {
-      // three honours flatShading on any lit material; MeshToonMaterial's parameter type omits it.
-      const material =
-        layer.name === 'glow'
-          ? new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide })
-          : Object.assign(
-              flatMaterial(gradient, {
-                side: layer.name === 'roads' || layer.name === 'ground' ? THREE.FrontSide : THREE.DoubleSide,
-                polygonOffset: layer.name === 'ground',
-                polygonOffsetFactor: layer.name === 'ground' ? -1 : 0,
-                polygonOffsetUnits: layer.name === 'ground' ? -2 : 0,
-              }),
-              { flatShading: !layer.normals },
-            );
-      material.onBeforeCompile = (shader) => dequantize(shader, layer);
+      const material = layerMaterial(layer, gradient);
       const words = unitWords(bin, layer);
       const bounds = unitBounds(bin, layer);
       for (let u = 0; u < bounds.length / UNIT_BOUNDS; u++) {
