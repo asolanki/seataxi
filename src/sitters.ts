@@ -1,6 +1,7 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { FLAG, InstanceSet, POSE, humanGeometry, packLook, rigMaterial, rigMesh } from './streetlife-rig';
+import { sameSurface } from './streetlife';
 
 /**
  * People sitting or lying on the sidewalk at a few spots on the pilot blocks (Broadway Market,
@@ -140,8 +141,8 @@ export class Sitters {
     this.bags.visible = false;
   }
 
-  /** Show the people near the taxi and report any it reached (a handful of spots: a few multiplies). */
-  update(dt: number, x: number, z: number, speed: number) {
+  /** Show the people near the taxi (body centre at x, y, z) and report any it reached (a handful of spots: a few multiplies). */
+  update(dt: number, x: number, y: number, z: number, speed: number) {
     this.clock += dt;
     this.hits.length = 0;
     let near = false;
@@ -152,7 +153,7 @@ export class Sitters {
       const d2 = dx * dx + dz * dz;
       if (d2 < NEAR * NEAR) near = true;
       const reach = this.spots[o + 4] > 0.5 ? CONTACT.lie : CONTACT.sit;
-      if (speed > 1.5 && d2 < (reach + 1.2) ** 2 && this.clock - this.lastHit[i] > COOLDOWN) {
+      if (speed > 1.5 && d2 < (reach + 1.2) ** 2 && sameSurface(this.spots[o + 1], y) && this.clock - this.lastHit[i] > COOLDOWN) {
         this.lastHit[i] = this.clock;
         this.hits.push({ id: 900000 + i, label: 'pedestrian' });
       }

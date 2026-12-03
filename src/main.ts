@@ -1157,7 +1157,7 @@ renderer.setAnimationLoop((now) => {
     const v = car.body.linvel();
     carVelocity.set(v.x, v.y, v.z);
     streetLife.update(dt, carState, effectTime);
-    sitters.update(dt, car.mesh.position.x, car.mesh.position.z, car.speed);
+    sitters.update(dt, car.mesh.position.x, car.mesh.position.y, car.mesh.position.z, car.speed);
     profiler.section('traffic');
     traffic.update(dt, carState, effectTime);
     if (traffic.takeHonks() > 0) audio.honk();

@@ -559,12 +559,16 @@ function trafficTables(input: TablesInput, out: BinWriter) {
   out.add('traffic.gridFreeway', Uint8Array.from(keys, (key) => (freewayCells.has(key) ? 1 : 0)));
 }
 
-/** StreetLife's walking graph: who may use each road, road-end nodes, dead-end hops, spawn grid. */
+/**
+ * StreetLife's walking graph: who may use each road, which of its sidewalks are closed, road-end
+ * nodes, dead-end hops, spawn grid. A street whose two sidewalks are both closed is walked by nobody.
+ */
 function lifeTables(input: TablesInput, out: BinWriter) {
   const roads = input.streets.roads;
   const n = roads.length;
   const mask = new Uint8Array(n);
   const sidewalk = new Float32Array(n);
+  const walkClosed = new Uint8Array(n);
   const endNode = new Int32Array(n * 2).fill(-1);
   const { cols, rows, cell, x0, z0 } = input.terrain;
   const gx0 = x0 + CORE_MARGIN;
@@ -579,13 +583,16 @@ function lifeTables(input: TablesInput, out: BinWriter) {
   roads.forEach((road, r) => {
     if (road.b === 1 || road.p.length < 4 || NO_FOOT[road.h] || !inCore(road.p)) return;
     const walk = SIDEWALK[road.h];
+    const closed = walk ? road.c ?? 0 : 0;
+    const walked = walk !== undefined && closed !== 3;
     let m = 0;
-    if (walk !== undefined) m |= PED;
+    if (walked) m |= PED;
     if (walk !== undefined || road.h === 'service') m |= SCOOTER;
     if (CYCLE_ROADS[road.h]) m |= CYCLIST;
-    if (walk !== undefined && walk > 0) m |= ROBOT;
+    if (walked && walk > 0) m |= ROBOT;
     mask[r] = m;
     sidewalk[r] = walk ?? 0;
+    walkClosed[r] = closed;
   });
 
   const nodeIds = new Map<number, number>();
@@ -659,6 +666,7 @@ function lifeTables(input: TablesInput, out: BinWriter) {
 
   out.add('life.mask', mask);
   out.add('life.sidewalk', sidewalk);
+  out.add('life.walkClosed', walkClosed);
   out.add('life.endNode', endNode);
   packed(out, 'life.endsFirst', endsFirst);
   out.add('life.ends', ids(nodeEnds.flat()));
