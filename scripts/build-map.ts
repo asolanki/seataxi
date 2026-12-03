@@ -32,11 +32,11 @@ import * as THREE from 'three';
 import { existsSync } from 'node:fs';
 import { CACHE_DIR, OUT_DIR } from './area.ts';
 import {
-  buildTerrain, CELL, COLS, DEPTH, LAKE_LEVEL, lakeLevelRings, MeshData, pointInRing, project, rawDem, ringMask, ROWS, sampleGrid, SEABED, waterHoles, WIDTH, wayRing, X0, X1, Z0, Z1, loadOsm,
+  buildTerrain, CELL, COLS, DEPTH, LAKE_LEVEL, lakeLevelRings, MeshData, pointInRing, project, rawDem, ringBounds, ringMask, ROWS, sampleGrid, SEABED, waterHoles, WIDTH, wayRing, X0, X1, Z0, Z1, loadOsm,
   type Ring,
 } from './lib/mapdata.ts';
 import { BUILDINGS_FILE, BuildingIndex, decodeBuildings, ringCentroid } from './lib/buildingdata.ts';
-import { buildCoreFreewayBarriers, buildEdgeBarricades, buildRoads, buildStreetMesh, carveRoads, exportStreets, freewayRoads, groundBridges, moveRoadbeds, parkRings, placeFurniture, roadRoughness, SegmentIndex, sinkCoveredFreeway, spanCovers, type Road } from './lib/streets.ts';
+import { buildCoreFreewayBarriers, buildEdgeBarricades, buildRoads, buildStreetMesh, carveRoads, closeSidewalks, exportStreets, freewayRoads, groundBridges, moveRoadbeds, parkRings, placeFurniture, roadRoughness, SegmentIndex, sinkCoveredFreeway, spanCovers, type Road } from './lib/streets.ts';
 import { buildPassages, buildPiers, buildPortals, buildTrusses, buildTubes, raiseLids } from './lib/structures.ts';
 import { buildBuildings, collectFootprints, footprintRaster, NEIGHBORHOODS, placeTrees, residentialLand, SHOPFRONT_AREA, StreetPoints, type ResidentialLand } from './lib/city.ts';
 import { buildLandmarks, LANDMARK_BUILDING_NAMES, northSites, PARK_LANDMARK_WAYS, RESERVOIR_WAY, type ParkLandmarks, type PikeCorner, type PoolRing } from './lib/landmarks.ts';
@@ -1137,6 +1137,15 @@ async function main() {
   const regionBytes = regionBin.buffer();
   // Lake Union and Portage Bay from the core, then Lake Washington, the ship canal and the cut.
   const allLakes = [...lakes, ...(region?.lakes ?? [])];
+  // Sidewalks on a freeway's shoulder, at a jersey wall or deck edge, or on water: nobody walks them.
+  const lakeBounds = lakes.map((ring) => ({ ring, ...ringBounds(ring) }));
+  const walks = closeSidewalks(roads, terrain, freeways, (x, z, h) => h < MAP_WATER_LEVEL
+    || (h < LAKE_LEVEL && lakeBounds.some((l) => x >= l.minX && x <= l.maxX && z >= l.minZ && z <= l.maxZ && pointInRing(x, z, l.ring))));
+  console.log(
+    `sidewalks: ${walks.closed} of ${walks.sides} street sides closed (freeway ${walks.by.freeway}, deck ${walks.by.deck}, water ${walks.by.water})` +
+      `${walks.where.length ? ` — ${walks.where.slice(0, 8).join(' | ')}` : ''}`,
+  );
+  if (process.env.SIDEWALK_AUDIT) for (const line of walks.where) console.log(`closed sidewalk: ${line}`);
   const streets = region ? mergeStreets(exportStreets(roads), region.streets) : exportStreets(roads);
   const signAtlas = buildSignAtlas([...new Set(signs.flatMap((sign) => sign.blades.map((blade) => blade.text)))]);
   const tablesBin = new BinWriter();

@@ -114,8 +114,18 @@ const JAYWALK_END = 12;
 // ---- the taxi ----
 const CAR_HALF_WIDTH = 0.95;
 const CAR_HALF_LENGTH = 2.15;
-const CAR_REACH_Y = 2.5;
+/** The taxi's body centre rides this high (m) over the road under its wheels (car.ts: mounts 0.15 m under it, 0.83 m rays, ~0.09 m sag). */
+const CAR_RIDE = 0.9;
+/**
+ * Feet within this (m) of the road under the taxi are on its surface: only there can it reach
+ * them. A street under or over the freeway it drives, or beside it on a bank or down in its cut,
+ * is not; a taxi in the air this high clears their heads.
+ */
+const SAME_SURFACE = 1.2;
 const AGENT_RADIUS = [0.3, 0.45, 0.5, 0.45];
+
+/** Someone whose feet are at height `feet` stands on the surface the taxi (body centre at `carY`) drives on. */
+export const sameSurface = (feet: number, carY: number) => Math.abs(feet + CAR_RIDE - carY) < SAME_SURFACE;
 
 // ---- dodging ----
 const DODGE_MIN_SPEED = 6;
@@ -314,6 +324,8 @@ export class StreetLife {
   private readonly mask: Uint8Array;
   /** Per road: sidewalk width per side (m). */
   private readonly sidewalk: Float32Array;
+  /** Per road: closed sidewalks, bit 1 its +n side, bit 2 its -n side (LifeTables.walkClosed). */
+  private readonly walkClosed: Uint8Array;
   /** The window lines: head at the glass, unit direction back along the line, slot count. */
   private readonly queues: { hx: number; hz: number; dx: number; dz: number; slots: number }[];
   /** Per line, a bit per occupied slot. */
@@ -330,6 +342,7 @@ export class StreetLife {
   ) {
     this.mask = tables.mask;
     this.sidewalk = tables.sidewalk;
+    this.walkClosed = tables.walkClosed;
     this.queues = queues.map(([hx, hz, tx, tz]) => {
       const len = Math.hypot(tx - hx, tz - hz) || 1;
       return { hx, hz, dx: (tx - hx) / len, dz: (tz - hz) / len, slots: Math.min(QUEUE_MAX, Math.floor((len - QUEUE_FIRST) / QUEUE_SPACING) + 1) };
@@ -489,13 +502,14 @@ export class StreetLife {
       if (!(this.mask[road] & bit)) continue;
       const a = this.pools[kind][this.live[kind]];
       a.kind = kind;
-      a.onWalk = kind === Kind.Ped || kind === Kind.Robot || (kind === Kind.Scooter && Math.random() < SCOOTER_SIDEWALK_SHARE && this.sidewalk[road] > 0);
+      a.onWalk = kind === Kind.Ped || kind === Kind.Robot || (kind === Kind.Scooter && Math.random() < SCOOTER_SIDEWALK_SHARE && this.sidewalk[road] > 0 && this.walkClosed[road] !== 3);
       const rider = !a.onWalk;
       const dir = rider && this.net.oneway[road] === 1 ? 1 : Math.random() < 0.5 ? 1 : -1;
       const j = seg - this.net.start[road];
       this.setSegment(a, road, dir > 0 ? j : j + 1, dir);
       a.s = Math.random() * a.len;
       a.side = rider ? 1 : Math.random() < 0.5 ? 1 : -1;
+      if (!rider && this.closedSide(road, a.side, dir)) a.side = -a.side;
       a.edge = kind === Kind.Robot ? ROBOT_EDGE : Math.random();
       a.lat = a.side * this.latMagnitude(a, road);
       const x = a.ax + a.dx * a.s - a.dz * a.lat;
@@ -751,6 +765,11 @@ export class StreetLife {
     a.dz = ez / a.len;
   }
 
+  /** The sidewalk on `side` of travel along `road` in direction `dir` is closed (freeway shoulder, jersey wall, deck edge, water). */
+  private closedSide(road: number, side: number, dir: number) {
+    return (this.walkClosed[road] & (side * dir > 0 ? 1 : 2)) !== 0;
+  }
+
   /** Distance from the centerline for this agent on this road. */
   private latMagnitude(a: Agent, road: number) {
     const half = this.net.width[road] / 2;
@@ -833,6 +852,7 @@ export class StreetLife {
     };
     const ab = this.scratchA;
     let side2 = 1;
+    let lat2 = mag2;
     let cross = false;
     if (rider) solve(mag2, ab);
     else {
@@ -843,7 +863,14 @@ export class StreetLife {
         ab[0] = this.scratchB[0];
         ab[1] = this.scratchB[1];
       }
+      lat2 = side2 * mag2;
       cross = a.kind === Kind.Ped && corner && this.rand(a) < CROSS_CHANCE;
+      if (this.closedSide(nRoad, side2, nDir)) {
+        // Nobody walks a closed sidewalk: reach the corner at its kerb and cross to the open side.
+        lat2 = side2 * (this.net.width[nRoad] / 2);
+        solve(lat2, ab);
+        cross = true;
+      } else if (cross && this.closedSide(nRoad, -side2, nDir)) cross = false;
     }
     let trimA = ab[0];
     let trimB = ab[1];
@@ -851,7 +878,7 @@ export class StreetLife {
     a.nRoad = nRoad;
     a.nI0 = nI0;
     a.nDir = nDir;
-    a.nLat = side2 * mag2;
+    a.nLat = lat2;
     a.nSide = cross ? -side2 : side2;
     a.nCross = cross;
     a.nWait = a.kind === Kind.Ped && corner && this.rand(a) < CORNER_WAIT_CHANCE;
@@ -899,7 +926,7 @@ export class StreetLife {
       this.planNext(a);
       a.jay = false;
       const room = a.switchAt - a.s - 2 * JAYWALK_END;
-      a.jayAt = a.kind === Kind.Ped && !a.crossing && this.sidewalk[a.road] > 0 && room > 0 && this.rand(a) < JAYWALK_CHANCE
+      a.jayAt = a.kind === Kind.Ped && !a.crossing && this.sidewalk[a.road] > 0 && !this.closedSide(a.road, -a.side, a.dir) && room > 0 && this.rand(a) < JAYWALK_CHANCE
         ? a.s + JAYWALK_END + this.rand(a) * room : -1;
       if (wait) {
         a.wait = WAIT_TIME[0] + this.rand(a) * (WAIT_TIME[1] - WAIT_TIME[0]);
@@ -934,7 +961,7 @@ export class StreetLife {
     const radius = AGENT_RADIUS[a.kind];
     const rx = a.px - cp.x;
     const rz = a.pz - cp.z;
-    const near = rx * rx + rz * rz < DODGE_CHECK_RADIUS * DODGE_CHECK_RADIUS && Math.abs(a.py - cp.y) < CAR_REACH_Y + 1;
+    const near = rx * rx + rz * rz < DODGE_CHECK_RADIUS * DODGE_CHECK_RADIUS && sameSurface(a.py, cp.y);
 
     if (near && speed > DODGE_MIN_SPEED && a.leap <= 0) {
       const vrx = car.velocity.x - a.dx * a.moving;
@@ -1014,7 +1041,7 @@ export class StreetLife {
     const lat = -ox * hz + oz * hx;
     const limX = CAR_HALF_WIDTH + radius;
     const limZ = CAR_HALF_LENGTH + radius;
-    if (Math.abs(lat) < limX && Math.abs(lon) < limZ && Math.abs(a.py - cp.y) < CAR_REACH_Y) {
+    if (Math.abs(lat) < limX && Math.abs(lon) < limZ && sameSurface(a.py, cp.y)) {
       const penX = limX - Math.abs(lat);
       const penZ = limZ - Math.abs(lon);
       let sx: number;
@@ -1039,7 +1066,8 @@ export class StreetLife {
     }
 
     // Close pass: measured against where they were walking, so the leap is the reward. Only on
-    // the roadway (riders, people crossing): a sidewalk or plaza pass is no stunt.
+    // the roadway (riders, people crossing): a sidewalk or plaza pass is no stunt. `near` holds
+    // them to the taxi's own surface: not a street under or over the freeway it drives.
     if (speed > PASS_SPEED && time - a.lastMiss > PASS_COOLDOWN) {
       const bx = a.x - cp.x;
       const bz = a.z - cp.z;
@@ -1069,7 +1097,7 @@ export class StreetLife {
     const lon = gx * hx + gz * hz;
     const lat = -gx * hz + gz * hx;
     const reach = AGENT_RADIUS[a.kind] + HIT_MARGIN;
-    const hit = Math.abs(lat) < CAR_HALF_WIDTH + reach && Math.abs(lon) < CAR_HALF_LENGTH + reach && Math.abs(a.py - car.position.y) < CAR_REACH_Y;
+    const hit = Math.abs(lat) < CAR_HALF_WIDTH + reach && Math.abs(lon) < CAR_HALF_LENGTH + reach && sameSurface(a.py, car.position.y);
     const past = lon < -(CAR_HALF_LENGTH + reach) && car.velocity.x * hx + car.velocity.z * hz > 0;
     a.gx += a.gvx * dt;
     a.gz += a.gvz * dt;

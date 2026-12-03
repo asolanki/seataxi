@@ -187,6 +187,8 @@ export interface LifeTables {
   mask: Uint8Array;
   /** Per road: sidewalk width per side (m). */
   sidewalk: Float32Array;
+  /** Per road: bit 1 when its +n sidewalk (offset (-dz, dx) from its points' direction) is closed, bit 2 the -n one. */
+  walkClosed: Uint8Array;
   /** Per road end: its node, or -1. */
   endNode: Int32Array;
   /** Node i's road ends (road * 2 + end) are ends[endsFirst[i]] .. ends[endsFirst[i + 1] - 1]. */
@@ -316,6 +318,7 @@ export function decodeTables(meta: TablesMeta, bin: ArrayBuffer): MapTables {
     life: {
       mask: read('life.mask'),
       sidewalk: read('life.sidewalk'),
+      walkClosed: read('life.walkClosed'),
       endNode: read('life.endNode'),
       endsFirst: read('life.endsFirst'),
       ends: read('life.ends'),
