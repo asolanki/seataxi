@@ -68,6 +68,8 @@ interface TileLayerView {
   col: BufferView;
   attr?: BufferView;
   idx: BufferView;
+  /** Buildings only: simplified triangles over the same vertices, within `error` m of the full mesh. */
+  lod?: BufferView & { error: number };
   min: [number, number, number];
   scale: [number, number, number];
 }
@@ -115,6 +117,19 @@ export interface MeshTileData {
   col: Uint8Array;
   attr?: Uint16Array;
   idx: Uint16Array | Uint32Array;
+  /** The layer's simplified triangles (TileLayerView.lod), when the tier may draw them. */
+  lod?: { idx: Uint16Array | Uint32Array; error: number };
+}
+
+/** A tile mesh whose index buffer ends with its buildings' simplified triangles (StreamWorld.tileLods). */
+interface TileLod {
+  /** First index of the simplified range: the full buildings' triangles are skipped. */
+  from: number;
+  /** Indices of the full mesh, then of the simplified one (the rest of the merge plus the LOD). */
+  full: number;
+  count: number;
+  error: number;
+  far: boolean;
 }
 
 /** A tile's collision table and the binary its streams sit in (decodeCollider reads them). */
@@ -252,8 +267,11 @@ const QUEUE_SLACK = 1.25;
 const LAYER_ORDER: CoreLayerName[] = ['buildings', 'marks', 'decks', 'landmarks'];
 const CASTS: Record<CoreLayerName, boolean> = { buildings: true, marks: false, decks: true, landmarks: true };
 
-/** Decode one layer of a tile (positions are planar x, then y, then z). */
-function decodeLayer(bin: ArrayBuffer, base: number, layer: TileLayerView): MeshTileData {
+/**
+ * Decode one layer of a tile (positions are planar x, then y, then z); `withLod` also decodes the
+ * simplified buildings a tier draws far away.
+ */
+function decodeLayer(bin: ArrayBuffer, base: number, layer: TileLayerView, withLod: boolean): MeshTileData {
   const q = layer.pos.packed ? (decodeDeltas(bin, base, layer.pos) as Int16Array) : viewOf<Int16Array>(bin, base, layer.pos);
   const n = q.length / 3;
   const pos = new Float32Array(n * 3);
@@ -274,6 +292,7 @@ function decodeLayer(bin: ArrayBuffer, base: number, layer: TileLayerView): Mesh
     col: viewOf<Uint8Array>(bin, base, layer.col),
     attr: layer.attr ? viewOf<Uint16Array>(bin, base, layer.attr) : undefined,
     idx,
+    lod: withLod && layer.lod ? { idx: decodeDeltas(bin, base, layer.lod) as Uint16Array | Uint32Array, error: layer.lod.error } : undefined,
   };
 }
 
@@ -289,9 +308,10 @@ export function openStreamTile(buffer: ArrayBuffer, meta: StreamTileMeta): Opene
   return { meta, buffer, header, base: (4 + headerLength + 3) & ~3 };
 }
 
-export function decodeTileLayer(opened: OpenedTile, name: CoreLayerName): MeshTileData | undefined {
+/** `withLod`: also decode the buildings' simplified triangles (StreamWorld.tileLods). */
+export function decodeTileLayer(opened: OpenedTile, name: CoreLayerName, withLod: boolean): MeshTileData | undefined {
   const layer = opened.header.layers[name];
-  return layer ? decodeLayer(opened.buffer, opened.base, layer) : undefined;
+  return layer ? decodeLayer(opened.buffer, opened.base, layer, withLod) : undefined;
 }
 
 export function tileCollision(opened: OpenedTile, name: 'collision' | 'groundCollision' = 'collision'): TileCollision | undefined {
@@ -343,7 +363,8 @@ export function decodeStreamTile(buffer: ArrayBuffer, meta: StreamTileMeta, glyp
   const opened = openStreamTile(buffer, meta);
   const layers: StreamTileData['layers'] = {};
   for (const name of LAYER_ORDER) {
-    const layer = decodeTileLayer(opened, name);
+    // The tier is not known yet: the simplified buildings come along, unused on a tier without them.
+    const layer = decodeTileLayer(opened, name, true);
     if (layer) layers[name] = layer;
   }
   return {
@@ -385,6 +406,11 @@ interface SolidBuild {
   idx: Uint16Array | Uint32Array;
   verts: number;
   indices: number;
+  /**
+   * Indices of the merged mesh itself. A first part with simplified triangles (MeshTileData.lod)
+   * has them copied after it, up to `indices`, so one index buffer serves both (TileLod).
+   */
+  full: number;
   /** Vertex copy cursor: which part, which vertex within it, and how many are merged. */
   vAt: number;
   pAt: number;
@@ -884,6 +910,10 @@ export class StreamWorld implements HeightSampler {
   private decodeMs = DECODE_BUDGET_MS;
   /** Terrain chunks' LOD distances times this (RenderTier.terrainLodScale). */
   private terrainLodScale = 1;
+  /** RenderTier.farLodAngle (setBudget); 0 keeps every tile's buildings in full. */
+  private lodAngle = 0;
+  /** Tile meshes carrying simplified buildings (addGeometry), and which range each draws. */
+  private readonly tileLods = new Map<THREE.Mesh, TileLod>();
 
   constructor(
     private readonly scene: THREE.Scene,
@@ -1176,6 +1206,7 @@ export class StreamWorld implements HeightSampler {
   update(camera: THREE.Vector3) {
     // Once per frame, before the render: the buffers primed last frame are on the GPU now.
     this.primeUploads();
+    this.toggleTileLods(camera);
     if (!this.firstFrameMarked) {
       this.firstFrameMarked = true;
       performance.mark('seataxi-first-frame');
@@ -1386,7 +1417,7 @@ export class StreamWorld implements HeightSampler {
     for (const name of LAYER_ORDER) {
       if (!opened.header.layers[name]) continue;
       push(`decode ${name}`, () => {
-        const layer = decodeTileLayer(opened, name);
+        const layer = decodeTileLayer(opened, name, this.lodAngle > 0);
         if (layer) stage.data[name] = layer;
       });
     }
@@ -1543,6 +1574,8 @@ export class StreamWorld implements HeightSampler {
       verts += p.pos.length / 3;
       indices += p.idx.length;
     }
+    const full = indices;
+    indices += parts[0].lod?.idx.length ?? 0;
     return {
       stage, parts, layer, facade, bases,
       pos: new Float32Array(verts * 3),
@@ -1551,7 +1584,7 @@ export class StreamWorld implements HeightSampler {
       attr: facade ? new Uint16Array(verts * 4) : null,
       normal: new Float32Array(verts * 3),
       idx: verts <= 65535 ? new Uint16Array(indices) : new Uint32Array(indices),
-      verts, indices,
+      verts, indices, full,
       vAt: 0, pAt: 0, pv: 0,
       iAt: 0, ipAt: 0, pi: 0,
       tAt: 0, nAt: 0, bAt: 0, rAt: 0,
@@ -1572,7 +1605,7 @@ export class StreamWorld implements HeightSampler {
       this.copySolidIndices(b);
       return true;
     }
-    if (b.tAt < b.indices / 3) {
+    if (b.tAt < b.full / 3) {
       this.addSolidNormals(b);
       return true;
     }
@@ -1613,16 +1646,18 @@ export class StreamWorld implements HeightSampler {
 
   private copySolidIndices(b: SolidBuild) {
     const end = Math.min(b.iAt + SOLID_VERT_SLICE * 3, b.indices);
-    while (b.iAt < end && b.ipAt < b.parts.length) {
-      const p = b.parts[b.ipAt];
-      if (b.pi >= p.idx.length) {
+    while (b.iAt < end) {
+      // Past the last part: the first part's simplified triangles, over its own vertices.
+      const lod = b.ipAt === b.parts.length;
+      const src = lod ? b.parts[0].lod!.idx : b.parts[b.ipAt].idx;
+      if (b.pi >= src.length) {
         b.ipAt++;
         b.pi = 0;
         continue;
       }
-      const n = Math.min(end - b.iAt, p.idx.length - b.pi);
-      const base = b.bases[b.ipAt];
-      for (let k = 0; k < n; k++) b.idx[b.iAt + k] = p.idx[b.pi + k] + base;
+      const n = Math.min(end - b.iAt, src.length - b.pi);
+      const base = lod ? 0 : b.bases[b.ipAt];
+      for (let k = 0; k < n; k++) b.idx[b.iAt + k] = src[b.pi + k] + base;
       b.iAt += n;
       b.pi += n;
     }
@@ -1630,7 +1665,7 @@ export class StreamWorld implements HeightSampler {
 
   /** Accumulate face normals for a slice of triangles (three's planar-index weighting). */
   private addSolidNormals(b: SolidBuild) {
-    const tris = b.indices / 3;
+    const tris = b.full / 3;
     const end = Math.min(b.tAt + SOLID_TRI_SLICE, tris);
     const { pos, idx, normal } = b;
     for (let t = b.tAt; t < end; t++) {
@@ -1748,8 +1783,36 @@ export class StreamWorld implements HeightSampler {
     if (name === 'buildings') mesh.customDepthMaterial = BUILDING_DEPTH;
     mesh.receiveShadow = true;
     mesh.matrixAutoUpdate = false;
+    // The merge's index buffer ends with the buildings' simplified triangles (startSolid): the
+    // full mesh draws without them; toggleTileLods swaps in the range that skips the full buildings.
+    const lod = name === 'buildings' ? stage.data.buildings?.lod : undefined;
+    if (lod) {
+      const full = geo.index!.count - lod.idx.length;
+      const from = stage.data.buildings!.idx.length;
+      geo.setDrawRange(0, full);
+      this.tileLods.set(mesh, { from, full, count: full - from + lod.idx.length, error: lod.error, far: false });
+    }
     this.scene.add(mesh);
     stage.meshes.push(mesh);
+  }
+
+  /**
+   * Per tile, the buildings' simplified triangles where their error bound subtends less than the
+   * tier's lodAngle (about a pixel) from the camera; the full mesh elsewhere and on a tier without
+   * them. Released meshes drop out here.
+   */
+  private toggleTileLods(camera: THREE.Vector3) {
+    for (const [mesh, lod] of this.tileLods) {
+      if (!mesh.parent) {
+        this.tileLods.delete(mesh);
+        continue;
+      }
+      const far = this.lodAngle > 0 && mesh.geometry.boundingBox!.distanceToPoint(camera) * this.lodAngle > lod.error;
+      if (far === lod.far) continue;
+      lod.far = far;
+      if (far) mesh.geometry.setDrawRange(lod.from, lod.count);
+      else mesh.geometry.setDrawRange(0, lod.full);
+    }
   }
 
   /** Give a tile with traced signs its own building material, bound to its art page. */
@@ -1793,13 +1856,15 @@ export class StreamWorld implements HeightSampler {
 
   /**
    * Smaller rings and a shorter decode slice for a phone (see RenderTier): fewer tiles resident,
-   * less main-thread work per frame; and the terrain's coarser LOD distances scaled (TerrainBuild.lod),
-   * live chunks included.
+   * less main-thread work per frame; the terrain's coarser LOD distances scaled (TerrainBuild.lod),
+   * live chunks included; and the angle (rad, about a pixel) past which tiles draw their simplified
+   * copies (toggleTileLods; 0: never, and streamed tiles skip decoding them).
    */
-  setBudget(loadRadius: number, unloadRadius: number, decodeMs: number, terrainLodScale: number) {
+  setBudget(loadRadius: number, unloadRadius: number, decodeMs: number, terrainLodScale: number, lodAngle: number) {
     this.loadRadius = loadRadius;
     this.unloadRadius = unloadRadius;
     this.decodeMs = decodeMs;
+    this.lodAngle = lodAngle;
     const rescale = terrainLodScale / this.terrainLodScale;
     this.terrainLodScale = terrainLodScale;
     if (rescale !== 1) for (const part of this.parts.values()) for (const level of part.lod.levels.slice(2)) level.distance *= rescale;

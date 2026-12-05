@@ -194,9 +194,10 @@ export interface RenderTier {
   houseRange: number;
   blockRange: number;
   /**
-   * The angle (rad) the far field's simplified ground and horizon may stray by, about one pixel
-   * of this tier's canvas: past the distance where their build error subtends it, they replace
-   * the full meshes. 0 keeps the full meshes everywhere.
+   * The angle (rad) the far field's simplified ground and horizon, and the stream tiles' simplified
+   * buildings, decks and lane paint, may stray by: about one pixel of this tier's canvas. Past the
+   * distance where their build error subtends it, they replace the full meshes. 0 keeps the full
+   * meshes everywhere.
    */
   farLodAngle: number;
   /** Terrain chunks drop to their 8 m and 16 m grids (coarse chunks: 32 m) at the build's distances times this. */
