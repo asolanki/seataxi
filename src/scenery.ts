@@ -51,6 +51,7 @@ export class Scenery {
   private shadowRange = PROP_SHADOW_RANGE;
 
   constructor(gradient: THREE.Texture) {
+    this.group.matrixAutoUpdate = false; // never moves
     this.glow = flatMaterial(gradient);
     this.materials = {
       trunk: new THREE.MeshLambertMaterial({ color: '#4a3a2c' }),

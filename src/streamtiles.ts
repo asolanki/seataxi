@@ -664,10 +664,17 @@ class TerrainBuild {
       m.receiveShadow = true;
       lod.addLevel(m, this.lods[i][1]);
     }
-    // LOD distances are measured from the chunk's center.
+    // LOD distances are measured from the chunk's center. The chunk never moves: its matrices are
+    // set here once instead of being recomposed every frame.
     const center = box.getCenter(new THREE.Vector3());
     lod.position.copy(center);
-    for (const level of lod.levels) level.object.position.copy(center).negate();
+    lod.updateMatrix();
+    lod.matrixAutoUpdate = false;
+    for (const level of lod.levels) {
+      level.object.position.copy(center).negate();
+      level.object.updateMatrix();
+      level.object.matrixAutoUpdate = false;
+    }
     return lod;
   }
 }

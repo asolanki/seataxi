@@ -1,4 +1,4 @@
-import { clamp01, Nodes } from './nodes';
+import { clamp01, glide, Nodes } from './nodes';
 
 /**
  * The motor: what an EV's drivetrain sounds like from inside and just outside the car. A low,
@@ -105,17 +105,17 @@ export class Motor {
     const load = Math.min(1, effort);
 
     const note = Math.min(NOTE_HI * OVER_REV, (NOTE_LO + ((NOTE_HI - NOTE_LO) * v) / TOP_SPIN) * (1 + LOAD_BEND * load));
-    this.pitch.offset.setTargetAtTime(note, t, SPOOL);
+    glide(this.pitch.offset, note, t, SPOOL);
 
     const comp = Math.min(LEVEL_COMP_MAX, Math.max(LEVEL_COMP_MIN, (note / LEVEL_REF_HZ) ** -LEVEL_COMP));
     const rolling = clamp01(v / ROLL_SPEED);
     const drive = LEVEL_COAST + (1 - LEVEL_COAST) * effort + LEVEL_REGEN * s.regen;
-    this.level.gain.setTargetAtTime(comp * (LEVEL_REST + (1 - LEVEL_REST) * rolling) * drive, t, SMOOTH);
+    glide(this.level.gain, comp * (LEVEL_REST + (1 - LEVEL_REST) * rolling) * drive, t, SMOOTH);
     const cutoff = Math.max(CUTOFF_HZ, note * CUTOFF_HARMONIC) + CUTOFF_LOAD_HZ * load;
-    this.lowpassA.frequency.setTargetAtTime(cutoff, t, SMOOTH);
-    this.lowpassB.frequency.setTargetAtTime(cutoff, t, SMOOTH);
-    this.rippleDepth.gain.setTargetAtTime(RIPPLE + RIPPLE_LOAD * load, t, SMOOTH * 2);
+    glide(this.lowpassA.frequency, cutoff, t, SMOOTH);
+    glide(this.lowpassB.frequency, cutoff, t, SMOOTH);
+    glide(this.rippleDepth.gain, RIPPLE + RIPPLE_LOAD * load, t, SMOOTH * 2);
     const whine = WHINE_LEVEL * comp * clamp01(v / WHINE_FADE_SPEED) * (0.6 + 0.4 * load) * (1 + (WHINE_REGEN - 1) * s.regen);
-    this.whine.gain.setTargetAtTime(whine, t, SMOOTH);
+    glide(this.whine.gain, whine, t, SMOOTH);
   }
 }

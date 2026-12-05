@@ -1,4 +1,4 @@
-import { clamp01, NOISE_SECONDS, Nodes } from './nodes';
+import { clamp01, glide, NOISE_SECONDS, Nodes } from './nodes';
 
 /**
  * OVERRIDE boost. The motor carries it (it takes the boost as effort past full throttle: a stronger
@@ -29,8 +29,8 @@ export class Boost {
   }
 
   update(t: number, boosting: boolean, speed: number): void {
-    this.gain.gain.setTargetAtTime(boosting ? 1 : 0, t, boosting ? ATTACK : RELEASE);
+    glide(this.gain.gain, boosting ? 1 : 0, t, boosting ? ATTACK : RELEASE);
     const f = clamp01(speed / RUSH_TOP_SPEED);
-    this.band.frequency.setTargetAtTime(RUSH_HZ_LO + (RUSH_HZ_HI - RUSH_HZ_LO) * f, t, SMOOTH);
+    glide(this.band.frequency, RUSH_HZ_LO + (RUSH_HZ_HI - RUSH_HZ_LO) * f, t, SMOOTH);
   }
 }

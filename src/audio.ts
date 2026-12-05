@@ -1,7 +1,7 @@
 import { Boost } from './audio/boost';
 import { Impacts, type ImpactKind } from './audio/impacts';
 import { Motor, type MotorState } from './audio/motor';
-import { clamp01, dispose, Nodes } from './audio/nodes';
+import { clamp01, dispose, glide, Nodes } from './audio/nodes';
 import { Road, type RoadState } from './audio/road';
 
 /**
@@ -158,7 +158,7 @@ export class CarAudio {
     rs.wet = s.wet;
     this.road.update(t, dt, rs);
     this.boost.update(t, boosting, speed);
-    this.roadBus.gain.setTargetAtTime(ROAD_BUS * (boosting ? BOOST_DUCK : 1) * (airborne ? AIR_WIND : 1), t, 0.1);
+    glide(this.roadBus.gain, ROAD_BUS * (boosting ? BOOST_DUCK : 1) * (airborne ? AIR_WIND : 1), t, 0.1);
   }
 
   /** A collision: strength 0..1, by what was hit (a bare call is a wall). */
