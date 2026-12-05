@@ -109,6 +109,7 @@ function seaSkirt(): THREE.Mesh {
 export function createFarField(layer: PackedLayerMeta, bin: ArrayBuffer, gradient: THREE.Texture) {
   const group = new THREE.Group();
   group.name = 'farfield';
+  group.matrixAutoUpdate = false; // never moves
   const material = layerMaterial(layer, gradient);
   const words = unitWords(bin, layer);
   const bounds = unitBounds(bin, layer);

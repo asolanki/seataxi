@@ -1,4 +1,4 @@
-import { clamp01, NOISE_SECONDS, Nodes, Rng } from './nodes';
+import { clamp01, glide, NOISE_SECONDS, Nodes, Rng } from './nodes';
 
 /**
  * Everything the road and the air make: tire roar and rumble, wind (with slow gusts), thumps over
@@ -139,15 +139,15 @@ export class Road {
     const f = clamp01(speed / TOP_SPEED);
     const on = s.grounded ? 1 : 0;
 
-    this.tireBand.frequency.setTargetAtTime(TIRE_HZ_LO + (TIRE_HZ_HI - TIRE_HZ_LO) * f, t, SMOOTH * 2);
-    this.tireGain.gain.setTargetAtTime(on * TIRE_GAIN * f, t, SMOOTH);
-    this.rumbleGain.gain.setTargetAtTime(on * RUMBLE_GAIN * f ** 0.8, t, SMOOTH);
+    glide(this.tireBand.frequency, TIRE_HZ_LO + (TIRE_HZ_HI - TIRE_HZ_LO) * f, t, SMOOTH * 2);
+    glide(this.tireGain.gain, on * TIRE_GAIN * f, t, SMOOTH);
+    glide(this.rumbleGain.gain, on * RUMBLE_GAIN * f ** 0.8, t, SMOOTH);
     const wind = WIND_GAIN * f * f;
-    this.windBand.frequency.setTargetAtTime(WIND_HZ_LO + (WIND_HZ_HI - WIND_HZ_LO) * f, t, SMOOTH * 2);
-    this.windGain.gain.setTargetAtTime(wind, t, SMOOTH);
-    this.gustDepth.gain.setTargetAtTime(wind * GUST_DEPTH, t, SMOOTH * 4);
-    this.rainGain.gain.setTargetAtTime(RAIN_GAIN * s.rain, t, SMOOTH * 8);
-    this.sprayGain.gain.setTargetAtTime(on * SPRAY_GAIN * s.wet * f ** 0.8, t, SMOOTH);
+    glide(this.windBand.frequency, WIND_HZ_LO + (WIND_HZ_HI - WIND_HZ_LO) * f, t, SMOOTH * 2);
+    glide(this.windGain.gain, wind, t, SMOOTH);
+    glide(this.gustDepth.gain, wind * GUST_DEPTH, t, SMOOTH * 4);
+    glide(this.rainGain.gain, RAIN_GAIN * s.rain, t, SMOOTH * 8);
+    glide(this.sprayGain.gain, on * SPRAY_GAIN * s.wet * f ** 0.8, t, SMOOTH);
 
     // Joints: front axle now, rear axle a wheelbase later; softer at walking pace and at highway speed.
     if (s.grounded && speed > 1) {
@@ -168,11 +168,11 @@ export class Road {
 
     const slip = s.grounded ? clamp01((s.slip - SQUEAL_MIN_SLIP) / (SQUEAL_FULL_SLIP - SQUEAL_MIN_SLIP)) : 0;
     const squeal = Math.min(1, slip * (s.drifting ? SQUEAL_DRIFT_BOOST : 1)) * SQUEAL_GAIN;
-    this.squealGain.gain.setTargetAtTime(squeal, t, squeal > this.squealGain.gain.value ? SQUEAL_ATTACK : SQUEAL_RELEASE);
+    glide(this.squealGain.gain, squeal, t, squeal > this.squealGain.gain.value ? SQUEAL_ATTACK : SQUEAL_RELEASE);
     const bend = 1 + SQUEAL_BEND * Math.max(0, s.slip);
-    this.squealA.frequency.setTargetAtTime(SQUEAL_HZ_A * bend, t, SMOOTH);
-    this.squealB.frequency.setTargetAtTime(SQUEAL_HZ_B * bend, t, SMOOTH);
+    glide(this.squealA.frequency, SQUEAL_HZ_A * bend, t, SMOOTH);
+    glide(this.squealB.frequency, SQUEAL_HZ_B * bend, t, SMOOTH);
 
-    this.scrapeGain.gain.setTargetAtTime(SCRAPE_GAIN * clamp01(s.scrape) * (0.35 + 0.65 * clamp01(speed / 15)), t, 0.03);
+    glide(this.scrapeGain.gain, SCRAPE_GAIN * clamp01(s.scrape) * (0.35 + 0.65 * clamp01(speed / 15)), t, 0.03);
   }
 }

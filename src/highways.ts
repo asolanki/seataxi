@@ -93,6 +93,7 @@ function drawSignAtlas(signs: RegionSignData[]): { canvas: HTMLCanvasElement; sl
 function signGroup(signs: RegionSignData[], anisotropy: number): THREE.Group {
   const group = new THREE.Group();
   group.name = 'region-signs';
+  group.matrixAutoUpdate = false; // never moves
   if (!signs.length) return group;
   const { canvas, slots } = drawSignAtlas(signs);
   const texture = new THREE.CanvasTexture(canvas);
@@ -208,6 +209,7 @@ export function regionStandIns(meta: RegionMeta, gradient: THREE.Texture): THREE
 function lampGroup(lamps: RegionLampData[], gradient: THREE.Texture): { group: THREE.Group; luminaire: THREE.MeshToonMaterial } {
   const group = new THREE.Group();
   group.name = 'region-lamps';
+  group.matrixAutoUpdate = false; // never moves
   const poleGeo = mergeGeometries([
     new THREE.CylinderGeometry(0.11, 0.17, 10.4, 6).translate(0, 5.2, 0),
     new THREE.CylinderGeometry(0.06, 0.06, 2.4, 5).rotateX(Math.PI / 2 - 0.12).translate(0, 10.5, 1.15),
@@ -253,6 +255,7 @@ export function createRegion(
 ): { group: THREE.Group; steps: Generator<void>; update(camera: THREE.Vector3): void } {
   const group = new THREE.Group();
   group.name = 'region';
+  group.matrixAutoUpdate = false; // never moves
   scene.add(group);
   const units = new UnitMeshes();
   const lamps = lampGroup(meta.lamps, gradient);

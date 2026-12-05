@@ -96,6 +96,7 @@ function bladeMesh(signs: SignData[], atlas: SignAtlas, pixels: Uint8Array, anis
 /** Posts now; the blades join the group once the atlas bytes arrive. */
 export function buildSigns(signs: SignData[], atlas: SignAtlas, pixels: Promise<ArrayBuffer>, anisotropy: number): THREE.Group {
   const group = new THREE.Group();
+  group.matrixAutoUpdate = false; // never moves
   pixels
     .then((buffer) => group.add(bladeMesh(signs, atlas, new Uint8Array(buffer), anisotropy)))
     .catch((error) => console.warn('SeaTaxi: street sign atlas failed to load', error));

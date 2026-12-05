@@ -10,6 +10,7 @@
     "typecheck": "tsc && tsc -p scripts && tsc -p worker",
     "preview": "vite preview",
     "check:daily": "tsx scripts/daily-check.ts",
+    "bench": "tsx scripts/bench/bench.ts",
     "storefronts": "tsx scripts/storefronts.ts",
     "storefronts:svg": "tsx scripts/storefront-svg.ts",
     "map:fetch": "tsx scripts/fetch-data.ts",

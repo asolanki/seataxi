@@ -15,6 +15,25 @@ export function dispose(src: AudioScheduledSourceNode, when: number, chain: Audi
 
 export const clamp01 = (x: number): number => Math.min(1, Math.max(0, x));
 
+/** The last target each steered param was sent (see `glide`). */
+const targets = new WeakMap<AudioParam, { value: number; timeConstant: number }>();
+
+/**
+ * `param.setTargetAtTime(value, t, timeConstant)`, skipped when the param's last target was this
+ * same value and time constant: the curve it is on already heads there, so the sound is the same,
+ * and each call is an automation event the audio thread must take in (about a millisecond a frame
+ * for the drive sound on a phone). Only for params nothing else schedules events on.
+ */
+export function glide(param: AudioParam, value: number, t: number, timeConstant: number): void {
+  const last = targets.get(param);
+  if (last && last.value === value && last.timeConstant === timeConstant) return;
+  param.setTargetAtTime(value, t, timeConstant);
+  if (last) {
+    last.value = value;
+    last.timeConstant = timeConstant;
+  } else targets.set(param, { value, timeConstant });
+}
+
 /** Small fast PRNG (mulberry32): deterministic, allocation-free. */
 export class Rng {
   constructor(private s: number) {}

@@ -67,6 +67,9 @@ renderer.shadowMap.type = THREE.PCFShadowMap;
 document.body.prepend(renderer.domElement);
 
 const scene = new THREE.Scene();
+// The scene root never moves. With its matrix auto-updating, every frame re-derived the world matrix
+// of all ~3,000 objects under it; the static parts (tiles, props, far field, region) now keep theirs.
+scene.matrixAutoUpdate = false;
 // Clear autumn afternoon: low sun from the southwest over the Sound, haze toward the horizon.
 const HORIZON = new THREE.Color('#d9e3ea');
 scene.background = HORIZON;
@@ -100,9 +103,19 @@ scene.add(sky.group);
 
 const physics = new RAPIER.World({ x: 0, y: -GRAVITY, z: 0 });
 physics.timestep = STEP;
+/**
+ * One physics step. `World.step` follows every step by walking all body and collider handles
+ * through the WASM boundary to re-sync its JS handle maps (≈1.5 ms a step on a phone with the
+ * city's colliders in). Those maps already track every body and collider, because the game only
+ * adds and removes them through the World's create/remove calls, so the pipeline steps alone.
+ */
+const stepPhysics = () => physics.physicsPipeline.step(
+  physics.gravity, physics.integrationParameters, physics.islands, physics.broadPhase, physics.narrowPhase,
+  physics.bodies, physics.colliders, physics.softBodies, physics.impulseJoints, physics.multibodyJoints, physics.ccdSolver,
+);
 const world = buildMap(scene, physics, gradient, renderer, map, SUN_DIR, HORIZON);
 // One empty step registers the static map with scene queries before the car raycasts for ground.
-physics.step();
+stepPhysics();
 const { spawn } = map.meta;
 const car = new Car(physics, scene, gradient, { position: new THREE.Vector3(spawn.x, 1000, spawn.z), yaw: spawn.yaw });
 /** The taxi's shadow casters and their size (m across): a phone keeps only the big ones (see RenderTier.shadowMinPart). */
@@ -1095,7 +1108,7 @@ renderer.setAnimationLoop((now) => {
       stunts.noteReset();
     }
     car.step(STEP, drive);
-    physics.step();
+    stepPhysics();
     accumulator -= STEP;
   }
   car.sync(accumulator / STEP);
@@ -1223,4 +1236,6 @@ renderer.setAnimationLoop((now) => {
   }
 });
 
-if (import.meta.env.DEV) Object.assign(window, { __game: { car, physics, scene, camera, renderer, post, sun, game, router, minimap, audio, stunts, override, streets, surroundings, world, map, gradient, streetLife, traffic, weather, encampments, sitters, profiler, resolution, challenges, fly, input, setFreeCam, setTimeOfDay, applyTier, DESKTOP_TIER, PHONE_TIER } });
+/** Benchmarks (scripts/bench) restart the loop's clock so a drive starts from the same step phase every run. */
+const restartClock = (t: number) => { last = t; accumulator = 0; effectTime = 0; };
+if (import.meta.env.DEV) Object.assign(window, { __game: { car, physics, scene, camera, renderer, post, sun, game, router, minimap, audio, stunts, override, streets, surroundings, world, map, gradient, streetLife, traffic, weather, encampments, sitters, profiler, resolution, challenges, fly, input, setFreeCam, setTimeOfDay, applyTier, restartClock, DESKTOP_TIER, PHONE_TIER } });
