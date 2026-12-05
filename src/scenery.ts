@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { flatMaterial } from './materials';
+import { flatMaterial, instancedDepth } from './materials';
 import { releaseOnUpload } from './meshpack';
 import { coloured, sceneryTemplates, SCENERY_CELL, type SceneryView, type Template, type TemplateKind } from './scenerykit';
 import { viewOf } from './tables';
@@ -16,6 +16,8 @@ const TREE_LOD_RANGE = 420;
 
 const LAMP_GLOW = new THREE.Color('#ffc978'); // sodium-ish warm white
 const LAMP_GLOW_INTENSITY = 1.6;
+/** Distances are a few ulps off; a camera this close to a band edge re-checks every frame. */
+const BAND_EPSILON = 1e-6;
 
 /** One instanced draw of a cell. */
 interface Draw {
@@ -37,7 +39,8 @@ interface Cell {
  * (scripts/lib/scenery.ts): per 300 m prop cell, one instanced draw per template with the build's
  * matrices uploaded as they are. Cells arrive and leave with the stream tile holding their centre.
  * Cells beyond PROP_RANGE switch off, casters stop casting past the shadow range, and canopy swaps
- * to a cheap silhouette away from the car.
+ * to a cheap silhouette away from the car. Cells are only re-placed when the camera may have
+ * crossed one of those bands.
  */
 export class Scenery {
   readonly group = new THREE.Group();
@@ -49,6 +52,10 @@ export class Scenery {
   private readonly byTile = new Map<string, Cell[]>();
   /** Props farther than this from the taxi stop casting shadows (the shadow box is smaller on phones). */
   private shadowRange = PROP_SHADOW_RANGE;
+  /** Where the cells were last placed, and how far the camera may move from there before any cell changes band. */
+  private atX = 0;
+  private atZ = 0;
+  private slack = -1;
 
   constructor(gradient: THREE.Texture) {
     this.group.matrixAutoUpdate = false; // never moves
@@ -94,6 +101,7 @@ export class Scenery {
           const mesh = new THREE.InstancedMesh(template.fine, this.materials[template.kind], 0);
           mesh.instanceMatrix = instanceMatrix;
           mesh.instanceColor = instanceColor;
+          mesh.customDepthMaterial = instancedDepth(mesh);
           mesh.count = count;
           mesh.boundingSphere = bounds;
           mesh.castShadow = template.kind !== 'glow';
@@ -107,6 +115,7 @@ export class Scenery {
       this.cells.push(cell);
     }
     this.byTile.set(tile, cells);
+    this.slack = -1; // new cells draw fine and casting until the next update places them
   }
 
   /** Drop a released tile's cells and their GPU instance buffers (the templates stay). */
@@ -123,10 +132,19 @@ export class Scenery {
     }
   }
 
+  /**
+   * Place every cell by its distance from the camera. Each band edge is a 1-Lipschitz distance, so
+   * while the camera stays within the nearest edge's slack of the last placement no cell can change
+   * band, and the frame skips the loop.
+   */
   update(camera: THREE.Vector3) {
+    if (Math.hypot(camera.x - this.atX, camera.z - this.atZ) < this.slack) return;
     const half = SCENERY_CELL / 2;
+    let slack = Infinity;
     for (const cell of this.cells) {
-      if (Math.hypot(cell.x - camera.x, cell.z - camera.z) >= PROP_RANGE) {
+      const centre = Math.hypot(cell.x - camera.x, cell.z - camera.z);
+      if (centre >= PROP_RANGE) {
+        slack = Math.min(slack, centre - PROP_RANGE);
         if (cell.shown) {
           cell.shown = false;
           for (const d of cell.draws) d.mesh.visible = false;
@@ -137,6 +155,7 @@ export class Scenery {
       const dx = Math.max(Math.abs(cell.x - camera.x) - half, 0);
       const dz = Math.max(Math.abs(cell.z - camera.z) - half, 0);
       const near = Math.hypot(dx, dz);
+      slack = Math.min(slack, PROP_RANGE - centre, Math.abs(near - TREE_LOD_RANGE), Math.abs(near - this.shadowRange));
       const lod = near > TREE_LOD_RANGE;
       const cast = near < this.shadowRange;
       for (const d of cell.draws) {
@@ -149,6 +168,9 @@ export class Scenery {
         if (d.mesh.castShadow !== casting) d.mesh.castShadow = casting;
       }
     }
+    this.atX = camera.x;
+    this.atZ = camera.z;
+    this.slack = slack - BAND_EPSILON;
   }
 
   /** 0 = day, 1 = night: the luminaire glass glows. */
@@ -157,6 +179,8 @@ export class Scenery {
   }
 
   setShadowRange(m: number) {
+    if (m === this.shadowRange) return;
     this.shadowRange = m;
+    this.slack = -1;
   }
 }
