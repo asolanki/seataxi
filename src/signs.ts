@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { instancedDepth } from './materials';
 
 /** One corner post; each blade runs parallel to its street (yaw = atan2(dx, dz) of the street). */
 export interface SignData {
@@ -109,6 +110,7 @@ export function buildSigns(signs: SignData[], atlas: SignAtlas, pixels: Promise<
   const m = new THREE.Matrix4();
   signs.forEach((s, i) => poles.setMatrixAt(i, m.makeTranslation(s.x, s.y, s.z)));
   poles.castShadow = true;
+  poles.customDepthMaterial = instancedDepth(poles);
   group.add(poles);
   return group;
 }

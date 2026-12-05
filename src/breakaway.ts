@@ -1,6 +1,7 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { DEBRIS_GROUPS } from './car';
+import { instancedDepth } from './materials';
 
 /**
  * Street furniture the taxi knocks over. The standing prop is hidden where the scenery drew it,
@@ -90,6 +91,7 @@ export class Breakaway {
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.mesh.frustumCulled = false;
     this.mesh.castShadow = true;
+    this.mesh.customDepthMaterial = instancedDepth(this.mesh);
     this.mesh.count = 0;
     this.mesh.name = 'breakaway-debris';
     scene.add(this.mesh);

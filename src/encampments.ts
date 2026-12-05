@@ -1,5 +1,6 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
+import { instancedDepth } from './materials';
 
 /**
  * Where people live outside: tents and tarps on the sidewalks under I-5, by City Hall Park and on
@@ -94,6 +95,7 @@ export class Encampments {
       mesh.receiveShadow = true;
       mesh.name = `encampment-${kind}`;
       mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(capacity * 3), 3);
+      mesh.customDepthMaterial = instancedDepth(mesh);
       this.meshes.set(kind, mesh);
       scene.add(mesh);
     }
