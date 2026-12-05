@@ -54,10 +54,20 @@ export interface Drive {
 class Cdp {
   private seq = 0;
   private readonly waiting = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void; method: string }>();
+  /** Uncaught page exceptions, newest last (reported when a wait times out). */
+  readonly errors: string[] = [];
 
   private constructor(private readonly ws: WebSocket) {
     ws.addEventListener('message', (e) => {
-      const msg = JSON.parse(String(e.data)) as { id?: number; result?: unknown; error?: { message: string } };
+      const msg = JSON.parse(String(e.data)) as {
+        id?: number; result?: unknown; error?: { message: string };
+        method?: string; params?: { exceptionDetails?: { text: string; exception?: { description?: string } } };
+      };
+      if (msg.method === 'Runtime.exceptionThrown') {
+        const d = msg.params!.exceptionDetails!;
+        this.errors.push((d.exception?.description ?? d.text).slice(0, 500));
+        return;
+      }
       const w = msg.id === undefined ? undefined : this.waiting.get(msg.id);
       if (!w) return;
       this.waiting.delete(msg.id!);
@@ -107,11 +117,14 @@ class Tab {
 
   async until(expression: string, timeoutMs: number, what: string) {
     const end = Date.now() + timeoutMs;
-    while (Date.now() < end) {
+    const errors = this.cdp.errors.length;
+    // A frame that throws every time never gets there: stop after a burst of page exceptions.
+    while (Date.now() < end && this.cdp.errors.length - errors < 50) {
       if (await this.eval<boolean>(expression).catch(() => false)) return;
       await sleep(500);
     }
-    throw new Error(`timed out waiting for ${what}`);
+    const state = await this.eval<unknown>('window.__game && { stream: (({ loaded, pending, inflight, gate, center }) => ({ loaded, pending, inflight, gate, center }))(__game.world.streamStats()), deferred: performance.getEntriesByName("seataxi-deferred-done").length > 0 }').catch(() => null);
+    throw new Error(`timed out waiting for ${what}: ${JSON.stringify(state)}; page errors: ${this.cdp.errors.slice(errors).slice(-3).join(' | ') || 'none'}`);
   }
 }
 
@@ -152,6 +165,9 @@ async function drive(tab: Tab, url: string, tier: TierName, spot: string, run: n
   await tab.send('Emulation.setTouchEmulationEnabled', { enabled: t.touch, maxTouchPoints: t.touch ? 5 : 1 });
   await tab.send('Page.navigate', { url });
   await tab.until('!!window.__bench && !!window.__game && performance.getEntriesByName("seataxi-first-frame").length > 0', 240_000, 'the first frame');
+  // Move the taxi only once the spawn ring, region and far field are in: a move before that
+  // livelocks the stream on origin/main (StreamWorld.waitForArea re-pins the focus to the spawn).
+  await tab.until('performance.getEntriesByName("seataxi-deferred-done").length > 0', 240_000, 'the deferred region and far field');
   await tab.eval(`__bench.place(${JSON.stringify(spot)})`);
   await tab.until('__bench.settled()', 240_000, `the ${spot} tiles`);
   // A few more seconds for the last colliders and shader links to land.

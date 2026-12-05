@@ -87,7 +87,10 @@ function fnv(h: number, s: string) {
   return h >>> 0;
 }
 
-/** Follows a polyline with pure pursuit; slows for the corners ahead; backs out when stuck. */
+/**
+ * Follows a polyline with pure pursuit; slows for the corners and the traffic ahead; backs out when
+ * wedged. Cheap by design: it runs inside the measured physics section every step.
+ */
 class Driver {
   private readonly xs: Float64Array;
   private readonly zs: Float64Array;
@@ -95,11 +98,16 @@ class Driver {
   readonly length: number;
   s = 0;
   private seg = 0;
+  /** Where the last arc-length lookup landed: lookups stay near the taxi, so they start there. */
+  private hint = 0;
   private stuck = 0;
   private reversing = 0;
+  /** Seconds spent held up by traffic; a car that never moves is passed after a while. */
+  private waiting = 0;
+  private passing = 0;
   recoveries = 0;
 
-  constructor(points: [number, number][], private readonly vmax: number) {
+  constructor(points: [number, number][], private readonly vmax: number, private readonly traffic: AgentPools<Agent>) {
     const n = points.length;
     this.xs = new Float64Array(n);
     this.zs = new Float64Array(n);
@@ -114,8 +122,10 @@ class Driver {
 
   /** Segment index holding arc length `s`. */
   private segAt(s: number) {
-    let i = 0;
+    let i = this.hint;
+    while (i > 0 && this.cum[i] > s) i--;
     while (i < this.cum.length - 2 && this.cum[i + 1] < s) i++;
+    this.hint = i;
     return i;
   }
 
@@ -186,6 +196,25 @@ class Driver {
       target = Math.min(target, Math.sqrt(corner * corner + 6 * d));
     }
     target = Math.max(4, target);
+    // Traffic in the lane ahead: stop a car length behind it (≈3 m/s² from here).
+    if (this.passing > 0) this.passing -= STEP;
+    else {
+      const { pools, live } = this.traffic;
+      for (let a = 0; a < pools.length; a++) {
+        for (let i = 0; i < live[a]; i++) {
+          const o = pools[a][i];
+          const ox = o.x! - p.x, oz = o.z! - p.z;
+          const along = ox * fx + oz * fz;
+          if (along < 2 || along > 45 || Math.abs(ox * fz - oz * fx) > 2.2) continue;
+          target = Math.min(target, Math.sqrt(6 * Math.max(0, along - 7)));
+        }
+      }
+      this.waiting = target < 1 ? this.waiting + STEP : 0;
+      if (this.waiting > 10) {
+        this.waiting = 0;
+        this.passing = 3;
+      }
+    }
     if (speed < target) input.throttle = Math.min(1, (target - speed) * 0.5);
     else if (speed > target + 1) input.brake = Math.min(1, (speed - target) * 0.3);
     // Wedged (a wall, a bus): back out for a second and a half.
@@ -392,7 +421,7 @@ function start(seconds: number, seed = 20261204) {
   game.weather.set(FREE_DRIVE_WEATHER);
   game.streetLife.setMix(CROWD);
   game.traffic.setMix(TRAFFIC);
-  driver = new Driver(path, SPOTS[spotName].vmax);
+  driver = new Driver(path, SPOTS[spotName].vmax, game.traffic as unknown as AgentPools<Agent>);
   game.input.read = () => driver!.read(game.car);
   frozen = false;
   frames = 0;
