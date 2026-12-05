@@ -389,7 +389,11 @@ function hook(game: Game) {
         log.trace.push([frames, Math.round(c.x * 1e3) / 1e3, Math.round(c.z * 1e3) / 1e3, live(game.traffic), live(game.streetLife), draws]);
       }
       frames++;
-      if (realtime ? performance.now() >= deadline : frames >= target) stop();
+      if (realtime ? performance.now() >= deadline : frames >= target) {
+        // Still inside the frame's task: the canvas holds what this frame drew.
+        if (shoot) shot = game.renderer.domElement.toDataURL('image/png');
+        stop();
+      }
     }
     lastStats = p.stats;
     for (const k in cur) cur[k] = 0;
@@ -542,8 +546,11 @@ function settled() {
   return performance.getEntriesByName('seataxi-deferred-done').length > 0 && s.pending === 0 && s.inflight === 0 && !s.gate;
 }
 
-/** Start the drive: `seconds` of game time from the spot, seeded; in real time, `seconds` of wall time. */
-function start(seconds: number, seed = 20261204, real = false) {
+/**
+ * Start the drive: `seconds` of game time from the spot, seeded; in real time, `seconds` of wall
+ * time. `withShot` keeps the canvas of the drive's last frame (fixed step: the same frame every run).
+ */
+function start(seconds: number, seed = 20261204, real = false, withShot = false) {
   const game = g!;
   rng = seeded(seed);
   pose(startNode);
@@ -570,6 +577,8 @@ function start(seconds: number, seed = 20261204, real = false) {
   log = { cpu: [], sections: {}, calls: [], triangles: [], gpu: [], passes, interval: [], steps: [], trace: [] };
   draws = 0;
   realtime = real;
+  shoot = withShot;
+  shot = null;
   if (real) {
     tick = null;
     restartPending = true;
@@ -582,6 +591,8 @@ function start(seconds: number, seed = 20261204, real = false) {
 }
 
 let finished: BenchResult | null = null;
+let shoot = false;
+let shot: string | null = null;
 
 function stop() {
   finished = summary();
@@ -612,6 +623,8 @@ export interface BenchResult {
   trace: number[][];
   /** [start, duration] of each long task during the drive. */
   longTasks: [number, number][];
+  /** The last frame's canvas as a PNG data URL, when the drive was started with a shot. */
+  shot: string | null;
   fingerprint: {
     pose: number[];
     poseHash: string;
@@ -644,6 +657,7 @@ function summary(): BenchResult {
     passes: l.passes,
     trace: l.trace,
     longTasks: longTasks.slice(),
+    shot,
     fingerprint: {
       pose: pose.map(r),
       poseHash: fnv(0x811c9dc5, pose.join(',')).toString(16),
