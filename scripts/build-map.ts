@@ -1061,12 +1061,17 @@ async function main() {
   const farSink: SectionSink = (name, data) => farBin.add(name, data);
   // The horizon ring is its own layer: its 60 km extent would coarsen the far ground's own
   // Int16 quantisation past the precision its stitched inner edge needs. The two ground layers
-  // ship smooth normals; the buildings are flat-shaded in the page.
-  const farParts: [string, FarLayer, boolean, boolean][] = far
-    ? [['far', far.ground, true, true], ['farBuildings', far.buildings, false, false]]
+  // ship smooth normals; the buildings are flat-shaded in the page. The two ground layers also
+  // ship simplified units (error bound in m, last field) for a tier that can't resolve the full grid
+  // that far out (RenderTier.farLodAngle): the far ground is seen from a few hundred metres, the
+  // horizon from 7 km on. Buildings are boxes already.
+  const farParts: [string, FarLayer, boolean, boolean, number][] = far
+    ? [['far', far.ground, true, true, 2], ['farBuildings', far.buildings, false, false, 0]]
     : [];
-  if (far?.horizon) farParts.push(['farHorizon', far.horizon, false, true]);
-  const farLayers = farParts.map(([name, layer, receiveShadow, normals]) => packMeshLayer(layer, { name, receiveShadow, normals }, farSink));
+  if (far?.horizon) farParts.push(['farHorizon', far.horizon, false, true, 8]);
+  const farLayers = farParts.map(([name, layer, receiveShadow, normals, error]) =>
+    packMeshLayer(layer, { name, receiveShadow, normals, ...(error > 0 && { lod: { error } }) }, farSink));
+  console.log(`far field LOD: ${farLayers.filter((l) => l.lod).map((l) => `${l.name} keeps ${Math.round(l.lod!.share * 100)}% of its triangles within ${l.lod!.error} m`).join(', ')}`);
   // ---------- deferred highway region: own file, fetched with the far field ----------
   const regionBin = new BinWriter();
   const regionSink: SectionSink = (name, data) => regionBin.add(name, data);

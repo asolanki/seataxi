@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { flatMaterial, standIn } from './materials';
-import { UNIT_BOUNDS, UnitMeshes, decodeUnit, dequantize, unitBounds, unitGeometry, unitWords, type PackedLayerMeta } from './meshpack';
+import { UNIT_BOUNDS, UnitMeshes, decodeUnit, dequantize, lodGeometry, unitBounds, unitGeometry, unitWords, type PackedLayerMeta } from './meshpack';
 
 /**
  * Draw distances of the two building tiers the build writes (SMALL_RANGE and BIG_RANGE in
@@ -104,7 +104,8 @@ function seaSkirt(): THREE.Mesh {
  * tile, frustum-culled and switched off past its draw distance. `steps` decodes the tiles one per
  * step, so the caller spreads the layer over frames. The material uses this module's haze instead
  * of the scene fog, so distance stays readable all the way to the horizon; the ground ships smooth
- * normals, the buildings are flat-shaded.
+ * normals, the buildings are flat-shaded. A layer built with simplified units (the ground and the
+ * horizon) draws them where a tier allows it (setRanges' `lodAngle`).
  */
 export function createFarField(layer: PackedLayerMeta, bin: ArrayBuffer, gradient: THREE.Texture) {
   const group = new THREE.Group();
@@ -127,20 +128,33 @@ export function createFarField(layer: PackedLayerMeta, bin: ArrayBuffer, gradien
     for (let u = 0; u < bounds.length / UNIT_BOUNDS; u++) {
       const [x0, y0, z0, x1, y1, z1, range] = bounds.subarray(u * UNIT_BOUNDS, (u + 1) * UNIT_BOUNDS);
       const box = new THREE.Box3(new THREE.Vector3(x0, y0, z0), new THREE.Vector3(x1, y1, z1));
-      const mesh = new THREE.Mesh(unitGeometry(decodeUnit(bin, words, u), box), material);
+      const unit = decodeUnit(bin, words, u);
+      const geometry = unitGeometry(unit, box);
+      const mesh = new THREE.Mesh(geometry, material);
       mesh.receiveShadow = layer.receiveShadow;
       group.add(mesh);
-      units.add(mesh, box, range, limit(range));
+      let lod: THREE.Mesh | null = null;
+      if (unit.lod) {
+        lod = new THREE.Mesh(lodGeometry(geometry, unit.lod), material);
+        lod.receiveShadow = layer.receiveShadow;
+        group.add(lod);
+      }
+      units.add(mesh, box, range, limit(range), lod);
       yield;
     }
   }
   return {
     group,
     steps: steps(),
-    setRanges(nextHouse: number, nextBlock: number) {
+    /**
+     * The tier's reach for the house and block tiers, and the angle (rad, about a pixel) the
+     * simplified units may stray by: they take over where their error bound subtends less (0: never).
+     */
+    setRanges(nextHouse: number, nextBlock: number, lodAngle: number) {
       house = nextHouse;
       block = nextBlock;
       for (const u of units.units) u.limit = limit(u.range);
+      units.lodAt = layer.lod && lodAngle > 0 ? layer.lod.error / lodAngle : Infinity;
     },
     update(camera: THREE.Vector3) {
       // The scene fog follows the hour and the weather; the far haze tracks it, just slower.

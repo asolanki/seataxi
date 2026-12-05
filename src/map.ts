@@ -113,6 +113,10 @@ export interface WorldBudget {
   /** Far-field reach (m) of the house tier and the block tier. */
   houseRange: number;
   blockRange: number;
+  /** The angle (rad, about a pixel) the far field's simplified ground may stray by; 0 draws it in full everywhere. */
+  farLodAngle: number;
+  /** Terrain chunks switch to their coarser levels at the build's distances times this. */
+  terrainLodScale: number;
   /** How far from the taxi (m) trees and street furniture still cast shadows. */
   propShadowRange: number;
 }
@@ -363,7 +367,7 @@ export function buildMap(
   performance.mark('seataxi-scene-ready');
 
   // Low-detail land and building masses around the playable map arrive after the first frame.
-  const far: { group: THREE.Group; update(camera: THREE.Vector3): void; setRanges?(house: number, block: number): void }[] = [];
+  const far: { group: THREE.Group; update(camera: THREE.Vector3): void; setRanges?(house: number, block: number, lodAngle: number): void }[] = [];
   let budget: WorldBudget | null = null;
   let farLoad: Promise<void> | null = null;
   const deferMs = () => budget?.deferMs ?? 10;
@@ -403,7 +407,7 @@ export function buildMap(
           for (const layer of meta.far) {
             const part = createFarField(layer, bin, gradient);
             scene.add(part.group);
-            if (budget) part.setRanges(budget.houseRange, budget.blockRange);
+            if (budget) part.setRanges(budget.houseRange, budget.blockRange, budget.farLodAngle);
             far.push(part);
             await runSliced(part.steps, deferMs);
           }
@@ -427,9 +431,9 @@ export function buildMap(
   };
   const setBudget = (next: WorldBudget) => {
     budget = next;
-    stream.setBudget(next.loadRadius, next.unloadRadius, next.decodeMs);
+    stream.setBudget(next.loadRadius, next.unloadRadius, next.decodeMs, next.terrainLodScale);
     props.setShadowRange(next.propShadowRange);
-    for (const part of far) part.setRanges?.(next.houseRange, next.blockRange);
+    for (const part of far) part.setRanges?.(next.houseRange, next.blockRange, next.farLodAngle);
   };
   return {
     water,
