@@ -148,7 +148,7 @@ export interface MapRuntime {
   streamStats(): StreamStats;
   /** True when every tile overlapping (x, z) is in the world, colliders included. */
   readyAt(x: number, z: number): boolean;
-  /** Resolve when every tile within `radius` of (x, z) is resident. */
+  /** Resolve when every tile within `radius` of (x, z) is resident; it waits, it does not move the stream there. */
   waitForArea(x: number, z: number, radius?: number): Promise<void>;
   /** Smaller rings, shorter far-field reach and fewer prop shadows for a phone; call before the first frame, or any time. */
   setBudget(budget: WorldBudget): void;
@@ -371,9 +371,10 @@ export function buildMap(
     if (!meta.far && !meta.region) return Promise.resolve();
     farLoad ??= (async () => {
       // The far field is 10 MB of wire and would starve the core tiles, whose colliders the taxi
-      // needs. Let the near ring settle first, then fetch the deferred worlds.
+      // needs. Let the near ring settle first, wherever the taxi is by then (it may have been moved
+      // off the spawn), then fetch the deferred worlds.
       try {
-        await stream.waitForArea(meta.spawn.x, meta.spawn.z);
+        await stream.settled();
       } catch {
         // A failed wait only delays the far field; it must never block the core city.
       }
