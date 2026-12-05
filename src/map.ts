@@ -115,7 +115,7 @@ export interface WorldBudget {
   blockRange: number;
   /** The angle (rad, about a pixel) the far field's simplified ground may stray by; 0 draws it in full everywhere. */
   farLodAngle: number;
-  /** Terrain chunks switch to their coarser levels at the build's distances times this. */
+  /** Terrain chunks switch to their two coarsest levels at the build's distances times this. */
   terrainLodScale: number;
   /** How far from the taxi (m) trees and street furniture still cast shadows. */
   propShadowRange: number;

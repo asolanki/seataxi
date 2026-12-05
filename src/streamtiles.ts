@@ -647,8 +647,9 @@ class TerrainBuild {
 
   /**
    * Hand the finished buffers to the scene as one LOD; all levels share the vertex buffers. Each
-   * buffer drops its array once WebGL has its copy (a level's index when it is first drawn). Level
-   * distances are the build's times `scale` (a tier's terrainLodScale).
+   * buffer drops its array once WebGL has its copy (a level's index when it is first drawn). The
+   * third and later levels switch at the build's distances times `scale` (a tier's terrainLodScale);
+   * the first two keep theirs, so the chunk under the taxi is never coarser than the build makes it.
    */
   lod(material: THREE.Material, scale: number): THREE.LOD {
     const { nc, nr, grid, c0, r0, pos, col, normal } = this;
@@ -675,7 +676,7 @@ class TerrainBuild {
       geo.boundingSphere = sphere;
       const m = new THREE.Mesh(geo, material);
       m.receiveShadow = true;
-      lod.addLevel(m, this.lods[i][1] * scale);
+      lod.addLevel(m, this.lods[i][1] * (i >= 2 ? scale : 1));
     }
     // LOD distances are measured from the chunk's center. The chunk never moves: its matrices are
     // set here once instead of being recomposed every frame.
@@ -1792,7 +1793,8 @@ export class StreamWorld implements HeightSampler {
 
   /**
    * Smaller rings and a shorter decode slice for a phone (see RenderTier): fewer tiles resident,
-   * less main-thread work per frame; and the terrain's LOD distances scaled, live chunks included.
+   * less main-thread work per frame; and the terrain's coarser LOD distances scaled (TerrainBuild.lod),
+   * live chunks included.
    */
   setBudget(loadRadius: number, unloadRadius: number, decodeMs: number, terrainLodScale: number) {
     this.loadRadius = loadRadius;
@@ -1800,7 +1802,7 @@ export class StreamWorld implements HeightSampler {
     this.decodeMs = decodeMs;
     const rescale = terrainLodScale / this.terrainLodScale;
     this.terrainLodScale = terrainLodScale;
-    if (rescale !== 1) for (const part of this.parts.values()) for (const level of part.lod.levels) level.distance *= rescale;
+    if (rescale !== 1) for (const part of this.parts.values()) for (const level of part.lod.levels.slice(2)) level.distance *= rescale;
   }
 
   /**

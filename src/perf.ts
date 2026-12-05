@@ -199,7 +199,7 @@ export interface RenderTier {
    * the full meshes. 0 keeps the full meshes everywhere.
    */
   farLodAngle: number;
-  /** Terrain chunks drop to their coarser grids at the build's distances times this. */
+  /** Terrain chunks drop to their 8 m and 16 m grids (coarse chunks: 32 m) at the build's distances times this. */
   terrainLodScale: number;
   /** How far from the taxi (m) trees and street furniture still cast shadows. */
   propShadowRange: number;
@@ -235,7 +235,7 @@ export const DESKTOP_TIER: RenderTier = {
 export const PHONE_TIER: RenderTier = {
   maxPixelRatio: 1.25, msaa: 2, shadowMap: 1024, shadowHalf: 90, shadowMinPart: 1, aoTaps: 8, bloomRounds: 1,
   // farLodAngle: one pixel of the 62° view at the tier's 390 × 1.25 = 488 rows.
-  loadRadius: 1700, unloadRadius: 2300, decodeMs: 3, deferMs: 24, houseRange: 2500, blockRange: 5000, farLodAngle: 0.0022, terrainLodScale: 0.5, propShadowRange: 110,
+  loadRadius: 1700, unloadRadius: 2300, decodeMs: 3, deferMs: 24, houseRange: 2500, blockRange: 5000, farLodAngle: 0.0022, terrainLodScale: 0.75, propShadowRange: 110,
   governor: PHONE_GOVERNOR,
 };
 
