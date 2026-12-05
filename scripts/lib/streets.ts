@@ -4674,6 +4674,11 @@ export function auditBridges(roads: Road[], terrain: Float32Array): BridgeAudit 
     else joinsOf.set(road, [{ step, x, z, who }]);
   };
   for (const j of joins.streets) {
+    // A street that ends at the deck's end is its landing, audited with the ends; on a wide deck
+    // its fourth station is still within deckJoins' reach, and the grade between the two read as
+    // a step (Madison Street's landing over I-5, 0.40 m).
+    const last = j.host.pts.length - 1;
+    if (Math.hypot(j.x - j.host.pts[0][0], j.z - j.host.pts[0][1]) < STREET_NEAR || Math.hypot(j.x - j.host.pts[last][0], j.z - j.host.pts[last][1]) < STREET_NEAR) continue;
     const who = `${j.other.name || j.other.way.tags.highway} way ${j.other.way.id} end ${j.h.toFixed(2)} deck ${j.host.heights[j.i].toFixed(2)}`;
     addJoin(j.host, Math.abs(j.host.heights[j.i] - j.h), j.x, j.z, who);
   }
