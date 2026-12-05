@@ -4402,19 +4402,17 @@ function layDecks(roads: Road[], terrain: Float32Array, landed: Map<string, numb
   // free station toward its neighbours, keeping landings and joints, and let openUnderpasses dig
   // any street a relaxed span now clears by less. A landing span (within UNDERPASS_END of an end)
   // may rise but not sink: relaxed down, Hubbell Place's last span sank onto I-5 under it and
-  // openUnderpasses rode the freeway's ground up past the deck's end (a 0.27 m step). Stations
-  // over water hold their floor (the Montlake Bridge sank 0.5 m under its published deck).
+  // openUnderpasses rode the freeway's ground up past the deck's end (a 0.27 m step).
   for (const road of bridges) {
     const n = road.pts.length;
     if (road.heights.length !== n || n < 3) continue;
     const pins = pinsByRoad.get(road);
     const s = cumulativeLengths(road.pts);
-    const wet = road.pts.map(([x, z]) => overWater(terrain, road, x, z));
     const h = Float64Array.from(road.heights);
     for (let pass = 0; pass < DECK_KINK_PASSES; pass++) {
       const prev = h.slice();
       for (let i = 1; i < n - 1; i++) {
-        if (pins?.has(i) || wet[i]) continue;
+        if (pins?.has(i)) continue;
         const relaxed = (prev[i - 1] + 2 * prev[i] + prev[i + 1]) / 4;
         h[i] = s[i] < UNDERPASS_END || s[n - 1] - s[i] < UNDERPASS_END ? Math.max(prev[i], relaxed) : relaxed;
       }
