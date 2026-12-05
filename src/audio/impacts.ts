@@ -2,8 +2,8 @@ import { clamp01, Rng } from './nodes';
 
 /**
  * Collision one-shots, by what was hit. Each kind is a few variants synthesized once into
- * AudioBuffers (in JS, a buffer per macrotask after the context starts, so no frame pays for more
- * than one), layered from:
+ * AudioBuffers (in JS, in a worker after the context starts: on the main thread each variant cost
+ * a 20–45 ms task at the phone tier as the shift began), layered from:
  * - a body thump with a falling pitch (mass),
  * - a noise burst (the hit itself),
  * - crackle: sparse impulses through a band (crunching metal, plastic, glass),
@@ -136,31 +136,47 @@ function synth(r: Recipe, sr: number, rng: Rng): Float32Array<ArrayBuffer> {
   return out;
 }
 
+/** Every variant of every kind, in KINDS order: what the worker (impacts.worker.ts) computes. */
+export function synthBank(sr: number): Float32Array<ArrayBuffer>[][] {
+  return KINDS.map((kind) => {
+    const r = RECIPES[kind];
+    return Array.from({ length: r.variants }, (_, v) => synth(r, sr, new Rng(kind.length * 977 + v * 131)));
+  });
+}
+
 export class Impacts {
   private readonly bank = new Map<ImpactKind, AudioBuffer[]>();
   private readonly last = new Map<ImpactKind, number>();
   private readonly rng = new Rng(4242);
-  /** Resolves when every variant is built (one per macrotask). */
+  /** Resolves when every variant is built; hits before then are silent. */
   readonly ready: Promise<void>;
 
   constructor(private readonly ctx: BaseAudioContext, private readonly out: AudioNode) {
     this.ready = this.build();
   }
 
-  private async build(): Promise<void> {
+  private build(): Promise<void> {
     const sr = this.ctx.sampleRate;
-    for (const kind of KINDS) {
-      const r = RECIPES[kind];
-      const list: AudioBuffer[] = [];
-      for (let v = 0; v < r.variants; v++) {
-        await new Promise((resolve) => setTimeout(resolve, 0));
-        const data = synth(r, sr, new Rng(kind.length * 977 + v * 131));
-        const buf = this.ctx.createBuffer(1, data.length, sr);
-        buf.copyToChannel(data, 0);
-        list.push(buf);
-      }
-      this.bank.set(kind, list);
-    }
+    const worker = new Worker(new URL('./impacts.worker.ts', import.meta.url), { type: 'module' });
+    return new Promise((resolve) => {
+      worker.onmessage = (e: MessageEvent<Float32Array<ArrayBuffer>[][]>) => {
+        worker.terminate();
+        KINDS.forEach((kind, k) => {
+          this.bank.set(kind, e.data[k].map((data) => {
+            const buf = this.ctx.createBuffer(1, data.length, sr);
+            buf.copyToChannel(data, 0);
+            return buf;
+          }));
+        });
+        resolve();
+      };
+      worker.onerror = (e) => {
+        worker.terminate();
+        console.warn('SeaTaxi: impact sounds failed to build', e.message);
+        resolve();
+      };
+      worker.postMessage(sr);
+    });
   }
 
   play(kind: ImpactKind, strength: number, t: number): void {
