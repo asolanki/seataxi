@@ -12,9 +12,11 @@
  *   the same state each run instead of from whatever the settle left behind.
  * - A scripted driver: a path follower feeds the taxi's controls (input.read) every physics step.
  *
- * Per frame it records the main-loop CPU and the profiler's sections, draw calls and triangles; per
- * profiler window the GPU time. At the end it returns those with a fingerprint (taxi pose, a hash
- * of every agent spawn, the fare state) that must not change for a behaviour-neutral optimisation.
+ * Per frame it records the main-loop CPU and the profiler's sections, draw calls and triangles, and
+ * per render pass (shadow map, main scene, post passes, minimap) the draw calls, triangles and GPU
+ * time (timer queries, when the context has them). At the end it returns those with a fingerprint
+ * (taxi pose, a hash of every agent spawn, the fare state) that must not change for a
+ * behaviour-neutral optimisation.
  */
 import type RAPIER from '@dimforge/rapier3d-compat';
 import type * as THREE from 'three';
@@ -234,12 +236,20 @@ class Driver {
 interface AgentPools<T> { pools: T[][]; live: ArrayLike<number>; hasCar: boolean }
 interface Agent { id: number; road: number; s: number; x?: number; z?: number }
 
+/** The render passes of a frame, in order: each is timed and counted on its own. */
+export const PASSES = ['shadow', 'main', 'post', 'minimap'] as const;
+export type PassName = (typeof PASSES)[number];
+/** Per frame: draw calls, triangles and GPU ms (when its timer query came back) of one pass. */
+export interface PassLog { calls: number[]; triangles: number[]; gpu: number[] }
+
 interface FrameLog {
   cpu: number[];
   sections: Record<string, number[]>;
   calls: number[];
   triangles: number[];
+  /** GPU ms per frame, all passes, for frames whose every pass query came back. */
   gpu: number[];
+  passes: Record<PassName, PassLog>;
   /** Real time only: ms from the previous frame's start, and the physics steps the frame ran. */
   interval: number[];
   steps: number[];
@@ -331,11 +341,19 @@ function hook(game: Game) {
   let openAt = 0;
   const cur: Record<string, number> = {};
   let lastStats: unknown = null;
+  const meter = passMeter(game);
+  const gpuBegin = p.gpuBegin.bind(p);
+  const gpuEnd = p.gpuEnd.bind(p);
+  // During a drive the bench times the passes itself (timer queries cannot nest): gpuBegin opens
+  // the shadow pass, gpuEnd the minimap's, endFrame closes it. The governor is fixed then anyway.
+  p.gpuBegin = () => (log ? meter.begin() : gpuBegin());
+  p.gpuEnd = () => (meter.metering ? meter.open(3) : gpuEnd());
   p.beginFrame = () => {
     const now = performance.now();
     if (log && realtime && frames > 0) log.interval.push(now - prevFrameStart);
     prevFrameStart = frameStart = now;
     steps = 0;
+    meter.poll();
     begin();
   };
   p.section = (name: string) => {
@@ -348,6 +366,8 @@ function hook(game: Game) {
   p.endFrame = () => {
     const info = game.renderer.info.render;
     const calls = info.calls, triangles = info.triangles;
+    const metered = meter.metering;
+    if (metered) meter.open(-1);
     end();
     const cpu = performance.now() - frameStart;
     if (log) {
@@ -356,7 +376,12 @@ function hook(game: Game) {
       log.triangles.push(triangles);
       if (realtime) log.steps.push(steps);
       for (const k in cur) (log.sections[k] ??= []).push(cur[k]);
-      if (p.stats !== lastStats && p.stats.gpu !== null) log.gpu.push(p.stats.gpu);
+      if (metered) {
+        for (let k = 0; k < PASSES.length; k++) {
+          log.passes[PASSES[k]].calls.push(meter.counts[k][0]);
+          log.passes[PASSES[k]].triangles.push(meter.counts[k][1]);
+        }
+      } else if (p.stats !== lastStats && p.stats.gpu !== null) log.gpu.push(p.stats.gpu);
       fingerprintFrame(game);
       if (frames % 60 === 0) {
         const c = game.car.body.translation();
@@ -370,6 +395,88 @@ function hook(game: Game) {
     for (const k in cur) cur[k] = 0;
     open = '';
   };
+}
+
+/**
+ * Splits a frame's render work into PASSES and counts each one's draw calls and triangles
+ * (renderer.info, which the profiler resets once a frame) and, with timer queries, its GPU time.
+ * The main scene's renderer.render starts with the shadow map: its end opens the main pass, and the
+ * end of that first render opens the post passes. Query results come back frames later (`poll`).
+ */
+function passMeter(game: Game) {
+  const renderer = game.renderer;
+  const info = renderer.info.render;
+  const gl = renderer.getContext() as WebGL2RenderingContext;
+  const timer = gl.getExtension('EXT_disjoint_timer_query_webgl2') as { TIME_ELAPSED_EXT: number; GPU_DISJOINT_EXT: number } | null;
+  const free: WebGLQuery[] = [];
+  const pending: { query: WebGLQuery; frame: number; pass: number }[] = [];
+  /** Frame → GPU ms summed over the passes back so far, and how many. */
+  const totals = new Map<number, [number, number]>();
+  let query: WebGLQuery | null = null;
+  let from0 = 0, from1 = 0;
+  const m = {
+    /** The open pass (index into PASSES), or -1. */
+    pass: -1,
+    metering: false,
+    /** This frame's [calls, triangles] per pass. */
+    counts: PASSES.map(() => [0, 0]),
+    begin() {
+      m.metering = true;
+      for (const c of m.counts) c[0] = c[1] = 0;
+      m.open(0);
+    },
+    open(next: number) {
+      if (m.pass >= 0) {
+        m.counts[m.pass][0] += info.calls - from0;
+        m.counts[m.pass][1] += info.triangles - from1;
+        if (query) {
+          gl.endQuery(timer!.TIME_ELAPSED_EXT);
+          pending.push({ query, frame: frames, pass: m.pass });
+          query = null;
+        }
+      }
+      m.pass = next;
+      if (next < 0) {
+        m.metering = false;
+        return;
+      }
+      from0 = info.calls;
+      from1 = info.triangles;
+      if (timer) {
+        query = free.pop() ?? gl.createQuery()!;
+        gl.beginQuery(timer.TIME_ELAPSED_EXT, query);
+      }
+    },
+    poll() {
+      if (!timer || !pending.length) return;
+      const disjoint = gl.getParameter(timer.GPU_DISJOINT_EXT);
+      while (pending.length && gl.getQueryParameter(pending[0].query, gl.QUERY_RESULT_AVAILABLE)) {
+        const { query: q, frame, pass } = pending.shift()!;
+        const ms = gl.getQueryParameter(q, gl.QUERY_RESULT) / 1e6;
+        free.push(q);
+        if (disjoint || !log) continue;
+        log.passes[PASSES[pass]].gpu.push(ms);
+        const t = totals.get(frame) ?? [0, 0];
+        t[0] += ms;
+        if (++t[1] < PASSES.length) totals.set(frame, t);
+        else {
+          totals.delete(frame);
+          log.gpu.push(t[0]);
+        }
+      }
+    },
+  };
+  const shadowRender = renderer.shadowMap.render.bind(renderer.shadowMap);
+  renderer.shadowMap.render = (...a: Parameters<typeof shadowRender>) => {
+    shadowRender(...a);
+    if (m.pass === 0) m.open(1);
+  };
+  const render = renderer.render.bind(renderer);
+  renderer.render = (scene, camera) => {
+    render(scene, camera);
+    if (m.pass === 1) m.open(2);
+  };
+  return m;
 }
 
 /** Record every agent the first frame it is alive: who, where, when. */
@@ -459,7 +566,8 @@ function start(seconds: number, seed = 20261204, real = false) {
   seen[0].clear();
   seen[1].clear();
   longTasks.length = 0;
-  log = { cpu: [], sections: {}, calls: [], triangles: [], gpu: [], interval: [], steps: [], trace: [] };
+  const passes = Object.fromEntries(PASSES.map((k) => [k, { calls: [], triangles: [], gpu: [] }])) as unknown as Record<PassName, PassLog>;
+  log = { cpu: [], sections: {}, calls: [], triangles: [], gpu: [], passes, interval: [], steps: [], trace: [] };
   draws = 0;
   realtime = real;
   if (real) {
@@ -497,8 +605,10 @@ export interface BenchResult {
   steps: number[];
   calls: number[];
   triangles: number[];
-  /** GPU ms per profiler window (60 frames), when timer queries exist. */
+  /** GPU ms per frame, all passes, when timer queries exist. */
   gpu: number[];
+  /** Per pass and frame: draw calls, triangles, GPU ms. */
+  passes: Record<PassName, PassLog>;
   trace: number[][];
   /** [start, duration] of each long task during the drive. */
   longTasks: [number, number][];
@@ -531,6 +641,7 @@ function summary(): BenchResult {
     interval: l.interval,
     steps: l.steps,
     gpu: l.gpu,
+    passes: l.passes,
     trace: l.trace,
     longTasks: longTasks.slice(),
     fingerprint: {
