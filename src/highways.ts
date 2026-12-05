@@ -45,7 +45,7 @@ const LAMP_GLOW = 1.9;
  * camera's and the shadow map's frustums skip the lamps they cannot see, where one region-wide
  * instance set drew all ~1,250 poles in both passes every frame.
  */
-const LAMP_CELL = 1000;
+const LAMP_CELL = 2000;
 
 interface Slot { u0: number; u1: number; v0: number; v1: number; width: number }
 
