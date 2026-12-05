@@ -2,7 +2,7 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { BUILDING_DEPTH, buildingMaterial, fieldTexture, flatMaterial, GROUND_COLORS, terrainMaterial, type ArtUniforms } from './materials';
 import { decodeLetters, type GlyphAtlasMeta, type LetterRunsView } from './lettering';
-import { COLLISION_WORDS, colliderDesc, STATIC_DENSITY } from './meshpack';
+import { COLLISION_WORDS, colliderDesc, releaseOnUpload, STATIC_DENSITY } from './meshpack';
 import type { Scenery } from './scenery';
 import type { SceneryView } from './scenerykit';
 import { decodeDeltas, viewOf } from './tables';
@@ -240,6 +240,12 @@ const DECODE_BUDGET_MS = 5;
 const SOLID_VERT_SLICE = 4096;
 const SOLID_TRI_SLICE = 6000;
 const SOLID_PASS_SLICE = 12288;
+/**
+ * Bytes of streamed vertex and index buffers handed to the renderer per frame (at least one
+ * buffer). A finished tile mesh is ~3 MB; uploaded in the frame it appeared, it cost that frame
+ * 10–20 ms of bufferData at the phone tier.
+ */
+const UPLOAD_BYTES = 1 << 20;
 /** Desired tiles dropping past this factor of the load radius leave the queue un-fetched. */
 const QUEUE_SLACK = 1.25;
 
@@ -639,12 +645,16 @@ class TerrainBuild {
     return false;
   }
 
-  /** Hand the finished buffers to the scene as one LOD; all levels share the vertex buffers. */
+  /**
+   * Hand the finished buffers to the scene as one LOD; all levels share the vertex buffers. Each
+   * buffer drops its array once WebGL has its copy (a level's index when it is first drawn).
+   */
   lod(material: THREE.Material): THREE.LOD {
     const { nc, nr, grid, c0, r0, pos, col, normal } = this;
     const position = new THREE.BufferAttribute(pos, 3);
     const color = new THREE.BufferAttribute(col, 3);
     const normalAttr = new THREE.BufferAttribute(normal, 3);
+    for (const attribute of [position, color, normalAttr]) releaseOnUpload(attribute);
     // All levels cover the same vertices: one box and one sphere serve them all.
     const box = new THREE.Box3(
       new THREE.Vector3(grid.x0 + c0 * grid.cell, this.yMin - SKIRT_DEPTH, grid.z0 + r0 * grid.cell),
@@ -657,7 +667,9 @@ class TerrainBuild {
       geo.setAttribute('position', position);
       geo.setAttribute('normal', normalAttr);
       geo.setAttribute('color', color);
-      geo.setIndex(new THREE.BufferAttribute(this.levels[i], 1));
+      const index = new THREE.BufferAttribute(this.levels[i], 1);
+      releaseOnUpload(index);
+      geo.setIndex(index);
       geo.boundingBox = box;
       geo.boundingSphere = sphere;
       const m = new THREE.Mesh(geo, material);
@@ -715,6 +727,15 @@ interface StagedTile {
   meshes: THREE.Mesh[];
   colliders: RAPIER.Collider[];
   remaining: number;
+  /** A spawn-ring tile attached behind the loading screen: its meshes go in without upload pacing. */
+  immediate?: boolean;
+}
+
+/** A streamed buffer waiting for its GPU upload; `then` runs once the frame that uploaded it is drawn. */
+interface Upload {
+  attribute: THREE.BufferAttribute;
+  index: boolean;
+  then?: () => void;
 }
 
 /** One frame-sized step of the streamed loader (header, layer decode, mesh, collider group). */
@@ -825,6 +846,16 @@ export class StreamWorld implements HeightSampler {
   private readonly ready = new Map<string, FetchedTile>();
   private readonly staged = new Map<string, StagedTile>();
   private readonly jobs: LoadJob[] = [];
+  /** Recent ms per loader job, by label (exponential average): what the next one of its kind may cost. */
+  private readonly jobMs = new Map<string, number>();
+  /**
+   * Streamed meshes reach the GPU a few buffers per frame before they are shown: the primer is an
+   * always-drawn mesh with an empty draw range that carries this frame's buffers through the
+   * renderer, which uploads them (three keys GPU buffers by attribute, so the real mesh reuses them).
+   */
+  private readonly primer: THREE.Mesh;
+  private readonly uploads: Upload[] = [];
+  private readonly primed: Upload[] = [];
   /** Shared by every layer: the same material objects the eager build used. */
   private readonly materials: Record<CoreLayerName, THREE.Material>;
   private readonly fallback: THREE.Material;
@@ -872,6 +903,13 @@ export class StreamWorld implements HeightSampler {
       landmarks: flatMaterial(gradient),
     };
     this.fallback = new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: gradient });
+    this.primer = new THREE.Mesh(new THREE.BufferGeometry(), this.fallback);
+    this.primer.geometry.drawRange.count = 0;
+    this.primer.geometry.boundingSphere = new THREE.Sphere();
+    this.primer.frustumCulled = false;
+    this.primer.matrixAutoUpdate = false;
+    this.primer.visible = false;
+    scene.add(this.primer);
     this.staticBody = physics.createRigidBody(RAPIER.RigidBodyDesc.fixed());
     // Where each tile's crop lives, per detail column/row: the last column of a crop is shared
     // with the next tile and left to it (both carry the same heights there).
@@ -987,11 +1025,12 @@ export class StreamWorld implements HeightSampler {
     return new TerrainBuild(grid, 1, 1, crop.cols - 2, crop.rows - 2, crop.q, y0, yScale, ground ? { ...ground, cell } : this.groundGrid, TERRAIN_LODS, false, crop.holes);
   }
 
-  /** Hand a finished detail chunk to the scene in place of the coarse one. */
-  private swapDetail(meta: StreamTileMeta, build: TerrainBuild) {
+  /** Hand a finished detail chunk to the scene in place of the coarse one, wearing the tile's street surface if it has arrived. */
+  private swapDetail(meta: StreamTileMeta, lod: THREE.LOD) {
     const part = this.parts.get(meta.id);
     if (!part) return;
-    const lod = build.lod(this.fieldMaterials.get(meta.id) ?? this.fallback);
+    const material = this.fieldMaterials.get(meta.id) ?? this.fallback;
+    for (const level of lod.levels) (level.object as THREE.Mesh).material = material;
     this.scene.remove(part.lod);
     this.disposeLod(part.lod);
     this.scene.add(lod);
@@ -999,11 +1038,54 @@ export class StreamWorld implements HeightSampler {
     part.detail = true;
   }
 
-  /** One loader slice of a detail chunk; swaps it in when the buffers are complete. */
-  private stepTerrain(meta: StreamTileMeta, build: TerrainBuild): boolean {
+  /**
+   * One loader slice of a detail chunk. When the buffers are complete they are queued for upload
+   * (the shared vertices and the level the chunk will show from here; nearer levels upload when
+   * the LOD first switches to them), and the chunk swaps in once they are on the GPU.
+   */
+  private stepTerrain(stage: StagedTile, build: TerrainBuild): boolean {
     if (build.step()) return true;
-    this.swapDetail(meta, build);
+    const lod = build.lod(this.fallback);
+    const distance = Math.hypot(lod.position.x - this.lastCamera.x, lod.position.z - this.lastCamera.y);
+    let level = 0;
+    while (level + 1 < lod.levels.length && distance >= lod.levels[level + 1].distance) level++;
+    const shared = (lod.levels[0].object as THREE.Mesh).geometry;
+    stage.remaining++;
+    this.upload(Object.values(shared.attributes) as THREE.BufferAttribute[], (lod.levels[level].object as THREE.Mesh).geometry.index!, () => {
+      this.swapDetail(stage.meta, lod);
+      this.settle(stage);
+    });
     return false;
+  }
+
+  /** Queue a mesh's buffers for upload; `then` runs once the last of them is on the GPU. */
+  private upload(attributes: THREE.BufferAttribute[], index: THREE.BufferAttribute, then: () => void) {
+    for (const attribute of attributes) this.uploads.push({ attribute, index: false });
+    this.uploads.push({ attribute: index, index: true, then });
+  }
+
+  /**
+   * Load the primer with the next UPLOAD_BYTES of queued buffers (one index buffer at most: the
+   * renderer uploads an index only for the draw's own). Runs before the frame's render, so what
+   * it loaded last frame is uploaded by now and its meshes can go in.
+   */
+  private primeUploads() {
+    for (const done of this.primed) done.then?.();
+    this.primed.length = 0;
+    const geo = this.primer.geometry;
+    for (const name in geo.attributes) geo.deleteAttribute(name);
+    geo.setIndex(null);
+    let bytes = 0;
+    while (this.uploads.length > 0 && bytes < UPLOAD_BYTES) {
+      const next = this.uploads[0];
+      if (next.index && geo.index) break;
+      this.uploads.shift();
+      if (next.index) geo.setIndex(next.attribute);
+      else geo.setAttribute(`upload${this.primed.length}`, next.attribute);
+      bytes += next.attribute.array.byteLength;
+      this.primed.push(next);
+    }
+    this.primer.visible = this.primed.length > 0;
   }
 
   /** Free a chunk's GPU buffers; its LOD levels share the same attribute arrays. */
@@ -1088,6 +1170,8 @@ export class StreamWorld implements HeightSampler {
    * a teleport pulls the queue to the destination immediately.
    */
   update(camera: THREE.Vector3) {
+    // Once per frame, before the render: the buffers primed last frame are on the GPU now.
+    this.primeUploads();
     if (!this.firstFrameMarked) {
       this.firstFrameMarked = true;
       performance.mark('seataxi-first-frame');
@@ -1211,20 +1295,26 @@ export class StreamWorld implements HeightSampler {
   /**
    * Decode and attach tiles nearest-first in frame-sized jobs: header, one collider (at most
    * 2,500 triangles), one layer's arrays, one mesh slice. Spreading the work keeps every frame
-   * under the budget while a 6 MB ring comes in.
+   * under the budget while a 6 MB ring comes in: after the frame's first job, a job whose recent
+   * cost would carry it past the budget waits for the next frame.
    */
   private decodeBudgeted() {
     const until = performance.now() + this.decodeMs;
-    while (performance.now() < until) {
+    let ran = false;
+    for (let now = performance.now(); now < until; now = performance.now()) {
       if (this.jobs.length > 0) {
-        const job = this.jobs.shift()!;
-        const t0 = performance.now();
+        const job = this.jobs[0];
+        const expected = this.jobMs.get(job.label);
+        if (ran && expected !== undefined && now + expected > until) return;
+        this.jobs.shift();
         try {
           job.run();
         } catch (error) {
           console.warn(`SeaTaxi: tile ${job.tile} ${job.label} failed`, error);
         }
-        const ms = performance.now() - t0;
+        ran = true;
+        const ms = performance.now() - now;
+        this.jobMs.set(job.label, expected === undefined ? ms : expected + (ms - expected) * 0.25);
         if (ms > this.worstStep) {
           this.worstStep = ms;
           this.worstStepLabel = `${job.tile} ${job.label}`;
@@ -1257,8 +1347,7 @@ export class StreamWorld implements HeightSampler {
           try {
             run();
           } finally {
-            stage.remaining--;
-            if (stage.remaining === 0) this.finishTile(stage);
+            this.settle(stage);
           }
         },
       });
@@ -1268,7 +1357,7 @@ export class StreamWorld implements HeightSampler {
     let terrain: TerrainBuild | null = null;
     const advanceTerrain = () => {
       push('terrain build', () => {
-        if (terrain && this.stepTerrain(meta, terrain)) advanceTerrain();
+        if (terrain && this.stepTerrain(stage, terrain)) advanceTerrain();
       });
     };
     push('terrain', () => {
@@ -1338,13 +1427,23 @@ export class StreamWorld implements HeightSampler {
     }
   }
 
+  /** One piece of a staged tile has landed; the tile is resident once the last one has. */
+  private settle(stage: StagedTile) {
+    stage.remaining--;
+    if (stage.remaining === 0) this.finishTile(stage);
+  }
+
   private finishTile(stage: StagedTile) {
     this.staged.delete(stage.meta.id);
     this.loaded.set(stage.meta.id, { meta: stage.meta, meshes: stage.meshes, colliders: stage.colliders, bytes: stage.meta.bytes });
     this.bytes += stage.meta.bytes;
   }
 
-  /** Release meshes and colliders far behind the taxi; street rasters stay (they are cheap). */
+  /**
+   * Release meshes and colliders far behind the taxi; street rasters stay (they are cheap). One
+   * tile per frame: a whole row of tiles crosses the unload radius together at speed, and their
+   * colliders, meshes, props and coarse chunks released in one frame cost it ~35 ms at the phone tier.
+   */
   private release() {
     const size = this.map.tiles.size;
     for (const [id, tile] of this.loaded) {
@@ -1364,6 +1463,7 @@ export class StreamWorld implements HeightSampler {
       this.releaseTerrain(tile.meta);
       this.bytes -= tile.bytes;
       this.loaded.delete(id);
+      return;
     }
   }
 
@@ -1395,10 +1495,10 @@ export class StreamWorld implements HeightSampler {
       // Behind the loading screen a whole chunk can be built back to back.
       const build = this.startDetail(tile.heights, tile.ground);
       while (build.step()) { /* keep slicing */ }
-      this.swapDetail(meta, build);
+      this.swapDetail(meta, build.lod(this.fallback));
     }
     if (tile.field && tile.kind) this.dressTerrain(tile.id, tile.field, tile.kind);
-    const stage: StagedTile = { meta, data: tile.layers, meshes: [], colliders: [], remaining: 0 };
+    const stage: StagedTile = { meta, data: tile.layers, meshes: [], colliders: [], remaining: 0, immediate: true };
     for (let c = 0; tile.collision && c < tile.collision.table.length / COLLISION_WORDS; c++) {
       stage.colliders.push(this.addTrimesh(tile.collision, c));
     }
@@ -1606,7 +1706,11 @@ export class StreamWorld implements HeightSampler {
     b.rAt = end;
   }
 
-  /** Hand the finished tile mesh to the scene in one step; the tile appears atomically. */
+  /**
+   * The tile mesh is complete: a spawn-ring tile adds it at once; a streamed one queues its
+   * buffers for upload and goes in, atomically, once they are on the GPU. Either way its arrays
+   * are dropped once uploaded: nothing reads a tile mesh on the CPU.
+   */
   private finishSolid(b: SolidBuild) {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(b.pos, 3));
@@ -1619,7 +1723,17 @@ export class StreamWorld implements HeightSampler {
       new THREE.Vector3(b.maxX, b.maxY, b.maxZ),
     );
     geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(b.cx, b.cy, b.cz), Math.sqrt(b.radiusSq));
-    this.addGeometry(b.stage, b.layer, geo);
+    for (const attribute of Object.values(geo.attributes)) releaseOnUpload(attribute as THREE.BufferAttribute);
+    releaseOnUpload(geo.index!);
+    if (b.stage.immediate) {
+      this.addGeometry(b.stage, b.layer, geo);
+      return;
+    }
+    b.stage.remaining++;
+    this.upload(Object.values(geo.attributes) as THREE.BufferAttribute[], geo.index!, () => {
+      this.addGeometry(b.stage, b.layer, geo);
+      this.settle(b.stage);
+    });
   }
 
   private addGeometry(stage: StagedTile, name: CoreLayerName, geo: THREE.BufferGeometry) {
