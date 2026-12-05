@@ -4,7 +4,7 @@
  * half is scripts/bench/page.ts, which only a dev build serves).
  *
  *   pnpm bench --url http://localhost:5173/ [--runs 3] [--tiers desktop,phone] [--spots downtown,freeway,capitol]
- *              [--seconds 60] [--realtime] [--out results.json] [--profile dir] [--browser ws://… | http://host:port]
+ *              [--seconds 60] [--realtime] [--out results.json] [--profile dir] [--shots dir] [--browser ws://… | http://host:port]
  *   pnpm bench compare before.json after.json
  *
  * Without --browser it launches Chrome headless (--chrome, or $CHROME, or the usual install path).
@@ -14,7 +14,9 @@
  * main-thread busy time per frame (DevTools TaskDuration, includes work outside the loop), GPU ms,
  * draw calls, triangles, the same three per render pass (shadow map, main scene, post, minimap),
  * JS heap, long tasks, and the fingerprint (taxi pose, agent-spawn hash, fares) that a
- * behaviour-neutral change must leave identical. --profile saves a .cpuprofile per drive.
+ * behaviour-neutral change must leave identical. --profile saves a .cpuprofile per drive; --shots
+ * saves the canvas of each drive's last frame as <tier>-<spot>-<run>.png (a fixed-step drive ends
+ * on the same frame every run, so two builds' shots can be diffed).
  *
  * --realtime drives --seconds of wall time on the real clock instead: a slow frame makes the loop
  * catch up with extra physics steps, as a player gets. It adds fps, the frame interval and the
@@ -169,7 +171,7 @@ const quantile = (sorted: number[], q: number) => sorted[Math.min(sorted.length 
 const round = (v: number, d = 2) => Math.round(v * 10 ** d) / 10 ** d;
 const mean = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / Math.max(1, xs.length);
 
-async function drive(tab: Tab, url: string, tier: TierName, spot: string, run: number, seconds: number, throttle: number, realtime: boolean, profileDir?: string): Promise<Drive> {
+async function drive(tab: Tab, url: string, tier: TierName, spot: string, run: number, seconds: number, throttle: number, realtime: boolean, profileDir?: string, shotDir?: string): Promise<Drive> {
   const t = TIERS[tier];
   await tab.send('Emulation.setCPUThrottlingRate', { rate: 1 });
   await tab.send('Emulation.setDeviceMetricsOverride', { width: t.width, height: t.height, deviceScaleFactor: t.deviceScaleFactor, mobile: t.mobile });
@@ -196,7 +198,7 @@ async function drive(tab: Tab, url: string, tier: TierName, spot: string, run: n
   };
   const m0 = await metric();
   const wall0 = Date.now();
-  const coarse = await tab.eval<boolean>(`(__bench.start(${seconds}, undefined, ${realtime}), matchMedia('(pointer: coarse)').matches)`);
+  const coarse = await tab.eval<boolean>(`(__bench.start(${seconds}, undefined, ${realtime}, ${!!shotDir}), matchMedia('(pointer: coarse)').matches)`);
   let last = '';
   let stalled = 0;
   let prev = -1;
@@ -223,6 +225,10 @@ async function drive(tab: Tab, url: string, tier: TierName, spot: string, run: n
   await tab.send('Emulation.setCPUThrottlingRate', { rate: 1 });
   const heap = await tab.send<{ usedSize: number }>('Runtime.getHeapUsage');
   const r = await tab.eval<BenchResult>('__bench.result()');
+  if (shotDir && r.shot) {
+    mkdirSync(shotDir, { recursive: true });
+    writeFileSync(join(shotDir, `${tier}-${spot}-${run}.png`), Buffer.from(r.shot.slice(r.shot.indexOf(',') + 1), 'base64'));
+  }
   const n = r.frames.length;
   const sorted = r.frames.slice().sort((a, b) => a - b);
   const sections: Record<string, number> = {};
@@ -361,6 +367,7 @@ async function main() {
       browser: { type: 'string' },
       realtime: { type: 'boolean', default: false },
       chrome: { type: 'string' },
+      shots: { type: 'string' },
     },
   });
   if (positionals[0] === 'compare') {
@@ -387,7 +394,7 @@ async function main() {
       for (const tier of values.tiers.split(',') as TierName[]) {
         for (const spot of values.spots.split(',')) {
           const throttle = values.throttle ? Number(values.throttle) : TIERS[tier].throttle;
-          const d = await drive(tab, values.url, tier, spot, run, Number(values.seconds), throttle, values.realtime, values.profile);
+          const d = await drive(tab, values.url, tier, spot, run, Number(values.seconds), throttle, values.realtime, values.profile, values.shots);
           drives.push(d);
           console.error(`  ${tier} ${spot} run ${run}: cpu median ${d.cpu.median} p95 ${d.cpu.p95} max ${d.cpu.max} ms, busy ${d.busy} ms/frame, ${d.realtime ? `${d.realtime.fps} fps, ${d.realtime.steps.mean} steps/frame` : `${d.wallFps} fps, fingerprint ${d.fingerprint.poseHash}/${d.fingerprint.spawnHash}`}`);
           if (values.out) writeFileSync(values.out, JSON.stringify(drives, null, 1));
