@@ -2,7 +2,7 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { BUILDING_DEPTH, buildingMaterial, fieldTexture, flatMaterial, GROUND_COLORS, terrainMaterial, type ArtUniforms } from './materials';
 import { decodeLetters, type GlyphAtlasMeta, type LetterRunsView } from './lettering';
-import { COLLISION_WORDS, colliderDesc } from './meshpack';
+import { COLLISION_WORDS, colliderDesc, STATIC_DENSITY } from './meshpack';
 import type { Scenery } from './scenery';
 import type { SceneryView } from './scenerykit';
 import { decodeDeltas, viewOf } from './tables';
@@ -969,7 +969,8 @@ export class StreamWorld implements HeightSampler {
         for (let c = 0; c < nc; c++) hf[c * nr + r] = y0 + crop.q[row + c] * yScale;
       }
       const desc = RAPIER.ColliderDesc.heightfield(nr - 1, nc - 1, hf, { x: (nc - 1) * cell, y: 1, z: (nr - 1) * cell }, RAPIER.HeightFieldFlags.FIX_INTERNAL_EDGES)
-        .setTranslation(crop.x0 + cell + ((nc - 1) * cell) / 2, 0, crop.z0 + cell + ((nr - 1) * cell) / 2);
+        .setTranslation(crop.x0 + cell + ((nc - 1) * cell) / 2, 0, crop.z0 + cell + ((nr - 1) * cell) / 2)
+        .setDensity(STATIC_DENSITY);
       colliders.push(this.physics.createCollider(desc.setFriction(0.85), this.staticBody));
     }
     // Rapier holds the ground; the JS shape cache would keep a second copy per resident tile.

@@ -56,6 +56,8 @@ export const unitBounds = (bin: ArrayBuffer, layer: PackedLayerMeta) => new Floa
  * vertices on a seam decode to the same world point in every collider that has them.
  */
 export const COLLISION_WORDS = 10;
+/** Density of colliders on a shared fixed body (see colliderDesc): 0 skips their mass integrals. */
+export const STATIC_DENSITY = 0;
 export const COLLIDER_STRIDE = 8;
 export const COLLISION_GRID_XZ = 1 / 64;
 export const COLLISION_GRID_Y = 1 / 128;
@@ -124,6 +126,11 @@ export function unitGeometry(unit: PackedUnit, box: THREE.Box3): THREE.BufferGeo
 /**
  * Collider `c` of a collision table as a Rapier trimesh in world space, decoded straight into the
  * arrays Rapier copies. `base` is where the table's stream offsets count from inside `bin`.
+ *
+ * The collider is massless (STATIC_DENSITY): these meshes hang off one shared fixed body, and Rapier
+ * re-sums the mass of every collider on a body whenever one is added or removed. At density 1 that
+ * integrates every triangle of every resident mesh (~40 ms per physics step at the phone tier while
+ * a tile streams in); a fixed body's mass is never used.
  */
 export function colliderDesc(bin: ArrayBuffer, base: number, table: Int32Array, c: number): RAPIER.ColliderDesc {
   const w = c * COLLISION_WORDS;
@@ -140,7 +147,7 @@ export function colliderDesc(bin: ArrayBuffer, base: number, table: Int32Array, 
     vertices[i * 3 + 1] = (lanes[i * 4 + 1] + oy) * COLLISION_GRID_Y;
     vertices[i * 3 + 2] = (lanes[i * 4 + 2] + oz) * COLLISION_GRID_XZ;
   }
-  return RAPIER.ColliderDesc.trimesh(vertices, indices, table[w + 9] ? RAPIER.TriMeshFlags.FIX_INTERNAL_EDGES : undefined);
+  return RAPIER.ColliderDesc.trimesh(vertices, indices, table[w + 9] ? RAPIER.TriMeshFlags.FIX_INTERNAL_EDGES : undefined).setDensity(STATIC_DENSITY);
 }
 
 /**
