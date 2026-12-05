@@ -1006,6 +1006,7 @@ const applySettings = (s: Settings) => {
   if (preset.tier !== tier) applyTier(preset.tier);
   resolution.setFixed(preset.scale);
   audio.setVolume(s.volume);
+  challenges.setGhost(s.ghost);
 };
 menu.onChange = applySettings;
 applySettings(menu.settings);
