@@ -40,6 +40,12 @@ const SIGN_ATLAS_WIDTH = 2048;
 const SIGN_SLOT = 96;
 const PX_PER_M = SIGN_SLOT / 0.8;
 const LAMP_GLOW = 1.9;
+/**
+ * Lamps are instanced per square of this side (m): each square's own bounding sphere lets the
+ * camera's and the shadow map's frustums skip the lamps they cannot see, where one region-wide
+ * instance set drew all ~1,250 poles in both passes every frame.
+ */
+const LAMP_CELL = 1000;
 
 interface Slot { u0: number; u1: number; v0: number; v1: number; width: number }
 
@@ -205,7 +211,7 @@ export function regionStandIns(meta: RegionMeta, gradient: THREE.Texture): THREE
   ];
 }
 
-/** Region lamps: instanced cobra heads, lit at night like the core's street lights. */
+/** Region lamps: instanced cobra heads per LAMP_CELL square, lit at night like the core's street lights. */
 function lampGroup(lamps: RegionLampData[], gradient: THREE.Texture): { group: THREE.Group; luminaire: THREE.MeshToonMaterial } {
   const group = new THREE.Group();
   group.name = 'region-lamps';
@@ -217,22 +223,35 @@ function lampGroup(lamps: RegionLampData[], gradient: THREE.Texture): { group: T
   const poleMat = new THREE.MeshToonMaterial({ color: '#7d8580', gradientMap: gradient });
   const headGeo = new THREE.BoxGeometry(0.46, 0.18, 0.95).translate(0, 10.6, 2.35);
   const luminaire = new THREE.MeshToonMaterial({ color: '#7d8580', emissive: new THREE.Color('#ffd9a0'), emissiveIntensity: 0, gradientMap: gradient });
-  const poles = new THREE.InstancedMesh(poleGeo, poleMat, Math.max(1, lamps.length));
-  const heads = new THREE.InstancedMesh(headGeo, luminaire, Math.max(1, lamps.length));
+  const cells = new Map<string, RegionLampData[]>();
+  for (const l of lamps) {
+    const key = `${Math.floor(l.x / LAMP_CELL)},${Math.floor(l.z / LAMP_CELL)}`;
+    const cell = cells.get(key);
+    if (cell) cell.push(l);
+    else cells.set(key, [l]);
+  }
+  // The stand-in (no lamps) still needs one pair of meshes to compile the programs.
+  if (!cells.size) cells.set('', []);
   const m = new THREE.Matrix4();
   const q = new THREE.Quaternion();
   const up = new THREE.Vector3(0, 1, 0);
   const one = new THREE.Vector3(1, 1, 1);
-  lamps.forEach((l, i) => {
-    m.compose(new THREE.Vector3(l.x, l.y, l.z), q.setFromAxisAngle(up, l.r), one);
-    poles.setMatrixAt(i, m);
-    heads.setMatrixAt(i, m);
-  });
-  poles.count = lamps.length;
-  heads.count = lamps.length;
-  poles.castShadow = true;
-  poles.customDepthMaterial = instancedDepth(poles);
-  group.add(poles, heads);
+  const at = new THREE.Vector3();
+  for (const cell of cells.values()) {
+    const poles = new THREE.InstancedMesh(poleGeo, poleMat, Math.max(1, cell.length));
+    const heads = new THREE.InstancedMesh(headGeo, luminaire, Math.max(1, cell.length));
+    cell.forEach((l, i) => {
+      m.compose(at.set(l.x, l.y, l.z), q.setFromAxisAngle(up, l.r), one);
+      poles.setMatrixAt(i, m);
+      heads.setMatrixAt(i, m);
+    });
+    poles.count = cell.length;
+    heads.count = cell.length;
+    poles.castShadow = true;
+    poles.customDepthMaterial = instancedDepth(poles);
+    poles.matrixAutoUpdate = heads.matrixAutoUpdate = false;
+    group.add(poles, heads);
+  }
   return { group, luminaire };
 }
 
