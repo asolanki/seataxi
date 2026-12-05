@@ -647,9 +647,10 @@ class TerrainBuild {
 
   /**
    * Hand the finished buffers to the scene as one LOD; all levels share the vertex buffers. Each
-   * buffer drops its array once WebGL has its copy (a level's index when it is first drawn).
+   * buffer drops its array once WebGL has its copy (a level's index when it is first drawn). Level
+   * distances are the build's times `scale` (a tier's terrainLodScale).
    */
-  lod(material: THREE.Material): THREE.LOD {
+  lod(material: THREE.Material, scale: number): THREE.LOD {
     const { nc, nr, grid, c0, r0, pos, col, normal } = this;
     const position = new THREE.BufferAttribute(pos, 3);
     const color = new THREE.BufferAttribute(col, 3);
@@ -674,7 +675,7 @@ class TerrainBuild {
       geo.boundingSphere = sphere;
       const m = new THREE.Mesh(geo, material);
       m.receiveShadow = true;
-      lod.addLevel(m, this.lods[i][1]);
+      lod.addLevel(m, this.lods[i][1] * scale);
     }
     // LOD distances are measured from the chunk's center. The chunk never moves: its matrices are
     // set here once instead of being recomposed every frame.
@@ -880,6 +881,8 @@ export class StreamWorld implements HeightSampler {
   private loadRadius = LOAD_RADIUS;
   private unloadRadius = UNLOAD_RADIUS;
   private decodeMs = DECODE_BUDGET_MS;
+  /** Terrain chunks' LOD distances times this (RenderTier.terrainLodScale). */
+  private terrainLodScale = 1;
 
   constructor(
     private readonly scene: THREE.Scene,
@@ -978,7 +981,7 @@ export class StreamWorld implements HeightSampler {
     if (nc < 2 || nr < 2) return null;
     const build = new TerrainBuild(this.map.coarse, cc0, cr0, nc, nr, this.coarseHeights, 0, 1, this.groundGrid, COARSE_LODS, true);
     while (build.step());
-    return build.lod(material);
+    return build.lod(material, this.terrainLodScale);
   }
 
   /**
@@ -1045,7 +1048,7 @@ export class StreamWorld implements HeightSampler {
    */
   private stepTerrain(stage: StagedTile, build: TerrainBuild): boolean {
     if (build.step()) return true;
-    const lod = build.lod(this.fallback);
+    const lod = build.lod(this.fallback, this.terrainLodScale);
     const distance = Math.hypot(lod.position.x - this.lastCamera.x, lod.position.z - this.lastCamera.y);
     let level = 0;
     while (level + 1 < lod.levels.length && distance >= lod.levels[level + 1].distance) level++;
@@ -1495,7 +1498,7 @@ export class StreamWorld implements HeightSampler {
       // Behind the loading screen a whole chunk can be built back to back.
       const build = this.startDetail(tile.heights, tile.ground);
       while (build.step()) { /* keep slicing */ }
-      this.swapDetail(meta, build.lod(this.fallback));
+      this.swapDetail(meta, build.lod(this.fallback, this.terrainLodScale));
     }
     if (tile.field && tile.kind) this.dressTerrain(tile.id, tile.field, tile.kind);
     const stage: StagedTile = { meta, data: tile.layers, meshes: [], colliders: [], remaining: 0, immediate: true };
@@ -1787,11 +1790,17 @@ export class StreamWorld implements HeightSampler {
     return collider;
   }
 
-  /** Smaller rings and a shorter decode slice for a phone (see RenderTier): fewer tiles resident, less main-thread work per frame. */
-  setBudget(loadRadius: number, unloadRadius: number, decodeMs: number) {
+  /**
+   * Smaller rings and a shorter decode slice for a phone (see RenderTier): fewer tiles resident,
+   * less main-thread work per frame; and the terrain's LOD distances scaled, live chunks included.
+   */
+  setBudget(loadRadius: number, unloadRadius: number, decodeMs: number, terrainLodScale: number) {
     this.loadRadius = loadRadius;
     this.unloadRadius = unloadRadius;
     this.decodeMs = decodeMs;
+    const rescale = terrainLodScale / this.terrainLodScale;
+    this.terrainLodScale = terrainLodScale;
+    if (rescale !== 1) for (const part of this.parts.values()) for (const level of part.lod.levels) level.distance *= rescale;
   }
 
   /**

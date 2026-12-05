@@ -17,16 +17,21 @@ export interface PackedLayerMeta {
   /** Int16 positions decode as (q + 32768) * scale + min per axis, over the whole layer. */
   min: [number, number, number];
   scale: [number, number, number];
-  /** UNIT_WORDS Uint32 per unit: vertex count, index count, then byte offset and length of its position, colour, normal and index streams. */
+  /** UNIT_WORDS Uint32 per unit: vertex count, index count, byte offset and length of its position, colour, normal and index streams, then the simplified index stream's count, offset and length (0 without one). */
   units: Section;
   /** UNIT_BOUNDS Float32 per unit: bounds min xyz, max xyz, draw distance (m). */
   bounds: Section;
+  /**
+   * Present when the units carry simplified index streams: their geometric error bound (m) and
+   * the share of the layer's triangles they keep.
+   */
+  lod?: { error: number; share: number };
 }
 
 /** A table inside the binary: byte offset and element count (its type is fixed by the field). */
 type Section = Pick<BufferView, 'offset' | 'length'>;
 
-export const UNIT_WORDS = 10;
+export const UNIT_WORDS = 13;
 export const UNIT_BOUNDS = 7;
 /** Bytes per vertex in each stream: Int16 xyz + pad, Uint8 rgb + pad, Int8 xyz + pad. */
 export const POSITION_STRIDE = 8;
@@ -40,6 +45,8 @@ export interface PackedUnit {
   col: Uint8Array;
   nrm: Int8Array | null;
   idx: Uint16Array | Uint32Array;
+  /** The simplified triangles over the same vertices, when the layer ships them. */
+  lod: Uint16Array | Uint32Array | null;
 }
 
 /** Resolves once the decoder's WebAssembly module is compiled; decodeUnit needs it. */
@@ -77,9 +84,15 @@ export function decodeUnit(bin: ArrayBuffer, words: Uint32Array, u: number): Pac
     nrm = new Int8Array(vertices * 4);
     MeshoptDecoder.decodeVertexBuffer(new Uint8Array(nrm.buffer), vertices, NORMAL_STRIDE, stream(2), 'OCTAHEDRAL');
   }
-  const idx = vertices <= 65536 ? new Uint16Array(indices) : new Uint32Array(indices);
+  const indexArray = (count: number) => (vertices <= 65536 ? new Uint16Array(count) : new Uint32Array(count));
+  const idx = indexArray(indices);
   MeshoptDecoder.decodeIndexBuffer(new Uint8Array(idx.buffer), indices, idx.BYTES_PER_ELEMENT, stream(3));
-  return { vertices, pos, col, nrm, idx };
+  let lod: Uint16Array | Uint32Array | null = null;
+  if (words[w + 10] > 0) {
+    lod = indexArray(words[w + 10]);
+    MeshoptDecoder.decodeIndexBuffer(new Uint8Array(lod.buffer), lod.length, lod.BYTES_PER_ELEMENT, new Uint8Array(bin, words[w + 11], words[w + 12]));
+  }
+  return { vertices, pos, col, nrm, idx, lod };
 }
 
 /**
@@ -124,6 +137,21 @@ export function unitGeometry(unit: PackedUnit, box: THREE.Box3): THREE.BufferGeo
 }
 
 /**
+ * The unit's simplified triangles as a second geometry over the full one's vertex buffers (they
+ * upload once, for whichever draws first); only its own index is released once uploaded.
+ */
+export function lodGeometry(full: THREE.BufferGeometry, lod: Uint16Array | Uint32Array): THREE.BufferGeometry {
+  const geo = new THREE.BufferGeometry();
+  for (const name in full.attributes) geo.setAttribute(name, full.attributes[name]);
+  const index = new THREE.BufferAttribute(lod, 1);
+  releaseOnUpload(index);
+  geo.setIndex(index);
+  geo.boundingBox = full.boundingBox;
+  geo.boundingSphere = full.boundingSphere;
+  return geo;
+}
+
+/**
  * Collider `c` of a collision table as a Rapier trimesh in world space, decoded straight into the
  * arrays Rapier copies. `base` is where the table's stream offsets count from inside `bin`.
  *
@@ -156,21 +184,31 @@ export function colliderDesc(bin: ArrayBuffer, base: number, table: Int32Array, 
  * (and its arrays are released) right away rather than in whichever frame first turns it on screen.
  */
 export class UnitMeshes {
-  readonly units: { mesh: THREE.Mesh; box: THREE.Box3; range: number; limit: number; state: 'new' | 'priming' | 'live' }[] = [];
+  readonly units: { mesh: THREE.Mesh; lod: THREE.Mesh | null; box: THREE.Box3; range: number; limit: number; state: 'new' | 'priming' | 'live' }[] = [];
+  /** Units at least this far away (m) draw their simplified mesh where they have one. */
+  lodAt = Infinity;
 
-  /** `limit` is the draw distance in force, `range` the one the build gave (a tier may shorten it). */
-  add(mesh: THREE.Mesh, box: THREE.Box3, range: number, limit = range) {
+  /**
+   * `limit` is the draw distance in force, `range` the one the build gave (a tier may shorten it);
+   * `lod` is the unit's simplified mesh (lodGeometry), added to the scene by the caller too.
+   */
+  add(mesh: THREE.Mesh, box: THREE.Box3, range: number, limit = range, lod: THREE.Mesh | null = null) {
     mesh.matrixAutoUpdate = false;
     mesh.frustumCulled = false;
     mesh.geometry.drawRange.count = 0;
     mesh.visible = false;
-    this.units.push({ mesh, box, range, limit, state: 'new' });
+    if (lod) {
+      lod.matrixAutoUpdate = false;
+      lod.visible = false;
+    }
+    this.units.push({ mesh, lod, box, range, limit, state: 'new' });
   }
 
   update(camera: THREE.Vector3) {
     for (const u of this.units) {
       if (u.state === 'new') {
-        // This frame uploads the unit and draws nothing.
+        // This frame uploads the unit and draws nothing. A simplified mesh shares its vertex
+        // buffers and uploads only its index the first time it shows.
         u.state = 'priming';
         u.mesh.visible = true;
         continue;
@@ -180,7 +218,10 @@ export class UnitMeshes {
         u.mesh.geometry.drawRange.count = Infinity;
         u.mesh.frustumCulled = true;
       }
-      u.mesh.visible = u.box.distanceToPoint(camera) < u.limit;
+      const d = u.box.distanceToPoint(camera);
+      const far = u.lod !== null && d >= this.lodAt;
+      u.mesh.visible = d < u.limit && !far;
+      if (u.lod) u.lod.visible = d < u.limit && far;
     }
   }
 }

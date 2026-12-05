@@ -3,9 +3,11 @@
  * src/meshpack.ts: Int16 positions on one layer-wide grid, smooth normals computed here for the
  * ground, and every unit's vertex and index streams meshoptimizer-encoded. The page then decodes
  * unit by unit instead of computing normals and dequantising whole layers in one task, and the
- * encoded streams gzip to about a third of the plain arrays.
+ * encoded streams gzip to about a third of the plain arrays. A layer may also carry a simplified
+ * index stream per unit over the same vertices (PackOptions.lod), for tiers that draw it far away.
  */
 import { MeshoptEncoder } from 'meshoptimizer/encoder';
+import { MeshoptSimplifier } from 'meshoptimizer/simplifier';
 import { COLOR_STRIDE, NORMAL_STRIDE, POSITION_STRIDE, type PackedLayerMeta } from '../../src/meshpack.ts';
 import type { BufferView } from '../../src/streamtiles.ts';
 
@@ -26,6 +28,13 @@ export interface PackOptions {
   normals: boolean;
   /** Tiles sharing a key become one draw unit; by default every tile is its own. */
   unitKey?: (x0: number, z0: number, x1: number, z1: number) => string;
+  /**
+   * Also ship a simplified index stream per unit, over the unit's own vertices: no vertex strays
+   * more than `error` metres from the full surface, colour and normal changes count against it
+   * (LOD_COLOR_WEIGHT, LOD_NORMAL_WEIGHT), and tile edges stay exactly as they are so units and
+   * tiles still meet without cracks.
+   */
+  lod?: { error: number };
 }
 
 /** Appends one section to the output binary and returns where it landed (byte offset, element count). */
@@ -34,8 +43,11 @@ export type SectionSink = (name: string, data: Uint8Array | Uint32Array | Float3
 const TILE_STRIDE = 9;
 /** Octahedral normal precision: 8 bits per component decode to Int8 xyz. */
 const NORMAL_BITS = 8;
+/** How much a colour change (0..1 per channel) or a normal change (unit vector) costs against the LOD error (m). */
+const LOD_COLOR_WEIGHT = 2;
+const LOD_NORMAL_WEIGHT = 0.25;
 
-export const meshEncoderReady: Promise<void> = MeshoptEncoder.ready;
+export const meshEncoderReady: Promise<unknown> = Promise.all([MeshoptEncoder.ready, MeshoptSimplifier.ready]);
 
 /** Quantize positions to Int16 on one per-axis grid over the whole layer. */
 function quantize(pos: Float32Array): { q: Int16Array; min: [number, number, number]; scale: [number, number, number] } {
@@ -109,6 +121,8 @@ export function packMeshLayer(mesh: TiledMesh, options: PackOptions, add: Sectio
   const units: number[] = [];
   const bounds: number[] = [];
   let u = 0;
+  let fullTriangles = 0;
+  let lodTriangles = 0;
   for (const tiles of groups.values()) {
     const vertexRuns: number[][] = [];
     const indexRuns: Uint32Array[] = [];
@@ -173,7 +187,27 @@ export function packMeshLayer(mesh: TiledMesh, options: PackOptions, add: Sectio
       ? encode('nrm', MeshoptEncoder.encodeVertexBuffer(MeshoptEncoder.encodeFilterOct(nrm, vertices, NORMAL_STRIDE, NORMAL_BITS), vertices, NORMAL_STRIDE))
       : null;
     const idxView = encode('idx', MeshoptEncoder.encodeIndexBuffer(new Uint8Array(idx.buffer), indices, 4));
-    units.push(vertices, indices, posView.offset, posView.length, colView.offset, colView.length, nrmView?.offset ?? 0, nrmView?.length ?? 0, idxView.offset, idxView.length);
+    let lod: Uint32Array | null = null;
+    if (options.lod) {
+      const p = new Float32Array(vertices * 3);
+      const attr = new Float32Array(vertices * 6);
+      for (let v = 0; v < vertices; v++) {
+        for (let k = 0; k < 3; k++) {
+          p[v * 3 + k] = (pos[v * 4 + k] + 32768) * scale[k] + min[k];
+          attr[v * 6 + k] = col[v * 4 + k] / 255;
+          attr[v * 6 + 3 + k] = nrm ? nrm[v * 4 + k] : 0;
+        }
+      }
+      const c = LOD_COLOR_WEIGHT, n = nrm ? LOD_NORMAL_WEIGHT : 0;
+      [lod] = MeshoptSimplifier.simplifyWithAttributes(idx, p, 3, attr, 6, [c, c, c, n, n, n], null, 0, options.lod.error, ['LockBorder', 'ErrorAbsolute']);
+      lodTriangles += lod.length / 3;
+    }
+    const lodView = lod ? encode('lod', MeshoptEncoder.encodeIndexBuffer(new Uint8Array(lod.buffer), lod.length, 4)) : null;
+    fullTriangles += indices / 3;
+    units.push(
+      vertices, indices, posView.offset, posView.length, colView.offset, colView.length, nrmView?.offset ?? 0, nrmView?.length ?? 0, idxView.offset, idxView.length,
+      lod?.length ?? 0, lodView?.offset ?? 0, lodView?.length ?? 0,
+    );
     bounds.push(lo[0], lo[1], lo[2], hi[0], hi[1], hi[2], range);
     u++;
   }
@@ -185,5 +219,6 @@ export function packMeshLayer(mesh: TiledMesh, options: PackOptions, add: Sectio
     scale,
     units: add(`${options.name}.units`, new Uint32Array(units)),
     bounds: add(`${options.name}.bounds`, new Float32Array(bounds)),
+    ...(options.lod && { lod: { error: options.lod.error, share: Math.round((1000 * lodTriangles) / fullTriangles) / 1000 } }),
   };
 }
