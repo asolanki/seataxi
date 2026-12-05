@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { flatMaterial } from './materials';
+import { flatMaterial, instancedDepth } from './materials';
 import { coloured, sceneryTemplates, SCENERY_CELL, type SceneryView, type Template, type TemplateKind } from './scenerykit';
 import { viewOf } from './tables';
 
@@ -281,6 +281,7 @@ export class Scenery {
     const mesh = new THREE.InstancedMesh(bucket.geometry, bucket.material, 0);
     mesh.instanceMatrix = new THREE.InstancedBufferAttribute(new Float32Array(capacity * 16), 16).setUsage(THREE.DynamicDrawUsage);
     if (bucket.coloured) mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(capacity * 3), 3).setUsage(THREE.DynamicDrawUsage);
+    mesh.customDepthMaterial = instancedDepth(mesh);
     mesh.castShadow = bucket.cast;
     mesh.receiveShadow = true;
     mesh.matrixAutoUpdate = false;
