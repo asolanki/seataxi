@@ -185,7 +185,7 @@ export class FareGame {
   /** The last drop-off's receipt (null until one); `rideSeq` increments on every drop-off. */
   lastRide: RideReceipt | null = null;
   rideSeq = 0;
-  route: number[] = [];
+  route: readonly number[] = [];
   /** Riders waiting right now. During pickup, `target` and the rider card follow the focused one. */
   offers: Offer[] = [];
   /** The offer the route and arrow lead to (null aboard or idle). */
@@ -482,12 +482,24 @@ export class FareGame {
     return damage;
   }
 
-  /** Routes from `from` to each candidate place, nearest first. */
-  private ranked(from: number, candidates: Place[]) {
-    return candidates.map((place) => {
-      const path = this.router.route(from, place.node);
-      return { place, path, distance: path.length ? this.router.distance(path) : Infinity };
-    }).filter((c) => Number.isFinite(c.distance)).sort((a, b) => a.distance - b.distance);
+  /**
+   * The candidate nearest `from` by road, the first listed on a tie; null if none routes. A road
+   * is never shorter than the straight line, so candidates are routed nearest-first in a straight
+   * line and the ones farther away than the best road so far are never routed.
+   */
+  private closest(from: number, candidates: Place[]): Place | null {
+    const pos = this.router.graph.pos, f = from * 3;
+    const crow = candidates.map((p) => Math.hypot(pos[p.node * 3] - pos[f], pos[p.node * 3 + 1] - pos[f + 1], pos[p.node * 3 + 2] - pos[f + 2]));
+    let best = -1, distance = Infinity;
+    for (const i of candidates.map((_, i) => i).sort((a, b) => crow[a] - crow[b] || a - b)) {
+      // The margin covers rounding in both sums, so a road that could tie is still routed.
+      if (crow[i] > distance * (1 + 1e-9)) break;
+      const path = this.router.route(from, candidates[i].node);
+      if (!path.length) continue;
+      const d = this.router.distance(path);
+      if (d < distance || (d === distance && i < best)) { best = i; distance = d; }
+    }
+    return best < 0 ? null : candidates[best];
   }
 
   /** A ride length to aim for, drawn by TIER_MIX, then the other tiers nearest in length first. */
@@ -628,8 +640,8 @@ export class FareGame {
   private refocus() {
     if (this.manualFocus && this.focused && this.offers.includes(this.focused)) { this.setFocus(this.focused); return; }
     this.manualFocus = false;
-    const nearest = this.ranked(this.from, this.offers.map((o) => o.place))[0];
-    const offer = nearest ? this.offers.find((o) => o.place === nearest.place) : this.offers[0];
+    const nearest = this.closest(this.from, this.offers.map((o) => o.place));
+    const offer = nearest ? this.offers.find((o) => o.place === nearest) : this.offers[0];
     if (offer) this.setFocus(offer);
   }
 

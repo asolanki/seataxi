@@ -346,7 +346,7 @@ export class Challenges {
   private projT = 0;
   private projOk = false;
   private projDist = Infinity;
-  private stagedRoute: number[] = [];
+  private stagedRoute: readonly number[] = [];
   private startPin: MapPlace = { name: '', x: 0, z: 0 };
   private finishPin: MapPlace = { name: '', x: 0, z: 0 };
   private readonly hud: HTMLElement;
