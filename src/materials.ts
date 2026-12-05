@@ -435,6 +435,21 @@ BUILDING_DEPTH.onBeforeCompile = (shader) => {
 BUILDING_DEPTH.customProgramCacheKey = () => 'seataxi-facade-depth-v1';
 
 /**
+ * Shadow-pass depth materials for instanced casters, one per instancing variant. three's stock
+ * depth material is a single material shared by every caster, so the shadow pass looks its
+ * program up again each time it moves between plain, instanced and instance-coloured casters
+ * (several times a frame). Each variant keeps its program here; the GLSL is the stock one.
+ * Alpha-tested or displaced materials need three's own per-material copies and must not use these.
+ */
+const INSTANCED_DEPTH = new THREE.MeshDepthMaterial();
+const COLOURED_INSTANCED_DEPTH = new THREE.MeshDepthMaterial();
+
+/** The depth material for an instanced shadow caster; pick it once `mesh.instanceColor` is final. */
+export function instancedDepth(mesh: THREE.InstancedMesh): THREE.MeshDepthMaterial {
+  return mesh.instanceColor ? COLOURED_INSTANCED_DEPTH : INSTANCED_DEPTH;
+}
+
+/**
  * Ground shader: draws roadway, gutters, curbs and sidewalks from the street field
  * (two signed distance fields plus the nearest street's direction), so curb lines are crisp at
  * any distance and corners wrap around junctions without any per-street geometry.

@@ -1,7 +1,7 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { NIGHT, flatMaterial, standIn } from './materials';
+import { NIGHT, flatMaterial, instancedDepth, standIn } from './materials';
 import { UNIT_BOUNDS, UnitMeshes, colliderDesc, decodeUnit, dequantize, unitBounds, unitGeometry, unitWords, COLLISION_WORDS, type PackedLayerMeta } from './meshpack';
 import type { BufferView } from './streamtiles';
 
@@ -231,6 +231,7 @@ function lampGroup(lamps: RegionLampData[], gradient: THREE.Texture): { group: T
   poles.count = lamps.length;
   heads.count = lamps.length;
   poles.castShadow = true;
+  poles.customDepthMaterial = instancedDepth(poles);
   group.add(poles, heads);
   return { group, luminaire };
 }

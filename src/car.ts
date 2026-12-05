@@ -1,6 +1,8 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { DriveInput } from './input';
+import { DESKTOP_TIER, PHONE_TIER } from './perf';
 
 /**
  * Arcade raycast car: a single rigid body held up by four spring raycasts.
@@ -212,6 +214,9 @@ const LIDAR_SPIN = 9; // rad/s
 const BOOST_LIGHT = new THREE.Color('#ff9a1f'); // OVERRIDE: status ring and light bars, hot gold
 const BOOST_SPIN = 3.4; // × LIDAR_SPIN while boosting: the roof sensor hunts like it means it
 
+/** Each render tier's cut for taxi shadow casters; merged parts never straddle one (see buildMesh). */
+const SHADOW_CUTS = [DESKTOP_TIER.shadowMinPart, PHONE_TIER.shadowMinPart];
+
 /** Roof status ring colors (robotaxi states). */
 export const STATUS_COLORS = { available: '#1fb5a8', enRoute: '#f2b33d', occupied: '#4f8cff' } as const;
 export type TaxiStatus = keyof typeof STATUS_COLORS;
@@ -296,6 +301,8 @@ interface Wheel {
 
 export class Car {
   readonly mesh = new THREE.Group();
+  /** The taxi's shadow casters and their size (m across): a phone keeps only the big ones (see RenderTier.shadowMinPart). */
+  readonly shadowParts: { mesh: THREE.Mesh; size: number }[] = [];
   readonly body: RAPIER.RigidBody;
   private readonly collider: RAPIER.Collider;
   private readonly wheels: Wheel[];
@@ -1123,15 +1130,67 @@ export class Car {
   /**
    * SeaTaxi robotaxi: a white EV crossover with a glass cabin, a spinning roof lidar, fender and
    * bumper sensors, a teal brand stripe, and light bars front and rear.
+   *
+   * Parts that never move against each other share a draw: each carries its colour per vertex on
+   * one shared toon (or unlit) material, and merges with the rest of its rigid piece (the body,
+   * the lidar head, each wheel). The status ring and brake bar change colour, so they keep their
+   * own materials.
    */
   private buildMesh(gradient: THREE.Texture): Wheel[] {
-    const mat = (color: string) => new THREE.MeshToonMaterial({ color, gradientMap: gradient });
-    const add = (geo: THREE.BufferGeometry, material: THREE.Material, x = 0, y = 0, z = 0, parent: THREE.Object3D = this.mesh) => {
+    let ranks = 0;
+    type Paint = { color: THREE.Color; rank: number };
+    /** A part colour, ranked in the order its own material used to be made (and drawn: three sorts opaque draws by material id). */
+    const mat = (color: string): Paint => ({ color: new THREE.Color(color), rank: ranks++ });
+    type Piece = { geo: THREE.BufferGeometry; rank: number; size: number };
+    const toon = new THREE.MeshToonMaterial({ gradientMap: gradient, vertexColors: true });
+    const unlit = new THREE.MeshBasicMaterial({ vertexColors: true });
+    /** A part moved into its parent's frame and painted per vertex; its size (m across) picks its shadow class. */
+    const piece = (geo: THREE.BufferGeometry, paint: Paint | null, x = 0, y = 0, z = 0): Piece => {
+      geo.computeBoundingSphere();
+      const size = geo.boundingSphere!.radius * 2;
+      const g = (geo.index ? geo.toNonIndexed() : geo).translate(x, y, z);
+      if (paint) {
+        g.deleteAttribute('uv');
+        const rgb = new Float32Array(g.getAttribute('position').count * 3);
+        for (let i = 0; i < rgb.length; i += 3) paint.color.toArray(rgb, i);
+        g.setAttribute('color', new THREE.BufferAttribute(rgb, 3));
+      }
+      return { geo: g, rank: paint?.rank ?? 0, size };
+    };
+    const cast = (mesh: THREE.Mesh, size: number) => {
+      mesh.castShadow = true;
+      this.shadowParts.push({ mesh, size });
+    };
+    /**
+     * One draw per shadow class for parts that never move against each other. A class holds the
+     * parts every render tier treats alike (cast or not), so each tier keeps the casters it had
+     * when every part was its own mesh. Parts stay in their old draw order, so faces that touch
+     * resolve the same way.
+     */
+    const merge = (pieces: Piece[], material: THREE.Material, parent: THREE.Object3D) => {
+      const classes = new Map<number, Piece[]>();
+      for (const p of pieces) {
+        const k = SHADOW_CUTS.reduce((n, cut) => n + (p.size >= cut ? 1 : 0), 0);
+        const group = classes.get(k);
+        if (group) group.push(p);
+        else classes.set(k, [p]);
+      }
+      for (const group of classes.values()) {
+        group.sort((a, b) => a.rank - b.rank);
+        const geo = group.length === 1 ? group[0].geo : mergeGeometries(group.map((p) => p.geo))!;
+        if (group.length > 1) for (const p of group) p.geo.dispose();
+        const mesh = new THREE.Mesh(geo, material);
+        parent.add(mesh);
+        cast(mesh, Math.min(...group.map((p) => p.size)));
+      }
+    };
+    /** A part with a material of its own (its colour changes at run time). */
+    const add = (geo: THREE.BufferGeometry, material: THREE.Material, x: number, y: number, z: number) => {
       const m = new THREE.Mesh(geo, material);
       m.position.set(x, y, z);
-      m.castShadow = true;
-      parent.add(m);
-      return m;
+      this.mesh.add(m);
+      geo.computeBoundingSphere();
+      cast(m, geo.boundingSphere!.radius * 2);
     };
     /** Extrude a side profile drawn in (z, y) across the car's width, centered on x = 0. */
     const profile = (width: number, bevel: number, draw: (s: THREE.Shape) => void) => {
@@ -1150,10 +1209,14 @@ export class Car {
 
     const white = mat('#f7f8f8');
     const black = mat('#1e2328');
+    const glass = mat('#1b2630');
+    /** The body's toon parts and its unlit trim (front light bar, brand stripes). */
+    const shell: Piece[] = [];
+    const trim: Piece[] = [];
     const ARCH = 0.48;
     const AXLE_Y = -0.41;
     // Body: short hood, tall beltline, crossover stance.
-    add(
+    shell.push(piece(
       profile(HALF.x * 2 - 0.04, 0.08, (s) => {
         s.moveTo(-2.12, -0.45);
         for (const zc of [-1.35, 1.35]) {
@@ -1171,44 +1234,48 @@ export class Car {
         s.closePath();
       }),
       white,
-    );
+    ));
     // Black lower cladding over the arches reads as an EV crossover.
-    add(
+    shell.push(piece(
       profile(HALF.x * 2 + 0.01, 0.02, poly([[-2.16, -0.45], [2.12, -0.45], [2.14, -0.3], [-2.18, -0.3]])),
       black,
-    );
+    ));
     // Glass cabin, white roof, black pillars.
-    add(profile(1.68, 0.05, poly([[1.0, 0.35], [0.3, 0.88], [-1.25, 0.9], [-1.82, 0.35]])), mat('#1b2630'));
-    add(new THREE.BoxGeometry(1.62, 0.07, 1.45), white, 0, 0.93, -0.47);
-    add(new THREE.BoxGeometry(1.7, 0.52, 0.1), white, 0, 0.62, -0.3);
+    shell.push(piece(profile(1.68, 0.05, poly([[1.0, 0.35], [0.3, 0.88], [-1.25, 0.9], [-1.82, 0.35]])), glass));
+    shell.push(piece(new THREE.BoxGeometry(1.62, 0.07, 1.45), white, 0, 0.93, -0.47));
+    shell.push(piece(new THREE.BoxGeometry(1.7, 0.52, 0.1), white, 0, 0.62, -0.3));
 
     // Roof sensor stack: base, spinning lidar with a teal status ring, white cap.
-    add(new THREE.CylinderGeometry(0.34, 0.38, 0.1, 20), black, 0, 1.01, -0.45);
+    shell.push(piece(new THREE.CylinderGeometry(0.34, 0.38, 0.1, 20), black, 0, 1.01, -0.45));
     this.lidar = new THREE.Group();
     this.lidar.position.set(0, 1.18, -0.45);
     this.mesh.add(this.lidar);
-    add(new THREE.CylinderGeometry(0.27, 0.29, 0.24, 20), mat('#2a3138'), 0, 0, 0, this.lidar);
-    add(new THREE.BoxGeometry(0.1, 0.12, 0.05), mat('#5f7d8c'), 0, 0.01, 0.27, this.lidar); // the spinning emitter window
+    merge([
+      piece(new THREE.CylinderGeometry(0.27, 0.29, 0.24, 20), mat('#2a3138')),
+      piece(new THREE.BoxGeometry(0.1, 0.12, 0.05), mat('#5f7d8c'), 0, 0.01, 0.27), // the spinning emitter window
+    ], toon, this.lidar);
     this.statusLight = new THREE.MeshBasicMaterial({ color: STATUS_COLORS.available });
     add(new THREE.CylinderGeometry(0.295, 0.295, 0.035, 24), this.statusLight, 0, 1.08, -0.45);
-    add(new THREE.SphereGeometry(0.22, 18, 8, 0, Math.PI * 2, 0, Math.PI / 2), white, 0, 1.3, -0.45);
+    shell.push(piece(new THREE.SphereGeometry(0.22, 18, 8, 0, Math.PI * 2, 0, Math.PI / 2), white, 0, 1.3, -0.45));
     // Fender pods, front and rear bumper sensors.
     for (const x of [-1, 1]) {
-      add(new THREE.CylinderGeometry(0.08, 0.09, 0.16, 12), black, x * 0.96, 0.3, 1.55);
-      add(new THREE.BoxGeometry(0.06, 0.12, 0.2), black, x * 0.95, 0.42, 0.75); // mirror-cam
-      add(new THREE.BoxGeometry(0.2, 0.1, 0.06), black, x * 0.55, -0.24, 2.31);
-      add(new THREE.BoxGeometry(0.2, 0.1, 0.06), black, x * 0.6, -0.2, -2.3);
+      shell.push(piece(new THREE.CylinderGeometry(0.08, 0.09, 0.16, 12), black, x * 0.96, 0.3, 1.55));
+      shell.push(piece(new THREE.BoxGeometry(0.06, 0.12, 0.2), black, x * 0.95, 0.42, 0.75)); // mirror-cam
+      shell.push(piece(new THREE.BoxGeometry(0.2, 0.1, 0.06), black, x * 0.55, -0.24, 2.31));
+      shell.push(piece(new THREE.BoxGeometry(0.2, 0.1, 0.06), black, x * 0.6, -0.2, -2.3));
     }
-    add(new THREE.BoxGeometry(0.42, 0.14, 0.06), black, 0, -0.12, 2.31); // grille radar
+    shell.push(piece(new THREE.BoxGeometry(0.42, 0.14, 0.06), black, 0, -0.12, 2.31)); // grille radar
 
     // Light bars: a full-width white front strip, a red rear strip that brightens on the brakes.
-    add(new THREE.BoxGeometry(1.5, 0.07, 0.05), new THREE.MeshBasicMaterial({ color: '#f4fbff' }), 0, 0.12, 2.3);
+    trim.push(piece(new THREE.BoxGeometry(1.5, 0.07, 0.05), mat('#f4fbff'), 0, 0.12, 2.3));
     this.brakeLights = new THREE.MeshBasicMaterial({ color: BRAKE_IDLE });
     add(new THREE.BoxGeometry(1.6, 0.09, 0.05), this.brakeLights, 0, 0.14, -2.29);
 
     // Teal brand stripe and SeaTaxi wordmark on both sides.
-    const teal = new THREE.MeshBasicMaterial({ color: BRAND_TEAL });
-    for (const x of [-1, 1]) add(new THREE.BoxGeometry(0.02, 0.05, 3.7), teal, x * (HALF.x - 0.005), 0.3, -0.05);
+    const teal = mat(BRAND_TEAL);
+    for (const x of [-1, 1]) trim.push(piece(new THREE.BoxGeometry(0.02, 0.05, 3.7), teal, x * (HALF.x - 0.005), 0.3, -0.05));
+    merge(shell, toon, this.mesh);
+    merge(trim, unlit, this.mesh);
     const c = document.createElement('canvas');
     c.width = 256;
     c.height = 64;
@@ -1220,10 +1287,13 @@ export class Car {
     const word = new THREE.CanvasTexture(c);
     word.colorSpace = THREE.SRGBColorSpace;
     word.anisotropy = 4;
-    // No depth write: a decal shouldn't get its own ink outline from the post pass.
+    // No depth write: a decal shouldn't get its own ink outline from the post pass. The two
+    // sides share a draw: each faces away from where the other can be seen.
     const wordMat = new THREE.MeshBasicMaterial({ map: word, transparent: true, depthWrite: false });
-    add(new THREE.PlaneGeometry(1.2, 0.3).rotateY(Math.PI / 2), wordMat, HALF.x + 0.006, 0.0, -0.35);
-    add(new THREE.PlaneGeometry(1.2, 0.3).rotateY(-Math.PI / 2), wordMat, -HALF.x - 0.006, 0.0, -0.35);
+    merge([
+      piece(new THREE.PlaneGeometry(1.2, 0.3).rotateY(Math.PI / 2), null, HALF.x + 0.006, 0.0, -0.35),
+      piece(new THREE.PlaneGeometry(1.2, 0.3).rotateY(-Math.PI / 2), null, -HALF.x - 0.006, 0.0, -0.35),
+    ], wordMat, this.mesh);
 
     // Wheels: black tires, aero discs, one spoke so you can see them turn.
     const tireGeo = new THREE.CylinderGeometry(WHEEL_RADIUS, WHEEL_RADIUS, 0.3, 20).rotateZ(Math.PI / 2);
@@ -1231,6 +1301,7 @@ export class Car {
     const spokeGeo = new THREE.BoxGeometry(0.33, 0.06, WHEEL_RADIUS * 1.2);
     const tire = mat('#1b1d20');
     const disc = mat('#d9dcdd');
+    const spoke = mat('#8a9094');
     return [
       [0.82, 1.35, true],
       [-0.82, 1.35, true],
@@ -1238,8 +1309,7 @@ export class Car {
       [-0.82, -1.35, false],
     ].map(([x, z, front]) => {
       const wheel = new THREE.Group();
-      wheel.add(new THREE.Mesh(tireGeo, tire), new THREE.Mesh(discGeo, disc), new THREE.Mesh(spokeGeo, mat('#8a9094')));
-      wheel.children.forEach((ch) => (ch.castShadow = true));
+      merge([piece(tireGeo, tire), piece(discGeo, disc), piece(spokeGeo, spoke)], toon, wheel);
       this.mesh.add(wheel);
       return { mount: new THREE.Vector3(x as number, -0.15, z as number), front: front as boolean, compression: 0, grounded: false, spin: 0, mesh: wheel, contact: new THREE.Vector3() };
     });

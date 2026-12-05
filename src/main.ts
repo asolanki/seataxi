@@ -118,18 +118,6 @@ const world = buildMap(scene, physics, gradient, renderer, map, SUN_DIR, HORIZON
 stepPhysics();
 const { spawn } = map.meta;
 const car = new Car(physics, scene, gradient, { position: new THREE.Vector3(spawn.x, 1000, spawn.z), yaw: spawn.yaw });
-/** The taxi's shadow casters and their size (m across): a phone keeps only the big ones (see RenderTier.shadowMinPart). */
-const carParts: { mesh: THREE.Mesh; size: number }[] = [];
-{
-  const scale = new THREE.Vector3();
-  car.mesh.updateWorldMatrix(true, true);
-  car.mesh.traverse((o) => {
-    if (!(o instanceof THREE.Mesh) || !o.castShadow) return;
-    o.geometry.computeBoundingSphere();
-    o.getWorldScale(scale);
-    carParts.push({ mesh: o, size: o.geometry.boundingSphere!.radius * 2 * Math.max(scale.x, scale.y, scale.z) });
-  });
-}
 /** Boost ignition shockwave, light trails, screen-edge heat. */
 const boostFX = new BoostFX(scene, car);
 let wasBoosting = false;
@@ -975,7 +963,7 @@ function applyTier(next: RenderTier) {
   Object.assign(sun.shadow.camera, { left: -next.shadowHalf, right: next.shadowHalf, top: next.shadowHalf, bottom: -next.shadowHalf });
   sun.shadow.camera.updateProjectionMatrix();
   shadowTexel = (2 * next.shadowHalf) / next.shadowMap;
-  for (const part of carParts) part.mesh.castShadow = part.size >= next.shadowMinPart;
+  for (const part of car.shadowParts) part.mesh.castShadow = part.size >= next.shadowMinPart;
   world.setBudget(next);
   weather.setDropBudget(next === PHONE_TIER ? 0.5 : 1);
   resolution.setTuning(next.governor);
