@@ -123,8 +123,8 @@ export interface WorldBudget {
 
 export interface MapRuntime {
   water: Water;
-  /** Hide small props far from the camera and stream the core tiles; call once per frame. */
-  updateProps(camera: THREE.Vector3): void;
+  /** Hide small props far from or out of view of the camera and stream the core tiles; call once per frame, after the camera's last change. */
+  updateProps(camera: THREE.Camera): void;
   /** 0 = day, 1 = night: lit windows and street lamps. */
   setNight(n: number): void;
   /** The whole-map coarse heights (see MapData). */
@@ -420,10 +420,10 @@ export function buildMap(
     })();
     return farLoad;
   };
-  const updateProps = (camera: THREE.Vector3) => {
+  const updateProps = (camera: THREE.Camera) => {
     props.update(camera);
-    for (const part of far) part.update(camera);
-    stream.update(camera);
+    for (const part of far) part.update(camera.position);
+    stream.update(camera.position);
   };
   const setNight = (n: number) => {
     NIGHT.value = n;

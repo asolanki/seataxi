@@ -1150,7 +1150,7 @@ renderer.setAnimationLoop((now) => {
   world.water.update(now / 1000);
   monorailTrains.update(dt);
   ferries.update(dt);
-  world.updateProps(camera.position);
+  world.updateProps(camera);
 
   profiler.section('hud');
   speedEl.data = String(Math.round(car.speed * MS_TO_MPH));
