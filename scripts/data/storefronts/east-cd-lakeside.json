@@ -1,0 +1,1822 @@
+{
+  "zone": "15th Ave E/Central District/Madison Valley/Madrona/Leschi",
+  "about": "15th Ave E from E Thomas St (Pike/Pine's zone covers it south of there) to E Galer St; the Central District: 23rd Ave from S Jackson St to E Union St, S Jackson St from 20th Ave S to Martin Luther King Jr Way, E Union St from 20th to 25th Ave and at MLK, E Cherry St from 23rd to 29th Ave; Madison Valley's E Madison St from 26th Ave E to Lake Washington Blvd E; Madrona's 34th Ave from E Union to E Pike St; and Leschi's Lakeside Ave S and Lake Washington Blvd at Yesler Way. Look records keyed by OSM element (n<node id> / w<way id>); every observed field cites a `sources` entry. The route boards in scripts/lib/routes.ts (Madrona Arms, Red Cow, Cafe Soleil, Vendemmia, the 15th Ave E boards) give way to these frontages where one is within 3 m.",
+  "boxes": [
+    {"south": 47.6206, "west": -122.314, "north": 47.6325, "east": -122.3105},
+    {"south": 47.5972, "west": -122.3075, "north": 47.6012, "east": -122.2945},
+    {"south": 47.6012, "west": -122.305, "north": 47.615, "east": -122.3},
+    {"south": 47.6112, "west": -122.308, "north": 47.615, "east": -122.305},
+    {"south": 47.6112, "west": -122.3, "north": 47.615, "east": -122.2945},
+    {"south": 47.6068, "west": -122.3, "north": 47.6092, "east": -122.294},
+    {"south": 47.6205, "west": -122.301, "north": 47.6275, "east": -122.2915},
+    {"south": 47.6118, "west": -122.291, "north": 47.6152, "east": -122.287},
+    {"south": 47.599, "west": -122.2895, "north": 47.604, "east": -122.283}
+  ],
+  "blocks": [
+    {"name": "15th Ave E 300-699 (E Thomas to E Mercer: Victrola, Liberty, the Hopvine)", "street": "15th Avenue East", "from": 300, "to": 699},
+    {"name": "E John St 1400-1499 (at 15th Ave E: Safeway)", "street": "East John Street", "from": 1400, "to": 1499},
+    {"name": "E Republican St 1400-1499 (at 15th Ave E)", "street": "East Republican Street", "from": 1400, "to": 1499},
+    {"name": "S Jackson St 1900-2999 (20th Ave S to MLK: Standard Brewing, Wally's, Dorothea)", "street": "South Jackson Street", "from": 1900, "to": 2999},
+    {"name": "23rd Ave S 200-499 (at Jackson)", "street": "23rd Avenue South", "from": 200, "to": 499},
+    {"name": "23rd Ave 400-1499 (Yesler to Union: Ezell's, Garfield)", "street": "23rd Avenue", "from": 400, "to": 1499},
+    {"name": "24th Ave 1100-1199 (Midtown Square: the Neighbor Lady)", "street": "24th Avenue", "from": 1100, "to": 1199},
+    {"name": "21st Ave 900-1499 (Central Cinema)", "street": "21st Avenue", "from": 900, "to": 1499},
+    {"name": "E Union St 2000-2499 (21st to 25th: Chuck's, Earl's Cuts, PCC, Communion)", "street": "East Union Street", "from": 2000, "to": 2499},
+    {"name": "E Union St 2700-2799 (at MLK)", "street": "East Union Street", "from": 2700, "to": 2799},
+    {"name": "MLK Jr Way 1100-1199 (at Union: Grocery Outlet)", "street": "Martin Luther King Junior Way", "from": 1100, "to": 1199},
+    {"name": "E Cherry St 2300-2999 (23rd to 29th: Twilight Exit, Cafe Selam, the Ethiopian row)", "street": "East Cherry Street", "from": 2300, "to": 2999},
+    {"name": "E Madison St 2600-3199 (Madison Valley: Cafe Flora, the Harvest Vine)", "street": "East Madison Street", "from": 2600, "to": 3199},
+    {"name": "34th Ave 1100-1499 (Madrona: Madrona Arms, the Hi-Spot)", "street": "34th Avenue", "from": 1100, "to": 1499},
+    {"name": "E Union St 3300-3499 (Madrona)", "street": "East Union Street", "from": 3300, "to": 3499},
+    {"name": "Lakeside Ave 100-199 (Leschi)", "street": "Lakeside Avenue", "from": 100, "to": 199},
+    {"name": "Lakeside Ave S 100-199 (Leschi)", "street": "Lakeside Avenue South", "from": 100, "to": 199},
+    {"name": "Lake Washington Blvd 200-299 (Leschi: Daniel's Broiler)", "street": "Lake Washington Boulevard", "from": 200, "to": 299}
+  ],
+  "sources": {
+    "osm": {"title": "OpenStreetMap tags (data/cache/osm.json)", "url": "https://www.openstreetmap.org", "licence": "ODbL", "date": "2026-11-29"},
+    "mly-1011048642761443": {"title": "Mapillary image 1011048642761443", "url": "https://www.mapillary.com/app/?pKey=1011048642761443", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2018-08-24", "mapillary": "1011048642761443"},
+    "mly-106602551512788": {"title": "Mapillary image 106602551512788", "url": "https://www.mapillary.com/app/?pKey=106602551512788", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2020-01-28", "mapillary": "106602551512788"},
+    "mly-1085316803017693": {"title": "Mapillary image 1085316803017693", "url": "https://www.mapillary.com/app/?pKey=1085316803017693", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2025-07-17", "mapillary": "1085316803017693"},
+    "mly-1094731612045075": {"title": "Mapillary image 1094731612045075", "url": "https://www.mapillary.com/app/?pKey=1094731612045075", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2025-08-01", "mapillary": "1094731612045075"},
+    "mly-1104021941785977": {"title": "Mapillary image 1104021941785977", "url": "https://www.mapillary.com/app/?pKey=1104021941785977", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2025-07-17", "mapillary": "1104021941785977"},
+    "mly-1111570847561098": {"title": "Mapillary image 1111570847561098", "url": "https://www.mapillary.com/app/?pKey=1111570847561098", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2025-07-17", "mapillary": "1111570847561098"},
+    "mly-1144760606201428": {"title": "Mapillary image 1144760606201428", "url": "https://www.mapillary.com/app/?pKey=1144760606201428", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2023-03-25", "mapillary": "1144760606201428"},
+    "mly-1171535230215023": {"title": "Mapillary image 1171535230215023", "url": "https://www.mapillary.com/app/?pKey=1171535230215023", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2023-03-25", "mapillary": "1171535230215023"},
+    "mly-1198323065435151": {"title": "Mapillary image 1198323065435151", "url": "https://www.mapillary.com/app/?pKey=1198323065435151", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2025-07-17", "mapillary": "1198323065435151"},
+    "mly-1241915387391181": {"title": "Mapillary image 1241915387391181", "url": "https://www.mapillary.com/app/?pKey=1241915387391181", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2025-07-17", "mapillary": "1241915387391181"},
+    "mly-1247533009528141": {"title": "Mapillary image 1247533009528141", "url": "https://www.mapillary.com/app/?pKey=1247533009528141", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2023-03-25", "mapillary": "1247533009528141"},
+    "mly-1257564919009294": {"title": "Mapillary image 1257564919009294", "url": "https://www.mapillary.com/app/?pKey=1257564919009294", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2025-07-17", "mapillary": "1257564919009294"},
+    "mly-1284763699995132": {"title": "Mapillary image 1284763699995132", "url": "https://www.mapillary.com/app/?pKey=1284763699995132", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2025-07-17", "mapillary": "1284763699995132"},
+    "mly-1294412878972587": {"title": "Mapillary image 1294412878972587", "url": "https://www.mapillary.com/app/?pKey=1294412878972587", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2025-07-17", "mapillary": "1294412878972587"},
+    "mly-1306367774379284": {"title": "Mapillary image 1306367774379284", "url": "https://www.mapillary.com/app/?pKey=1306367774379284", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2025-07-17", "mapillary": "1306367774379284"},
+    "mly-1308140587598053": {"title": "Mapillary image 1308140587598053", "url": "https://www.mapillary.com/app/?pKey=1308140587598053", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2025-08-01", "mapillary": "1308140587598053"},
+    "mly-1343508360493785": {"title": "Mapillary image 1343508360493785", "url": "https://www.mapillary.com/app/?pKey=1343508360493785", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2025-07-17", "mapillary": "1343508360493785"},
+    "mly-1406136573086768": {"title": "Mapillary image 1406136573086768", "url": "https://www.mapillary.com/app/?pKey=1406136573086768", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2020-01-28", "mapillary": "1406136573086768"},
+    "mly-1416074689606529": {"title": "Mapillary image 1416074689606529", "url": "https://www.mapillary.com/app/?pKey=1416074689606529", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2025-07-17", "mapillary": "1416074689606529"},
+    "mly-1425246038799055": {"title": "Mapillary image 1425246038799055", "url": "https://www.mapillary.com/app/?pKey=1425246038799055", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2025-07-17", "mapillary": "1425246038799055"},
+    "mly-144988124193710": {"title": "Mapillary image 144988124193710", "url": "https://www.mapillary.com/app/?pKey=144988124193710", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2018-04-19", "mapillary": "144988124193710"},
+    "mly-1459663185465548": {"title": "Mapillary image 1459663185465548", "url": "https://www.mapillary.com/app/?pKey=1459663185465548", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2025-08-01", "mapillary": "1459663185465548"},
+    "mly-1500931057928133": {"title": "Mapillary image 1500931057928133", "url": "https://www.mapillary.com/app/?pKey=1500931057928133", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2025-07-17", "mapillary": "1500931057928133"},
+    "mly-153252480020610": {"title": "Mapillary image 153252480020610", "url": "https://www.mapillary.com/app/?pKey=153252480020610", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2020-01-28", "mapillary": "153252480020610"},
+    "mly-1556360765748693": {"title": "Mapillary image 1556360765748693", "url": "https://www.mapillary.com/app/?pKey=1556360765748693", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2025-07-17", "mapillary": "1556360765748693"},
+    "mly-156901013050784": {"title": "Mapillary image 156901013050784", "url": "https://www.mapillary.com/app/?pKey=156901013050784", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2014-07-12", "mapillary": "156901013050784"},
+    "mly-157829252969707": {"title": "Mapillary image 157829252969707", "url": "https://www.mapillary.com/app/?pKey=157829252969707", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2014-07-12", "mapillary": "157829252969707"},
+    "mly-1609133123088342": {"title": "Mapillary image 1609133123088342", "url": "https://www.mapillary.com/app/?pKey=1609133123088342", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2025-07-17", "mapillary": "1609133123088342"},
+    "mly-161009365965825": {"title": "Mapillary image 161009365965825", "url": "https://www.mapillary.com/app/?pKey=161009365965825", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2014-07-14", "mapillary": "161009365965825"},
+    "mly-1635497330478175": {"title": "Mapillary image 1635497330478175", "url": "https://www.mapillary.com/app/?pKey=1635497330478175", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2025-08-01", "mapillary": "1635497330478175"},
+    "mly-169190142666630": {"title": "Mapillary image 169190142666630", "url": "https://www.mapillary.com/app/?pKey=169190142666630", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2023-03-25", "mapillary": "169190142666630"},
+    "mly-1712945509585618": {"title": "Mapillary image 1712945509585618", "url": "https://www.mapillary.com/app/?pKey=1712945509585618", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2025-07-14", "mapillary": "1712945509585618"},
+    "mly-1726886371101826": {"title": "Mapillary image 1726886371101826", "url": "https://www.mapillary.com/app/?pKey=1726886371101826", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2023-03-25", "mapillary": "1726886371101826"},
+    "mly-181238060548195": {"title": "Mapillary image 181238060548195", "url": "https://www.mapillary.com/app/?pKey=181238060548195", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2020-01-25", "mapillary": "181238060548195"},
+    "mly-182791457034176": {"title": "Mapillary image 182791457034176", "url": "https://www.mapillary.com/app/?pKey=182791457034176", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2017-07-09", "mapillary": "182791457034176"},
+    "mly-185459873428740": {"title": "Mapillary image 185459873428740", "url": "https://www.mapillary.com/app/?pKey=185459873428740", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2014-07-12", "mapillary": "185459873428740"},
+    "mly-1944633866326669": {"title": "Mapillary image 1944633866326669", "url": "https://www.mapillary.com/app/?pKey=1944633866326669", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2025-07-17", "mapillary": "1944633866326669"},
+    "mly-1990386405103768": {"title": "Mapillary image 1990386405103768", "url": "https://www.mapillary.com/app/?pKey=1990386405103768", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2025-08-01", "mapillary": "1990386405103768"},
+    "mly-2006639916769425": {"title": "Mapillary image 2006639916769425", "url": "https://www.mapillary.com/app/?pKey=2006639916769425", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2025-07-17", "mapillary": "2006639916769425"},
+    "mly-2016614592203270": {"title": "Mapillary image 2016614592203270", "url": "https://www.mapillary.com/app/?pKey=2016614592203270", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2025-07-17", "mapillary": "2016614592203270"},
+    "mly-2134226700408719": {"title": "Mapillary image 2134226700408719", "url": "https://www.mapillary.com/app/?pKey=2134226700408719", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2025-08-01", "mapillary": "2134226700408719"},
+    "mly-233055462593237": {"title": "Mapillary image 233055462593237", "url": "https://www.mapillary.com/app/?pKey=233055462593237", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2023-03-25", "mapillary": "233055462593237"},
+    "mly-239235967993846": {"title": "Mapillary image 239235967993846", "url": "https://www.mapillary.com/app/?pKey=239235967993846", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2020-01-27", "mapillary": "239235967993846"},
+    "mly-24254290724223289": {"title": "Mapillary image 24254290724223289", "url": "https://www.mapillary.com/app/?pKey=24254290724223289", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2025-08-01", "mapillary": "24254290724223289"},
+    "mly-24590424070620452": {"title": "Mapillary image 24590424070620452", "url": "https://www.mapillary.com/app/?pKey=24590424070620452", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2025-07-17", "mapillary": "24590424070620452"},
+    "mly-2513542142125998": {"title": "Mapillary image 2513542142125998", "url": "https://www.mapillary.com/app/?pKey=2513542142125998", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2015-06-13", "mapillary": "2513542142125998"},
+    "mly-293983032332768": {"title": "Mapillary image 293983032332768", "url": "https://www.mapillary.com/app/?pKey=293983032332768", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2020-01-20", "mapillary": "293983032332768"},
+    "mly-2979965448889630": {"title": "Mapillary image 2979965448889630", "url": "https://www.mapillary.com/app/?pKey=2979965448889630", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2020-01-22", "mapillary": "2979965448889630"},
+    "mly-316356920145568": {"title": "Mapillary image 316356920145568", "url": "https://www.mapillary.com/app/?pKey=316356920145568", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2018-06-30", "mapillary": "316356920145568"},
+    "mly-329749941867475": {"title": "Mapillary image 329749941867475", "url": "https://www.mapillary.com/app/?pKey=329749941867475", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2020-01-27", "mapillary": "329749941867475"},
+    "mly-3489283164511556": {"title": "Mapillary image 3489283164511556", "url": "https://www.mapillary.com/app/?pKey=3489283164511556", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2020-01-27", "mapillary": "3489283164511556"},
+    "mly-3588122734654618": {"title": "Mapillary image 3588122734654618", "url": "https://www.mapillary.com/app/?pKey=3588122734654618", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2025-07-17", "mapillary": "3588122734654618"},
+    "mly-373052954088881": {"title": "Mapillary image 373052954088881", "url": "https://www.mapillary.com/app/?pKey=373052954088881", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2020-01-25", "mapillary": "373052954088881"},
+    "mly-377622496877079": {"title": "Mapillary image 377622496877079", "url": "https://www.mapillary.com/app/?pKey=377622496877079", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2020-01-18", "mapillary": "377622496877079"},
+    "mly-380529633220871": {"title": "Mapillary image 380529633220871", "url": "https://www.mapillary.com/app/?pKey=380529633220871", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2014-08-28", "mapillary": "380529633220871"},
+    "mly-464398491290590": {"title": "Mapillary image 464398491290590", "url": "https://www.mapillary.com/app/?pKey=464398491290590", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2014-07-14", "mapillary": "464398491290590"},
+    "mly-487822085674334": {"title": "Mapillary image 487822085674334", "url": "https://www.mapillary.com/app/?pKey=487822085674334", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2020-01-28", "mapillary": "487822085674334"},
+    "mly-510996288738064": {"title": "Mapillary image 510996288738064", "url": "https://www.mapillary.com/app/?pKey=510996288738064", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2025-07-14", "mapillary": "510996288738064"},
+    "mly-522666196699672": {"title": "Mapillary image 522666196699672", "url": "https://www.mapillary.com/app/?pKey=522666196699672", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2023-03-25", "mapillary": "522666196699672"},
+    "mly-545071876494073": {"title": "Mapillary image 545071876494073", "url": "https://www.mapillary.com/app/?pKey=545071876494073", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2014-07-21", "mapillary": "545071876494073"},
+    "mly-5979134968800554": {"title": "Mapillary image 5979134968800554", "url": "https://www.mapillary.com/app/?pKey=5979134968800554", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2023-03-25", "mapillary": "5979134968800554"},
+    "mly-6041691869259195": {"title": "Mapillary image 6041691869259195", "url": "https://www.mapillary.com/app/?pKey=6041691869259195", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2023-03-25", "mapillary": "6041691869259195"},
+    "mly-612625903693767": {"title": "Mapillary image 612625903693767", "url": "https://www.mapillary.com/app/?pKey=612625903693767", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2023-03-25", "mapillary": "612625903693767"},
+    "mly-615615981143521": {"title": "Mapillary image 615615981143521", "url": "https://www.mapillary.com/app/?pKey=615615981143521", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2025-07-17", "mapillary": "615615981143521"},
+    "mly-679382685118647": {"title": "Mapillary image 679382685118647", "url": "https://www.mapillary.com/app/?pKey=679382685118647", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2025-08-01", "mapillary": "679382685118647"},
+    "mly-716661581198884": {"title": "Mapillary image 716661581198884", "url": "https://www.mapillary.com/app/?pKey=716661581198884", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2025-08-01", "mapillary": "716661581198884"},
+    "mly-730231233056940": {"title": "Mapillary image 730231233056940", "url": "https://www.mapillary.com/app/?pKey=730231233056940", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2025-07-17", "mapillary": "730231233056940"},
+    "mly-735216333816219": {"title": "Mapillary image 735216333816219", "url": "https://www.mapillary.com/app/?pKey=735216333816219", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2020-01-18", "mapillary": "735216333816219"},
+    "mly-736186342622739": {"title": "Mapillary image 736186342622739", "url": "https://www.mapillary.com/app/?pKey=736186342622739", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2025-08-01", "mapillary": "736186342622739"},
+    "mly-740936657776838": {"title": "Mapillary image 740936657776838", "url": "https://www.mapillary.com/app/?pKey=740936657776838", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2023-03-25", "mapillary": "740936657776838"},
+    "mly-752432570642994": {"title": "Mapillary image 752432570642994", "url": "https://www.mapillary.com/app/?pKey=752432570642994", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2025-07-17", "mapillary": "752432570642994"},
+    "mly-752634129144210": {"title": "Mapillary image 752634129144210", "url": "https://www.mapillary.com/app/?pKey=752634129144210", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2022-09-19", "mapillary": "752634129144210"},
+    "mly-757239184934359": {"title": "Mapillary image 757239184934359", "url": "https://www.mapillary.com/app/?pKey=757239184934359", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2014-08-01", "mapillary": "757239184934359"},
+    "mly-764687655268055": {"title": "Mapillary image 764687655268055", "url": "https://www.mapillary.com/app/?pKey=764687655268055", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2023-03-25", "mapillary": "764687655268055"},
+    "mly-771570468714145": {"title": "Mapillary image 771570468714145", "url": "https://www.mapillary.com/app/?pKey=771570468714145", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2025-07-17", "mapillary": "771570468714145"},
+    "mly-804387430516297": {"title": "Mapillary image 804387430516297", "url": "https://www.mapillary.com/app/?pKey=804387430516297", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2020-01-24", "mapillary": "804387430516297"},
+    "mly-927638088013783": {"title": "Mapillary image 927638088013783", "url": "https://www.mapillary.com/app/?pKey=927638088013783", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2017-07-09", "mapillary": "927638088013783"},
+    "mly-928228174415294": {"title": "Mapillary image 928228174415294", "url": "https://www.mapillary.com/app/?pKey=928228174415294", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2014-08-28", "mapillary": "928228174415294"},
+    "mly-938512557276945": {"title": "Mapillary image 938512557276945", "url": "https://www.mapillary.com/app/?pKey=938512557276945", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2023-03-25", "mapillary": "938512557276945"}
+  },
+  "records": {
+    "n10116790048": {
+      "name": "Broadcast Coffee Roasters",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "n10938886565": {
+      "name": "Honey Skin Spa",
+      "checked": "2026-12-04",
+      "storefront": {"glazing": 0.66, "door": 0.5, "frame": "#2f5fa8", "bulkhead": {"material": "panel", "colour": "#2f5fa8", "height": 0.45}, "src": "mly-1144760606201428", "date": "2023-03-25"},
+      "vision": ["sign"],
+      "notes": "Read from Mapillary image 1144760606201428 (2023-03-25)."
+    },
+    "n10968249307": {
+      "name": "Jerk Shack Kitchen",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "The only street image of this frontage is from 2014, before the block's current tenants or buildings: drawn as the fallback board."
+    },
+    "n10968249308": {
+      "name": "All The Best",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "The only street image of this frontage is from 2014, before the block's current tenants or buildings: drawn as the fallback board."
+    },
+    "n11461247907": {
+      "name": "Mt. Bagel",
+      "checked": "2026-12-04",
+      "storefront": {"glazing": 0.85, "door": 0.15, "frame": "#e9e0c8", "bulkhead": {"material": "panel", "colour": "#e9e0c8", "height": 0.45}, "src": "mly-487822085674334", "date": "2020-01-28"},
+      "upper": {"material": "siding", "colour": "#737f77", "src": "mly-487822085674334", "date": "2020-01-28"},
+      "vision": ["sign"],
+      "notes": "Read from Mapillary image 487822085674334 (2020-01-28)."
+    },
+    "n11582995397": {
+      "name": "Simply Soulful Café",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "n11787228673": {
+      "name": "Arosa Café",
+      "checked": "2026-12-04",
+      "awning": {"type": "fixed", "colour": "#1d222b", "src": "mly-153252480020610", "date": "2020-01-28"},
+      "storefront": {"glazing": 0.79, "door": 0.85, "frame": "#f2f0ea", "bulkhead": {"material": "panel", "colour": "#f2f0ea", "height": 0.45}, "src": "mly-153252480020610", "date": "2020-01-28"},
+      "upper": {"material": "siding", "colour": "#7c847e", "src": "mly-153252480020610", "date": "2020-01-28"},
+      "vision": ["sign"],
+      "notes": "Read from Mapillary image 153252480020610 (2020-01-28)."
+    },
+    "n11852834607": {
+      "name": "Soul Collective",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "The only street image of this frontage is from 2014, before the block's current tenants or buildings: drawn as the fallback board."
+    },
+    "n11938792692": {
+      "name": "Hanuman",
+      "checked": "2026-12-04",
+      "awning": {"type": "fixed", "colour": "#192e40", "src": "mly-1726886371101826", "date": "2023-03-25"},
+      "storefront": {"glazing": 0.8, "door": 0.85, "frame": "#f2f0ea", "src": "mly-1726886371101826", "date": "2023-03-25"},
+      "upper": {"material": "siding", "colour": "#23445f", "src": "mly-1726886371101826", "date": "2023-03-25"},
+      "vision": ["sign"],
+      "notes": "Read from Mapillary image 1726886371101826 (2023-03-25). The image shows Red Ticking Interiors' awning next door; Hanuman's own sign is not legible."
+    },
+    "n11938792693": {
+      "name": "Le Shop Collective",
+      "checked": "2026-12-04",
+      "awning": {"type": "fixed", "colour": "#172c3b", "src": "mly-169190142666630", "date": "2023-03-25"},
+      "storefront": {"glazing": 0.72, "door": 0.85, "frame": "#b9bbbb", "src": "mly-169190142666630", "date": "2023-03-25"},
+      "upper": {"material": "siding", "colour": "#27567f", "src": "mly-169190142666630", "date": "2023-03-25"},
+      "vision": ["sign"],
+      "notes": "Read from Mapillary image 169190142666630 (2023-03-25). The image shows the neighbouring shop's awning; this shop's own sign is not legible."
+    },
+    "n11938876901": {
+      "name": "The Neighbor Lady",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "The only street image of this frontage is from 2014, before the block's current tenants or buildings: drawn as the fallback board."
+    },
+    "n11938876902": {
+      "name": "Central & Mane",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No image shows this shopfront clearly (the views are blocked or face elsewhere): drawn as the fallback board."
+    },
+    "n11938876903": {
+      "name": "The Resole",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "n11938876904": {
+      "name": "Marjorie",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "The only street image of this frontage is from 2014, before the block's current tenants or buildings: drawn as the fallback board."
+    },
+    "n11938876905": {
+      "name": "Arte Noir",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "The only street image of this frontage is from 2014, before the block's current tenants or buildings: drawn as the fallback board."
+    },
+    "n11938876909": {
+      "name": "Avole",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "The only street image of this frontage is from 2014, before the block's current tenants or buildings: drawn as the fallback board."
+    },
+    "n12297741665": {
+      "name": "Lil’ Brown Girl",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "The only street image of this frontage is from 2014, before the block's current tenants or buildings: drawn as the fallback board."
+    },
+    "n12503347810": {
+      "name": "Seattle Canine Club",
+      "checked": "2026-12-04",
+      "storefront": {"glazing": 0.76, "door": 0.85, "frame": "#1b1b1b", "bulkhead": {"material": "panel", "colour": "#1b1b1b", "height": 0.45}, "src": "mly-2016614592203270", "date": "2025-07-17"},
+      "upper": {"material": "siding", "colour": "#5c6a74", "src": "mly-2016614592203270", "date": "2025-07-17"},
+      "vision": ["sign"],
+      "notes": "Read from Mapillary image 2016614592203270 (2025-07-17)."
+    },
+    "n12503821299": {
+      "name": "Rufous & Co.",
+      "checked": "2026-12-04",
+      "signs": [
+        {"kind": "window", "lines": [{"text": "RUFOUS & CO.", "style": "serif", "colour": "#f2f2ee", "size": 0.12}], "at": 0.7, "src": "mly-736186342622739", "date": "2025-08-01"}
+      ],
+      "storefront": {"glazing": 0.8, "door": 0.5, "frame": "#1b1b1b", "src": "mly-736186342622739", "date": "2025-08-01"},
+      "upper": {"material": "brown brick", "colour": "#64635e", "src": "mly-736186342622739", "date": "2025-08-01"},
+      "notes": "Read from Mapillary image 736186342622739 (2025-08-01)."
+    },
+    "n12503821300": {
+      "name": "Rudy's",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No image shows this shopfront clearly (the views are blocked or face elsewhere): drawn as the fallback board."
+    },
+    "n12503823001": {
+      "name": "WAXON",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No image shows this shopfront clearly (the views are blocked or face elsewhere): drawn as the fallback board."
+    },
+    "n12503823002": {
+      "name": "Bar Cantinetta",
+      "checked": "2026-12-04",
+      "awning": {"type": "fixed", "colour": "#615640", "src": "mly-1635497330478175", "date": "2025-08-01"},
+      "storefront": {"glazing": 0.81, "door": 0.85, "frame": "#8a5e3a", "bulkhead": {"material": "panel", "colour": "#8a5e3a", "height": 0.45}, "src": "mly-1635497330478175", "date": "2025-08-01"},
+      "upper": {"material": "brown brick", "colour": "#78746a", "src": "mly-1635497330478175", "date": "2025-08-01"},
+      "vision": ["sign"],
+      "notes": "Read from Mapillary image 1635497330478175 (2025-08-01)."
+    },
+    "n12720730147": {
+      "name": "Adorn Beauty",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "The only street image of this frontage is from 2014, before the block's current tenants or buildings: drawn as the fallback board."
+    },
+    "n12863044901": {
+      "name": "Not Occult Tattoo",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "The only street image of this frontage is from 2014, before the block's current tenants or buildings: drawn as the fallback board."
+    },
+    "n12863044902": {
+      "name": "El Gran Taco Central District",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No image shows this shopfront clearly (the views are blocked or face elsewhere): drawn as the fallback board."
+    },
+    "n13433550484": {
+      "name": "Zara Jo Beauty Supply",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "The only street image of this frontage is from 2014, before the block's current tenants or buildings: drawn as the fallback board."
+    },
+    "n13447488544": {
+      "name": "Jackson Street Pizza Lounge",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "n13456141898": {
+      "name": "Talking Tree Massage & Bodywork",
+      "checked": "2026-12-04",
+      "storefront": {"glazing": 0.63, "door": 0.15, "frame": "#1b1b1b", "bulkhead": {"material": "panel", "colour": "#1b1b1b", "height": 0.85}, "src": "mly-1306367774379284", "date": "2025-07-17"},
+      "upper": {"material": "stucco", "colour": "#41505d", "src": "mly-1306367774379284", "date": "2025-07-17"},
+      "vision": ["sign"],
+      "notes": "Read from Mapillary image 1306367774379284 (2025-07-17)."
+    },
+    "n13595522831": {
+      "name": "Quality Flea Center",
+      "checked": "2026-12-04",
+      "storefront": {"glazing": 0.7, "door": 0.85, "frame": "#1b1b1b", "bulkhead": {"material": "panel", "colour": "#1b1b1b", "height": 0.85}, "src": "mly-1111570847561098", "date": "2025-07-17"},
+      "vision": ["sign"],
+      "notes": "Read from Mapillary image 1111570847561098 (2025-07-17)."
+    },
+    "n14017938289": {
+      "name": "Lilith Tattoo",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "The only street image of this frontage is from 2014, before the block's current tenants or buildings: drawn as the fallback board."
+    },
+    "n14066491959": {
+      "name": "PCC Community Market",
+      "checked": "2026-12-04",
+      "awning": {"type": "fixed", "colour": "#3f4c47", "src": "mly-612625903693767", "date": "2023-03-25"},
+      "storefront": {"glazing": 0.72, "door": 0.85, "frame": "#f2f0ea", "bulkhead": {"material": "panel", "colour": "#f2f0ea", "height": 0.45}, "src": "mly-612625903693767", "date": "2023-03-25"},
+      "vision": ["sign", "sign"],
+      "notes": "Read from Mapillary image 612625903693767 (2023-03-25). The 2023 panorama still shows the City People's Garden Store sign on this building, before PCC opened here; PCC's sign is not drawn."
+    },
+    "n14253052901": {
+      "name": "Coffee TAB",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "n14276159902": {
+      "name": "Visible Coffee Roasters",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No image shows this shopfront clearly (the views are blocked or face elsewhere): drawn as the fallback board."
+    },
+    "n14332074621": {
+      "name": "Mestizo Tattoo",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "The only street image of this frontage is from 2014, before the block's current tenants or buildings: drawn as the fallback board."
+    },
+    "n1437179292": {
+      "name": "Moonlight Cafe",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "n14379042619": {
+      "name": "P & G Nails",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No image shows this shopfront clearly (the views are blocked or face elsewhere): drawn as the fallback board."
+    },
+    "n14379047211": {
+      "name": "Kate’s Day Spa",
+      "checked": "2026-12-04",
+      "awning": {"type": "fixed", "colour": "#b1b2b2", "src": "mly-522666196699672", "date": "2023-03-25"},
+      "storefront": {"glazing": 0.81, "door": 0.85, "frame": "#f2f0ea", "src": "mly-522666196699672", "date": "2023-03-25"},
+      "upper": {"material": "siding", "colour": "#a8a6a2", "src": "mly-522666196699672", "date": "2023-03-25"},
+      "vision": ["sign"],
+      "notes": "Read from Mapillary image 522666196699672 (2023-03-25)."
+    },
+    "n14379050592": {
+      "name": "Seatown Pottery",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No image shows this shopfront clearly (the views are blocked or face elsewhere): drawn as the fallback board."
+    },
+    "n1539274991": {
+      "name": "Liberty",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No image shows this shopfront clearly (the views are blocked or face elsewhere): drawn as the fallback board."
+    },
+    "n1539274997": {
+      "name": "Jamjuree",
+      "checked": "2026-12-04",
+      "awning": {"type": "fixed", "colour": "#a82a34", "valance": {"text": "Jamjuree", "style": "script", "colour": "#f2f0ea"}, "src": "mly-1284763699995132", "date": "2025-07-17"},
+      "storefront": {"glazing": 0.73, "door": 0.15, "frame": "#f2f0ea", "bulkhead": {"material": "panel", "colour": "#f2f0ea", "height": 0.45}, "src": "mly-1284763699995132", "date": "2025-07-17"},
+      "upper": {"material": "stucco", "colour": "#cdb7b1", "src": "mly-1284763699995132", "date": "2025-07-17"},
+      "notes": "Read from Mapillary image 1284763699995132 (2025-07-17)."
+    },
+    "n1539274998": {
+      "name": "Victrola Coffee Roasters",
+      "checked": "2026-12-04",
+      "signs": [
+        {"kind": "fascia", "lines": [{"text": "VICTROLA", "style": "sans", "colour": "#e8e8e4", "size": 0.35}], "board": "#5a6a6e", "at": 0.27, "src": "mly-1416074689606529", "date": "2025-07-17"}
+      ],
+      "storefront": {"glazing": 0.77, "door": 0.85, "frame": "#8a5e3a", "bulkhead": {"material": "panel", "colour": "#8a5e3a", "height": 0.45}, "src": "mly-1416074689606529", "date": "2025-07-17"},
+      "notes": "Read from Mapillary image 1416074689606529 (2025-07-17)."
+    },
+    "n1722522713": {
+      "name": "KeyBank",
+      "checked": "2026-12-04",
+      "signs": [
+        {"kind": "channel", "lines": [{"text": "KeyBank", "style": "sans", "colour": "#c8262b", "size": 0.35}], "at": 0.18, "src": "mly-1104021941785977", "date": "2025-07-17"}
+      ],
+      "awning": {"type": "fixed", "colour": "#ecc5ac", "src": "mly-1104021941785977", "date": "2025-07-17"},
+      "storefront": {"glazing": 0.75, "door": 0.15, "frame": "#f2f0ea", "src": "mly-1104021941785977", "date": "2025-07-17"},
+      "upper": {"material": "stucco", "colour": "#ece4cc", "src": "mly-1104021941785977", "date": "2025-07-17"},
+      "notes": "Read from Mapillary image 1104021941785977 (2025-07-17)."
+    },
+    "n1726737132": {
+      "name": "Caffe Ladro",
+      "checked": "2026-12-04",
+      "awning": {"type": "fixed", "colour": "#ebd8b7", "src": "mly-771570468714145", "date": "2025-07-17"},
+      "storefront": {"glazing": 0.66, "door": 0.5, "frame": "#1b1b1b", "src": "mly-771570468714145", "date": "2025-07-17"},
+      "vision": ["sign"],
+      "notes": "Read from Mapillary image 771570468714145 (2025-07-17)."
+    },
+    "n1726737135": {
+      "name": "Hopvine Pub",
+      "checked": "2026-12-04",
+      "signs": [
+        {"kind": "channel", "lines": [{"text": "HOPVINE", "style": "serif", "colour": "#2a2a2c", "size": 0.4}], "at": 0.55, "src": "mly-1944633866326669", "date": "2025-07-17"}
+      ],
+      "awning": {"type": "fixed", "colour": "#35413b", "src": "mly-1944633866326669", "date": "2025-07-17"},
+      "storefront": {"glazing": 0.74, "door": 0.5, "frame": "#1b1b1b", "bulkhead": {"material": "panel", "colour": "#1b1b1b", "height": 0.45}, "src": "mly-1944633866326669", "date": "2025-07-17"},
+      "upper": {"material": "painted brick", "colour": "#ece8dc", "src": "mly-1944633866326669", "date": "2025-07-17"},
+      "notes": "Read from Mapillary image 1944633866326669 (2025-07-17)."
+    },
+    "n1728576386": {
+      "name": "BluWater Bistro",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "The only street image of this frontage is from 2015, before the block's current tenants or buildings: drawn as the fallback board."
+    },
+    "n1728576387": {
+      "name": "Daniel's Broiler",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No image shows this shopfront clearly (the views are blocked or face elsewhere): drawn as the fallback board."
+    },
+    "n1730893498": {
+      "name": "Starbucks",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No image shows this shopfront clearly (the views are blocked or face elsewhere): drawn as the fallback board."
+    },
+    "n1766895957": {
+      "name": "Central Cinema",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "The only street image of this frontage is from 2014, before the block's current tenants or buildings: drawn as the fallback board."
+    },
+    "n1766985963": {
+      "name": "Katy's Corner Cafe",
+      "checked": "2026-12-04",
+      "storefront": {"glazing": 0.85, "door": 0.5, "frame": "#8a5e3a", "bulkhead": {"material": "panel", "colour": "#8a5e3a", "height": 0.45}, "src": "mly-156901013050784", "date": "2014-07-12"},
+      "upper": {"material": "stucco", "colour": "#d7e0da", "src": "mly-156901013050784", "date": "2014-07-12"},
+      "vision": ["sign", "the blade sign is too small to read"],
+      "notes": "Read from Mapillary image 156901013050784 (2014-07-12)."
+    },
+    "n1766985977": {
+      "name": "CommuniTea Kombucha",
+      "checked": "2026-12-04",
+      "storefront": {"glazing": 0.66, "door": 0.85, "frame": "#1b1b1b", "bulkhead": {"material": "panel", "colour": "#1b1b1b", "height": 0.45}, "src": "mly-185459873428740", "date": "2014-07-12"},
+      "vision": ["sign", "the sign is not visible in the 2014 image"],
+      "notes": "Read from Mapillary image 185459873428740 (2014-07-12)."
+    },
+    "n1975835345": {
+      "name": "Grandad's Barber Shop",
+      "checked": "2026-12-04",
+      "awning": {"type": "fixed", "colour": "#d29eb1", "src": "mly-1294412878972587", "date": "2025-07-17"},
+      "storefront": {"glazing": 0.7, "door": 0.5, "frame": "#f2f0ea", "bulkhead": {"material": "panel", "colour": "#f2f0ea", "height": 0.45}, "src": "mly-1294412878972587", "date": "2025-07-17"},
+      "upper": {"material": "brown brick", "colour": "#c1ae9b", "src": "mly-1294412878972587", "date": "2025-07-17"},
+      "vision": ["sign"],
+      "notes": "Read from Mapillary image 1294412878972587 (2025-07-17)."
+    },
+    "n2125786431": {
+      "name": "Hi-Spot Cafe",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "n2131651268": {
+      "name": "Ruckus Recreational Cannabis",
+      "checked": "2026-12-04",
+      "storefront": {"glazing": 0.73, "door": 0.15, "frame": "#1b1b1b", "bulkhead": {"material": "panel", "colour": "#1b1b1b", "height": 0.45}, "src": "mly-1609133123088342", "date": "2025-07-17"},
+      "upper": {"material": "stucco", "colour": "#37392e", "src": "mly-1609133123088342", "date": "2025-07-17"},
+      "vision": ["sign", "the sign is too small to read"],
+      "notes": "Read from Mapillary image 1609133123088342 (2025-07-17)."
+    },
+    "n2131651274": {
+      "name": "Petty Snacks",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No image shows this shopfront clearly (the views are blocked or face elsewhere): drawn as the fallback board."
+    },
+    "n2131651276": {
+      "name": "El Farol Mexican",
+      "checked": "2026-12-04",
+      "signs": [
+        {"kind": "fascia", "lines": [{"text": "EL FAROL", "style": "sans", "colour": "#1b1b1b", "size": 0.2}], "board": "#e8c33a", "at": 0.74, "src": "mly-1556360765748693", "date": "2025-07-17"}
+      ],
+      "awning": {"type": "fixed", "colour": "#34322e", "src": "mly-1556360765748693", "date": "2025-07-17"},
+      "storefront": {"glazing": 0.72, "door": 0.85, "frame": "#1b1b1b", "bulkhead": {"material": "panel", "colour": "#1b1b1b", "height": 0.45}, "src": "mly-1556360765748693", "date": "2025-07-17"},
+      "notes": "Read from Mapillary image 1556360765748693 (2025-07-17)."
+    },
+    "n2131651284": {
+      "name": "Rainbow Natural Remedies",
+      "checked": "2026-12-04",
+      "signs": [
+        {"kind": "fascia", "lines": [{"text": "RAINBOW NATURAL REMEDIES", "style": "serif", "colour": "#f2f0ea", "size": 0.18}], "board": "#6a2a34", "at": 0.51, "src": "mly-1425246038799055", "date": "2025-07-17"}
+      ],
+      "storefront": {"glazing": 0.86, "door": 0.5, "frame": "#3d8a46", "bulkhead": {"material": "panel", "colour": "#3d8a46", "height": 0.45}, "src": "mly-1425246038799055", "date": "2025-07-17"},
+      "upper": {"material": "painted brick", "colour": "#6a2a34", "src": "mly-1425246038799055", "date": "2025-07-17"},
+      "notes": "Read from Mapillary image 1425246038799055 (2025-07-17)."
+    },
+    "n2131651292": {
+      "name": "Creature",
+      "checked": "2026-12-04",
+      "awning": {"type": "fixed", "colour": "#a3acb4", "src": "mly-3588122734654618", "date": "2025-07-17"},
+      "storefront": {"glazing": 0.75, "door": 0.15, "frame": "#8a5e3a", "src": "mly-3588122734654618", "date": "2025-07-17"},
+      "vision": ["sign"],
+      "notes": "Read from Mapillary image 3588122734654618 (2025-07-17)."
+    },
+    "n2131651293": {
+      "name": "The Red Balloon Company",
+      "checked": "2026-12-04",
+      "awning": {"type": "fixed", "colour": "#6d6561", "src": "mly-615615981143521", "date": "2025-07-17"},
+      "storefront": {"glazing": 0.75, "door": 0.85, "frame": "#1b1b1b", "bulkhead": {"material": "panel", "colour": "#1b1b1b", "height": 0.45}, "src": "mly-615615981143521", "date": "2025-07-17"},
+      "vision": ["sign"],
+      "notes": "Read from Mapillary image 615615981143521 (2025-07-17)."
+    },
+    "n2131651298": {
+      "name": "Mac & Milo's",
+      "checked": "2026-12-04",
+      "storefront": {"glazing": 0.87, "door": 0.5, "frame": "#1b1b1b", "bulkhead": {"material": "panel", "colour": "#1b1b1b", "height": 0.45}, "src": "mly-1257564919009294", "date": "2025-07-17"},
+      "upper": {"material": "painted brick", "colour": "#faf8df", "src": "mly-1257564919009294", "date": "2025-07-17"},
+      "vision": ["sign"],
+      "notes": "Read from Mapillary image 1257564919009294 (2025-07-17)."
+    },
+    "n2131651406": {
+      "name": "Flowers on 15th",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No image shows this shopfront clearly (the views are blocked or face elsewhere): drawn as the fallback board."
+    },
+    "n2131651460": {
+      "name": "Integra Hair Design",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No image shows this shopfront clearly (the views are blocked or face elsewhere): drawn as the fallback board."
+    },
+    "n2131716739": {
+      "name": "Tandoori Flame",
+      "checked": "2026-12-04",
+      "storefront": {"glazing": 0.76, "door": 0.15, "frame": "#1b1b1b", "bulkhead": {"material": "panel", "colour": "#1b1b1b", "height": 0.45}, "src": "mly-1500931057928133", "date": "2025-07-17"},
+      "upper": {"material": "siding", "colour": "#d5ddd0", "src": "mly-1500931057928133", "date": "2025-07-17"},
+      "vision": ["sign"],
+      "notes": "Read from Mapillary image 1500931057928133 (2025-07-17)."
+    },
+    "n2329031297": {
+      "name": "Nishino",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "n2329078169": {
+      "name": "Voilà!",
+      "checked": "2026-12-04",
+      "signs": [
+        {"kind": "fascia", "lines": [{"text": "Voilà!", "style": "script", "colour": "#c8a040", "size": 0.3}], "board": "#2a2a2c", "at": 0.59, "src": "mly-5979134968800554", "date": "2023-03-25"}
+      ],
+      "awning": {"type": "fixed", "colour": "#565e61", "src": "mly-5979134968800554", "date": "2023-03-25"},
+      "storefront": {"glazing": 0.79, "door": 0.85, "frame": "#1b1b1b", "bulkhead": {"material": "panel", "colour": "#1b1b1b", "height": 0.45}, "src": "mly-5979134968800554", "date": "2023-03-25"},
+      "upper": {"material": "stucco", "colour": "#c0c2c4", "src": "mly-5979134968800554", "date": "2023-03-25"},
+      "notes": "Read from Mapillary image 5979134968800554 (2023-03-25)."
+    },
+    "n2329078173": {
+      "name": "Encore Vintage",
+      "checked": "2026-12-04",
+      "awning": {"type": "fixed", "colour": "#6b817d", "src": "mly-1171535230215023", "date": "2023-03-25"},
+      "storefront": {"glazing": 0.68, "door": 0.85, "frame": "#1b1b1b", "src": "mly-1171535230215023", "date": "2023-03-25"},
+      "upper": {"material": "stucco", "colour": "#7f8783", "src": "mly-1171535230215023", "date": "2023-03-25"},
+      "vision": ["sign"],
+      "notes": "Read from Mapillary image 1171535230215023 (2023-03-25)."
+    },
+    "n2329078181": {
+      "name": "Cafe Flora",
+      "checked": "2026-12-04",
+      "signs": [
+        {"kind": "fascia", "lines": [{"text": "Cafe Flora", "style": "sans", "colour": "#84a9b2", "size": 0.44}], "board": "#385f67", "at": 0.39, "src": "mly-1247533009528141", "date": "2023-03-25"}
+      ],
+      "awning": {"type": "fixed", "colour": "#579aa3", "src": "mly-1247533009528141", "date": "2023-03-25"},
+      "storefront": {"glazing": 0.88, "door": 0.85, "frame": "#2a9a9a", "bulkhead": {"material": "panel", "colour": "#2a9a9a", "height": 0.45}, "src": "mly-1247533009528141", "date": "2023-03-25"},
+      "upper": {"material": "stucco", "colour": "#5ea7b2", "src": "mly-1247533009528141", "date": "2023-03-25"},
+      "notes": "Read from Mapillary image 1247533009528141 (2023-03-25)."
+    },
+    "n2330280115": {
+      "name": "Honed",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "n2330280128": {
+      "name": "Bistro Turkuaz",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "n2330280142": {
+      "name": "World Travel Center",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No image shows this shopfront clearly (the views are blocked or face elsewhere): drawn as the fallback board."
+    },
+    "n2330280143": {
+      "name": "Madrona Wine Merchants",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No image shows this shopfront clearly (the views are blocked or face elsewhere): drawn as the fallback board."
+    },
+    "n2330280153": {
+      "name": "Katybird",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "n2330280154": {
+      "name": "Mr. West Cafe Bar",
+      "checked": "2026-12-04",
+      "storefront": {"glazing": 0.83, "door": 0.85, "frame": "#1b1b1b", "src": "mly-181238060548195", "date": "2020-01-25"},
+      "upper": {"material": "painted brick", "colour": "#859189", "src": "mly-181238060548195", "date": "2020-01-25"},
+      "vision": ["sign"],
+      "notes": "Read from Mapillary image 181238060548195 (2020-01-25). The image shows the Madrona Arms letters next door; Mr. West's own sign is not legible."
+    },
+    "n2330280156": {
+      "name": "Hammer + Awl",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "n2330280157": {
+      "name": "Madrona Arms",
+      "checked": "2026-12-04",
+      "signs": [
+        {"kind": "channel", "lines": [{"text": "Madrona Arms", "style": "serif", "colour": "#616d62", "size": 0.44}], "at": 0.72, "src": "mly-373052954088881", "date": "2020-01-25"}
+      ],
+      "awning": {"type": "fixed", "colour": "#213e44", "src": "mly-373052954088881", "date": "2020-01-25"},
+      "storefront": {"glazing": 0.83, "door": 0.15, "frame": "#1b1b1b", "src": "mly-373052954088881", "date": "2020-01-25"},
+      "notes": "Read from Mapillary image 373052954088881 (2020-01-25)."
+    },
+    "n2330280169": {
+      "name": "Corre",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "n2330280177": {
+      "name": "Molly Moon's Homemade Ice Cream - Madrona",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "n2330319721": {
+      "name": "Glassybaby",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "n2330319731": {
+      "name": "Café Soleil",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No image shows this shopfront clearly (the views are blocked or face elsewhere): drawn as the fallback board."
+    },
+    "n2330319732": {
+      "name": "Naam Thai",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "n2330319733": {
+      "name": "Madrona Laundromat",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "n2374063395": {
+      "name": "Med Mix",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "n2374087299": {
+      "name": "Two Big Blondes Consignment",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No image shows this shopfront clearly (the views are blocked or face elsewhere): drawn as the fallback board."
+    },
+    "n2374087303": {
+      "name": "Wood Shop BBQ",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "n2374087308": {
+      "name": "Reckless Noodle House",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "n2374087335": {
+      "name": "Chase",
+      "checked": "2026-12-04",
+      "signs": [
+        {"kind": "fascia", "lines": [{"text": "Chase", "style": "sans", "colour": "#f4f1ea", "size": 0.42}], "board": "#3c535a", "at": 0.67, "src": "mly-2979965448889630", "date": "2020-01-22"}
+      ],
+      "storefront": {"glazing": 0.82, "door": 0.85, "frame": "#1b1b1b", "src": "mly-2979965448889630", "date": "2020-01-22"},
+      "upper": {"material": "siding", "colour": "#aa9c7c", "src": "mly-2979965448889630", "date": "2020-01-22"},
+      "notes": "Read from Mapillary image 2979965448889630 (2020-01-22)."
+    },
+    "n2374087369": {
+      "name": "Seattle Fish Guys",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "n2374097468": {
+      "name": "Northwest Tofu",
+      "checked": "2026-12-04",
+      "awning": {"type": "fixed", "colour": "#1f6a6a", "valance": {"text": "NORTH WEST TOFU INC.", "style": "sans", "colour": "#f2f2ee"}, "src": "mly-735216333816219", "date": "2020-01-18"},
+      "storefront": {"glazing": 0.65, "door": 0.15, "frame": "#1b1b1b", "bulkhead": {"material": "panel", "colour": "#1b1b1b", "height": 0.85}, "src": "mly-735216333816219", "date": "2020-01-18"},
+      "notes": "Read from Mapillary image 735216333816219 (2020-01-18)."
+    },
+    "n2374409924": {
+      "name": "The Harvest Vine",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No image shows this shopfront clearly (the views are blocked or face elsewhere): drawn as the fallback board."
+    },
+    "n2374409925": {
+      "name": "Baas Framing Studio",
+      "checked": "2026-12-04",
+      "awning": {"type": "fixed", "colour": "#e0dfdc", "src": "mly-522666196699672", "date": "2023-03-25"},
+      "storefront": {"glazing": 0.73, "door": 0.15, "frame": "#f2f0ea", "src": "mly-522666196699672", "date": "2023-03-25"},
+      "upper": {"material": "siding", "colour": "#7b9097", "src": "mly-522666196699672", "date": "2023-03-25"},
+      "vision": ["sign"],
+      "notes": "Read from Mapillary image 522666196699672 (2023-03-25)."
+    },
+    "n2374409933": {
+      "name": "Azuki",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No image shows this shopfront clearly (the views are blocked or face elsewhere): drawn as the fallback board."
+    },
+    "n2374409934": {
+      "name": "All the Best",
+      "checked": "2026-12-04",
+      "awning": {"type": "fixed", "colour": "#a9adac", "src": "mly-522666196699672", "date": "2023-03-25"},
+      "storefront": {"glazing": 0.85, "door": 0.5, "frame": "#f2f0ea", "src": "mly-522666196699672", "date": "2023-03-25"},
+      "upper": {"material": "siding", "colour": "#a29f9b", "src": "mly-522666196699672", "date": "2023-03-25"},
+      "vision": ["sign"],
+      "notes": "Read from Mapillary image 522666196699672 (2023-03-25)."
+    },
+    "n2374409936": {
+      "name": "Just Around the Corner",
+      "checked": "2026-12-04",
+      "awning": {"type": "fixed", "colour": "#404a50", "src": "mly-740936657776838", "date": "2023-03-25"},
+      "storefront": {"glazing": 0.8, "door": 0.85, "frame": "#b9bbbb", "src": "mly-740936657776838", "date": "2023-03-25"},
+      "upper": {"material": "brown brick", "colour": "#606b70", "src": "mly-740936657776838", "date": "2023-03-25"},
+      "vision": ["sign"],
+      "notes": "Read from Mapillary image 740936657776838 (2023-03-25)."
+    },
+    "n2374421421": {
+      "name": "Earl's Cuts and Styles",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No image shows this shopfront clearly (the views are blocked or face elsewhere): drawn as the fallback board."
+    },
+    "n2374421504": {
+      "name": "Swing",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "The only street image of this frontage is from 2014, before the block's current tenants or buildings: drawn as the fallback board."
+    },
+    "n2374421506": {
+      "name": "Twilight Exit",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "The only street image of this frontage is from 2014, before the block's current tenants or buildings: drawn as the fallback board."
+    },
+    "n2374421532": {
+      "name": "Zagol Ethiopian Restaurant",
+      "checked": "2026-12-04",
+      "signs": [
+        {"kind": "blade", "lines": [{"text": "ZAGOL", "style": "sans", "colour": "#1f4aa8", "size": 0.12}], "board": "#f2f2ee", "at": 0.05, "width": 0.7, "height": 0.45, "src": "mly-293983032332768", "date": "2020-01-20"}
+      ],
+      "storefront": {"glazing": 0.5, "door": 0.85, "frame": "#1b1b1b", "bulkhead": {"material": "panel", "colour": "#1b1b1b", "height": 0.45}, "src": "mly-293983032332768", "date": "2020-01-20"},
+      "upper": {"material": "siding", "colour": "#495b63", "src": "mly-293983032332768", "date": "2020-01-20"},
+      "notes": "Read from Mapillary image 293983032332768 (2020-01-20)."
+    },
+    "n2374421533": {
+      "name": "Cherry Street Thai",
+      "checked": "2026-12-04",
+      "signs": [
+        {"kind": "fascia", "lines": [{"text": "CHERRY STREET THAI", "style": "sans", "colour": "#f2f2ee", "size": 0.18}], "board": "#1f4a3a", "at": 0.87, "src": "mly-239235967993846", "date": "2020-01-27"}
+      ],
+      "storefront": {"glazing": 0.61, "door": 0.85, "frame": "#2f5fa8", "bulkhead": {"material": "panel", "colour": "#2f5fa8", "height": 0.45}, "src": "mly-239235967993846", "date": "2020-01-27"},
+      "notes": "Read from Mapillary image 239235967993846 (2020-01-27)."
+    },
+    "n2374421534": {
+      "name": "Fat's Chicken and Waffles",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "The only street image of this frontage is from 2014, before the block's current tenants or buildings: drawn as the fallback board."
+    },
+    "n2375132257": {
+      "name": "20/20 Cycle",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "The only street image of this frontage is from 2014, before the block's current tenants or buildings: drawn as the fallback board."
+    },
+    "n2383892146": {
+      "name": "Harry's Bar",
+      "checked": "2026-12-04",
+      "signs": [
+        {"kind": "fascia", "lines": [{"text": "HARRY'S BAR", "style": "serif", "colour": "#e8e0c8", "size": 0.18}], "board": "#1b1b1b", "at": 0.68, "src": "mly-1990386405103768", "date": "2025-08-01"}
+      ],
+      "awning": {"type": "retractable", "colour": "#6e6e71", "src": "mly-1990386405103768", "date": "2025-08-01"},
+      "storefront": {"glazing": 0.83, "door": 0.5, "frame": "#1b1b1b", "bulkhead": {"material": "panel", "colour": "#1b1b1b", "height": 0.45}, "src": "mly-1990386405103768", "date": "2025-08-01"},
+      "upper": {"material": "brown brick", "colour": "#6a5a50", "src": "mly-1990386405103768", "date": "2025-08-01"},
+      "notes": "Read from Mapillary image 1990386405103768 (2025-08-01)."
+    },
+    "n2383892151": {
+      "name": "Olympia Pizza III",
+      "checked": "2026-12-04",
+      "signs": [
+        {"kind": "fascia", "lines": [{"text": "OLYMPIA PIZZA", "style": "serif", "colour": "#4a2a22", "size": 0.22}, {"text": "& SPAGHETTI HOUSE III", "style": "sans", "colour": "#4a2a22", "size": 0.12}], "board": "#ece8e0", "at": 0.5, "width": 2.4, "height": 0.8, "src": "mly-1459663185465548", "date": "2025-08-01"}
+      ],
+      "awning": {"type": "fixed", "colour": "#272923", "src": "mly-1459663185465548", "date": "2025-08-01"},
+      "storefront": {"glazing": 0.79, "door": 0.85, "frame": "#1b1b1b", "bulkhead": {"material": "panel", "colour": "#1b1b1b", "height": 0.45}, "src": "mly-1459663185465548", "date": "2025-08-01"},
+      "upper": {"material": "brown brick", "colour": "#6a5a50", "src": "mly-1459663185465548", "date": "2025-08-01"},
+      "notes": "Read from Mapillary image 1459663185465548 (2025-08-01). The gabled name board sits on the shingled roof edge; OLYMPIA PIZZA III is also on the awning valance (not drawn)."
+    },
+    "n2383892155": {
+      "name": "Nuflours Bakery",
+      "checked": "2026-12-04",
+      "signs": [
+        {"kind": "fascia", "lines": [{"text": "nuflours bakery", "style": "script", "colour": "#f2f2ee", "size": 0.16}], "board": "#1b1b1b", "at": 0.46, "src": "mly-1308140587598053", "date": "2025-08-01"}
+      ],
+      "storefront": {"glazing": 0.7, "door": 0.5, "frame": "#8a5e3a", "src": "mly-1308140587598053", "date": "2025-08-01"},
+      "notes": "Read from Mapillary image 1308140587598053 (2025-08-01)."
+    },
+    "n2383892157": {
+      "name": "Alterations Plus",
+      "checked": "2026-12-04",
+      "signs": [
+        {"kind": "fascia", "lines": [{"text": "Alterations Plus Dry Cleaning", "style": "serif", "colour": "#f2f2ee", "size": 0.12}], "board": "#1b1b1b", "at": 0.37, "src": "mly-24254290724223289", "date": "2025-08-01"}
+      ],
+      "awning": {"type": "fixed", "colour": "#5e5b4b", "src": "mly-24254290724223289", "date": "2025-08-01"},
+      "storefront": {"glazing": 0.63, "door": 0.5, "frame": "#1b1b1b", "bulkhead": {"material": "panel", "colour": "#1b1b1b", "height": 0.45}, "src": "mly-24254290724223289", "date": "2025-08-01"},
+      "upper": {"material": "brown brick", "colour": "#5c5849", "src": "mly-24254290724223289", "date": "2025-08-01"},
+      "notes": "Read from Mapillary image 24254290724223289 (2025-08-01)."
+    },
+    "n2383892160": {
+      "name": "European Vine Selections",
+      "checked": "2026-12-04",
+      "storefront": {"glazing": 0.81, "door": 0.85, "frame": "#1b1b1b", "src": "mly-1094731612045075", "date": "2025-08-01"},
+      "upper": {"material": "brown brick", "colour": "#83786c", "src": "mly-1094731612045075", "date": "2025-08-01"},
+      "vision": ["sign"],
+      "notes": "Read from Mapillary image 1094731612045075 (2025-08-01)."
+    },
+    "n2383899642": {
+      "name": "Skillet & Vine Bistro",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No image shows this shopfront clearly (the views are blocked or face elsewhere): drawn as the fallback board."
+    },
+    "n2383899644": {
+      "name": "Fainting Goat Gelato",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No image shows this shopfront clearly (the views are blocked or face elsewhere): drawn as the fallback board."
+    },
+    "n2383899646": {
+      "name": "Roq La Rue",
+      "checked": "2026-12-04",
+      "awning": {"type": "fixed", "colour": "#1e2a4a", "valance": {"text": "ROQ LA RUE GALLERY", "style": "serif", "colour": "#f2f2ee"}, "src": "mly-169190142666630", "date": "2023-03-25"},
+      "storefront": {"glazing": 0.73, "door": 0.85, "frame": "#f2f0ea", "src": "mly-169190142666630", "date": "2023-03-25"},
+      "upper": {"material": "siding", "colour": "#25557e", "src": "mly-169190142666630", "date": "2023-03-25"},
+      "notes": "Read from Mapillary image 169190142666630 (2023-03-25)."
+    },
+    "n2384428135": {
+      "name": "Overcast Coffee Company",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No image shows this shopfront clearly (the views are blocked or face elsewhere): drawn as the fallback board."
+    },
+    "n2384428139": {
+      "name": "Moli Bento",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No image shows this shopfront clearly (the views are blocked or face elsewhere): drawn as the fallback board."
+    },
+    "n2384428146": {
+      "name": "Smith",
+      "checked": "2026-12-04",
+      "awning": {"type": "fixed", "colour": "#272c35", "src": "mly-1085316803017693", "date": "2025-07-17"},
+      "storefront": {"glazing": 0.68, "door": 0.85, "frame": "#1b1b1b", "bulkhead": {"material": "panel", "colour": "#1b1b1b", "height": 0.45}, "src": "mly-1085316803017693", "date": "2025-07-17"},
+      "upper": {"material": "stucco", "colour": "#192a3e", "src": "mly-1085316803017693", "date": "2025-07-17"},
+      "vision": ["sign"],
+      "notes": "Read from Mapillary image 1085316803017693 (2025-07-17)."
+    },
+    "n2384428153": {
+      "name": "Capitol Hill Vision",
+      "checked": "2026-12-04",
+      "signs": [
+        {"kind": "window", "lines": [{"text": "Capitol Hill Vision", "style": "sans", "colour": "#f2f2ee", "size": 0.08}], "at": 0.68, "src": "mly-752634129144210", "date": "2022-09-19"}
+      ],
+      "awning": {"type": "fixed", "colour": "#4083ca", "src": "mly-752634129144210", "date": "2022-09-19"},
+      "storefront": {"glazing": 0.85, "door": 0.15, "frame": "#8a8a86", "bulkhead": {"material": "panel", "colour": "#8a8a86", "height": 0.45}, "src": "mly-752634129144210", "date": "2022-09-19"},
+      "upper": {"material": "siding", "colour": "#4b7fa0", "src": "mly-752634129144210", "date": "2022-09-19"},
+      "notes": "Read from Mapillary image 752634129144210 (2022-09-19)."
+    },
+    "n2384428154": {
+      "name": "The Shop Agora",
+      "checked": "2026-12-04",
+      "awning": {"type": "fixed", "colour": "#4c514b", "src": "mly-1343508360493785", "date": "2025-07-17"},
+      "storefront": {"glazing": 0.71, "door": 0.85, "frame": "#1b1b1b", "bulkhead": {"material": "panel", "colour": "#1b1b1b", "height": 0.45}, "src": "mly-1343508360493785", "date": "2025-07-17"},
+      "upper": {"material": "siding", "colour": "#566468", "src": "mly-1343508360493785", "date": "2025-07-17"},
+      "vision": ["sign"],
+      "notes": "Read from Mapillary image 1343508360493785 (2025-07-17)."
+    },
+    "n2384428158": {
+      "name": "Palermo",
+      "checked": "2026-12-04",
+      "signs": [
+        {"kind": "fascia", "lines": [{"text": "PALERMO", "style": "sans", "colour": "#d8262b", "size": 0.25, "neon": true}], "board": "#2a2224", "at": 0.91, "src": "mly-1198323065435151", "date": "2025-07-17"}
+      ],
+      "storefront": {"glazing": 0.78, "door": 0.15, "frame": "#1b1b1b", "bulkhead": {"material": "panel", "colour": "#1b1b1b", "height": 0.45}, "src": "mly-1198323065435151", "date": "2025-07-17"},
+      "upper": {"material": "stucco", "colour": "#686b6a", "src": "mly-1198323065435151", "date": "2025-07-17"},
+      "notes": "Read from Mapillary image 1198323065435151 (2025-07-17)."
+    },
+    "n2384428178": {
+      "name": "Thistle & Poppy",
+      "checked": "2026-12-04",
+      "awning": {"type": "fixed", "colour": "#223448", "src": "mly-24590424070620452", "date": "2025-07-17"},
+      "storefront": {"glazing": 0.85, "door": 0.15, "frame": "#1b1b1b", "src": "mly-24590424070620452", "date": "2025-07-17"},
+      "upper": {"material": "stucco", "colour": "#4a4b62", "src": "mly-24590424070620452", "date": "2025-07-17"},
+      "vision": ["sign"],
+      "notes": "Read from Mapillary image 24590424070620452 (2025-07-17)."
+    },
+    "n2384428182": {
+      "name": "Love City Love",
+      "checked": "2026-12-04",
+      "awning": {"type": "fixed", "colour": "#38353d", "src": "mly-679382685118647", "date": "2025-08-01"},
+      "storefront": {"glazing": 0.83, "door": 0.15, "frame": "#1b1b1b", "bulkhead": {"material": "panel", "colour": "#1b1b1b", "height": 0.45}, "src": "mly-679382685118647", "date": "2025-08-01"},
+      "upper": {"material": "stucco", "colour": "#3c3541", "src": "mly-679382685118647", "date": "2025-08-01"},
+      "vision": ["sign"],
+      "notes": "Read from Mapillary image 679382685118647 (2025-08-01)."
+    },
+    "n2459663732": {
+      "name": "Blue Heron Healing Arts",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No image shows this shopfront clearly (the views are blocked or face elsewhere): drawn as the fallback board."
+    },
+    "n2459663746": {
+      "name": "KXPA AM 1540",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No image shows this shopfront clearly (the views are blocked or face elsewhere): drawn as the fallback board."
+    },
+    "n2553032258": {
+      "name": "32 Pearls",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No image shows this shopfront clearly (the views are blocked or face elsewhere): drawn as the fallback board."
+    },
+    "n2553032268": {
+      "name": "Marshall's Cleaners",
+      "checked": "2026-12-04",
+      "signs": [
+        {"kind": "window", "lines": [{"text": "Marshall's Cleaners", "style": "script", "colour": "#2a6a3a", "size": 0.12}], "at": 0.06, "src": "mly-2513542142125998", "date": "2015-06-13"}
+      ],
+      "awning": {"type": "fixed", "colour": "#535d61", "src": "mly-2513542142125998", "date": "2015-06-13"},
+      "storefront": {"glazing": 0.78, "door": 0.5, "frame": "#b8262b", "bulkhead": {"material": "panel", "colour": "#b8262b", "height": 0.45}, "src": "mly-2513542142125998", "date": "2015-06-13"},
+      "upper": {"material": "siding", "colour": "#9aa8a6", "src": "mly-2513542142125998", "date": "2015-06-13"},
+      "notes": "Read from Mapillary image 2513542142125998 (2015-06-13)."
+    },
+    "n2553032299": {
+      "name": "Park Postal",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "The only street image of this frontage is from 2015, before the block's current tenants or buildings: drawn as the fallback board."
+    },
+    "n2622892445": {
+      "name": "I Love Boba",
+      "checked": "2026-12-04",
+      "awning": {"type": "fixed", "colour": "#acb1af", "src": "mly-740936657776838", "date": "2023-03-25"},
+      "storefront": {"glazing": 0.78, "door": 0.15, "frame": "#f2f0ea", "bulkhead": {"material": "panel", "colour": "#f2f0ea", "height": 0.45}, "src": "mly-740936657776838", "date": "2023-03-25"},
+      "upper": {"material": "siding", "colour": "#9ca5a3", "src": "mly-740936657776838", "date": "2023-03-25"},
+      "vision": ["sign"],
+      "notes": "Read from Mapillary image 740936657776838 (2023-03-25)."
+    },
+    "n2622892656": {
+      "name": "Coven Salon",
+      "checked": "2026-12-04",
+      "awning": {"type": "fixed", "colour": "#b2b7b5", "src": "mly-740936657776838", "date": "2023-03-25"},
+      "storefront": {"glazing": 0.82, "door": 0.85, "frame": "#f2f0ea", "bulkhead": {"material": "panel", "colour": "#f2f0ea", "height": 0.45}, "src": "mly-740936657776838", "date": "2023-03-25"},
+      "upper": {"material": "brown brick", "colour": "#81898b", "src": "mly-740936657776838", "date": "2023-03-25"},
+      "vision": ["sign"],
+      "notes": "Read from Mapillary image 740936657776838 (2023-03-25)."
+    },
+    "n2797867269": {
+      "name": "AutoZone",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "n2797867370": {
+      "name": "Xing Long",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "n2797867470": {
+      "name": "East African Imports & Restaurant",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "n3313308295": {
+      "name": "Spice Waala",
+      "checked": "2026-12-04",
+      "awning": {"type": "fixed", "colour": "#11131e", "src": "mly-1241915387391181", "date": "2025-07-17"},
+      "storefront": {"glazing": 0.73, "door": 0.5, "frame": "#1b1b1b", "bulkhead": {"material": "panel", "colour": "#1b1b1b", "height": 0.85}, "src": "mly-1241915387391181", "date": "2025-07-17"},
+      "upper": {"material": "stucco", "colour": "#4b4c51", "src": "mly-1241915387391181", "date": "2025-07-17"},
+      "vision": ["sign"],
+      "notes": "Read from Mapillary image 1241915387391181 (2025-07-17)."
+    },
+    "n3374163593": {
+      "name": "Richard’s Too Good BBQ",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "n3374163693": {
+      "name": "The Lounging Barber",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "n3374164793": {
+      "name": "Red Cow",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "n3436606323": {
+      "name": "Windthrow",
+      "checked": "2026-12-04",
+      "storefront": {"glazing": 0.73, "door": 0.85, "frame": "#1b1b1b", "bulkhead": {"material": "panel", "colour": "#1b1b1b", "height": 0.45}, "src": "mly-2016614592203270", "date": "2025-07-17"},
+      "upper": {"material": "siding", "colour": "#4d545f", "src": "mly-2016614592203270", "date": "2025-07-17"},
+      "vision": ["sign"],
+      "notes": "Read from Mapillary image 2016614592203270 (2025-07-17)."
+    },
+    "n3688613827": {
+      "name": "ONE Bodyworx",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No image shows this shopfront clearly (the views are blocked or face elsewhere): drawn as the fallback board."
+    },
+    "n3688649425": {
+      "name": "Uncle Ike's",
+      "checked": "2026-12-04",
+      "storefront": {"glazing": 0.62, "door": 0.5, "frame": "#1b1b1b", "src": "mly-1284763699995132", "date": "2025-07-17"},
+      "upper": {"material": "siding", "colour": "#404c45", "src": "mly-1284763699995132", "date": "2025-07-17"},
+      "vision": ["sign"],
+      "notes": "Read from Mapillary image 1284763699995132 (2025-07-17)."
+    },
+    "n3688649525": {
+      "name": "Museum Quality Framing",
+      "checked": "2026-12-04",
+      "awning": {"type": "fixed", "colour": "#46443e", "src": "mly-716661581198884", "date": "2025-08-01"},
+      "storefront": {"glazing": 0.67, "door": 0.15, "frame": "#1b1b1b", "bulkhead": {"material": "panel", "colour": "#1b1b1b", "height": 0.45}, "src": "mly-716661581198884", "date": "2025-08-01"},
+      "upper": {"material": "siding", "colour": "#878274", "src": "mly-716661581198884", "date": "2025-08-01"},
+      "vision": ["sign"],
+      "notes": "Read from Mapillary image 716661581198884 (2025-08-01)."
+    },
+    "n3700159126": {
+      "name": "Subway",
+      "checked": "2026-12-04",
+      "awning": {"type": "fixed", "colour": "#aba09a", "src": "mly-2006639916769425", "date": "2025-07-17"},
+      "storefront": {"glazing": 0.82, "door": 0.15, "frame": "#1b1b1b", "bulkhead": {"material": "panel", "colour": "#1b1b1b", "height": 0.45}, "src": "mly-2006639916769425", "date": "2025-07-17"},
+      "upper": {"material": "siding", "colour": "#d3c8bc", "src": "mly-2006639916769425", "date": "2025-07-17"},
+      "vision": ["sign"],
+      "notes": "Read from Mapillary image 2006639916769425 (2025-07-17)."
+    },
+    "n3700160526": {
+      "name": "Nina Nails & Spa",
+      "checked": "2026-12-04",
+      "storefront": {"glazing": 0.8, "door": 0.85, "frame": "#1b1b1b", "bulkhead": {"material": "panel", "colour": "#1b1b1b", "height": 0.45}, "src": "mly-2016614592203270", "date": "2025-07-17"},
+      "upper": {"material": "siding", "colour": "#5b6973", "src": "mly-2016614592203270", "date": "2025-07-17"},
+      "vision": ["sign"],
+      "notes": "Read from Mapillary image 2016614592203270 (2025-07-17)."
+    },
+    "n3700162125": {
+      "name": "The Red Chair Salon",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No image shows this shopfront clearly (the views are blocked or face elsewhere): drawn as the fallback board."
+    },
+    "n3700162126": {
+      "name": "Ruam",
+      "checked": "2026-12-04",
+      "awning": {"type": "fixed", "colour": "#0c0a13", "src": "mly-752432570642994", "date": "2025-07-17"},
+      "storefront": {"glazing": 0.6, "door": 0.15, "frame": "#1b1b1b", "bulkhead": {"material": "panel", "colour": "#1b1b1b", "height": 0.85}, "src": "mly-752432570642994", "date": "2025-07-17"},
+      "upper": {"material": "stucco", "colour": "#4b5056", "src": "mly-752432570642994", "date": "2025-07-17"},
+      "vision": ["sign"],
+      "notes": "Read from Mapillary image 752432570642994 (2025-07-17)."
+    },
+    "n3919594607": {
+      "name": "Dorothea Coffee",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "n4281483341": {
+      "name": "MadeSpace",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "The only street image of this frontage is from 2014, before the block's current tenants or buildings: drawn as the fallback board."
+    },
+    "n4281483343": {
+      "name": "Adey Abeba",
+      "checked": "2026-12-04",
+      "signs": [
+        {"kind": "box", "lines": [{"text": "ADEY ABEBA", "style": "sans", "colour": "#c8262b", "size": 0.18}], "board": "#e8c33a", "at": 0.11, "width": 1.4, "height": 0.5, "src": "mly-161009365965825", "date": "2014-07-14"}
+      ],
+      "storefront": {"glazing": 0.55, "door": 0.15, "frame": "#f2f0ea", "bulkhead": {"material": "panel", "colour": "#f2f0ea", "height": 0.85}, "src": "mly-161009365965825", "date": "2014-07-14"},
+      "upper": {"material": "siding", "colour": "#676b67", "src": "mly-161009365965825", "date": "2014-07-14"},
+      "notes": "Read from Mapillary image 161009365965825 (2014-07-14)."
+    },
+    "n4320467196": {
+      "name": "Ras Dashen",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "The only street image of this frontage is from 2014, before the block's current tenants or buildings: drawn as the fallback board."
+    },
+    "n4320467197": {
+      "name": "Golden Wheat",
+      "checked": "2026-12-04",
+      "signs": [
+        {"kind": "fascia", "lines": [{"text": "GOLDEN WHEAT BAKERY", "style": "slab", "colour": "#b8262b", "size": 0.25}], "board": "#e8a030", "at": 0.48, "src": "mly-757239184934359", "date": "2014-08-01"}
+      ],
+      "awning": {"type": "fixed", "colour": "#877350", "src": "mly-757239184934359", "date": "2014-08-01"},
+      "storefront": {"glazing": 0.84, "door": 0.85, "frame": "#b8262b", "bulkhead": {"material": "panel", "colour": "#b8262b", "height": 0.45}, "src": "mly-757239184934359", "date": "2014-08-01"},
+      "upper": {"material": "painted brick", "colour": "#b8262b", "src": "mly-757239184934359", "date": "2014-08-01"},
+      "notes": "Read from Mapillary image 757239184934359 (2014-08-01)."
+    },
+    "n4320469795": {
+      "name": "King's Deli & Grocery",
+      "checked": "2026-12-04",
+      "signs": [
+        {"kind": "fascia", "lines": [{"text": "KING DELI", "style": "display", "colour": "#f2f2ee", "size": 0.3}], "board": "#1f4aa8", "at": 0.56, "src": "mly-464398491290590", "date": "2014-07-14"}
+      ],
+      "awning": {"type": "fixed", "colour": "#80acd6", "src": "mly-464398491290590", "date": "2014-07-14"},
+      "storefront": {"glazing": 0.66, "door": 0.5, "frame": "#2f5fa8", "bulkhead": {"material": "panel", "colour": "#2f5fa8", "height": 0.45}, "src": "mly-464398491290590", "date": "2014-07-14"},
+      "notes": "Read from Mapillary image 464398491290590 (2014-07-14)."
+    },
+    "n4320469796": {
+      "name": "Agelgil",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "The only street image of this frontage is from 2014, before the block's current tenants or buildings: drawn as the fallback board."
+    },
+    "n4322193327": {
+      "name": "Coyote Central",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "The only street image of this frontage is from 2014, before the block's current tenants or buildings: drawn as the fallback board."
+    },
+    "n4856210822": {
+      "name": "East Union Post Office",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "The only street image of this frontage is from 2014, before the block's current tenants or buildings: drawn as the fallback board."
+    },
+    "n4856214545": {
+      "name": "Squirrel Chops",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "The only street image of this frontage is from 2014, before the block's current tenants or buildings: drawn as the fallback board."
+    },
+    "n5127398513": {
+      "name": "Teriyaki Bowl",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No image shows this shopfront clearly (the views are blocked or face elsewhere): drawn as the fallback board."
+    },
+    "n5313211309": {
+      "name": "Jae's Asian Bistro and Sushi",
+      "checked": "2026-12-04",
+      "awning": {"type": "fixed", "colour": "#b8908d", "src": "mly-1726886371101826", "date": "2023-03-25"},
+      "storefront": {"glazing": 0.76, "door": 0.85, "frame": "#1b1b1b", "bulkhead": {"material": "panel", "colour": "#1b1b1b", "height": 0.45}, "src": "mly-1726886371101826", "date": "2023-03-25"},
+      "upper": {"material": "stucco", "colour": "#8db0a0", "src": "mly-1726886371101826", "date": "2023-03-25"},
+      "vision": ["sign"],
+      "notes": "Read from Mapillary image 1726886371101826 (2023-03-25)."
+    },
+    "n5502117542": {
+      "name": "Standard Public House",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "n5724560022": {
+      "name": "Raised Doughnuts",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "The only street image of this frontage is from 2014, before the block's current tenants or buildings: drawn as the fallback board."
+    },
+    "n5731571423": {
+      "name": "Seven Star Mini Mart",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "n5731573721": {
+      "name": "Central Area Dental Clinic",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "n5762448967": {
+      "name": "The Polka Dot Jersey",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No image shows this shopfront clearly (the views are blocked or face elsewhere): drawn as the fallback board."
+    },
+    "n5980329485": {
+      "name": "Tacos Chukis",
+      "checked": "2026-12-04",
+      "awning": {"type": "fixed", "colour": "#0e1317", "src": "mly-182791457034176", "date": "2017-07-09"},
+      "storefront": {"glazing": 0.89, "door": 0.85, "frame": "#1b1b1b", "src": "mly-182791457034176", "date": "2017-07-09"},
+      "upper": {"material": "siding", "colour": "#0c0f16", "src": "mly-182791457034176", "date": "2017-07-09"},
+      "vision": ["sign"],
+      "notes": "Read from Mapillary image 182791457034176 (2017-07-09)."
+    },
+    "n6026092785": {
+      "name": "Vendemmia",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No image shows this shopfront clearly (the views are blocked or face elsewhere): drawn as the fallback board."
+    },
+    "n6026092786": {
+      "name": "East Anchor Seafood",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "n6432190735": {
+      "name": "Union Market & Teriyaki",
+      "checked": "2026-12-04",
+      "awning": {"type": "fixed", "colour": "#d8501a", "valance": {"text": "UNION MARKET & TERIYAKI", "style": "serif", "colour": "#2a1e1a"}, "src": "mly-157829252969707", "date": "2014-07-12"},
+      "storefront": {"glazing": 0.63, "door": 0.15, "frame": "#1b1b1b", "bulkhead": {"material": "panel", "colour": "#1b1b1b", "height": 0.45}, "src": "mly-157829252969707", "date": "2014-07-12"},
+      "notes": "Read from Mapillary image 157829252969707 (2014-07-12)."
+    },
+    "n6466038789": {
+      "name": "Lowrider Baking Company",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No image shows this shopfront clearly (the views are blocked or face elsewhere): drawn as the fallback board."
+    },
+    "n6512342053": {
+      "name": "Feed Co. Burgers",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No image shows this shopfront clearly (the views are blocked or face elsewhere): drawn as the fallback board."
+    },
+    "n6618467638": {"name": "Walgreens", "checked": "2026-12-04", "match": {"skip": "Duplicate of Walgreens (w229846375): the pharmacy counter inside the same store at 500 15th Ave E."}},
+    "n6887188997": {
+      "name": "Push x Pull",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "The only street image of this frontage is from 2014, before the block's current tenants or buildings: drawn as the fallback board."
+    },
+    "n6981899486": {
+      "name": "Starbucks",
+      "checked": "2026-12-04",
+      "awning": {"type": "fixed", "colour": "#8c847a", "src": "mly-1712945509585618", "date": "2025-07-14"},
+      "storefront": {"glazing": 0.81, "door": 0.85, "frame": "#f2f0ea", "bulkhead": {"material": "panel", "colour": "#f2f0ea", "height": 0.45}, "src": "mly-1712945509585618", "date": "2025-07-14"},
+      "vision": ["sign"],
+      "notes": "Read from Mapillary image 1712945509585618 (2025-07-14)."
+    },
+    "n7633370253": {
+      "name": "PCC Community Market",
+      "checked": "2026-12-04",
+      "awning": {"type": "fixed", "colour": "#6f6464", "src": "mly-316356920145568", "date": "2018-06-30"},
+      "storefront": {"glazing": 0.77, "door": 0.15, "frame": "#1b1b1b", "bulkhead": {"material": "panel", "colour": "#1b1b1b", "height": 0.45}, "src": "mly-316356920145568", "date": "2018-06-30"},
+      "upper": {"material": "siding", "colour": "#6e6a6b", "src": "mly-316356920145568", "date": "2018-06-30"},
+      "vision": ["sign"],
+      "notes": "Read from Mapillary image 316356920145568 (2018-06-30)."
+    },
+    "n7700657562": {
+      "name": "Rock, Paper, Scissors",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "n8231918725": {
+      "name": "Sage Cafe",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No image shows this shopfront clearly (the views are blocked or face elsewhere): drawn as the fallback board."
+    },
+    "n8518587292": {
+      "name": "Temple Pastries",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "n8518740551": {
+      "name": "Franz Bakery Outlet",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "n8566095517": {
+      "name": "Central Barbershop",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "n8731020436": {
+      "name": "Communion",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "The only street image of this frontage is from 2014, before the block's current tenants or buildings: drawn as the fallback board."
+    },
+    "n8986941508": {
+      "name": "Wally's NW Soul",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "n9111610256": {
+      "name": "Les Efants de Seattle",
+      "checked": "2026-12-04",
+      "storefront": {"glazing": 0.49, "door": 0.85, "frame": "#5e3e2a", "bulkhead": {"material": "panel", "colour": "#5e3e2a", "height": 0.85}, "src": "mly-380529633220871", "date": "2014-08-28"},
+      "vision": ["sign"],
+      "notes": "Read from Mapillary image 380529633220871 (2014-08-28)."
+    },
+    "n9111610257": {
+      "name": "Los Ninos de Seattle",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "The only street image of this frontage is from 2014, before the block's current tenants or buildings: drawn as the fallback board."
+    },
+    "n9111610258": {
+      "name": "Seu Flowers",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No image shows this shopfront clearly (the views are blocked or face elsewhere): drawn as the fallback board."
+    },
+    "n9111610259": {
+      "name": "Body & Brain",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No image shows this shopfront clearly (the views are blocked or face elsewhere): drawn as the fallback board."
+    },
+    "n9276366457": {
+      "name": "Apollo Nails & Spa",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "n9727704151": {
+      "name": "Grapheme",
+      "checked": "2026-12-04",
+      "storefront": {"glazing": 0.65, "door": 0.85, "frame": "#1b1b1b", "src": "mly-927638088013783", "date": "2017-07-09"},
+      "upper": {"material": "siding", "colour": "#53625f", "src": "mly-927638088013783", "date": "2017-07-09"},
+      "vision": ["sign"],
+      "notes": "Read from Mapillary image 927638088013783 (2017-07-09)."
+    },
+    "n9727835676": {
+      "name": "Your Family Auto",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "The only street image of this frontage is from 2014, before the block's current tenants or buildings: drawn as the fallback board."
+    },
+    "n9784209629": {
+      "name": "Light + Space",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "n9784238683": {
+      "name": "Reini Spa",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "n9784238684": {
+      "name": "Eres Boutique",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "n9796942221": {
+      "name": "Fast Frame",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "The only street image of this frontage is from 2015, before the block's current tenants or buildings: drawn as the fallback board."
+    },
+    "n9796942222": {
+      "name": "Eight Field",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No image shows this shopfront clearly (the views are blocked or face elsewhere): drawn as the fallback board."
+    },
+    "n9796942223": {
+      "name": "Sarah Alexandra",
+      "checked": "2026-12-04",
+      "awning": {"type": "fixed", "colour": "#1e364f", "src": "mly-169190142666630", "date": "2023-03-25"},
+      "storefront": {"glazing": 0.65, "door": 0.85, "frame": "#f2f0ea", "src": "mly-169190142666630", "date": "2023-03-25"},
+      "upper": {"material": "siding", "colour": "#1b3958", "src": "mly-169190142666630", "date": "2023-03-25"},
+      "vision": ["sign"],
+      "notes": "Read from Mapillary image 169190142666630 (2023-03-25). The image shows the neighbouring shop's awning; this shop's own sign is not legible."
+    },
+    "n9796942224": {
+      "name": "Fury",
+      "checked": "2026-12-04",
+      "awning": {"type": "fixed", "colour": "#1e2a4a", "valance": {"text": "Fury", "style": "script", "colour": "#f2f2ee"}, "src": "mly-169190142666630", "date": "2023-03-25"},
+      "storefront": {"glazing": 0.65, "door": 0.85, "frame": "#f2f0ea", "src": "mly-169190142666630", "date": "2023-03-25"},
+      "upper": {"material": "siding", "colour": "#1b3958", "src": "mly-169190142666630", "date": "2023-03-25"},
+      "notes": "Read from Mapillary image 169190142666630 (2023-03-25)."
+    },
+    "n9796946517": {
+      "name": "Unico Artistry",
+      "checked": "2026-12-04",
+      "awning": {"type": "fixed", "colour": "#677374", "src": "mly-6041691869259195", "date": "2023-03-25"},
+      "storefront": {"glazing": 0.85, "door": 0.85, "frame": "#1b1b1b", "src": "mly-6041691869259195", "date": "2023-03-25"},
+      "upper": {"material": "stucco", "colour": "#e0ded4", "src": "mly-6041691869259195", "date": "2023-03-25"},
+      "vision": ["sign"],
+      "notes": "Read from Mapillary image 6041691869259195 (2023-03-25). The image shows the COMPASS sign of the office next door; Unico Artistry's own sign is not legible."
+    },
+    "n9796946518": {
+      "name": "Red Ticking Interiors",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "n9796946522": {
+      "name": "Bar Cantinetta",
+      "checked": "2026-12-04",
+      "awning": {"type": "fixed", "colour": "#8e8b7f", "src": "mly-764687655268055", "date": "2023-03-25"},
+      "storefront": {"glazing": 0.76, "door": 0.85, "frame": "#1b1b1b", "src": "mly-764687655268055", "date": "2023-03-25"},
+      "upper": {"material": "glass and metal panels", "colour": "#616966", "src": "mly-764687655268055", "date": "2023-03-25"},
+      "vision": ["sign"],
+      "notes": "Read from Mapillary image 764687655268055 (2023-03-25)."
+    },
+    "n9796946523": {
+      "name": "Kitchen & Market",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "n9796946617": {
+      "name": "Hoasen",
+      "checked": "2026-12-04",
+      "storefront": {"glazing": 0.81, "door": 0.5, "frame": "#8a8a86", "src": "mly-1406136573086768", "date": "2020-01-28"},
+      "upper": {"material": "siding", "colour": "#ced7c9", "src": "mly-1406136573086768", "date": "2020-01-28"},
+      "vision": ["sign"],
+      "notes": "Read from Mapillary image 1406136573086768 (2020-01-28)."
+    },
+    "n9796946717": {
+      "name": "Miss Madison's",
+      "checked": "2026-12-04",
+      "awning": {"type": "fixed", "colour": "#7e4755", "src": "mly-144988124193710", "date": "2018-04-19"},
+      "storefront": {"glazing": 0.83, "door": 0.85, "frame": "#1b1b1b", "bulkhead": {"material": "panel", "colour": "#1b1b1b", "height": 0.45}, "src": "mly-144988124193710", "date": "2018-04-19"},
+      "upper": {"material": "stucco", "colour": "#212126", "src": "mly-144988124193710", "date": "2018-04-19"},
+      "vision": ["sign"],
+      "notes": "Read from Mapillary image 144988124193710 (2018-04-19)."
+    },
+    "n9796946817": {
+      "name": "Madison Ave Nails Spa",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "n9796946917": {
+      "name": "Cascade Vision",
+      "checked": "2026-12-04",
+      "signs": [
+        {"kind": "fascia", "lines": [{"text": "Cascade Vision", "style": "script", "colour": "#d8ecd8", "size": 0.2}], "board": "#1b1b1b", "at": 0.43, "width": 1.4, "height": 0.6, "src": "mly-938512557276945", "date": "2023-03-25"}
+      ],
+      "storefront": {"glazing": 0.73, "door": 0.85, "frame": "#1b1b1b", "src": "mly-938512557276945", "date": "2023-03-25"},
+      "upper": {"material": "brown brick", "colour": "#6a3a2a", "src": "mly-938512557276945", "date": "2023-03-25"},
+      "notes": "Read from Mapillary image 938512557276945 (2023-03-25)."
+    },
+    "n9796957517": {
+      "name": "Seattle Massage Pro",
+      "checked": "2026-12-04",
+      "awning": {"type": "fixed", "colour": "#3d5c6e", "src": "mly-106602551512788", "date": "2020-01-28"},
+      "storefront": {"glazing": 0.66, "door": 0.15, "frame": "#f2f0ea", "bulkhead": {"material": "panel", "colour": "#f2f0ea", "height": 0.45}, "src": "mly-106602551512788", "date": "2020-01-28"},
+      "upper": {"material": "siding", "colour": "#436273", "src": "mly-106602551512788", "date": "2020-01-28"},
+      "vision": ["sign"],
+      "notes": "Read from Mapillary image 106602551512788 (2020-01-28)."
+    },
+    "n9796957617": {
+      "name": "Florentino's Fine Flowers",
+      "checked": "2026-12-04",
+      "awning": {"type": "fixed", "colour": "#162a39", "src": "mly-169190142666630", "date": "2023-03-25"},
+      "storefront": {"glazing": 0.73, "door": 0.85, "frame": "#f2f0ea", "src": "mly-169190142666630", "date": "2023-03-25"},
+      "upper": {"material": "siding", "colour": "#25557e", "src": "mly-169190142666630", "date": "2023-03-25"},
+      "vision": ["sign"],
+      "notes": "Read from Mapillary image 169190142666630 (2023-03-25). The image shows the neighbouring shop's awning; this shop's own sign is not legible."
+    },
+    "n9797248017": {
+      "name": "Ultra Cleaners",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "n9797248019": {
+      "name": "Union Street Dental",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "The only street image of this frontage is from 2014, before the block's current tenants or buildings: drawn as the fallback board."
+    },
+    "n9797248617": {
+      "name": "Shodai’s Teriyaki",
+      "checked": "2026-12-04",
+      "signs": [
+        {"kind": "fascia", "lines": [{"text": "TERIYAKI", "style": "sans", "colour": "#c8262b", "size": 0.3}], "board": "#d8c8a8", "at": 0.95, "src": "mly-928228174415294", "date": "2014-08-28"}
+      ],
+      "awning": {"type": "fixed", "colour": "#585347", "src": "mly-928228174415294", "date": "2014-08-28"},
+      "storefront": {"glazing": 0.63, "door": 0.85, "frame": "#5e3e2a", "bulkhead": {"material": "panel", "colour": "#5e3e2a", "height": 0.85}, "src": "mly-928228174415294", "date": "2014-08-28"},
+      "notes": "Read from Mapillary image 928228174415294 (2014-08-28)."
+    },
+    "w136575897": {
+      "name": "Safeway",
+      "checked": "2026-12-04",
+      "storefront": {"glazing": 0.72, "door": 0.15, "frame": "#1b1b1b", "bulkhead": {"material": "panel", "colour": "#1b1b1b", "height": 0.45}, "src": "mly-510996288738064", "date": "2025-07-14"},
+      "vision": ["sign"],
+      "notes": "Read from Mapillary image 510996288738064 (2025-07-14)."
+    },
+    "w184540212": {
+      "name": "Leschi Market",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "w185485114": {
+      "name": "Arco",
+      "checked": "2026-12-04",
+      "awning": {"type": "fixed", "colour": "#62655d", "src": "mly-545071876494073", "date": "2014-07-21"},
+      "storefront": {"glazing": 0.67, "door": 0.5, "frame": "#b8262b", "bulkhead": {"material": "panel", "colour": "#b8262b", "height": 0.45}, "src": "mly-545071876494073", "date": "2014-07-21"},
+      "vision": ["sign"],
+      "notes": "Read from Mapillary image 545071876494073 (2014-07-21). The ARCO canopy fascia is the gas station canopy, not a shopfront sign."
+    },
+    "w224046471": {
+      "name": "Arboretum Court",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "w224065991": {
+      "name": "Sound Community Bank",
+      "checked": "2026-12-04",
+      "awning": {"type": "fixed", "colour": "#1b1b1b", "valance": {"text": "SOUND COMMUNITY BANK", "style": "sans", "colour": "#f2f2ee"}, "src": "mly-3489283164511556", "date": "2020-01-27"},
+      "storefront": {"glazing": 0.86, "door": 0.5, "frame": "#f2f0ea", "bulkhead": {"material": "panel", "colour": "#f2f0ea", "height": 0.45}, "src": "mly-3489283164511556", "date": "2020-01-27"},
+      "upper": {"material": "siding", "colour": "#2a3a34", "src": "mly-3489283164511556", "date": "2020-01-27"},
+      "notes": "Read from Mapillary image 3489283164511556 (2020-01-27)."
+    },
+    "w224066352": {
+      "name": "Belle Epicurean",
+      "checked": "2026-12-04",
+      "signs": [
+        {"kind": "channel", "lines": [{"text": "BELLE EPICUREAN", "style": "serif", "colour": "#2a2a2c", "size": 0.3}], "at": 0.1, "src": "mly-329749941867475", "date": "2020-01-27"}
+      ],
+      "awning": {"type": "retractable", "colour": "#59696e", "src": "mly-329749941867475", "date": "2020-01-27"},
+      "storefront": {"glazing": 0.77, "door": 0.15, "frame": "#1b1b1b", "bulkhead": {"material": "panel", "colour": "#1b1b1b", "height": 0.45}, "src": "mly-329749941867475", "date": "2020-01-27"},
+      "upper": {"material": "siding", "colour": "#7a7e80", "src": "mly-329749941867475", "date": "2020-01-27"},
+      "notes": "Read from Mapillary image 329749941867475 (2020-01-27)."
+    },
+    "w224066374": {
+      "name": "Shell",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "The only street image of this frontage is from 2015, before the block's current tenants or buildings: drawn as the fallback board."
+    },
+    "w224205595": {
+      "name": "Grocery Outlet",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "The only street image of this frontage is from 2014, before the block's current tenants or buildings: drawn as the fallback board."
+    },
+    "w224205756": {
+      "name": "Valerie Madison",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "w224205774": {
+      "name": "Bottlehouse",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "w224206570": {
+      "name": "YWCA Phillis Wheatley Branch",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "The only street image of this frontage is from 2014, before the block's current tenants or buildings: drawn as the fallback board."
+    },
+    "w228732858": {
+      "name": "Pratt Fine Arts Center",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No image shows this shopfront clearly (the views are blocked or face elsewhere): drawn as the fallback board."
+    },
+    "w228735290": {
+      "name": "Central Area Health Care Center",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "w228735310": {
+      "name": "Standard Brewing",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "w228735328": {
+      "name": "Quick Pack Food Mart",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "w228735419": {
+      "name": "Estelita's Library",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No image shows this shopfront clearly (the views are blocked or face elsewhere): drawn as the fallback board."
+    },
+    "w228764306": {
+      "name": "Uncle Ike's - Bottle Shop",
+      "checked": "2026-12-04",
+      "match": {"secondary": false},
+      "signs": [
+        {"kind": "fascia", "lines": [{"text": "Uncle Ike's", "style": "script", "colour": "#a8d8a8", "size": 0.5}], "board": "#1f2a24", "at": 0.49, "width": 3.2, "height": 1.0, "src": "mly-377622496877079", "date": "2020-01-18"}
+      ],
+      "storefront": {"glazing": 0.83, "door": 0.85, "frame": "#8a8a86", "src": "mly-377622496877079", "date": "2020-01-18"},
+      "notes": "Read from Mapillary image 377622496877079 (2020-01-18). The big green Uncle Ike's script over the corner at 23rd and Union is drawn on the ground-floor front (match.secondary false) rather than as an upstairs plaque."
+    },
+    "w228764964": {
+      "name": "Forbidden Cannabis Club",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "The only street image of this frontage is from 2014, before the block's current tenants or buildings: drawn as the fallback board."
+    },
+    "w228764989": {
+      "name": "Minna Mediterranean",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "The only street image of this frontage is from 2014, before the block's current tenants or buildings: drawn as the fallback board."
+    },
+    "w228765000": {
+      "name": "Métier Brewing Company",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "The only street image of this frontage is from 2014, before the block's current tenants or buildings: drawn as the fallback board."
+    },
+    "w228777202": {
+      "name": "Central Cafe",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "The only street image of this frontage is from 2014, before the block's current tenants or buildings: drawn as the fallback board."
+    },
+    "w228777203": {
+      "name": "Meskel",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "The only street image of this frontage is from 2014, before the block's current tenants or buildings: drawn as the fallback board."
+    },
+    "w228777205": {
+      "name": "23rd & Cherry Fellowship",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "The only street image of this frontage is from 2014, before the block's current tenants or buildings: drawn as the fallback board."
+    },
+    "w228777291": {
+      "name": "Cafe Selam",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "The only street image of this frontage is from 2014, before the block's current tenants or buildings: drawn as the fallback board."
+    },
+    "w228779140": {
+      "name": "Garfield Community Center",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "The only street image of this frontage is from 2014, before the block's current tenants or buildings: drawn as the fallback board."
+    },
+    "w228855832": {
+      "name": "Kanom Sai Cafe",
+      "checked": "2026-12-04",
+      "storefront": {"glazing": 0.69, "door": 0.15, "frame": "#5e3e2a", "src": "mly-804387430516297", "date": "2020-01-24"},
+      "vision": ["sign"],
+      "notes": "Read from Mapillary image 804387430516297 (2020-01-24). The image shows Raised Doughnuts' RAISED blade next door and a white elephant on the wall (not drawn)."
+    },
+    "w228855834": {
+      "name": "Casey Family Programs",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "The only street image of this frontage is from 2014, before the block's current tenants or buildings: drawn as the fallback board."
+    },
+    "w228855978": {
+      "name": "Chuck's Hop Shop",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "The only street image of this frontage is from 2014, before the block's current tenants or buildings: drawn as the fallback board."
+    },
+    "w229846375": {
+      "name": "Walgreens",
+      "checked": "2026-12-04",
+      "signs": [
+        {"kind": "channel", "lines": [{"text": "Walgreens", "style": "script", "colour": "#e31837", "size": 0.6}], "at": 0.42, "src": "mly-2134226700408719", "date": "2025-08-01"}
+      ],
+      "storefront": {"glazing": 0.8, "door": 0.85, "frame": "#8a8a86", "bulkhead": {"material": "panel", "colour": "#8a8a86", "height": 0.45}, "src": "mly-2134226700408719", "date": "2025-08-01"},
+      "upper": {"material": "stucco", "colour": "#ece4d4", "src": "mly-2134226700408719", "date": "2025-08-01"},
+      "notes": "Read from Mapillary image 2134226700408719 (2025-08-01)."
+    },
+    "w229907551": {
+      "name": "Station 7",
+      "checked": "2026-12-04",
+      "storefront": {"glazing": 0.82, "door": 0.15, "frame": "#1b1b1b", "src": "mly-730231233056940", "date": "2025-07-17"},
+      "upper": {"material": "red brick", "colour": "#4d505b", "src": "mly-730231233056940", "date": "2025-07-17"},
+      "vision": ["sign"],
+      "notes": "Read from Mapillary image 730231233056940 (2025-07-17)."
+    },
+    "w337117435": {
+      "name": "Madrona Market",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "w37058244": {
+      "name": "The Seattle Public Library - Douglass-Truth Branch",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "w37058523": {
+      "name": "The Seattle Public Library - Madrona-Sally Goldmark Branch",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "w434605699": {
+      "name": "The Patio",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No image shows this shopfront clearly (the views are blocked or face elsewhere): drawn as the fallback board."
+    },
+    "w52201947": {
+      "name": "Medgar Evers Pool",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "The only street image of this frontage is from 2014, before the block's current tenants or buildings: drawn as the fallback board."
+    },
+    "w53802856": {
+      "name": "ampm",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "The only street image of this frontage is from 2014, before the block's current tenants or buildings: drawn as the fallback board."
+    },
+    "w53803234": {
+      "name": "Ezell's Chicken",
+      "checked": "2026-12-04",
+      "signs": [
+        {"kind": "box", "lines": [{"text": "Ezell's Chicken", "style": "script", "colour": "#726160", "size": 0.39}], "board": "#bab6b1", "at": 0.1, "src": "mly-1011048642761443", "date": "2018-08-24"}
+      ],
+      "storefront": {"glazing": 0.59, "door": 0.15, "frame": "#1b1b1b", "bulkhead": {"material": "panel", "colour": "#1b1b1b", "height": 0.85}, "src": "mly-1011048642761443", "date": "2018-08-24"},
+      "upper": {"material": "siding", "colour": "#634d46", "src": "mly-1011048642761443", "date": "2018-08-24"},
+      "notes": "Read from Mapillary image 1011048642761443 (2018-08-24)."
+    },
+    "w614663416": {
+      "name": "12x74",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "w614663417": {
+      "name": "Maker+Agent",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "w614663418": {
+      "name": "Studio 216",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    },
+    "w615036338": {
+      "name": "Pagliacci Pizza",
+      "checked": "2026-12-04",
+      "awning": {"type": "fixed", "colour": "#b7c3cc", "src": "mly-233055462593237", "date": "2023-03-25"},
+      "storefront": {"glazing": 0.7, "door": 0.85, "frame": "#1b1b1b", "src": "mly-233055462593237", "date": "2023-03-25"},
+      "upper": {"material": "red brick", "colour": "#b2b8ba", "src": "mly-233055462593237", "date": "2023-03-25"},
+      "vision": ["sign"],
+      "notes": "Read from Mapillary image 233055462593237 (2023-03-25)."
+    },
+    "w887599104": {
+      "name": "Kaiseki Garden",
+      "checked": "2026-12-04",
+      "vision": ["sign kind", "lettering style", "colours", "storefront"],
+      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+    }
+  }
+}
