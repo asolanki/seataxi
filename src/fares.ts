@@ -54,6 +54,13 @@ const PICKUP_REACH = 1300;
 const FALLBACK_PICKUPS = 6;
 /** Riders waiting at once (Crazy Taxi: pick the fare you want). */
 const OFFER_COUNT = 3;
+/**
+ * The route look-ahead starts this long (s) before each route check, once the guess of where the
+ * taxi will be is close, and may settle this many nodes a frame (about 0.15 ms on a desktop):
+ * enough for three cross-town searches by the check.
+ */
+const LOOKAHEAD_WINDOW = 0.4;
+const LOOKAHEAD_BUDGET = 1500;
 /** Seconds a rider waits before giving up, [min, max]. */
 const OFFER_PATIENCE: [number, number] = [55, 90];
 /** Ride length tiers (m): the stop ring's color tells you which before you commit. */
@@ -236,6 +243,9 @@ export class FareGame {
   private nextOfferId = 1;
   /** The player chose the focus (Tab); otherwise it follows the nearest offer. */
   private manualFocus = false;
+  /** The look-ahead's last finished guess: its node and the riders it ranked. */
+  private aheadFrom = -1;
+  private aheadPlaces: Place[] = [];
   /** Meters driven and seconds boosted this shift (charging), and the per-event bills. */
   private odometer = 0;
   private boostSeconds = 0;
@@ -485,21 +495,46 @@ export class FareGame {
   /**
    * The candidate nearest `from` by road, the first listed on a tie; null if none routes. A road
    * is never shorter than the straight line, so candidates are routed nearest-first in a straight
-   * line and the ones farther away than the best road so far are never routed.
+   * line and the ones farther away than the best road so far are never routed. With a `budget`,
+   * the same searches are only prefetched, and undefined means it ran out before the answer.
    */
-  private closest(from: number, candidates: Place[]): Place | null {
+  private closest(from: number, candidates: Place[], budget?: number): Place | null | undefined {
     const pos = this.router.graph.pos, f = from * 3;
     const crow = candidates.map((p) => Math.hypot(pos[p.node * 3] - pos[f], pos[p.node * 3 + 1] - pos[f + 1], pos[p.node * 3 + 2] - pos[f + 2]));
     let best = -1, distance = Infinity;
     for (const i of candidates.map((_, i) => i).sort((a, b) => crow[a] - crow[b] || a - b)) {
       // The margin covers rounding in both sums, so a road that could tie is still routed.
       if (crow[i] > distance * (1 + 1e-9)) break;
-      const path = this.router.route(from, candidates[i].node);
+      const to = candidates[i].node;
+      if (budget !== undefined && (budget = this.router.prefetch(from, to, budget)) < 0) return undefined;
+      const path = this.router.route(from, to);
       if (!path.length) continue;
       const d = this.router.distance(path);
       if (d < distance || (d === distance && i < best)) { best = i; distance = d; }
     }
     return best < 0 ? null : candidates[best];
+  }
+
+  /**
+   * Between route checks, a slice of the next check's searches each frame: from the node the taxi
+   * will be nearest at the check if it holds its pace, to the riders refocus will rank (or to the
+   * drop-off). When the guess holds, the check finds its routes cached instead of costing one frame
+   * all of them; the routes are the same either way.
+   */
+  private lookAhead(x: number, z: number) {
+    const from = this.router.nearest(x, z);
+    if (this.phase === 'dropoff') {
+      if (this.target && from !== this.from) this.router.prefetch(from, this.target.node, LOOKAHEAD_BUDGET);
+      return;
+    }
+    if (this.manualFocus && this.focused && this.offers.includes(this.focused)) {
+      this.router.prefetch(from, this.focused.place.node, LOOKAHEAD_BUDGET);
+      return;
+    }
+    const places = this.aheadPlaces;
+    if (from === this.aheadFrom && places.length === this.offers.length && this.offers.every((o, i) => o.place === places[i])) return;
+    const candidates = this.offers.map((o) => o.place);
+    if (this.closest(from, candidates, LOOKAHEAD_BUDGET) !== undefined) { this.aheadFrom = from; this.aheadPlaces = candidates; }
   }
 
   /** A ride length to aim for, drawn by TIER_MIX, then the other tiers nearest in length first. */
@@ -711,7 +746,10 @@ export class FareGame {
     this.elapsed += dt;
     // Charging: distance driven (teleports and resets don't count) and seconds of boost.
     const step = Math.hypot(x - this.lastX, z - this.lastZ);
-    if (step < MAX_ODOMETER_STEP) this.odometer += step;
+    const paced = step < MAX_ODOMETER_STEP;
+    if (paced) this.odometer += step;
+    // The taxi's pace for the route look-ahead (none across a teleport or a reset).
+    const vx = paced ? (x - this.lastX) / dt : 0, vz = paced ? (z - this.lastZ) / dt : 0;
     this.lastX = x; this.lastZ = z;
     if (t.boosting) this.boostSeconds += dt;
     // Expiry wins over arrival: a late delivery never earns money or rescues an expired run.
@@ -760,6 +798,10 @@ export class FareGame {
         }
         this.refocus();
       } else if (moved && this.target) this.route = this.router.route(from, this.target.node);
+    } else if (this.routeTimer <= LOOKAHEAD_WINDOW) {
+      // The check runs on the first frame that takes the timer to 0: that many frames of this one.
+      const ahead = Math.ceil(this.routeTimer / dt) * dt;
+      this.lookAhead(x + vx * ahead, z + vz * ahead);
     }
     const pos = this.router.graph.pos;
     if (this.phase === 'pickup') {
