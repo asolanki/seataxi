@@ -113,7 +113,7 @@ export interface WorldBudget {
   /** Far-field reach (m) of the house tier and the block tier. */
   houseRange: number;
   blockRange: number;
-  /** The angle (rad, about a pixel) the far field's simplified ground may stray by; 0 draws it in full everywhere. */
+  /** The angle (rad, about a pixel) the far field's and the stream tiles' simplified meshes may stray by; 0 draws them in full everywhere. */
   farLodAngle: number;
   /** Terrain chunks switch to their two coarsest levels at the build's distances times this. */
   terrainLodScale: number;
@@ -431,7 +431,7 @@ export function buildMap(
   };
   const setBudget = (next: WorldBudget) => {
     budget = next;
-    stream.setBudget(next.loadRadius, next.unloadRadius, next.decodeMs, next.terrainLodScale);
+    stream.setBudget(next.loadRadius, next.unloadRadius, next.decodeMs, next.terrainLodScale, next.farLodAngle);
     props.setShadowRange(next.propShadowRange);
     for (const part of far) part.setRanges?.(next.houseRange, next.blockRange, next.farLodAngle);
   };
