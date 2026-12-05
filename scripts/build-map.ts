@@ -58,6 +58,7 @@ import { collectBusinesses, frontageHosts, matchFrontages, namedStreets } from '
 import { placeSitters } from './lib/sitters.ts';
 import { buildStadiums, onStadiumSite, type StadiumBuild } from './lib/stadiums.ts';
 import { meshEncoderReady, packMeshLayer, type SectionSink } from './lib/meshpack.ts';
+import { MeshoptSimplifier } from 'meshoptimizer/simplifier';
 import { buildCollision, COLLISION_BUILDING, COLLISION_GROUND, COLLISION_ROAD, COLLISION_SOLID, COLLISION_TERRAIN, COLLISION_WALL, collisionReady, writeColliders, type CollisionBound, type CollisionBuild, type CollisionPiece } from './lib/collision.ts';
 import { auditGrades } from './lib/grades.ts';
 import { seatRegionI90 } from './lib/i90cut.ts';
@@ -258,7 +259,8 @@ interface TileHeader {
   id: string;
   x: number;
   z: number;
-  layers: Record<string, { pos: Section; col: Section; attr?: Section; idx: Section; min: number[]; scale: number[] }>;
+  /** `lod`: the buildings layer's simplified triangles over the same vertices, within `error` m (buildingLod). */
+  layers: Record<string, { pos: Section; col: Section; attr?: Section; idx: Section; lod?: Section & { error: number }; min: number[]; scale: number[] }>;
   /** The tile's collision mesh: COLLISION_WORDS Int32 per trimesh collider (src/meshpack.ts). */
   collision?: Section;
   field?: Section & { cols: number; rows: number };
@@ -578,6 +580,37 @@ type CoreLayer = 'buildings' | 'marks' | 'decks' | 'landmarks';
 const CORE_LAYERS: CoreLayer[] = ['buildings', 'marks', 'decks', 'landmarks'];
 
 /**
+ * Error bound (m) of a tile's simplified buildings, which a tier that cannot resolve the full
+ * meshes draws from far enough away (RenderTier.farLodAngle: from ~450 m on a phone). Colour and
+ * facade changes count against it, so walls keep their window grid and their kind.
+ */
+const BUILDING_LOD_ERROR = 1;
+/** Facade attribute weights against BUILDING_LOD_ERROR: u, v (m along the wall), seed (0..65), kind. */
+const BUILDING_LOD_FACADE = [0.1, 0.1, 1, 10];
+const buildingLodTriangles = { full: 0, lod: 0 };
+
+/** A tile's buildings, simplified within BUILDING_LOD_ERROR: indices into the tile's own vertices. */
+function buildingLod(pos: Int16Array, rec: TileRecord, col: Uint8Array, attr: Uint16Array, idx: Uint16Array | Uint32Array): Uint16Array | Uint32Array {
+  const n = rec.n;
+  const p = new Float32Array(n * 3);
+  const a = new Float32Array(n * 7);
+  for (let v = 0; v < n; v++) {
+    for (let k = 0; k < 3; k++) {
+      p[v * 3 + k] = (pos[k * n + v] + 32768) * rec.scale[k] + rec.min[k];
+      a[v * 7 + k] = col[v * 3 + k] / 255;
+    }
+    a[v * 7 + 3] = attr[v * 4] / 10;
+    a[v * 7 + 4] = attr[v * 4 + 1] / 10;
+    a[v * 7 + 5] = attr[v * 4 + 2] / 1000;
+    a[v * 7 + 6] = attr[v * 4 + 3];
+  }
+  const [out] = MeshoptSimplifier.simplifyWithAttributes(Uint32Array.from(idx), p, 3, a, 7, [1, 1, 1, ...BUILDING_LOD_FACADE], null, 0, BUILDING_LOD_ERROR, ['ErrorAbsolute']);
+  buildingLodTriangles.full += idx.length / 3;
+  buildingLodTriangles.lod += out.length / 3;
+  return idx instanceof Uint16Array ? Uint16Array.from(out) : out;
+}
+
+/**
  * Pack one 500 m stream tile: uint32 header length + JSON header, then the 4-byte aligned
  * binary holding this tile's slice of every core layer and its street-field/kind crop. The
  * header's section offsets are relative to the binary, so the client decodes from one buffer
@@ -611,12 +644,17 @@ function packTile(
     pos.set(packed.pos.subarray(packed.total + rec.v, packed.total + rec.v + n), n);
     pos.set(packed.pos.subarray(2 * packed.total + rec.v, 2 * packed.total + rec.v + n), 2 * n);
     const posPacked = packDeltas(pos);
-    const idxPacked = packDeltas(packed.idx.subarray(rec.i, rec.i + rec.c));
+    const idx = packed.idx.subarray(rec.i, rec.i + rec.c);
+    const idxPacked = packDeltas(idx);
+    const col = packed.col.subarray(rec.v * 3, (rec.v + n) * 3);
+    const attr = packed.attr?.subarray(rec.v * 4, (rec.v + n) * 4);
+    const lod = name === 'buildings' && attr ? packDeltas(buildingLod(pos, rec, col, attr, idx)) : null;
     header.layers[name] = {
       pos: writer.add(`${name}.pos`, posPacked.data, posPacked.packed),
-      col: writer.add(`${name}.col`, packed.col.subarray(rec.v * 3, (rec.v + n) * 3)),
-      ...(packed.attr ? { attr: writer.add(`${name}.attr`, packed.attr.subarray(rec.v * 4, (rec.v + n) * 4)) } : {}),
+      col: writer.add(`${name}.col`, col),
+      ...(attr ? { attr: writer.add(`${name}.attr`, attr) } : {}),
       idx: writer.add(`${name}.idx`, idxPacked.data, idxPacked.packed),
+      ...(lod ? { lod: { ...writer.add(`${name}.lod`, lod.data, lod.packed), error: BUILDING_LOD_ERROR } } : {}),
       min: rec.min,
       scale: rec.scale,
     };
@@ -1236,6 +1274,7 @@ async function main() {
     tileList.push({ id, x: i * TILE, z: j * TILE, bytes: gz.length, ...(terrain ? { terrain } : {}) });
     tileGzTotal += gz.length;
   }
+  console.log(`tile buildings LOD: keeps ${Math.round((100 * buildingLodTriangles.lod) / buildingLodTriangles.full)}% of ${(buildingLodTriangles.full / 1000).toFixed(0)}k triangles within ${BUILDING_LOD_ERROR} m`);
   console.log(`storefront lettering in tiles: ${(letterRaw / 1024).toFixed(0)} KB raw, ${(letterGz / 1024).toFixed(0)} KB gzip; art pages ${(artGz / 1024).toFixed(0)} KB gzip; ${letterTiles.join('; ')}`);
 
   const coreBytes = core.buffer();
