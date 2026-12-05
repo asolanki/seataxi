@@ -12,8 +12,9 @@
  * field are in, then drives the route for --seconds of game time at a fixed 1/60 s per frame. Per
  * drive: main-loop CPU per frame (median/p95/max), the profiler's sections (mean ms per frame),
  * main-thread busy time per frame (DevTools TaskDuration, includes work outside the loop), GPU ms,
- * draw calls, triangles, JS heap, long tasks, and the fingerprint (taxi pose, agent-spawn hash, fares)
- * that a behaviour-neutral change must leave identical. --profile saves a .cpuprofile per drive.
+ * draw calls, triangles, the same three per render pass (shadow map, main scene, post, minimap),
+ * JS heap, long tasks, and the fingerprint (taxi pose, agent-spawn hash, fares) that a
+ * behaviour-neutral change must leave identical. --profile saves a .cpuprofile per drive.
  *
  * --realtime drives --seconds of wall time on the real clock instead: a slow frame makes the loop
  * catch up with extra physics steps, as a player gets. It adds fps, the frame interval and the
@@ -24,7 +25,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
-import type { BenchResult } from './page';
+import type { BenchResult, PassName } from './page';
 
 const TIERS = {
   desktop: { width: 1440, height: 875, deviceScaleFactor: 1, mobile: false, touch: false, throttle: 1 },
@@ -46,6 +47,8 @@ export interface Drive {
   gpu: number | null;
   calls: number;
   triangles: number;
+  /** Per render pass, medians over frames (GPU ms null without timer queries). */
+  passes?: Record<PassName, PassStats>;
   heapMB: number;
   longTasks: { count: number; ms: number };
   coarse: boolean;
@@ -55,6 +58,8 @@ export interface Drive {
   /** Once a second: frame, taxi x, z, live traffic, live street life, seeded draws (to find where two runs part). */
   trace: number[][];
 }
+
+interface PassStats { calls: number; triangles: number; gpu: number | null }
 
 /** A DevTools protocol connection over the browser's WebSocket (flattened sessions). */
 class Cdp {
@@ -223,6 +228,11 @@ async function drive(tab: Tab, url: string, tier: TierName, spot: string, run: n
   const sections: Record<string, number> = {};
   for (const [k, v] of Object.entries(r.sections)) sections[k] = round(v.reduce((a, b) => a + b, 0) / n, 3);
   const gpu = r.gpu.slice().sort((a, b) => a - b);
+  const median = (xs: number[]) => (xs.length ? quantile(xs.slice().sort((a, b) => a - b), 0.5) : null);
+  const passes = Object.fromEntries(Object.entries(r.passes).map(([k, p]) => {
+    const ms = median(p.gpu);
+    return [k, { calls: median(p.calls) ?? 0, triangles: median(p.triangles) ?? 0, gpu: ms === null ? null : round(ms, 3) }];
+  })) as Record<PassName, PassStats>;
   const interval = r.interval.slice().sort((a, b) => a - b);
   return {
     tier, spot, run, frames: n, wallFps: round(n / wall, 1),
@@ -232,6 +242,7 @@ async function drive(tab: Tab, url: string, tier: TierName, spot: string, run: n
     gpu: gpu.length ? round(quantile(gpu, 0.5)) : null,
     calls: Math.round(quantile(r.calls.slice().sort((a, b) => a - b), 0.5)),
     triangles: Math.round(quantile(r.triangles.slice().sort((a, b) => a - b), 0.5)),
+    passes,
     heapMB: round(heap.usedSize / 1e6, 1),
     longTasks: { count: r.longTasks.length, ms: Math.round(r.longTasks.reduce((a, [, d]) => a + d, 0)) },
     coarse,
@@ -265,6 +276,7 @@ function table(drives: Drive[]) {
     ? ['| tier | spot | runs | fps | frame interval median | interval p95 | interval max | physics steps/frame | frames with 2+ steps | cpu median | cpu p95 | busy/frame |', '|---|---|---|---|---|---|---|---|---|---|---|---|']
     : ['| tier | spot | runs | cpu median | cpu p95 | cpu max | busy/frame | gpu | calls | tris | heap MB | long tasks | fingerprint |', '|---|---|---|---|---|---|---|---|---|---|---|---|---|'];
   const sectionRows: string[] = [];
+  const passRows: string[] = [];
   for (const [key, ds] of groups) {
     const prints = new Set(ds.map((d) => JSON.stringify(d.fingerprint)));
     const f = ds[0].fingerprint;
@@ -274,8 +286,19 @@ function table(drives: Drive[]) {
     rows.push(`| ${key.replace(' ', ' | ')} | ${ds.length} | ${cells.join(' | ')} |`);
     const names = [...new Set(ds.flatMap((d) => Object.keys(d.sections)))].sort((a, b) => (ds[0].sections[b] ?? 0) - (ds[0].sections[a] ?? 0));
     sectionRows.push(`| ${key} | ${names.map((k) => `${k} ${round(spread(ds, (d) => d.sections[k] ?? 0).median)}`).join(', ')} |`);
+    if (ds[0].passes) passRows.push(...passTable(ds, key));
   }
-  return [...rows, '', '| tier spot | sections, mean ms per frame (median over runs) |', '|---|---|', ...sectionRows].join('\n');
+  const passes = passRows.length ? ['', '| tier | spot | pass | draw calls | triangles | gpu ms |', '|---|---|---|---|---|---|', ...passRows] : [];
+  return [...rows, '', '| tier spot | sections, mean ms per frame (median over runs) |', '|---|---|', ...sectionRows, ...passes].join('\n');
+}
+
+/** One row per render pass: medians over runs of the per-frame medians. */
+function passTable(ds: Drive[], key: string) {
+  return Object.keys(ds[0].passes!).map((name) => {
+    const pick = (f: (p: PassStats) => number | null) => (d: Drive) => f(d.passes![name as PassName]) ?? 0;
+    const gpu = ds[0].passes![name as PassName].gpu === null ? 'n/a' : fmt(spread(ds, pick((p) => p.gpu)));
+    return `| ${key.replace(' ', ' | ')} | ${name} | ${fmt(spread(ds, pick((p) => p.calls)))} | ${fmt(spread(ds, pick((p) => p.triangles)))} | ${gpu} |`;
+  });
 }
 
 /** Before/after: medians over runs and the change. */
@@ -305,6 +328,21 @@ function compare(before: Drive[], after: Drive[]) {
       : '**differs**';
     rows.push(`| ${key.replace(' ', ' | ')} | ${cell((d) => d.cpu.median)} | ${cell((d) => d.cpu.p95)} | ${cell((d) => d.busy)} | ${verdict} |`);
   }
+  // Per pass, when both sides measured passes: draw calls, triangles and GPU ms, medians over runs.
+  const passRows: string[] = [];
+  for (const key of keys) {
+    const b = before.filter((d) => `${d.tier} ${d.spot}` === key && d.passes), a = after.filter((d) => `${d.tier} ${d.spot}` === key && d.passes);
+    if (!a.length || !b.length) continue;
+    for (const name of Object.keys(a[0].passes!) as PassName[]) {
+      const cell = (f: (p: PassStats) => number | null, d = 2) => {
+        if (f(b[0].passes![name]) === null || f(a[0].passes![name]) === null) return 'n/a';
+        const x = spread(b, (r) => f(r.passes![name])!).median, y = spread(a, (r) => f(r.passes![name])!).median;
+        return `${round(x, d)} → ${round(y, d)}${x ? ` (${y >= x ? '+' : ''}${Math.round(((y - x) / x) * 100)}%)` : ''}`;
+      };
+      passRows.push(`| ${key.replace(' ', ' | ')} | ${name} | ${cell((p) => p.calls, 0)} | ${cell((p) => p.triangles, 0)} | ${cell((p) => p.gpu)} |`);
+    }
+  }
+  if (passRows.length) rows.push('', '| tier | spot | pass | draw calls before → after | triangles before → after | gpu ms before → after |', '|---|---|---|---|---|---|', ...passRows);
   return rows.join('\n');
 }
 
