@@ -151,11 +151,13 @@ export class Router {
   }
 
   private astar(from: number, to: number): number[] {
-    const { count, first, next } = this.graph;
+    const { count, first, next, pos, fastest } = this.graph;
     if (!(from >= 0 && from < count && to >= 0 && to < count)) return [];
     const { cost, parent, seen, closed, hops } = this;
     if (++this.stamp === 0xffffffff) { seen.fill(0); closed.fill(0); this.stamp = 1; }
     const search = this.stamp;
+    // estimate(node, to) with `to`'s coordinates held: the same expression, so the same doubles.
+    const tx = pos[to * 3], ty = pos[to * 3 + 1], tz = pos[to * 3 + 2];
     this.size = 0;
     cost[from] = 0; parent[from] = -1; seen[from] = search;
     this.push(from, this.estimate(from, to));
@@ -177,7 +179,8 @@ export class Router {
         cost[node] = c;
         parent[node] = at;
         seen[node] = search;
-        this.push(node, c + this.estimate(node, to));
+        const n = node * 3;
+        this.push(node, c + Math.hypot(pos[n] - tx, pos[n + 1] - ty, pos[n + 2] - tz) / fastest);
       }
     }
     return [];
