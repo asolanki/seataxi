@@ -1672,18 +1672,31 @@ export class StreamWorld implements HeightSampler {
     this.decodeMs = decodeMs;
   }
 
-  /** Resolve once every tile within `radius` of (x, z) is resident (dev checks and the far-field gate). */
-  async waitForArea(x: number, z: number, radius = this.loadRadius): Promise<void> {
+  /**
+   * Resolve once the stream has caught up wherever the game needs it: no teleport held and every
+   * tile within the load radius of the stream centre resident (the far-field gate). The centre stays
+   * the game's (update/streamHold); a fixed point here would fight a taxi moved before it settles.
+   */
+  settled(): Promise<void> {
+    return this.pollUntil(() => this.gate === null && this.caughtUp());
+  }
+
+  /** Resolve once every tile within `radius` of (x, z) is resident (dev checks). It does not move the stream centre. */
+  waitForArea(x: number, z: number, radius = this.loadRadius): Promise<void> {
     const size = this.map.tiles.size;
-    for (;;) {
-      // Drive the stream from the wait's own point when the main loop is paused or behind.
-      this.focus.set(x, z);
-      this.pump(false);
-      let ready = true;
+    return this.pollUntil(() => {
       for (const meta of this.map.tiles.list) {
-        if (tileDistance(meta, size, x, z) <= radius && !this.loaded.has(meta.id)) { ready = false; break; }
+        if (tileDistance(meta, size, x, z) <= radius && !this.loaded.has(meta.id)) return false;
       }
-      if (ready) return;
+      return true;
+    });
+  }
+
+  private async pollUntil(done: () => boolean): Promise<void> {
+    for (;;) {
+      // Keep the stream moving when the main loop is behind or the tab is in the background.
+      this.pump(false);
+      if (done()) return;
       // Background tabs throttle requestAnimationFrame to nothing; the timer keeps the wait moving.
       await new Promise<void>((resolve) => {
         const timer = setTimeout(resolve, 120);
