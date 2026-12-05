@@ -4400,15 +4400,24 @@ function layDecks(roads: Road[], terrain: Float32Array, landed: Map<string, numb
   // carriageway where the two ride together: where one stretch was leveled and the next was not,
   // the deck kept a 1–3 m step mid-span (the Spokane Street Viaduct beside its ramps). Relax every
   // free station toward its neighbours, keeping landings and joints, and let openUnderpasses dig
-  // any street a relaxed span now clears by less.
+  // any street a relaxed span now clears by less. The landing spans (within UNDERPASS_END of an
+  // end) keep their solved grade: relaxed, Hubbell Place's last span sank onto I-5 under it, and
+  // openUnderpasses rode the freeway's ground up past the deck's end (a 0.27 m step). Over water
+  // no station relaxes below the crossing's floor (the Montlake Bridge sank 0.5 m under its
+  // published deck).
   for (const road of bridges) {
     const n = road.pts.length;
     if (road.heights.length !== n || n < 3) continue;
     const pins = pinsByRoad.get(road);
+    const s = cumulativeLengths(road.pts);
+    const floor = road.pts.map(([x, z]) => (overWater(terrain, road, x, z) ? deckOverWater(road, [x, z]) : -Infinity));
     const h = Float64Array.from(road.heights);
     for (let pass = 0; pass < DECK_KINK_PASSES; pass++) {
       const prev = h.slice();
-      for (let i = 1; i < n - 1; i++) if (!pins?.has(i)) h[i] = (prev[i - 1] + 2 * prev[i] + prev[i + 1]) / 4;
+      for (let i = 1; i < n - 1; i++) {
+        if (pins?.has(i) || s[i] < UNDERPASS_END || s[n - 1] - s[i] < UNDERPASS_END) continue;
+        h[i] = Math.max(floor[i], (prev[i - 1] + 2 * prev[i] + prev[i + 1]) / 4);
+      }
     }
     road.heights = [...h];
   }
@@ -5023,6 +5032,8 @@ const OPENING_LEVEL = 0.35;
 /** Overlapping roadways within this far (m) of one level share their lanes: the parapet between them opens. */
 const OVERLAP_OPEN_LEVEL = 1.5;
 
+/** A closed edge stretch this short (m) is opened: no parapet or fascia stub stands alone. */
+const PARAPET_MIN_RUN = 1;
 /** A deck's edges and centre line are sampled this often (m) for where another deck lies over them. */
 const COVER_STEP = 0.25;
 /** A point this close (m) beyond a ribbon's end still counts as on it: ways that meet end to end leave no seam. */
@@ -5579,8 +5590,13 @@ export function buildStreetMesh(roads: Road[], markings: MeshData, decks: MeshDa
     const city = !freeway && !/^(motorway|trunk)/.test(road.way.tags.highway ?? '');
     const gaps = deckOpenings(road, spans, along, city);
     const lap = city ? cover.coverage(road, st, along, half) : null;
-    const openLeft = mergeGaps([...gaps, ...(lap?.left ?? [])]);
-    const openRight = mergeGaps([...gaps, ...(lap?.right ?? [])]);
+    // A closed stretch shorter than PARAPET_MIN_RUN between openings (or between an opening and
+    // the deck's end) is a sampling sliver, not a parapet: at a ramp that ends on another deck's
+    // ribbon it stood 0.9 m tall in that deck's lanes (Edgar Martinez Dr S at 4th Ave S).
+    const [openLeft, openRight] = [lap?.left ?? [], lap?.right ?? []].map((side) => {
+      const open = mergeGaps([...gaps, ...side]);
+      return mergeGaps([...open, ...closedRuns(open, 0, along[along.length - 1]).filter(([r0, r1]) => r1 - r0 < PARAPET_MIN_RUN)]);
+    });
     openings += gaps.length + (lap ? lap.left.length + lap.right.length : 0);
     if (openLeft.length || openRight.length) runs++;
     /** The station at along-distance d inside segment i, for a run that starts or ends mid-segment. */
