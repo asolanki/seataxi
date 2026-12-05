@@ -259,7 +259,7 @@ interface TileHeader {
   id: string;
   x: number;
   z: number;
-  /** `lod`: the buildings layer's simplified triangles over the same vertices, within `error` m (buildingLod). */
+  /** `lod`: the layer's simplified triangles over the same vertices, within `error` m (tileLod). */
   layers: Record<string, { pos: Section; col: Section; attr?: Section; idx: Section; lod?: Section & { error: number }; min: number[]; scale: number[] }>;
   /** The tile's collision mesh: COLLISION_WORDS Int32 per trimesh collider (src/meshpack.ts). */
   collision?: Section;
@@ -580,33 +580,45 @@ type CoreLayer = 'buildings' | 'marks' | 'decks' | 'landmarks';
 const CORE_LAYERS: CoreLayer[] = ['buildings', 'marks', 'decks', 'landmarks'];
 
 /**
- * Error bound (m) of a tile's simplified buildings, which a tier that cannot resolve the full
- * meshes draws from far enough away (RenderTier.farLodAngle: from ~450 m on a phone). Colour and
- * facade changes count against it, so walls keep their window grid and their kind.
+ * Error bound (m) of a tile layer's simplified triangles, which a tier that cannot resolve the
+ * full meshes draws from far enough away (RenderTier.farLodAngle: from ~455 m on a phone). Colour
+ * and facade changes count against it, so walls keep their window grid, kind and wall height.
+ * Seams stay seams (no 'Permissive'): the page computes normals from the full triangles, so a
+ * collapse across a crease would light the simplified faces with the wrong normals.
  */
-const BUILDING_LOD_ERROR = 1;
-/** Facade attribute weights against BUILDING_LOD_ERROR: u, v (m along the wall), seed (0..65), kind. */
-const BUILDING_LOD_FACADE = [0.1, 0.1, 1, 10];
-const buildingLodTriangles = { full: 0, lod: 0 };
+const TILE_LOD_ERROR = 1;
+/**
+ * The layers that ship simplified triangles. Landmarks are left out: they are flat-shaded triangle
+ * soups, all seams, and keep 95% of their triangles.
+ */
+const TILE_LOD_LAYERS: CoreLayer[] = ['buildings', 'decks', 'marks'];
+/** Facade attribute weights against TILE_LOD_ERROR: u, v (m along the wall), seed (0..65), kind + 16 × wall height. */
+const TILE_LOD_FACADE = [0.1, 0.1, 1, 10];
+const tileLodTriangles = new Map<CoreLayer, { full: number; lod: number }>();
 
-/** A tile's buildings, simplified within BUILDING_LOD_ERROR: indices into the tile's own vertices. */
-function buildingLod(pos: Int16Array, rec: TileRecord, col: Uint8Array, attr: Uint16Array, idx: Uint16Array | Uint32Array): Uint16Array | Uint32Array {
+/** One tile layer simplified within TILE_LOD_ERROR: indices into the tile's own vertices. */
+function tileLod(name: CoreLayer, pos: Int16Array, rec: TileRecord, col: Uint8Array, attr: Uint16Array | undefined, idx: Uint16Array | Uint32Array): Uint16Array | Uint32Array {
   const n = rec.n;
+  const stride = attr ? 7 : 3;
   const p = new Float32Array(n * 3);
-  const a = new Float32Array(n * 7);
+  const a = new Float32Array(n * stride);
   for (let v = 0; v < n; v++) {
     for (let k = 0; k < 3; k++) {
       p[v * 3 + k] = (pos[k * n + v] + 32768) * rec.scale[k] + rec.min[k];
-      a[v * 7 + k] = col[v * 3 + k] / 255;
+      a[v * stride + k] = col[v * 3 + k] / 255;
     }
+    if (!attr) continue;
     a[v * 7 + 3] = attr[v * 4] / 10;
     a[v * 7 + 4] = attr[v * 4 + 1] / 10;
     a[v * 7 + 5] = attr[v * 4 + 2] / 1000;
     a[v * 7 + 6] = attr[v * 4 + 3];
   }
-  const [out] = MeshoptSimplifier.simplifyWithAttributes(Uint32Array.from(idx), p, 3, a, 7, [1, 1, 1, ...BUILDING_LOD_FACADE], null, 0, BUILDING_LOD_ERROR, ['ErrorAbsolute']);
-  buildingLodTriangles.full += idx.length / 3;
-  buildingLodTriangles.lod += out.length / 3;
+  const weights = attr ? [1, 1, 1, ...TILE_LOD_FACADE] : [1, 1, 1];
+  const [out] = MeshoptSimplifier.simplifyWithAttributes(Uint32Array.from(idx), p, 3, a, stride, weights, null, 0, TILE_LOD_ERROR, ['ErrorAbsolute']);
+  const count = tileLodTriangles.get(name) ?? { full: 0, lod: 0 };
+  count.full += idx.length / 3;
+  count.lod += out.length / 3;
+  tileLodTriangles.set(name, count);
   return idx instanceof Uint16Array ? Uint16Array.from(out) : out;
 }
 
@@ -648,13 +660,15 @@ function packTile(
     const idxPacked = packDeltas(idx);
     const col = packed.col.subarray(rec.v * 3, (rec.v + n) * 3);
     const attr = packed.attr?.subarray(rec.v * 4, (rec.v + n) * 4);
-    const lod = name === 'buildings' && attr ? packDeltas(buildingLod(pos, rec, col, attr, idx)) : null;
+    // A layer whose simplification removes nothing ships no copy.
+    const simplified = TILE_LOD_LAYERS.includes(name) ? tileLod(name, pos, rec, col, attr, idx) : null;
+    const lod = simplified && simplified.length < idx.length ? packDeltas(simplified) : null;
     header.layers[name] = {
       pos: writer.add(`${name}.pos`, posPacked.data, posPacked.packed),
       col: writer.add(`${name}.col`, col),
       ...(attr ? { attr: writer.add(`${name}.attr`, attr) } : {}),
       idx: writer.add(`${name}.idx`, idxPacked.data, idxPacked.packed),
-      ...(lod ? { lod: { ...writer.add(`${name}.lod`, lod.data, lod.packed), error: BUILDING_LOD_ERROR } } : {}),
+      ...(lod ? { lod: { ...writer.add(`${name}.lod`, lod.data, lod.packed), error: TILE_LOD_ERROR } } : {}),
       min: rec.min,
       scale: rec.scale,
     };
@@ -1274,7 +1288,7 @@ async function main() {
     tileList.push({ id, x: i * TILE, z: j * TILE, bytes: gz.length, ...(terrain ? { terrain } : {}) });
     tileGzTotal += gz.length;
   }
-  console.log(`tile buildings LOD: keeps ${Math.round((100 * buildingLodTriangles.lod) / buildingLodTriangles.full)}% of ${(buildingLodTriangles.full / 1000).toFixed(0)}k triangles within ${BUILDING_LOD_ERROR} m`);
+  console.log(`tile LOD within ${TILE_LOD_ERROR} m: ${[...tileLodTriangles].map(([name, t]) => `${name} keeps ${Math.round((100 * t.lod) / t.full)}% of ${(t.full / 1000).toFixed(0)}k triangles`).join(', ')}`);
   console.log(`storefront lettering in tiles: ${(letterRaw / 1024).toFixed(0)} KB raw, ${(letterGz / 1024).toFixed(0)} KB gzip; art pages ${(artGz / 1024).toFixed(0)} KB gzip; ${letterTiles.join('; ')}`);
 
   const coreBytes = core.buffer();

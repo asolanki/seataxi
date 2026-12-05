@@ -68,7 +68,7 @@ interface TileLayerView {
   col: BufferView;
   attr?: BufferView;
   idx: BufferView;
-  /** Buildings only: simplified triangles over the same vertices, within `error` m of the full mesh. */
+  /** Simplified triangles over the same vertices, within `error` m of the full mesh (buildings, decks, lane paint). */
   lod?: BufferView & { error: number };
   min: [number, number, number];
   scale: [number, number, number];
@@ -121,13 +121,12 @@ export interface MeshTileData {
   lod?: { idx: Uint16Array | Uint32Array; error: number };
 }
 
-/** A tile mesh whose index buffer ends with its buildings' simplified triangles (StreamWorld.tileLods). */
+/** A tile mesh whose index buffer ends with a simplified copy of itself (StreamWorld.tileLods). */
 interface TileLod {
-  /** First index of the simplified range: the full buildings' triangles are skipped. */
-  from: number;
-  /** Indices of the full mesh, then of the simplified one (the rest of the merge plus the LOD). */
+  /** Indices of the full mesh; the simplified one follows them, `count` indices long. */
   full: number;
   count: number;
+  /** The parts' largest error bound (m). */
   error: number;
   far: boolean;
 }
@@ -407,10 +406,13 @@ interface SolidBuild {
   verts: number;
   indices: number;
   /**
-   * Indices of the merged mesh itself. A first part with simplified triangles (MeshTileData.lod)
-   * has them copied after it, up to `indices`, so one index buffer serves both (TileLod).
+   * Indices of the merged mesh itself. When a part has simplified triangles (MeshTileData.lod),
+   * a second copy of the merge follows, up to `indices`, with each part's simplified triangles in
+   * place of its own, so one index buffer serves both (TileLod).
    */
   full: number;
+  /** The parts' largest simplification error (m); 0 when none has simplified triangles. */
+  lodError: number;
   /** Vertex copy cursor: which part, which vertex within it, and how many are merged. */
   vAt: number;
   pAt: number;
@@ -1575,7 +1577,9 @@ export class StreamWorld implements HeightSampler {
       indices += p.idx.length;
     }
     const full = indices;
-    indices += parts[0].lod?.idx.length ?? 0;
+    let lodError = 0;
+    for (const p of parts) lodError = Math.max(lodError, p.lod?.error ?? 0);
+    if (lodError > 0) for (const p of parts) indices += (p.lod?.idx ?? p.idx).length;
     return {
       stage, parts, layer, facade, bases,
       pos: new Float32Array(verts * 3),
@@ -1584,7 +1588,7 @@ export class StreamWorld implements HeightSampler {
       attr: facade ? new Uint16Array(verts * 4) : null,
       normal: new Float32Array(verts * 3),
       idx: verts <= 65535 ? new Uint16Array(indices) : new Uint32Array(indices),
-      verts, indices, full,
+      verts, indices, full, lodError,
       vAt: 0, pAt: 0, pv: 0,
       iAt: 0, ipAt: 0, pi: 0,
       tAt: 0, nAt: 0, bAt: 0, rAt: 0,
@@ -1647,16 +1651,18 @@ export class StreamWorld implements HeightSampler {
   private copySolidIndices(b: SolidBuild) {
     const end = Math.min(b.iAt + SOLID_VERT_SLICE * 3, b.indices);
     while (b.iAt < end) {
-      // Past the last part: the first part's simplified triangles, over its own vertices.
-      const lod = b.ipAt === b.parts.length;
-      const src = lod ? b.parts[0].lod!.idx : b.parts[b.ipAt].idx;
+      // After the merge, the simplified copy: each part's simplified triangles where it has them.
+      const second = b.ipAt >= b.parts.length;
+      const part = second ? b.ipAt - b.parts.length : b.ipAt;
+      const p = b.parts[part];
+      const src = second ? (p.lod?.idx ?? p.idx) : p.idx;
       if (b.pi >= src.length) {
         b.ipAt++;
         b.pi = 0;
         continue;
       }
       const n = Math.min(end - b.iAt, src.length - b.pi);
-      const base = lod ? 0 : b.bases[b.ipAt];
+      const base = b.bases[part];
       for (let k = 0; k < n; k++) b.idx[b.iAt + k] = src[b.pi + k] + base;
       b.iAt += n;
       b.pi += n;
@@ -1764,18 +1770,20 @@ export class StreamWorld implements HeightSampler {
     geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(b.cx, b.cy, b.cz), Math.sqrt(b.radiusSq));
     for (const attribute of Object.values(geo.attributes)) releaseOnUpload(attribute as THREE.BufferAttribute);
     releaseOnUpload(geo.index!);
+    const lod: TileLod | null = b.lodError > 0 ? { full: b.full, count: b.indices - b.full, error: b.lodError, far: false } : null;
     if (b.stage.immediate) {
-      this.addGeometry(b.stage, b.layer, geo);
+      this.addGeometry(b.stage, b.layer, geo, lod);
       return;
     }
     b.stage.remaining++;
     this.upload(Object.values(geo.attributes) as THREE.BufferAttribute[], geo.index!, () => {
-      this.addGeometry(b.stage, b.layer, geo);
+      this.addGeometry(b.stage, b.layer, geo, lod);
       this.settle(b.stage);
     });
   }
 
-  private addGeometry(stage: StagedTile, name: CoreLayerName, geo: THREE.BufferGeometry) {
+  /** `lod`: the geometry's index buffer ends with a simplified copy (startSolid); it draws the full one. */
+  private addGeometry(stage: StagedTile, name: CoreLayerName, geo: THREE.BufferGeometry, lod: TileLod | null) {
     const material = name === 'buildings' ? (this.artMaterials.get(stage.meta.id)?.material ?? this.materials.buildings) : this.materials[name];
     const mesh = new THREE.Mesh(geo, material);
     mesh.castShadow = CASTS[name];
@@ -1783,23 +1791,18 @@ export class StreamWorld implements HeightSampler {
     if (name === 'buildings') mesh.customDepthMaterial = BUILDING_DEPTH;
     mesh.receiveShadow = true;
     mesh.matrixAutoUpdate = false;
-    // The merge's index buffer ends with the buildings' simplified triangles (startSolid): the
-    // full mesh draws without them; toggleTileLods swaps in the range that skips the full buildings.
-    const lod = name === 'buildings' ? stage.data.buildings?.lod : undefined;
     if (lod) {
-      const full = geo.index!.count - lod.idx.length;
-      const from = stage.data.buildings!.idx.length;
-      geo.setDrawRange(0, full);
-      this.tileLods.set(mesh, { from, full, count: full - from + lod.idx.length, error: lod.error, far: false });
+      geo.setDrawRange(0, lod.full);
+      this.tileLods.set(mesh, lod);
     }
     this.scene.add(mesh);
     stage.meshes.push(mesh);
   }
 
   /**
-   * Per tile, the buildings' simplified triangles where their error bound subtends less than the
-   * tier's lodAngle (about a pixel) from the camera; the full mesh elsewhere and on a tier without
-   * them. Released meshes drop out here.
+   * Per tile mesh, the simplified copy where its error bound subtends less than the tier's
+   * lodAngle (about a pixel) from the camera; the full mesh elsewhere and on a tier without one.
+   * Released meshes drop out here.
    */
   private toggleTileLods(camera: THREE.Vector3) {
     for (const [mesh, lod] of this.tileLods) {
@@ -1810,7 +1813,7 @@ export class StreamWorld implements HeightSampler {
       const far = this.lodAngle > 0 && mesh.geometry.boundingBox!.distanceToPoint(camera) * this.lodAngle > lod.error;
       if (far === lod.far) continue;
       lod.far = far;
-      if (far) mesh.geometry.setDrawRange(lod.from, lod.count);
+      if (far) mesh.geometry.setDrawRange(lod.full, lod.count);
       else mesh.geometry.setDrawRange(0, lod.full);
     }
   }
