@@ -43,7 +43,6 @@
     "mly-1171535230215023": {"title": "Mapillary image 1171535230215023", "url": "https://www.mapillary.com/app/?pKey=1171535230215023", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2023-03-25", "mapillary": "1171535230215023"},
     "mly-1198323065435151": {"title": "Mapillary image 1198323065435151", "url": "https://www.mapillary.com/app/?pKey=1198323065435151", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2025-07-17", "mapillary": "1198323065435151"},
     "mly-1241915387391181": {"title": "Mapillary image 1241915387391181", "url": "https://www.mapillary.com/app/?pKey=1241915387391181", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2025-07-17", "mapillary": "1241915387391181"},
-    "mly-1247533009528141": {"title": "Mapillary image 1247533009528141", "url": "https://www.mapillary.com/app/?pKey=1247533009528141", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2023-03-25", "mapillary": "1247533009528141"},
     "mly-1257564919009294": {"title": "Mapillary image 1257564919009294", "url": "https://www.mapillary.com/app/?pKey=1257564919009294", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2025-07-17", "mapillary": "1257564919009294"},
     "mly-1284763699995132": {"title": "Mapillary image 1284763699995132", "url": "https://www.mapillary.com/app/?pKey=1284763699995132", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2025-07-17", "mapillary": "1284763699995132"},
     "mly-1294412878972587": {"title": "Mapillary image 1294412878972587", "url": "https://www.mapillary.com/app/?pKey=1294412878972587", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2025-07-17", "mapillary": "1294412878972587"},
@@ -429,7 +428,7 @@
       "name": "Hopvine Pub",
       "checked": "2026-12-04",
       "signs": [
-        {"kind": "channel", "lines": [{"text": "HOPVINE", "style": "serif", "colour": "#2a2a2c", "size": 0.4}], "at": 0.55, "src": "mly-1944633866326669", "date": "2025-07-17"}
+        {"kind": "channel", "lines": [{"text": "HOPVINE", "style": "serif", "colour": "#2a2a2c", "size": 0.4}], "at": 0.55, "y": 3.5, "src": "mly-1944633866326669", "date": "2025-07-17"}
       ],
       "awning": {"type": "fixed", "colour": "#35413b", "src": "mly-1944633866326669", "date": "2025-07-17"},
       "storefront": {"glazing": 0.74, "door": 0.5, "frame": "#1b1b1b", "bulkhead": {"material": "panel", "colour": "#1b1b1b", "height": 0.45}, "src": "mly-1944633866326669", "date": "2025-07-17"},
@@ -598,9 +597,8 @@
       "name": "Cafe Flora",
       "checked": "2026-12-04",
       "signs": [
-        {"kind": "fascia", "board": "#1f3a34", "at": 0.55, "width": 2.8, "height": 0.5, "y": 3.0, "lines": [{"text": "CAFE FLORA", "style": "sans", "colour": "#3ad8d0", "size": 0.3, "neon": true}], "src": "wc-seattle-cafe-flora-01", "date": "2015-10-08"}
+        {"kind": "fascia", "board": "#1f3a34", "at": 0.55, "width": 2.8, "height": 0.5, "y": 3.2, "lines": [{"text": "CAFE FLORA", "style": "sans", "colour": "#3ad8d0", "size": 0.3, "neon": true}], "src": "wc-seattle-cafe-flora-01", "date": "2015-10-08"}
       ],
-      "awning": {"type": "fixed", "colour": "#579aa3", "src": "mly-1247533009528141", "date": "2023-03-25"},
       "storefront": {"glazing": 0.9, "door": 0.5, "frame": "#2a5a4a", "surround": "#2a5a4a", "src": "wc-seattle-cafe-flora-01", "date": "2015-10-08"},
       "upper": {"material": "glass and metal panels", "colour": "#2a5a4a", "src": "wc-seattle-cafe-flora-01", "date": "2015-10-08"},
       "notes": "Hand pass. Cafe Flora (vegetarian, since 1991) on E Madison at 29th: the teal neon CAFE FLORA capitals on the dark green trellis fascia over its glasshouse front, from an October 2015 Commons photo (https://commons.wikimedia.org/wiki/File%3ASeattle_-_Cafe_Flora_01.jpg) and a 2023 Mapillary panorama. Lettered: a utility pole and the wisteria hide CAFE in the photo. The wisteria over the trellis is not drawn. This record replaces the CAFE FLORA route board. Read from Mapillary image 1247533009528141 (2023-03-25)."
@@ -642,7 +640,7 @@
         {"kind": "channel", "at": 0.5, "y": 3.4, "lines": [{"text": "MRWEST", "style": "sans", "colour": "#26324a", "size": 0.3}, {"text": "COFFEE", "style": "sans", "colour": "#26324a", "size": 0.18}], "src": "wc-seattle-october-1-2023-43", "date": "2023-10-01"}
       ],
       "awning": {"type": "fixed", "colour": "#1f1f22", "src": "wc-seattle-october-1-2023-43", "date": "2023-10-01"},
-      "storefront": {"glazing": 0.83, "door": 0.85, "frame": "#1b1b1b", "src": "mly-181238060548195", "date": "2020-01-25"},
+      "storefront": {"glazing": 0.83, "door": 0.85, "frame": "#1f1f22", "src": "mly-181238060548195", "date": "2020-01-25", "surround": "#c4c0b8"},
       "upper": {"material": "brown brick", "colour": "#c4c0b8", "src": "wc-seattle-october-1-2023-43", "date": "2023-10-01"},
       "notes": "Hand pass. Mr. West Cafe Bar: its MRWEST / COFFEE letters on the pale brick next to Madrona Arms' sign, lettered from an October 2023 Commons photo (https://commons.wikimedia.org/wiki/File%3ASeattle%2C_October_1%2C_2023_-_43.jpg). Read from Mapillary image 181238060548195 (2020-01-25)."
     },
@@ -660,7 +658,7 @@
         {"kind": "channel", "at": 0.5, "y": 3.3, "lines": [{"text": "FINE FOODS & SPIRITS", "style": "sans", "colour": "#26324a", "size": 0.12}], "src": "wc-march-2024-in-seattle-washington-41", "date": "2024-03-16"}
       ],
       "awning": {"type": "fixed", "colour": "#1f1f22", "src": "wc-march-2024-in-seattle-washington-41", "date": "2024-03-16"},
-      "storefront": {"glazing": 0.75, "door": 0.5, "frame": "#1f1f22", "surround": "#1f1f22", "src": "wc-march-2024-in-seattle-washington-41", "date": "2024-03-16"},
+      "storefront": {"glazing": 0.75, "door": 0.5, "frame": "#1f1f22", "surround": "#c4c0b8", "src": "wc-march-2024-in-seattle-washington-41", "date": "2024-03-16"},
       "upper": {"material": "brown brick", "colour": "#c4c0b8", "host": true, "src": "wc-march-2024-in-seattle-washington-41", "date": "2024-03-16"},
       "notes": "Hand pass. Madrona Arms (the pub on 34th Ave): the big navy uncial 'madrona arms' letters on the pale brick over its black canopy, traced from a March 2024 Commons photo (https://commons.wikimedia.org/wiki/File%3AMarch_2024_in_Seattle%2C_Washington_-_41.jpg); the FINE FOODS & SPIRITS line under them is lettered (too thin in the photo to trace). The string of small flags along the canopy is not drawn. An October 2023 photo (https://commons.wikimedia.org/wiki/File%3ASeattle%2C_October_1%2C_2023_-_43.jpg) shows the same front with Mr. West's letters beside it. This record replaces the MADRONA ARMS route board (scripts/lib/routes.ts), which gives way to a frontage within 3 m. Read from Mapillary image 373052954088881 (2020-01-25)."
     },
@@ -1083,7 +1081,7 @@
         {"kind": "blade", "at": 0.85, "width": 1.25, "height": 0.95, "y": 2.5, "art": [{"d": "M1.208 0.236 L1.206 0.254 L1.188 0.276 L1.14 0.288 L1.144 0.316 L1.136 0.346 L1.174 0.386 L1.166 0.414 L1.154 0.42 L1.108 0.42 L1.086 0.426 L1.052 0.42 L0.968 0.508 L0.944 0.572 L0.894 0.616 L0.86 0.618 L0.854 0.624 L0.856 0.674 L0.846 0.71 L0.846 0.738 L0.858 0.768 L0.886 0.798 L0.882 0.814 L0.824 0.812 L0.796 0.794 L0.796 0.718 L0.778 0.67 L0.774 0.64 L0.764 0.636 L0.756 0.672 L0.762 0.716 L0.754 0.756 L0.762 0.79 L0.782 0.816 L0.782 0.83 L0.76 0.84 L0.732 0.84 L0.708 0.83 L0.702 0.812 L0.708 0.772 L0.704 0.726 L0.684 0.682 L0.67 0.616 L0.662 0.608 L0.642 0.608 L0.536 0.634 L0.38 0.628 L0.342 0.638 L0.25 0.642 L0.234 0.66 L0.242 0.794 L0.266 0.822 L0.246 0.826 L0.214 0.816 L0.222 0.792 L0.21 0.784 L0.204 0.684 L0.192 0.648 L0.176 0.644 L0.162 0.66 L0.152 0.69 L0.146 0.772 L0.16 0.812 L0.192 0.854 L0.186 0.86 L0.152 0.86 L0.128 0.844 L0.11 0.678 L0.092 0.628 L0.11 0.576 L0.112 0.536 L0.096 0.43 L0.096 0.402 L0.106 0.368 L0.102 0.344 L0.096 0.344 L0.084 0.362 L0.072 0.426 L0.068 0.662 L0.048 0.702 L0.038 0.704 L0.042 0.648 L0.062 0.58 L0.056 0.448 L0.06 0.352 L0.082 0.298 L0.106 0.27 L0.132 0.254 L0.21 0.248 L0.418 0.278 L0.482 0.278 L0.504 0.272 L0.636 0.274 L0.768 0.25 L0.802 0.25 L0.902 0.268 L0.92 0.26 L0.916 0.23 L0.952 0.222 L0.95 0.2 L0.964 0.2 L0.964 0.224 L0.984 0.236 L1.002 0.234 L1.03 0.208 L1.064 0.204 L1.08 0.208 L1.12 0.24 L1.182 0.23 Z", "colour": "#c8303a", "kind": "fill"}], "artSource": "photo", "artFrom": {"src": "wc-seattle-october-1-2023-03", "corners": [[2620, 440], [3240, 232], [3240, 925], [2620, 1008]]}, "src": "wc-seattle-october-1-2023-03", "date": "2023-10-01"},
         {"kind": "window", "at": 0.35, "y": 1.6, "lines": [{"text": "RED COW", "style": "display", "colour": "#f2f2ee", "size": 0.12}], "src": "wc-seattle-october-1-2023-03", "date": "2023-10-01"}
       ],
-      "storefront": {"glazing": 0.55, "door": 0.3, "frame": "#3a9a3a", "surround": "#3a9a3a", "bulkhead": {"material": "panel", "colour": "#bab8b0", "height": 0.6}, "src": "wc-seattle-october-1-2023-03", "date": "2023-10-01"},
+      "storefront": {"glazing": 0.55, "door": 0.3, "frame": "#3a9a3a", "surround": "#eceae4", "bulkhead": {"material": "panel", "colour": "#bab8b0", "height": 0.6}, "src": "wc-seattle-october-1-2023-03", "date": "2023-10-01"},
       "upper": {"material": "siding", "colour": "#eceae4", "host": true, "src": "wc-seattle-october-1-2023-03", "date": "2023-10-01"},
       "notes": "Hand pass. Red Cow (the steak frites bistro on 34th Ave): the red cow cut-out hanging from its iron bracket, traced from an October 2023 Commons photo (https://commons.wikimedia.org/wiki/File%3ASeattle%2C_October_1%2C_2023_-_03.jpg; the cow is seen at an angle and rectified along its bracket and hooves), and RED COW in white on the glass of its green door. The white clapboard front with green-framed doors and windows; the bracket and hooks are not drawn. This record replaces the RED COW route board."
     },
