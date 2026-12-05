@@ -1223,4 +1223,6 @@ renderer.setAnimationLoop((now) => {
   }
 });
 
-if (import.meta.env.DEV) Object.assign(window, { __game: { car, physics, scene, camera, renderer, post, sun, game, router, minimap, audio, stunts, override, streets, surroundings, world, map, gradient, streetLife, traffic, weather, encampments, sitters, profiler, resolution, challenges, fly, input, setFreeCam, setTimeOfDay, applyTier, DESKTOP_TIER, PHONE_TIER } });
+/** Benchmarks (scripts/bench) restart the loop's clock so a drive starts from the same step phase every run. */
+const restartClock = (t: number) => { last = t; accumulator = 0; effectTime = 0; };
+if (import.meta.env.DEV) Object.assign(window, { __game: { car, physics, scene, camera, renderer, post, sun, game, router, minimap, audio, stunts, override, streets, surroundings, world, map, gradient, streetLife, traffic, weather, encampments, sitters, profiler, resolution, challenges, fly, input, setFreeCam, setTimeOfDay, applyTier, restartClock, DESKTOP_TIER, PHONE_TIER } });
