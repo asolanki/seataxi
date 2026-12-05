@@ -4,7 +4,7 @@
  * half is scripts/bench/page.ts, which only a dev build serves).
  *
  *   pnpm bench --url http://localhost:5173/ [--runs 3] [--tiers desktop,phone] [--spots downtown,freeway,capitol]
- *              [--seconds 60] [--out results.json] [--profile dir] [--browser ws://… | http://host:port]
+ *              [--seconds 60] [--realtime] [--out results.json] [--profile dir] [--browser ws://… | http://host:port]
  *   pnpm bench compare before.json after.json
  *
  * Without --browser it launches Chrome headless (--chrome, or $CHROME, or the usual install path).
@@ -14,6 +14,10 @@
  * main-thread busy time per frame (DevTools TaskDuration, includes work outside the loop), GPU ms,
  * draw calls, triangles, JS heap, long tasks, and the fingerprint (taxi pose, agent-spawn hash, fares)
  * that a behaviour-neutral change must leave identical. --profile saves a .cpuprofile per drive.
+ *
+ * --realtime drives --seconds of wall time on the real clock instead: a slow frame makes the loop
+ * catch up with extra physics steps, as a player gets. It adds fps, the frame interval and the
+ * physics steps per frame. The drive is not repeatable then, so its fingerprint is not compared.
  */
 import { spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
@@ -46,6 +50,8 @@ export interface Drive {
   longTasks: { count: number; ms: number };
   coarse: boolean;
   fingerprint: BenchResult['fingerprint'];
+  /** --realtime only: frames per second, ms between frame starts, physics steps per frame, % of frames with 2+ steps. */
+  realtime?: { fps: number; interval: { median: number; p95: number; max: number }; steps: { mean: number; max: number }; multi: number };
   /** Once a second: frame, taxi x, z, live traffic, live street life, seeded draws (to find where two runs part). */
   trace: number[][];
 }
@@ -158,7 +164,7 @@ const quantile = (sorted: number[], q: number) => sorted[Math.min(sorted.length 
 const round = (v: number, d = 2) => Math.round(v * 10 ** d) / 10 ** d;
 const mean = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / Math.max(1, xs.length);
 
-async function drive(tab: Tab, url: string, tier: TierName, spot: string, run: number, seconds: number, throttle: number, profileDir?: string): Promise<Drive> {
+async function drive(tab: Tab, url: string, tier: TierName, spot: string, run: number, seconds: number, throttle: number, realtime: boolean, profileDir?: string): Promise<Drive> {
   const t = TIERS[tier];
   await tab.send('Emulation.setCPUThrottlingRate', { rate: 1 });
   await tab.send('Emulation.setDeviceMetricsOverride', { width: t.width, height: t.height, deviceScaleFactor: t.deviceScaleFactor, mobile: t.mobile });
@@ -185,7 +191,7 @@ async function drive(tab: Tab, url: string, tier: TierName, spot: string, run: n
   };
   const m0 = await metric();
   const wall0 = Date.now();
-  const coarse = await tab.eval<boolean>(`(__bench.start(${seconds}), matchMedia('(pointer: coarse)').matches)`);
+  const coarse = await tab.eval<boolean>(`(__bench.start(${seconds}, undefined, ${realtime}), matchMedia('(pointer: coarse)').matches)`);
   let last = '';
   let stalled = 0;
   let prev = -1;
@@ -217,6 +223,7 @@ async function drive(tab: Tab, url: string, tier: TierName, spot: string, run: n
   const sections: Record<string, number> = {};
   for (const [k, v] of Object.entries(r.sections)) sections[k] = round(v.reduce((a, b) => a + b, 0) / n, 3);
   const gpu = r.gpu.slice().sort((a, b) => a - b);
+  const interval = r.interval.slice().sort((a, b) => a - b);
   return {
     tier, spot, run, frames: n, wallFps: round(n / wall, 1),
     cpu: { median: round(quantile(sorted, 0.5)), p95: round(quantile(sorted, 0.95)), max: round(sorted[n - 1]), mean: round(mean(sorted)) },
@@ -229,6 +236,14 @@ async function drive(tab: Tab, url: string, tier: TierName, spot: string, run: n
     longTasks: { count: r.longTasks.length, ms: Math.round(r.longTasks.reduce((a, [, d]) => a + d, 0)) },
     coarse,
     fingerprint: r.fingerprint,
+    ...(realtime && {
+      realtime: {
+        fps: round((1000 * interval.length) / interval.reduce((a, b) => a + b, 0), 1),
+        interval: { median: round(quantile(interval, 0.5)), p95: round(quantile(interval, 0.95)), max: round(interval[interval.length - 1]) },
+        steps: { mean: round(mean(r.steps), 3), max: Math.max(...r.steps) },
+        multi: round((100 * r.steps.filter((s) => s > 1).length) / r.steps.length, 1),
+      },
+    }),
     trace: r.trace,
   };
 }
@@ -245,12 +260,18 @@ const fmt = (s: { median: number; min: number; max: number }) => s.min === s.max
 function table(drives: Drive[]) {
   const groups = new Map<string, Drive[]>();
   for (const d of drives) groups.set(`${d.tier} ${d.spot}`, [...(groups.get(`${d.tier} ${d.spot}`) ?? []), d]);
-  const rows = ['| tier | spot | runs | cpu median | cpu p95 | cpu max | busy/frame | gpu | calls | tris | heap MB | long tasks | fingerprint |', '|---|---|---|---|---|---|---|---|---|---|---|---|---|'];
+  const real = !!drives[0]?.realtime;
+  const rows = real
+    ? ['| tier | spot | runs | fps | frame interval median | interval p95 | interval max | physics steps/frame | frames with 2+ steps | cpu median | cpu p95 | busy/frame |', '|---|---|---|---|---|---|---|---|---|---|---|---|']
+    : ['| tier | spot | runs | cpu median | cpu p95 | cpu max | busy/frame | gpu | calls | tris | heap MB | long tasks | fingerprint |', '|---|---|---|---|---|---|---|---|---|---|---|---|---|'];
   const sectionRows: string[] = [];
   for (const [key, ds] of groups) {
     const prints = new Set(ds.map((d) => JSON.stringify(d.fingerprint)));
     const f = ds[0].fingerprint;
-    rows.push(`| ${key.replace(' ', ' | ')} | ${ds.length} | ${fmt(spread(ds, (d) => d.cpu.median))} | ${fmt(spread(ds, (d) => d.cpu.p95))} | ${fmt(spread(ds, (d) => d.cpu.max))} | ${fmt(spread(ds, (d) => d.busy))} | ${ds[0].gpu === null ? 'n/a' : fmt(spread(ds, (d) => d.gpu ?? 0))} | ${ds[0].calls} | ${ds[0].triangles} | ${fmt(spread(ds, (d) => d.heapMB))} | ${fmt(spread(ds, (d) => d.longTasks.count))} | ${prints.size === 1 ? `${f.poseHash}/${f.spawnHash} ${f.spawns} agents, ${f.progress}/${f.routeLength} m` : `**differs across runs** (${prints.size})`} |`);
+    const cells = real
+      ? [fmt(spread(ds, (d) => d.realtime!.fps)), fmt(spread(ds, (d) => d.realtime!.interval.median)), fmt(spread(ds, (d) => d.realtime!.interval.p95)), fmt(spread(ds, (d) => d.realtime!.interval.max)), fmt(spread(ds, (d) => d.realtime!.steps.mean)), `${fmt(spread(ds, (d) => d.realtime!.multi))}%`, fmt(spread(ds, (d) => d.cpu.median)), fmt(spread(ds, (d) => d.cpu.p95)), fmt(spread(ds, (d) => d.busy))]
+      : [fmt(spread(ds, (d) => d.cpu.median)), fmt(spread(ds, (d) => d.cpu.p95)), fmt(spread(ds, (d) => d.cpu.max)), fmt(spread(ds, (d) => d.busy)), ds[0].gpu === null ? 'n/a' : fmt(spread(ds, (d) => d.gpu ?? 0)), `${ds[0].calls}`, `${ds[0].triangles}`, fmt(spread(ds, (d) => d.heapMB)), fmt(spread(ds, (d) => d.longTasks.count)), prints.size === 1 ? `${f.poseHash}/${f.spawnHash} ${f.spawns} agents, ${f.progress}/${f.routeLength} m` : `**differs across runs** (${prints.size})`];
+    rows.push(`| ${key.replace(' ', ' | ')} | ${ds.length} | ${cells.join(' | ')} |`);
     const names = [...new Set(ds.flatMap((d) => Object.keys(d.sections)))].sort((a, b) => (ds[0].sections[b] ?? 0) - (ds[0].sections[a] ?? 0));
     sectionRows.push(`| ${key} | ${names.map((k) => `${k} ${round(spread(ds, (d) => d.sections[k] ?? 0).median)}`).join(', ')} |`);
   }
@@ -260,7 +281,10 @@ function table(drives: Drive[]) {
 /** Before/after: medians over runs and the change. */
 function compare(before: Drive[], after: Drive[]) {
   const keys = [...new Set(before.map((d) => `${d.tier} ${d.spot}`))];
-  const rows = ['| tier | spot | cpu median before → after | cpu p95 before → after | busy/frame before → after | fingerprint |', '|---|---|---|---|---|---|'];
+  const real = !!before[0]?.realtime;
+  const rows = real
+    ? ['| tier | spot | fps before → after | frame interval median | interval p95 | physics steps/frame | frames with 2+ steps | cpu median | cpu p95 |', '|---|---|---|---|---|---|---|---|---|']
+    : ['| tier | spot | cpu median before → after | cpu p95 before → after | busy/frame before → after | fingerprint |', '|---|---|---|---|---|---|'];
   for (const key of keys) {
     const b = before.filter((d) => `${d.tier} ${d.spot}` === key), a = after.filter((d) => `${d.tier} ${d.spot}` === key);
     if (!a.length) continue;
@@ -268,8 +292,18 @@ function compare(before: Drive[], after: Drive[]) {
       const x = spread(b, pick).median, y = spread(a, pick).median;
       return `${round(x)} → ${round(y)} (${y >= x ? '+' : ''}${Math.round(((y - x) / x) * 100)}%)`;
     };
-    const same = new Set([...b, ...a].map((d) => JSON.stringify(d.fingerprint))).size === 1;
-    rows.push(`| ${key.replace(' ', ' | ')} | ${cell((d) => d.cpu.median)} | ${cell((d) => d.cpu.p95)} | ${cell((d) => d.busy)} | ${same ? 'identical' : '**differs**'} |`);
+    if (real) {
+      rows.push(`| ${key.replace(' ', ' | ')} | ${[cell((d) => d.realtime!.fps), cell((d) => d.realtime!.interval.median), cell((d) => d.realtime!.interval.p95), cell((d) => d.realtime!.steps.mean), cell((d) => d.realtime!.multi), cell((d) => d.cpu.median), cell((d) => d.cpu.p95)].join(' | ')} |`);
+      continue;
+    }
+    // A drive that already varies run to run before the change (wall-clock tile streaming can tip a
+    // close call) passes when every outcome after it is one the before runs also produced.
+    const prints = (ds: Drive[]) => new Set(ds.map((d) => JSON.stringify(d.fingerprint)));
+    const pb = prints(b), pa = prints(a);
+    const verdict = pb.size === 1 && pa.size === 1 && pb.has([...pa][0]) ? 'identical'
+      : [...pa].every((p) => pb.has(p)) ? `same outcomes (${pb.size} before, ${pa.size} after; varies run to run before too)`
+      : '**differs**';
+    rows.push(`| ${key.replace(' ', ' | ')} | ${cell((d) => d.cpu.median)} | ${cell((d) => d.cpu.p95)} | ${cell((d) => d.busy)} | ${verdict} |`);
   }
   return rows.join('\n');
 }
@@ -287,6 +321,7 @@ async function main() {
       profile: { type: 'string' },
       throttle: { type: 'string' },
       browser: { type: 'string' },
+      realtime: { type: 'boolean', default: false },
       chrome: { type: 'string' },
     },
   });
@@ -314,9 +349,9 @@ async function main() {
       for (const tier of values.tiers.split(',') as TierName[]) {
         for (const spot of values.spots.split(',')) {
           const throttle = values.throttle ? Number(values.throttle) : TIERS[tier].throttle;
-          const d = await drive(tab, values.url, tier, spot, run, Number(values.seconds), throttle, values.profile);
+          const d = await drive(tab, values.url, tier, spot, run, Number(values.seconds), throttle, values.realtime, values.profile);
           drives.push(d);
-          console.error(`  ${tier} ${spot} run ${run}: cpu median ${d.cpu.median} p95 ${d.cpu.p95} max ${d.cpu.max} ms, busy ${d.busy} ms/frame, ${d.wallFps} fps, fingerprint ${d.fingerprint.poseHash}/${d.fingerprint.spawnHash}`);
+          console.error(`  ${tier} ${spot} run ${run}: cpu median ${d.cpu.median} p95 ${d.cpu.p95} max ${d.cpu.max} ms, busy ${d.busy} ms/frame, ${d.realtime ? `${d.realtime.fps} fps, ${d.realtime.steps.mean} steps/frame` : `${d.wallFps} fps, fingerprint ${d.fingerprint.poseHash}/${d.fingerprint.spawnHash}`}`);
           if (values.out) writeFileSync(values.out, JSON.stringify(drives, null, 1));
         }
       }

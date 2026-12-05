@@ -4,6 +4,9 @@
  *
  * - Fixed time step: once a drive starts, every animation frame advances the game by exactly 1/60 s
  *   whatever the frame cost, so the simulation is the same at 1x and 4x CPU; only the cost differs.
+ * - Real time (`start(seconds, seed, true)`): frames see the real clock, so a slow frame makes the
+ *   loop catch up with extra physics steps, as in play. It records each frame's interval and its
+ *   physics steps; the drive is not repeatable then and its fingerprint means nothing.
  * - Seeded randomness: Math.random is a seeded stream for the drive (fares, traffic, street life).
  * - Traffic, street life and sitters stay frozen (empty) until the drive starts, so they spawn from
  *   the same state each run instead of from whatever the settle left behind.
@@ -237,6 +240,9 @@ interface FrameLog {
   calls: number[];
   triangles: number[];
   gpu: number[];
+  /** Real time only: ms from the previous frame's start, and the physics steps the frame ran. */
+  interval: number[];
+  steps: number[];
   /** Once a second: taxi x, z, live traffic, live street life, seeded draws so far. */
   trace: number[][];
 }
@@ -245,6 +251,12 @@ let g: Game | null = null;
 let rng: (() => number) | null = null;
 /** Frames since the drive started, or null before it (real timestamps). */
 let tick: number | null = null;
+/** Real-time drive: the loop's clock restarts on the next frame's own timestamp; it ends at `deadline`. */
+let realtime = false;
+let restartPending = false;
+let deadline = 0;
+let steps = 0;
+let prevFrameStart = 0;
 let frozen = true;
 /** >0 while a simulation call runs: Math.random draws from the seeded stream then. */
 let seededDepth = 0;
@@ -268,7 +280,13 @@ export function install() {
   // Animation frames see a clock that advances exactly one step per frame once a drive starts,
   // from zero (the loop's clock restarts there too), so every run sees the same timestamps.
   const raf = window.requestAnimationFrame.bind(window);
-  window.requestAnimationFrame = (cb) => raf((t) => cb(tick === null ? t : (++tick * 1000) / 60));
+  window.requestAnimationFrame = (cb) => raf((t) => {
+    if (restartPending) {
+      restartPending = false;
+      g!.restartClock(t);
+    }
+    cb(tick === null ? t : (++tick * 1000) / 60);
+  });
   new PerformanceObserver((list) => {
     if (log) for (const e of list.getEntries()) longTasks.push([e.startTime, e.duration]);
   }).observe({ type: 'longtask' });
@@ -299,6 +317,11 @@ function hook(game: Game) {
   for (const system of [game.traffic, game.streetLife, game.sitters]) seededCall(system, 'update', true);
   seededCall(game.game, 'update', false);
   seededCall(game.car, 'step', false);
+  const carStep = game.car.step.bind(game.car);
+  game.car.step = (...a: Parameters<Car['step']>) => {
+    steps++;
+    return carStep(...a);
+  };
   const p = game.profiler;
   const begin = p.beginFrame.bind(p);
   const section = p.section.bind(p);
@@ -309,7 +332,10 @@ function hook(game: Game) {
   const cur: Record<string, number> = {};
   let lastStats: unknown = null;
   p.beginFrame = () => {
-    frameStart = performance.now();
+    const now = performance.now();
+    if (log && realtime && frames > 0) log.interval.push(now - prevFrameStart);
+    prevFrameStart = frameStart = now;
+    steps = 0;
     begin();
   };
   p.section = (name: string) => {
@@ -328,6 +354,7 @@ function hook(game: Game) {
       log.cpu.push(cpu);
       log.calls.push(calls);
       log.triangles.push(triangles);
+      if (realtime) log.steps.push(steps);
       for (const k in cur) (log.sections[k] ??= []).push(cur[k]);
       if (p.stats !== lastStats && p.stats.gpu !== null) log.gpu.push(p.stats.gpu);
       fingerprintFrame(game);
@@ -336,7 +363,8 @@ function hook(game: Game) {
         const live = (s: object) => Array.from((s as unknown as AgentPools<Agent>).live).reduce((a, b) => a + b, 0);
         log.trace.push([frames, Math.round(c.x * 1e3) / 1e3, Math.round(c.z * 1e3) / 1e3, live(game.traffic), live(game.streetLife), draws]);
       }
-      if (++frames >= target) stop();
+      frames++;
+      if (realtime ? performance.now() >= deadline : frames >= target) stop();
     }
     lastStats = p.stats;
     for (const k in cur) cur[k] = 0;
@@ -407,8 +435,8 @@ function settled() {
   return performance.getEntriesByName('seataxi-deferred-done').length > 0 && s.pending === 0 && s.inflight === 0 && !s.gate;
 }
 
-/** Start the drive: `seconds` of game time from the spot, seeded. */
-function start(seconds: number, seed = 20261204) {
+/** Start the drive: `seconds` of game time from the spot, seeded; in real time, `seconds` of wall time. */
+function start(seconds: number, seed = 20261204, real = false) {
   const game = g!;
   rng = seeded(seed);
   pose(startNode);
@@ -431,10 +459,17 @@ function start(seconds: number, seed = 20261204) {
   seen[0].clear();
   seen[1].clear();
   longTasks.length = 0;
-  log = { cpu: [], sections: {}, calls: [], triangles: [], gpu: [], trace: [] };
+  log = { cpu: [], sections: {}, calls: [], triangles: [], gpu: [], interval: [], steps: [], trace: [] };
   draws = 0;
-  tick = 0;
-  game.restartClock(0);
+  realtime = real;
+  if (real) {
+    tick = null;
+    restartPending = true;
+    deadline = performance.now() + seconds * 1000;
+  } else {
+    tick = 0;
+    game.restartClock(0);
+  }
   return { slot: game.game.slot.id };
 }
 
@@ -457,6 +492,9 @@ export interface BenchResult {
   /** Main-loop CPU (ms) per frame, and each profiler section's share of it. */
   frames: number[];
   sections: Record<string, number[]>;
+  /** Real time only: ms between frame starts, and physics steps per frame. */
+  interval: number[];
+  steps: number[];
   calls: number[];
   triangles: number[];
   /** GPU ms per profiler window (60 frames), when timer queries exist. */
@@ -490,6 +528,8 @@ function summary(): BenchResult {
     sections: l.sections,
     calls: l.calls,
     triangles: l.triangles,
+    interval: l.interval,
+    steps: l.steps,
     gpu: l.gpu,
     trace: l.trace,
     longTasks: longTasks.slice(),
