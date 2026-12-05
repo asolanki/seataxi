@@ -4400,23 +4400,23 @@ function layDecks(roads: Road[], terrain: Float32Array, landed: Map<string, numb
   // carriageway where the two ride together: where one stretch was leveled and the next was not,
   // the deck kept a 1–3 m step mid-span (the Spokane Street Viaduct beside its ramps). Relax every
   // free station toward its neighbours, keeping landings and joints, and let openUnderpasses dig
-  // any street a relaxed span now clears by less. The landing spans (within UNDERPASS_END of an
-  // end) keep their solved grade: relaxed, Hubbell Place's last span sank onto I-5 under it, and
-  // openUnderpasses rode the freeway's ground up past the deck's end (a 0.27 m step). Over water
-  // no station relaxes below the crossing's floor (the Montlake Bridge sank 0.5 m under its
-  // published deck).
+  // any street a relaxed span now clears by less. A landing span (within UNDERPASS_END of an end)
+  // may rise but not sink: relaxed down, Hubbell Place's last span sank onto I-5 under it and
+  // openUnderpasses rode the freeway's ground up past the deck's end (a 0.27 m step). Stations
+  // over water hold their floor (the Montlake Bridge sank 0.5 m under its published deck).
   for (const road of bridges) {
     const n = road.pts.length;
     if (road.heights.length !== n || n < 3) continue;
     const pins = pinsByRoad.get(road);
     const s = cumulativeLengths(road.pts);
-    const floor = road.pts.map(([x, z]) => (overWater(terrain, road, x, z) ? deckOverWater(road, [x, z]) : -Infinity));
+    const wet = road.pts.map(([x, z]) => overWater(terrain, road, x, z));
     const h = Float64Array.from(road.heights);
     for (let pass = 0; pass < DECK_KINK_PASSES; pass++) {
       const prev = h.slice();
       for (let i = 1; i < n - 1; i++) {
-        if (pins?.has(i) || s[i] < UNDERPASS_END || s[n - 1] - s[i] < UNDERPASS_END) continue;
-        h[i] = Math.max(floor[i], (prev[i - 1] + 2 * prev[i] + prev[i + 1]) / 4);
+        if (pins?.has(i) || wet[i]) continue;
+        const relaxed = (prev[i - 1] + 2 * prev[i] + prev[i + 1]) / 4;
+        h[i] = s[i] < UNDERPASS_END || s[n - 1] - s[i] < UNDERPASS_END ? Math.max(prev[i], relaxed) : relaxed;
       }
     }
     road.heights = [...h];
