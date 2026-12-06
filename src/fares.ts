@@ -61,6 +61,12 @@ const OFFER_COUNT = 3;
  */
 const LOOKAHEAD_WINDOW = 0.4;
 const LOOKAHEAD_BUDGET = 1500;
+/**
+ * Metres a road may come out shorter than the straight line between its ends: each jump across an
+ * unloaded district counts its street length rounded to the metre (up to 0.5 m short), and no
+ * cross-town route takes 64 of them.
+ */
+const JUMP_SLACK = 32;
 /** Seconds a rider waits before giving up, [min, max]. */
 const OFFER_PATIENCE: [number, number] = [55, 90];
 /** Ride length tiers (m): the stop ring's color tells you which before you commit. */
@@ -501,12 +507,14 @@ export class FareGame {
    * the same searches are only prefetched, and undefined means it ran out before the answer.
    */
   private closest(from: number, candidates: Place[], budget?: number): Place | null | undefined {
-    const pos = this.router.graph.pos, f = from * 3;
-    const crow = candidates.map((p) => Math.hypot(pos[p.node * 3] - pos[f], pos[p.node * 3 + 1] - pos[f + 1], pos[p.node * 3 + 2] - pos[f + 2]));
+    const home = this.router.node(from);
+    if (!home) return null;
+    const crow = candidates.map((p) => { const q = this.router.node(p.node)!; return Math.hypot(q[0] - home[0], q[1] - home[1], q[2] - home[2]); });
     let best = -1, distance = Infinity;
     for (const i of candidates.map((_, i) => i).sort((a, b) => crow[a] - crow[b] || a - b)) {
-      // The margin covers rounding in both sums, so a road that could tie is still routed.
-      if (crow[i] > distance * (1 + 1e-9)) break;
+      // The margin covers rounding in both sums, and a jump's street length stored to the metre
+      // (half a metre short at worst per jump), so a road that could tie is still routed.
+      if (crow[i] - JUMP_SLACK > distance * (1 + 1e-9)) break;
       const to = candidates[i].node;
       if (budget !== undefined && (budget = this.router.prefetch(from, to, budget)) < 0) return undefined;
       const path = this.router.route(from, to);
@@ -526,7 +534,7 @@ export class FareGame {
   private lookAhead(x: number, z: number) {
     const from = this.router.nearest(x, z);
     if (this.phase === 'dropoff') {
-      if (this.target && from !== this.from) this.router.prefetch(from, this.target.node, LOOKAHEAD_BUDGET);
+      if (this.target && (from !== this.from || this.router.version !== this.routeVersion)) this.router.prefetch(from, this.target.node, LOOKAHEAD_BUDGET);
       return;
     }
     if (this.manualFocus && this.focused && this.offers.includes(this.focused)) {
@@ -598,16 +606,11 @@ export class FareGame {
    * waiting come up less.
    */
   private fillOffers(from: number) {
-<<<<<<< HEAD
-    if (this.offers.length >= OFFER_COUNT) return;
+    // A retraining module holds new riders back; the dispatch stream is only drawn later, not differently.
+    if (this.offers.length >= OFFER_COUNT || this.retraining > 0) return;
     const home = this.router.node(from);
     if (!home) return;
     const [hx, , hz] = home;
-=======
-    // A retraining module holds new riders back; the dispatch stream is only drawn later, not differently.
-    if (this.offers.length >= OFFER_COUNT || this.retraining > 0) return;
-    const hx = this.router.graph.pos[from * 3], hz = this.router.graph.pos[from * 3 + 2];
->>>>>>> origin/main
     const recent = new Set(this.recent);
     const candidates: { scenario: Scenario; place: Place; crow: number; weight: number }[] = [];
     for (const scenario of SCENARIOS) {
@@ -809,16 +812,12 @@ export class FareGame {
           if (this.offers.length) this.notify(`Dispatch: ${this.offers.length} riders waiting. Stop in any ring. Tab picks which one the route leads to.`);
         }
         this.refocus();
-<<<<<<< HEAD
       } else if ((moved || this.router.version !== this.routeVersion) && this.target) this.route = this.router.route(from, this.target.node);
       this.routeVersion = this.router.version;
-=======
-      } else if (moved && this.target) this.route = this.router.route(from, this.target.node);
     } else if (this.routeTimer <= LOOKAHEAD_WINDOW) {
       // The check runs on the first frame that takes the timer to 0: that many frames of this one.
       const ahead = Math.ceil(this.routeTimer / dt) * dt;
       this.lookAhead(x + vx * ahead, z + vz * ahead);
->>>>>>> origin/main
     }
     if (this.phase === 'pickup') {
       // Any waiting rider can be picked up, not just the one the route leads to.
@@ -834,16 +833,11 @@ export class FareGame {
       return;
     }
     if (!this.target || !this.route.length) { this.dwell = 0; this.inZone = false; return; }
-<<<<<<< HEAD
     const p = this.router.node(this.target.node)!;
-    this.inZone = Math.hypot(x - p[0], z - p[2]) <= STOP_RADIUS && Math.abs(y - p[1]) < 3;
-=======
-    const p = this.target.node * 3;
     // A place with a lot also takes the drop-off anywhere in the lot.
     const lots = this.lots.get(this.target.name);
     this.inLot = !!lots && lots.some((ring) => inRing(x, z, ring));
-    this.inZone = this.inLot || (Math.hypot(x - pos[p], z - pos[p + 2]) <= STOP_RADIUS && Math.abs(y - pos[p + 1]) < 3);
->>>>>>> origin/main
+    this.inZone = this.inLot || (Math.hypot(x - p[0], z - p[2]) <= STOP_RADIUS && Math.abs(y - p[1]) < 3);
     const arrived = this.inZone && t.speed < STOP_SPEED && t.grounded >= 2;
     this.dwell = arrived ? this.dwell + dt : 0;
     if (this.dwell >= STOP_DWELL) this.dropoff(x, z);

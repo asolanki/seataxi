@@ -502,47 +502,73 @@ function fingerprintFrame(game: Game) {
 
 let spotName = '';
 let path: [number, number][] = [];
+/** The districts the spot's route runs through, held loaded; until they are, its route jumps across them. */
+let routeDistricts: number[] = [];
+let refined = false;
 
-/** Put the taxi at the spot's start, on the route, facing along it; the stream hold gates the tiles. */
-function place(name: string) {
+/** The spot's route from `first` on, entered `skip` metres in (or at its first freeway node); its first node. */
+function routeFor(name: string): number {
   const game = g!;
+  const router = game.router;
   const spot = SPOTS[name];
   const node = (place: string) => game.map.meta.places.find((p) => p.name === place)!.node;
-  const graph = game.router.graph;
-  const ids = game.router.route(node(spot.from), node(spot.to));
+  const ids = router.route(node(spot.from), node(spot.to));
+  const at = (id: number) => router.node(id)!;
   let first = 0;
-  if (spot.skip === 'freeway') first = Math.max(0, ids.findIndex((id) => graph.speed[id] > 22));
+  if (spot.skip === 'freeway') first = Math.max(0, ids.findIndex((id) => router.speedOf(id) > 22));
   else {
     let s = 0;
     while (first < ids.length - 2 && s < spot.skip) {
-      s += Math.hypot(graph.pos[ids[first + 1] * 3] - graph.pos[ids[first] * 3], graph.pos[ids[first + 1] * 3 + 2] - graph.pos[ids[first] * 3 + 2]);
+      s += Math.hypot(at(ids[first + 1])[0] - at(ids[first])[0], at(ids[first + 1])[2] - at(ids[first])[2]);
       first++;
     }
   }
-  path = ids.slice(first).map((id) => [graph.pos[id * 3], graph.pos[id * 3 + 2]]);
+  path = ids.slice(first).map((id) => [at(id)[0], at(id)[2]]);
+  routeDistricts = [...new Set(ids.map((id) => router.districtOf(id)))];
+  return ids[first];
+}
+
+/** Put the taxi at the spot's start, on the route, facing along it; the stream hold gates the tiles. */
+function place(name: string) {
   spotName = name;
-  pose(ids[first]);
+  refined = false;
+  pose(routeFor(name));
+  // A district's own streets replace the route's jump across it once it is in: hold them all.
+  g!.world.districts.pin('bench', routeDistricts);
   return { nodes: path.length };
 }
 
 let startNode = -1;
 function pose(id: number) {
   const game = g!;
-  const pos = game.router.graph.pos;
+  const y = game.router.node(id)![1];
   startNode = id;
   const [x, z] = path[0], [x1, z1] = path[1];
   const yaw = Math.atan2(x1 - x, z1 - z);
-  game.car.body.setTranslation({ x, y: pos[id * 3 + 1] + 1.2, z }, true);
+  game.car.body.setTranslation({ x, y: y + 1.2, z }, true);
   game.car.body.setRotation({ x: 0, y: Math.sin(yaw / 2), z: 0, w: Math.cos(yaw / 2) }, true);
   game.car.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
   game.car.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
-  game.car.mesh.position.set(x, pos[id * 3 + 1] + 1.2, z);
+  game.car.mesh.position.set(x, y + 1.2, z);
   (game.car as unknown as { snapPose: boolean }).snapPose = true;
 }
 
-/** Every tile around the start is in, the region and far field are built, the car is free. */
+/**
+ * Every district on the route is in (and the route re-planned on its streets, the taxi moved if
+ * its start changed), every tile around the start is in, the region and far field are built, the
+ * car is free.
+ */
 function settled() {
-  const s = g!.world.streamStats();
+  const game = g!;
+  if (!refined) {
+    if (!routeDistricts.every((d) => game.router.isLoaded(d))) return false;
+    const before = startNode;
+    const first = routeFor(spotName);
+    if (routeDistricts.some((d) => !game.router.isLoaded(d))) return false;
+    refined = true;
+    if (first !== before) { pose(first); return false; }
+  }
+  const s = game.world.streamStats();
   return performance.getEntriesByName('seataxi-deferred-done').length > 0 && s.pending === 0 && s.inflight === 0 && !s.gate;
 }
 

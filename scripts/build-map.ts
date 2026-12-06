@@ -69,7 +69,7 @@ import { packOverview, writeDistricts } from './lib/mapindex.ts';
 import { CELL_M, cellOf, METRO_X0, METRO_Z0 } from './lib/metro.ts';
 import { cellSpawn, HEIGHT_RANGE, OPEN_EDGES, OWNER, owns } from './lib/tiling.ts';
 import { seatRegionI90 } from './lib/i90cut.ts';
-import { bakeScenery, packScenery, type SceneryCell } from './lib/scenery.ts';
+import { bakeScenery, packScenery, type SceneryCell, type SceneryTileView } from './lib/scenery.ts';
 import { placeEncampments } from './lib/encampments.ts';
 
 /**

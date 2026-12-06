@@ -8,13 +8,9 @@ import { addDays, BoardError, checkHandle, dailyShift, fetchBoard, postScore, se
 import { FareGame } from '../src/fares.ts';
 import { DAILY_STARTS, DAILY_THEMES, SCENARIOS } from '../src/lore.ts';
 import { Router, type Place } from '../src/routing.ts';
-<<<<<<< HEAD
 import { decodeBackbone, type DistrictsMeta, type RouteMeta } from '../src/districts.ts';
 import { decodeDistrict } from '../src/tables.ts';
-=======
-import { decodeTables, type TablesMeta } from '../src/tables.ts';
 import { parseSubmission } from '../worker/submission.ts';
->>>>>>> origin/main
 
 // fares.ts reads SeaTaxi's autonomy level from localStorage.
 const store = new Map<string, string>();
@@ -79,15 +75,9 @@ function scriptedShift(day: DailyShift, rides: number) {
     for (let t = 0; t < seconds; t += 0.25) game.update(0.25, px, py, pz, idle, still, false);
   };
   for (let i = 0; i < rides && (game.phase === 'pickup' || game.phase === 'dropoff'); i++) {
-<<<<<<< HEAD
-    log.push(`offers: ${game.offers.map(offerLine).join(' | ')}`);
-    // A rider waiting right at the last drop-off boards during the dwell there: drive them on.
-    if (game.phase === 'pickup') {
-=======
     // A rider waiting where the last one got out is already aboard.
     if (game.phase === 'pickup') {
       log.push(`offers: ${game.offers.map(offerLine).join(' | ')}`);
->>>>>>> origin/main
       const offer = game.focused ?? game.offers[0];
       if (!offer) break;
       at(offer.place, 6 + i);
@@ -213,7 +203,7 @@ const filed = (shift: DailyShift) => ({
 const noonOf = (date: string) => Date.parse(`${date}T20:00:00Z`);
 const accepted = parseSubmission(filed(day), noonOf(day.date));
 check(typeof accepted !== 'string', `Worker accepts the game's daily submission${typeof accepted === 'string' ? `: ${accepted}` : ''}`);
-const swapped = { ...filed(day), seed: dailyShift(addDays(day.date, -1), places, graph).seed };
+const swapped = { ...filed(day), seed: dailyShift(addDays(day.date, -1), places, router).seed };
 check(parseSubmission(swapped, noonOf(day.date)) === 'seed does not match the board', "Worker refuses another day's seed");
 
 console.log(failures ? `\n${failures} failed` : '\nall passed');
