@@ -1325,7 +1325,7 @@ export function saveAutonomy(bounties: number): { before: number; after: number;
  * A promotion's share of the remaining gap to 100% autonomy: the data that earned it goes into the
  * fleet in one go. The last promotion closes the gap entirely.
  */
-const PROMOTION_GAP = 0.2;
+const PROMOTION_GAP = 0.1;
 
 /** Autonomy after a promotion (see CAREER_TIERS): 100% at the final tier. */
 export function promoteAutonomy(final: boolean): { before: number; after: number; memos: string[] } {
