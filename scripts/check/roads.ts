@@ -9,10 +9,14 @@
 //
 // With --baseline it exits 1 when any kind/severity count is above the baseline's, printing the
 // findings that are not in it (scripts/check/baseline.ts). --write-baseline rewrites the baseline.
-// --trace prints the sampled surface heights of every track within r m of (x, z).
+// --trace prints the sampled surface heights of every track within r m of (x, z). A negative x needs
+// the = form: --near=-1009,-4419,30. Whole-map runs split the roads over --workers threads (default:
+// up to 4); the result does not depend on the count.
 import RAPIER from '@dimforge/rapier3d-compat';
 import { writeFileSync } from 'node:fs';
+import { availableParallelism } from 'node:os';
 import { parseArgs } from 'node:util';
+import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
 import * as THREE from 'three';
 import { countFindings, gate, printCounts, SEVERITIES, type Severity } from './baseline.ts';
 import { collisionWorld, drivableRoads, openMap, type MapRoad as Road } from './loadmap.ts';
@@ -39,9 +43,9 @@ const AXLE = car.WHEELBASE / 2;
 /**
  * A height jump within one or two samples that the neighbouring samples do not share (m). The
  * wheel is a ray, so a step reaches the body undamped: the damper alone kicks that corner up by
- * DAMPER·h / (MASS/4) ≈ 10.7·h m/s, so 5 cm is a felt jolt and 25 cm throws the corner off the road.
+ * DAMPER·h / (MASS/4) ≈ 10.7·h m/s, so 8 cm is a felt jolt and 25 cm throws the corner off the road.
  */
-const STEP_LIMITS = [0.05, 0.12, 0.25];
+const STEP_LIMITS = [0.08, 0.15, 0.25];
 /** Seconds with all four wheels off the road at design speed: a hop, a jump, a flight. */
 const AIR_LIMITS = [0.1, 0.3, 0.8];
 /**
@@ -49,6 +53,8 @@ const AIR_LIMITS = [0.1, 0.3, 0.8];
  * this much compression (m) a major one, and the body box striking the road a severe one.
  */
 const DIP_MAJOR = 0.45;
+/** A body this far (m) under the road surface has fallen through it: the drive model starts over. */
+const LOST = 1;
 /** Lane boxes are this far above the road (m): the taxi's body clears about 0.29 m at rest. */
 const BOX_CLEARANCE = 0.3;
 /** How far an obstruction reaches into the car's footprint (m): brushing, in the lane, square in it. */
@@ -61,16 +67,26 @@ const DESIGN_SPEED: Record<string, number> = {
   primary: 20, secondary: 20, primary_link: 17, secondary_link: 17, tertiary: 17,
 };
 const STREET_SPEED = 13;
-/** Findings of one kind this close together (m) are one defect. */
+/** Findings this close together (m) are one defect site. */
 const MERGE = 8;
+/** Findings this close (m) to the core terrain's edge are left out: the ground ends there. */
+const EDGE = 15;
 /** Each road is followed this far (m) onto the roads that continue it, so joints are seen whole. */
 const EXTEND = 40;
 /** Freeway lanes, as Traffic lays them (src/traffic.ts). */
 const FREEWAY_LANE = 3.6;
 const FREEWAY_MAX_LANES = 5;
-/** Rays start this far above the expected surface and reach this far below it (m). */
+/** City lanes keep their outer wheel this far (m) inside the roadway's OSM width. */
+const EDGE_KEEP = 0.3;
+/** Rays start this far above the expected surface and reach this far below it (m); see Prober.surface. */
 const RAY_UP = 1.0;
 const RAY_DOWN = 2.0;
+/** A hint carried this many metres from its point may be off by this grade times that distance. */
+const HINT_GRADE = 0.15;
+/** A surface more than this far (m) from the build's height (plus its slack) is another road's. */
+const HINT_TRUST = 2.5;
+/** Faces closer than this (m) under another are a deck's underside: I-5's decks are 1.3 m thick. */
+const SLAB = 1.6;
 
 type Kind = 'step' | 'launch' | 'dip' | 'obstruction' | 'hole';
 const KINDS: Kind[] = ['step', 'launch', 'dip', 'obstruction', 'hole'];
@@ -89,8 +105,10 @@ interface Finding {
   x: number;
   y: number;
   z: number;
-  /** Tracks/lanes that hit the same defect. */
+  /** Findings merged into this one: tracks, lanes and other kinds at the same site. */
   hits: number;
+  /** Other kinds found at the site. */
+  also: Kind[];
 }
 
 const severityOf = (v: number, limits: readonly number[]): Severity | null =>
@@ -103,6 +121,8 @@ interface Path {
   z: Float64Array;
   h: Float64Array;
   s: Float64Array;
+  /** Arc lengths of the points with a hint of their own (ascending). */
+  known: number[];
   s0: number;
   s1: number;
 }
@@ -186,6 +206,8 @@ function pathOf(road: Road, ends: ReturnType<typeof continuations>): Path {
     [x[i], z[i], h[i]] = all[i];
     if (i) s[i] = s[i - 1] + Math.hypot(x[i] - x[i - 1], z[i] - z[i - 1]);
   }
+  const known: number[] = [];
+  for (let i = 0; i < m; i++) if (!Number.isNaN(h[i])) known.push(s[i]);
   // Hints between known points follow the arc length; past the last known one they hold.
   let last = -1;
   for (let i = 0; i < m; i++) {
@@ -195,15 +217,15 @@ function pathOf(road: Road, ends: ReturnType<typeof continuations>): Path {
     last = i;
   }
   if (last >= 0) for (let k = last + 1; k < m; k++) h[k] = h[last];
-  return { x, z, h, s, s0: s[before.length], s1: s[before.length + n - 1] };
+  return { x, z, h, s, known, s0: s[before.length], s1: s[before.length + n - 1] };
 }
 
-/** The path resampled every STEP m: centre, unit tangent, height hint. */
+/** The path resampled every STEP m: centre, unit tangent, height hint and how far it may be off (m). */
 function resample(p: Path) {
   const total = p.s[p.s.length - 1];
   const count = Math.floor(total / STEP) + 1;
   const cx = new Float64Array(count), cz = new Float64Array(count), hint = new Float64Array(count);
-  const tx = new Float64Array(count), tz = new Float64Array(count), along = new Float64Array(count);
+  const tx = new Float64Array(count), tz = new Float64Array(count), along = new Float64Array(count), slack = new Float64Array(count);
   const at = (d: number, out: Float64Array, k: number, field: 'x' | 'z' | 'h') => {
     // Binary search the segment holding arc length d.
     let lo = 0, hi = p.s.length - 1;
@@ -222,6 +244,15 @@ function resample(p: Path) {
     at(d, cx, k, 'x');
     at(d, cz, k, 'z');
     at(d, hint, k, 'h');
+    // A hint carried from a point far away may be off by the grade over that distance.
+    let lo = 0, hi = p.known.length - 1, near = Infinity;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      near = Math.min(near, Math.abs(p.known[mid] - d));
+      if (p.known[mid] < d) lo = mid + 1;
+      else hi = mid - 1;
+    }
+    slack[k] = HINT_GRADE * near;
     // Tangent over ±1.5 m: offset tracks round a corner instead of jumping across its vertex.
     at(Math.max(0, d - 1.5), ax, 0, 'x');
     at(Math.max(0, d - 1.5), az, 0, 'z');
@@ -231,7 +262,7 @@ function resample(p: Path) {
     tx[k] = (bx[0] - ax[0]) / l;
     tz[k] = (bz[0] - az[0]) / l;
   }
-  return { count, cx, cz, tx, tz, hint, along };
+  return { count, cx, cz, tx, tz, hint, slack, along };
 }
 type Samples = ReturnType<typeof resample>;
 
@@ -250,9 +281,13 @@ function lanesOf(road: Road): { dir: 1 | -1; lat: number; label: string }[] {
       }
     }
   } else {
-    const lat = Math.min(Math.max(road.width * 0.22, 1.25), 6);
-    if (road.oneway) lanes.push({ dir: 1, lat, label: 'right lane' }, { dir: 1, lat: -lat, label: 'left lane' });
-    else lanes.push({ dir: 1, lat, label: 'fwd lane' }, { dir: -1, lat: -lat, label: 'rev lane' });
+    // Traffic's offset, kept so the outer wheel stays EDGE_KEEP inside the roadway: a road too narrow
+    // for two lanes is driven on its centre line alone.
+    const lat = Math.min(Math.max(road.width * 0.22, 1.25), 6, road.width / 2 - WHEEL_X - EDGE_KEEP);
+    if (lat >= 1) {
+      if (road.oneway) lanes.push({ dir: 1, lat, label: 'right lane' }, { dir: 1, lat: -lat, label: 'left lane' });
+      else lanes.push({ dir: 1, lat, label: 'fwd lane' }, { dir: -1, lat: -lat, label: 'rev lane' });
+    }
   }
   // The route line itself: fares are drawn on it and the drive harnesses followed it.
   lanes.push({ dir: 1, lat: 0, label: 'centre fwd' });
@@ -266,12 +301,48 @@ class Prober {
   rays = 0;
   constructor(readonly world: RAPIER.World) {}
 
-  /** First surface at (x, z) going down from `top`, within `reach`; NaN if none. */
-  down(x: number, z: number, top: number, reach: number): number {
-    this.rays++;
-    this.ray.origin = { x, y: top, z };
-    const hit = this.world.castRay(this.ray, reach, true);
-    return hit ? top - hit.timeOfImpact : NaN;
+  /**
+   * The road surface at (x, z): of the faces a ray meets going down from RAY_UP above the higher of
+   * the track's own continuation (`expect`, NaN when it has none) and the build's height (`hint`, off
+   * by up to `slack`) to below the lower, the one nearest the continuation, unless that strays
+   * further than HINT_TRUST + slack from the hint while another face does not: then the one nearest
+   * the hint. The hint keeps a track off decks overhead (I-90 under an overpass, I-5's express lanes
+   * under the mainline) and out of a deck slab's underside (I-5's decks are 1.3 m thick); the
+   * continuation follows the surface the car would. NaN where nothing is in reach.
+   */
+  surface(x: number, z: number, expect: number, hint: number, slack: number): number {
+    const free = Number.isNaN(expect);
+    // Start a slab's thickness higher, so a ray never starts inside a deck and meets its underside first.
+    const top = (free ? hint + slack : Math.max(expect, hint)) + RAY_UP + SLAB;
+    const bottom = free ? hint - HINT_TRUST - RAY_UP - slack : Math.min(expect - RAY_DOWN, hint - HINT_TRUST - slack);
+    const trust = HINT_TRUST + slack;
+    let from = top, above = Infinity;
+    let pick = NaN, pickOff = Infinity, near = NaN, nearOff = Infinity;
+    for (let n = 0; n < 5 && from > bottom; n++) {
+      this.rays++;
+      this.ray.origin = { x, y: from, z };
+      const hit = this.world.castRay(this.ray, from - bottom, true);
+      if (!hit) break;
+      const y = from - hit.timeOfImpact;
+      from = y - 0.05;
+      // A face this close under another is that deck's underside (or has no headroom to drive in).
+      const under = above - y < SLAB;
+      above = y;
+      if (under) continue;
+      const off = Math.abs(y - hint);
+      if (off < nearOff) {
+        near = y;
+        nearOff = off;
+      }
+      const d = free ? off : Math.abs(y - expect);
+      if (d < pickOff) {
+        pick = y;
+        pickOff = d;
+      }
+      // Below the continuation and near the hint: nothing further down can be closer.
+      if (!free && y <= expect && off <= trust) break;
+    }
+    return Math.abs(pick - hint) > trust && nearOff <= trust ? near : pick;
   }
 
   /** A wheel track `lat` m right of the samples: surface heights (NaN where none), positions, and distance along it. */
@@ -284,17 +355,18 @@ class Prober {
       x[k] = sm.cx[k] - sm.tz[k] * lat;
       z[k] = sm.cz[k] + sm.tx[k] * lat;
       if (k) u[k] = u[k - 1] + Math.hypot(x[k] - x[k - 1], z[k] - z[k - 1]);
-      let expect = sm.hint[k];
+      // The track's own continuation: its last two samples' grade, or after a short gap its last height.
+      let expect = NaN;
       if (k >= 2 && misses === 0 && !Number.isNaN(y[k - 1]) && !Number.isNaN(y[k - 2])) {
         expect = y[k - 1] + Math.max(-0.25, Math.min(0.25, y[k - 1] - y[k - 2]));
       } else if (k >= 1 && misses < 4 && !Number.isNaN(y[k - 1 - misses])) {
         expect = y[k - 1 - misses];
       }
-      if (Number.isNaN(expect)) {
+      if (Number.isNaN(expect) && Number.isNaN(sm.hint[k])) {
         y[k] = NaN;
         continue;
       }
-      y[k] = this.down(x[k], z[k], expect + RAY_UP, RAY_UP + RAY_DOWN);
+      y[k] = this.surface(x[k], z[k], expect, sm.hint[k], sm.slack[k]);
       misses = Number.isNaN(y[k]) ? misses + 1 : 0;
     }
     return { y, x, z, u };
@@ -309,6 +381,8 @@ interface Raw {
   detail: string;
   k: number;
   track: Track;
+  /** Obstructions: how far into the car's width (m). */
+  intrude?: number;
 }
 
 /** Height jumps within one or two samples that neither neighbour shares. */
@@ -399,12 +473,18 @@ function drive(t: Track, dir: 1 | -1, v: number, k0: number, k1: number, out: Ra
   let a = 3;
   while (a < U - 3 && [ground(a - 3), ground(a), ground(a + 3)].some(Number.isNaN)) a += STEP;
   if (a >= U - 6) return;
-  const slope0 = (ground(a + 1) - ground(a - 1)) / 2;
-  let theta = Math.atan(slope0);
-  let y = ground(a) - MOUNT_Y + L - cStatic;
-  let vy = v * slope0;
-  let omega = 0;
+  let theta = 0, y = 0, vy = 0, omega = 0;
   const prevC = [cStatic, cStatic];
+  /** Put the car at rest on the road at `at`, moving with its grade. */
+  const seat = (at: number) => {
+    const slope = (ground(at + 1) - ground(at - 1)) / 2 || 0;
+    theta = Math.atan(slope);
+    y = ground(at) - MOUNT_Y + L - cStatic;
+    vy = v * slope;
+    omega = 0;
+    prevC[0] = prevC[1] = cStatic;
+  };
+  seat(a);
   let air = 0;
   let airStart = -1;
   let lastLanding = -Infinity;
@@ -491,6 +571,22 @@ function drive(t: Track, dir: 1 | -1, v: number, k0: number, k1: number, out: Ra
       strikeAt = -1;
       worstCAt = -1; // the strike is the finding
     }
+    // Fallen through the surface or off it for good: the defect is reported, drive on from here.
+    if (clear < -LOST || air > 2.5) {
+      const k = kAt(air > 0 ? airStart : strikeAt);
+      if (inRange(k)) {
+        out.push(air > 0
+          ? { kind: 'launch', value: air, detail: `airborne over ${air.toFixed(1)} s at ${v} m/s: drops off or through the road`, k, track: t }
+          : { kind: 'dip', value: LOST, detail: `body sinks over ${LOST} m into the road at ${v} m/s`, k, track: t });
+      }
+      while (a < U - 6 && [ground(a - 3), ground(a), ground(a + 3)].some(Number.isNaN)) a += STEP;
+      seat(a);
+      air = 0;
+      strike = 0;
+      strikeAt = -1;
+      worstCAt = -1;
+      lastLanding = time;
+    }
     if (grounded && worstCAt >= 0 && a - worstCAt > 6) flush();
   }
   flush();
@@ -573,89 +669,123 @@ function obstructions(
       }
     }
     if (inward >= 0) {
-      out.push({ kind: 'obstruction', value: tallest, detail: `${tallest.toFixed(2)} m tall, ${inward.toFixed(2)} m into the car's width (${what})`, k, track: centre });
-      // Severity rides on the intrusion: stash it in the detail's sort key.
-      (out[out.length - 1] as Raw & { intrude?: number }).intrude = inward;
+      out.push({ kind: 'obstruction', value: tallest, detail: `${tallest.toFixed(2)} m tall, ${inward.toFixed(2)} m into the car's width (${what})`, k, track: centre, intrude: inward });
       k += 6;
     } else k += 2;
   }
 }
 
 // ---- Run ----------------------------------------------------------------------------------------
-const { values: args } = parseArgs({
-  options: {
-    map: { type: 'string', default: 'public/map' },
-    json: { type: 'string' },
-    near: { type: 'string' },
-    top: { type: 'string', default: '25' },
-    baseline: { type: 'string' },
-    'write-baseline': { type: 'boolean', default: false },
-    trace: { type: 'string' },
-  },
-});
-const started = performance.now();
-const map = openMap(args.map);
-const { world, labels } = await collisionWorld(map);
-const roads = drivableRoads(map);
-const loaded = performance.now();
-const near = args.near?.split(',').map(Number);
-const inNear = (x: number, z: number) => !near || Math.hypot(x - near[0], z - near[1]) <= near[2];
-const ends = continuations(roads);
-const prober = new Prober(world);
-const raw: (Raw & { road: Road; lane: string; speed: number; intrude?: number })[] = [];
-let laneKm = 0;
-let checked = 0;
-for (const road of roads) {
-  if (near) {
-    let close = false;
-    for (let i = 0; i < road.pts.length && !close; i += 2) close = Math.hypot(road.pts[i] - near[0], road.pts[i + 1] - near[1]) <= near[2] + 50;
-    if (!close) continue;
-  }
-  const path = pathOf(road, ends);
-  if (path.h.every(Number.isNaN)) continue;
-  checked++;
-  const sm = resample(path);
-  const k0 = Math.round(path.s0 / STEP);
-  const k1 = Math.round(path.s1 / STEP);
-  const speed = DESIGN_SPEED[road.kind] ?? STREET_SPEED;
-  const tracks = new Map<number, Track>();
-  const trackAt = (lat: number) => {
-    const key = Math.round(lat * 100);
-    let t = tracks.get(key);
-    if (!t) tracks.set(key, (t = prober.track(sm, lat)));
-    return t;
-  };
-  for (const lane of lanesOf(road)) {
-    const found: Raw[] = [];
-    const leftLat = lane.lat - lane.dir * WHEEL_X;
-    const rightLat = lane.lat + lane.dir * WHEEL_X;
-    const left = trackAt(leftLat), right = trackAt(rightLat);
-    laneKm += (path.s1 - path.s0) / 1000;
-    for (const t of [left, right]) {
-      drive(t, lane.dir, speed, k0, k1, found);
-    }
-    obstructions(world, prober, labels, sm, lane, left, right, k0, k1, found, trackAt(lane.lat));
-    for (const f of found) raw.push({ ...f, road, lane: lane.label, speed });
-  }
-  // Steps and holes belong to the surface, whichever way it is driven: once per track.
-  if (args.trace) {
-    const [tx, tz, tr] = args.trace.split(',').map(Number);
-    for (const [key, t] of tracks) {
-      const rows: string[] = [];
-      for (let k = 0; k < t.y.length; k++) if (Math.hypot(t.x[k] - tx, t.z[k] - tz) <= tr) rows.push(`${t.x[k].toFixed(1)},${t.z[k].toFixed(1)}:${t.y[k].toFixed(2)}`);
-      if (rows.length) console.log(`trace ${road.name} #${road.index} lat ${key / 100}: ${rows.join(' ')}`);
-    }
-  }
-  for (const t of tracks.values()) {
-    const found: Raw[] = [];
-    steps(t, k0, k1, found);
-    holes(t, k0, k1, found);
-    for (const f of found) raw.push({ ...f, road, lane: 'track', speed });
-  }
+/** A finding before severities and merging: plain data, so worker threads can hand it back. */
+interface Sample {
+  kind: Kind;
+  value: number;
+  detail: string;
+  intrude?: number;
+  x: number;
+  y: number;
+  z: number;
+  road: string;
+  road_index: number;
+  kind_of_road: string;
+  lane: string;
+  speed: number;
 }
 
-/** Severity of a raw finding. */
-function severity(f: (typeof raw)[number]): Severity | null {
+interface Scan {
+  samples: Sample[];
+  roads: number;
+  laneKm: number;
+  rays: number;
+  loadMs: number;
+}
+
+/** Check every `parts`-th road starting at `part` (all of them near `near`, when given). */
+async function scan(dir: string, part: number, parts: number, near?: number[], trace?: number[]): Promise<Scan> {
+  const t0 = performance.now();
+  const map = openMap(dir);
+  const { world, labels } = await collisionWorld(map);
+  const roads = drivableRoads(map);
+  const loadMs = performance.now() - t0;
+  const ends = continuations(roads);
+  const prober = new Prober(world);
+  // The core's edge: the ground stops there, so roads leaving it are not checked across it.
+  const { x0, z0, cell, cols, rows } = map.meta.terrain;
+  const x1 = x0 + (cols - 1) * cell, z1 = z0 + (rows - 1) * cell;
+  const atEdge = (x: number, z: number) => {
+    const inside = x > x0 && x < x1 && z > z0 && z < z1;
+    const d = inside ? Math.min(x - x0, x1 - x, z - z0, z1 - z) : Math.max(x0 - x, x - x1, z0 - z, z - z1, 0);
+    return d < EDGE;
+  };
+  const samples: Sample[] = [];
+  let laneKm = 0;
+  let checked = 0;
+  roads.forEach((road, r) => {
+    if (r % parts !== part) return;
+    if (near) {
+      // Within reach of any segment (plus the extension onto its neighbours).
+      let close = false;
+      const p = road.pts;
+      for (let i = 0; i + 3 < p.length && !close; i += 2) {
+        const dx = p[i + 2] - p[i], dz = p[i + 3] - p[i + 1];
+        const f = Math.max(0, Math.min(1, ((near[0] - p[i]) * dx + (near[1] - p[i + 1]) * dz) / (dx * dx + dz * dz || 1)));
+        close = Math.hypot(p[i] + dx * f - near[0], p[i + 1] + dz * f - near[1]) <= near[2] + EXTEND;
+      }
+      if (!close) return;
+    }
+    const path = pathOf(road, ends);
+    if (path.h.every(Number.isNaN)) return;
+    checked++;
+    const sm = resample(path);
+    const k0 = Math.round(path.s0 / STEP);
+    const k1 = Math.round(path.s1 / STEP);
+    const speed = DESIGN_SPEED[road.kind] ?? STREET_SPEED;
+    const tracks = new Map<number, Track>();
+    const trackAt = (lat: number) => {
+      const key = Math.round(lat * 100);
+      let t = tracks.get(key);
+      if (!t) tracks.set(key, (t = prober.track(sm, lat)));
+      return t;
+    };
+    const keep = (found: Raw[], lane: string) => {
+      for (const f of found) {
+        const x = f.track.x[f.k], z = f.track.z[f.k];
+        if (atEdge(x, z)) continue;
+        samples.push({
+          kind: f.kind, value: f.value, detail: f.detail, intrude: f.intrude, x, y: f.track.y[f.k], z,
+          road: road.name || `(unnamed ${road.kind})`, road_index: road.index, kind_of_road: road.kind, lane, speed,
+        });
+      }
+    };
+    for (const lane of lanesOf(road)) {
+      const found: Raw[] = [];
+      const left = trackAt(lane.lat - lane.dir * WHEEL_X), right = trackAt(lane.lat + lane.dir * WHEEL_X);
+      laneKm += (path.s1 - path.s0) / 1000;
+      drive(left, lane.dir, speed, k0, k1, found);
+      drive(right, lane.dir, speed, k0, k1, found);
+      obstructions(world, prober, labels, sm, lane, left, right, k0, k1, found, trackAt(lane.lat));
+      keep(found, lane.label);
+    }
+    if (trace) {
+      for (const [key, t] of tracks) {
+        const rows: string[] = [];
+        for (let k = 0; k < t.y.length; k++) if (Math.hypot(t.x[k] - trace[0], t.z[k] - trace[1]) <= trace[2]) rows.push(`${t.x[k].toFixed(1)},${t.z[k].toFixed(1)}:${t.y[k].toFixed(2)}`);
+        if (rows.length) console.log(`trace ${road.name} #${road.index} lat ${key / 100}: ${rows.join(' ')}`);
+      }
+    }
+    // Steps and holes belong to the surface, whichever way it is driven: once per track.
+    for (const t of tracks.values()) {
+      const found: Raw[] = [];
+      steps(t, k0, k1, found);
+      holes(t, k0, k1, found);
+      keep(found, 'track');
+    }
+  });
+  return { samples, roads: checked, laneKm, rays: prober.rays, loadMs };
+}
+
+/** Severity of a finding. */
+function severity(f: Sample): Severity | null {
   switch (f.kind) {
     case 'step': return severityOf(Math.abs(f.value), STEP_LIMITS);
     case 'launch': return severityOf(f.value, AIR_LIMITS);
@@ -664,70 +794,98 @@ function severity(f: (typeof raw)[number]): Severity | null {
     case 'hole': return severityOf(f.value, HOLE_LIMITS);
   }
 }
-const rank = (s: Severity) => SEVERITIES.indexOf(s);
 
-// Merge each kind's findings within MERGE m, keeping the worst.
-const findings: Finding[] = [];
-const grid = new Map<string, Finding[]>();
-const candidates = raw
-  .map((f) => {
-    const sev = severity(f);
-    if (!sev) return null;
-    const x = f.track.x[f.k], z = f.track.z[f.k];
-    if (!inNear(x, z)) return null;
-    return {
-      kind: f.kind, severity: sev, value: Math.round(f.value * 1000) / 1000, detail: f.detail,
-      road: f.road.name || `(unnamed ${f.road.kind})`, road_index: f.road.index, kind_of_road: f.road.kind,
-      lane: f.lane, speed: f.speed, x: Math.round(x * 10) / 10, y: Math.round(f.track.y[f.k] * 100) / 100, z: Math.round(z * 10) / 10, hits: 1,
-    } satisfies Finding;
-  })
-  .filter((f): f is Finding => f !== null)
-  .sort((a, b) => rank(b.severity) - rank(a.severity) || Math.abs(b.value) - Math.abs(a.value));
-for (const f of candidates) {
-  const cx = Math.floor(f.x / MERGE), cz = Math.floor(f.z / MERGE);
-  let merged = false;
-  for (let dx = -1; dx <= 1 && !merged; dx++) {
-    for (let dz = -1; dz <= 1 && !merged; dz++) {
-      for (const g of grid.get(`${f.kind}:${cx + dx},${cz + dz}`) ?? []) {
-        if (Math.hypot(g.x - f.x, g.z - f.z) <= MERGE) {
-          g.hits++;
-          merged = true;
-          break;
-        }
-      }
+const parsed = parseArgs({
+  options: {
+    map: { type: 'string', default: 'public/map' },
+    json: { type: 'string' },
+    near: { type: 'string' },
+    top: { type: 'string', default: '25' },
+    baseline: { type: 'string' },
+    'write-baseline': { type: 'boolean', default: false },
+    trace: { type: 'string' },
+    workers: { type: 'string' },
+  },
+  args: isMainThread ? process.argv.slice(2) : [],
+});
+
+if (!isMainThread) {
+  const { dir, part, parts } = workerData as { dir: string; part: number; parts: number };
+  parentPort!.postMessage(await scan(dir, part, parts));
+} else {
+  const args = parsed.values;
+  const started = performance.now();
+  const near = args.near?.split(',').map(Number);
+  const trace = args.trace?.split(',').map(Number);
+  // A whole-map run splits the roads over worker threads, each with its own copy of the world.
+  const parts = near || trace ? 1 : Number(args.workers ?? Math.min(4, availableParallelism()));
+  const scans = parts === 1
+    ? [await scan(args.map, 0, 1, near, trace)]
+    : await Promise.all(Array.from({ length: parts }, (_, part) => new Promise<Scan>((resolve, reject) => {
+      const worker = new Worker(new URL(import.meta.url), { workerData: { dir: args.map, part, parts } });
+      worker.once('message', resolve);
+      worker.once('error', reject);
+    })));
+  const samples = scans.flatMap((s) => s.samples);
+
+  // One defect per site: findings of any kind within MERGE m of a worse one join it. Worse is
+  // severity, then kind (what a driver suffers most), then the measure, then place (deterministic).
+  const order: Kind[] = ['obstruction', 'hole', 'launch', 'dip', 'step'];
+  const rank = (s: Severity) => SEVERITIES.indexOf(s);
+  const candidates = samples
+    .map((f) => {
+      const sev = severity(f);
+      if (!sev || (near && Math.hypot(f.x - near[0], f.z - near[1]) > near[2])) return null;
+      return {
+        kind: f.kind, severity: sev, value: Math.round(f.value * 1000) / 1000, detail: f.detail,
+        road: f.road, road_index: f.road_index, kind_of_road: f.kind_of_road, lane: f.lane, speed: f.speed,
+        x: Math.round(f.x * 10) / 10, y: Math.round(f.y * 100) / 100, z: Math.round(f.z * 10) / 10, hits: 1, also: [] as Kind[],
+      } satisfies Finding;
+    })
+    .filter((f): f is Finding => f !== null)
+    .sort((a, b) => rank(b.severity) - rank(a.severity) || order.indexOf(a.kind) - order.indexOf(b.kind) || Math.abs(b.value) - Math.abs(a.value) || a.x - b.x || a.z - b.z || a.lane.localeCompare(b.lane));
+  const findings: Finding[] = [];
+  const grid = new Map<string, Finding[]>();
+  for (const f of candidates) {
+    const cx = Math.floor(f.x / MERGE), cz = Math.floor(f.z / MERGE);
+    let site: Finding | undefined;
+    for (let dx = -1; dx <= 1 && !site; dx++) {
+      for (let dz = -1; dz <= 1 && !site; dz++) site = grid.get(`${cx + dx},${cz + dz}`)?.find((g) => Math.hypot(g.x - f.x, g.z - f.z) <= MERGE);
     }
+    if (site) {
+      site.hits++;
+      if (f.kind !== site.kind && !site.also.includes(f.kind)) site.also.push(f.kind);
+      continue;
+    }
+    findings.push(f);
+    const k = `${cx},${cz}`;
+    const list = grid.get(k);
+    if (list) list.push(f);
+    else grid.set(k, [f]);
   }
-  if (merged) continue;
-  findings.push(f);
-  const k = `${f.kind}:${cx},${cz}`;
-  const list = grid.get(k);
-  if (list) list.push(f);
-  else grid.set(k, [f]);
-}
 
-const counts = countFindings(KINDS, findings);
-
-const line = (f: Finding) =>
-  `${f.severity.padEnd(6)} ${f.kind.padEnd(11)} ${`${f.x},${f.z}`.padEnd(16)} y ${f.y.toFixed(1).padStart(5)}  ${f.detail}  — ${f.road} [${f.kind_of_road} #${f.road_index}, ${f.lane}, ${f.speed} m/s, ${f.hits} hit${f.hits > 1 ? 's' : ''}]`;
-const done = performance.now();
-console.log(
-  `roads:check ${args.map}${near ? ` near ${near.join(',')}` : ''}: ${checked} roads, ${laneKm.toFixed(0)} lane-km, ${(prober.rays / 1e6).toFixed(1)} M rays; load ${((loaded - started) / 1000).toFixed(1)} s, check ${((done - loaded) / 1000).toFixed(1)} s`,
-);
-printCounts(counts);
-const top = Number(args.top);
-if (top > 0) {
-  console.log(`\nworst ${Math.min(top, findings.length)} of ${findings.length}:`);
-  for (const f of findings.slice(0, top)) console.log(line(f));
-}
-if (args.json) writeFileSync(args.json, JSON.stringify({ counts, findings }, null, 1));
-
-if (args.baseline || args['write-baseline']) {
-  process.exitCode = gate({
-    path: args.baseline ?? 'scripts/check/roads.baseline.json',
-    write: args['write-baseline'],
-    kinds: KINDS,
-    findings,
-    radius: MERGE,
-    line,
-  });
+  const counts = countFindings(KINDS, findings);
+  const line = (f: Finding) =>
+    `${f.severity.padEnd(6)} ${f.kind.padEnd(11)} ${`${f.x},${f.z}`.padEnd(16)} y ${f.y.toFixed(1).padStart(5)}  ${f.detail}${f.also.length ? ` (+${f.also.join(', ')})` : ''}  — ${f.road} [${f.kind_of_road} #${f.road_index}, ${f.lane}, ${f.speed} m/s, ${f.hits} hit${f.hits > 1 ? 's' : ''}]`;
+  const sum = (key: 'roads' | 'laneKm' | 'rays') => scans.reduce((t, s) => t + s[key], 0);
+  console.log(
+    `roads:check ${args.map}${near ? ` near ${near.join(',')}` : ''}: ${sum('roads')} roads, ${sum('laneKm').toFixed(0)} lane-km, ${(sum('rays') / 1e6).toFixed(1)} M rays, ${parts} thread${parts > 1 ? 's' : ''}; load ${(Math.max(...scans.map((s) => s.loadMs)) / 1000).toFixed(1)} s, total ${((performance.now() - started) / 1000).toFixed(1)} s`,
+  );
+  printCounts(counts);
+  const top = Number(args.top);
+  if (top > 0) {
+    console.log(`\nworst ${Math.min(top, findings.length)} of ${findings.length}:`);
+    for (const f of findings.slice(0, top)) console.log(line(f));
+  }
+  if (args.json) writeFileSync(args.json, JSON.stringify({ counts, findings }, null, 1));
+  if (args.baseline || args['write-baseline']) {
+    process.exitCode = gate({
+      path: args.baseline ?? 'scripts/check/roads.baseline.json',
+      write: args['write-baseline'],
+      kinds: KINDS,
+      findings,
+      radius: MERGE,
+      line,
+    });
+  }
 }
