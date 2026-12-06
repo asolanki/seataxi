@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="robots" content="noindex" />
+<title>SeaTaxi · dashboard</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0b0c0f; --card: #13151a; --raise: #1b1e24; --line: #252930; --ink: #e9e6de; --dim: #949ca1;
+    --amber: #ffb000; --red: #ff6a58;
+    --mono: ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, monospace;
+    --sans: system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: var(--bg); color: var(--ink); font: 14px/1.45 var(--sans); }
+  form { display: grid; gap: 14px; width: min(320px, calc(100vw - 32px)); padding: 22px 22px 20px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
+  h1 { margin: 0 0 4px; font: 700 17px/1 var(--mono); letter-spacing: 0.14em; color: var(--amber); text-shadow: 0 0 12px rgba(255, 176, 0, 0.45); }
+  h1 span { margin-left: 8px; font: 400 12px var(--sans); letter-spacing: 0.04em; color: var(--dim); text-shadow: none; }
+  label { display: grid; gap: 4px; color: var(--dim); font-size: 11px; letter-spacing: 0.1em; text-transform: uppercase; }
+  input { font: 14px var(--mono); color: var(--ink); background: var(--raise); border: 1px solid var(--line); border-radius: 6px; padding: 7px 9px; }
+  input[readonly] { color: var(--dim); }
+  input:focus { outline: none; border-color: var(--amber); }
+  button { font: 600 13px var(--sans); color: var(--bg); background: var(--amber); border: 0; border-radius: 6px; padding: 8px; cursor: pointer; }
+  .err { margin: 0; color: var(--red); font: 12px/1.4 var(--mono); }
+</style>
+</head>
+<body>
+<form method="post" action="/dash/login">
+  <h1>SEATAXI<span>dashboard</span></h1>
+  <label>User <input name="username" value="seataxi" autocomplete="username" readonly /></label>
+  <label>Password <input type="password" name="password" autocomplete="current-password" required autofocus /></label>
+  <!--error-->
+  <button>Sign in</button>
+</form>
+</body>
+</html>

@@ -22,11 +22,10 @@
   "dev": { "host": "localhost" },
   "vars": {
     // Only these hostnames write and read production data; PR previews, version URLs and
-    // `wrangler dev` use DB_PREVIEW and EVENTS_PREVIEW. The first is where /dash lives (behind Access).
+    // `wrangler dev` use DB_PREVIEW and EVENTS_PREVIEW. The first is where /dash lives (the others redirect there).
     "PROD_HOSTS": "seataxi.adarshsolanki.com,seataxi.advrsh.com,seataxi.adarsh-solanki.workers.dev",
-    "ACCOUNT_ID": "6c00dffc360efc4b0bfd48224a6ecbb3",
-    "OWNER_EMAIL": "adarsh.solanki@gmail.com"
-    // Secrets (scripts/setup-analytics.sh): ACCESS_TEAM_DOMAIN, ACCESS_AUD, ANALYTICS_TOKEN.
+    "ACCOUNT_ID": "6c00dffc360efc4b0bfd48224a6ecbb3"
+    // Secrets (scripts/setup-analytics.sh): DASH_PASSWORD, ANALYTICS_TOKEN.
   },
   // Leaderboards. CI applies worker/migrations to both before uploading (`d1 migrations apply`).
   "d1_databases": [
