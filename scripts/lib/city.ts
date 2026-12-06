@@ -2175,8 +2175,9 @@ function addStoop(mesh: MeshData, outer: Ring, id: number, terrain: Float32Array
     const d = streets.clearance((ax + bx) / 2 + nx * 1.4, (az + bz) / 2 + nz * 1.4, -1);
     if (!best || d < best.d) best = { x: (ax + bx) / 2, z: (az + bz) / 2, dx, dz, nx, nz, len, d };
   }
-  // Only a wall on the street gets a stoop; a rear garden wall would just be a step to grass.
-  if (!best || best.d > 3.2) return;
+  // Only a wall on the street gets a stoop; a rear garden wall would just be a step to grass. And
+  // never one stepping into the roadway, where a house stands at the kerb (`d` is measured 1.4 m out).
+  if (!best || best.d > 3.2 || best.d < 1.4 - STOOP_DEPTH + 0.3) return;
   const width = Math.min(2.0, best.len - 1.0);
   if (width < 0.8) return;
   const shift = (hash01(id + 61) - 0.5) * (best.len - width) * 0.6;
@@ -2384,6 +2385,8 @@ const CANOPY_STYLE = (name: string): CanopyStyle => {
 const DECK_BUCKET = 32;
 /** A deck's structure below its road surface (slab and girders, m): a canopy must stay under this. */
 const DECK_DEPTH = 2.5;
+/** And this much air (m) between them: the centreline's height misses a deck's crossfall and a parallel deck beside it. */
+const CROWN_AIR = 1.5;
 
 /** Freeway classes no crown may overhang at its own level: their jersey walls and fill-raised ramps stand at the roadway's edge. */
 const CROWN_FREE = /^(motorway|motorway_link)$/;
@@ -2431,7 +2434,7 @@ function deckOverhead(roads: Road[]) {
       const t = Math.min(1, Math.max(0, ((x - s.ax) * dx + (z - s.az) * dz) / l2));
       if (Math.hypot(x - (s.ax + dx * t), z - (s.az + dz * t)) > s.half + Math.min(reach, PAD)) continue;
       const deck = s.ha + (s.hb - s.ha) * t;
-      if (deck > y - 1 && deck - DECK_DEPTH < y + top) return true;
+      if (deck > y - 1 && deck - DECK_DEPTH - CROWN_AIR < y + top) return true;
     }
     return false;
   };
