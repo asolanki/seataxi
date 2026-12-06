@@ -9,7 +9,9 @@
 //
 // With --baseline it exits 1 when any kind/severity count is above the baseline's, printing the
 // findings that are not in it (scripts/check/baseline.ts). --write-baseline rewrites the baseline.
-// --trace prints the sampled surface heights of every track within r m of (x, z).
+// --trace prints the sampled surface heights of every track within r m of (x, z). A negative x needs
+// the = form: --near=-1009,-4419,30. Whole-map runs split the roads over --workers threads (default:
+// up to 4); the result does not depend on the count.
 import RAPIER from '@dimforge/rapier3d-compat';
 import { writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
@@ -77,6 +79,10 @@ const RAY_UP = 1.0;
 const RAY_DOWN = 2.0;
 /** A hint carried this many metres from its point may be off by this grade times that distance. */
 const HINT_GRADE = 0.15;
+/** A surface more than this far (m) from the build's height (plus its slack) is another road's. */
+const HINT_TRUST = 2.5;
+/** Faces closer than this (m) under another are a deck's underside: I-5's decks are 1.3 m thick. */
+const SLAB = 1.6;
 
 type Kind = 'step' | 'launch' | 'dip' | 'obstruction' | 'hole';
 const KINDS: Kind[] = ['step', 'launch', 'dip', 'obstruction', 'hole'];
@@ -292,26 +298,47 @@ class Prober {
   constructor(readonly world: RAPIER.World) {}
 
   /**
-   * The road surface: the first face going down from RAY_UP above the higher of the track's own
-   * continuation (`expect`, NaN when it has none) and the build's height there (`hint`, off by up
-   * to `slack`), to RAY_DOWN below the lower. Starting above the build's height keeps the ray out
-   * of a deck slab the track might otherwise follow the underside of (I-5's decks are 1.3 m
-   * thick); a hint carried from far away only widens the search downward while the track has a
-   * continuation, so it cannot lift the ray onto a deck overhead. NaN where nothing is in reach.
+   * The road surface at (x, z): of the faces a ray meets going down from RAY_UP above the higher of
+   * the track's own continuation (`expect`, NaN when it has none) and the build's height (`hint`, off
+   * by up to `slack`) to below the lower, the one nearest the continuation, unless that strays
+   * further than HINT_TRUST + slack from the hint while another face does not: then the one nearest
+   * the hint. The hint keeps a track off decks overhead (I-90 under an overpass, I-5's express lanes
+   * under the mainline) and out of a deck slab's underside (I-5's decks are 1.3 m thick); the
+   * continuation follows the surface the car would. NaN where nothing is in reach.
    */
   surface(x: number, z: number, expect: number, hint: number, slack: number): number {
-    let top: number, bottom: number;
-    if (Number.isNaN(expect)) {
-      top = hint + RAY_UP + slack;
-      bottom = hint - RAY_DOWN - slack;
-    } else {
-      top = (slack < 1 ? Math.max(expect, hint) : expect) + RAY_UP;
-      bottom = Math.min(expect, hint - slack) - RAY_DOWN;
+    const free = Number.isNaN(expect);
+    // Start a slab's thickness higher, so a ray never starts inside a deck and meets its underside first.
+    const top = (free ? hint + slack : Math.max(expect, hint)) + RAY_UP + SLAB;
+    const bottom = free ? hint - HINT_TRUST - RAY_UP - slack : Math.min(expect - RAY_DOWN, hint - HINT_TRUST - slack);
+    const trust = HINT_TRUST + slack;
+    let from = top, above = Infinity;
+    let pick = NaN, pickOff = Infinity, near = NaN, nearOff = Infinity;
+    for (let n = 0; n < 5 && from > bottom; n++) {
+      this.rays++;
+      this.ray.origin = { x, y: from, z };
+      const hit = this.world.castRay(this.ray, from - bottom, true);
+      if (!hit) break;
+      const y = from - hit.timeOfImpact;
+      from = y - 0.05;
+      // A face this close under another is that deck's underside (or has no headroom to drive in).
+      const under = above - y < SLAB;
+      above = y;
+      if (under) continue;
+      const off = Math.abs(y - hint);
+      if (off < nearOff) {
+        near = y;
+        nearOff = off;
+      }
+      const d = free ? off : Math.abs(y - expect);
+      if (d < pickOff) {
+        pick = y;
+        pickOff = d;
+      }
+      // Below the continuation and near the hint: nothing further down can be closer.
+      if (!free && y <= expect && off <= trust) break;
     }
-    this.rays++;
-    this.ray.origin = { x, y: top, z };
-    const hit = this.world.castRay(this.ray, top - bottom, true);
-    return hit ? top - hit.timeOfImpact : NaN;
+    return Math.abs(pick - hint) > trust && nearOff <= trust ? near : pick;
   }
 
   /** A wheel track `lat` m right of the samples: surface heights (NaN where none), positions, and distance along it. */
