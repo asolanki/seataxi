@@ -13,7 +13,7 @@ import { severityOf, type Finding, type World } from './worldgeo.ts';
 export const PLACE_KINDS = ['place-unreachable', 'place-off-road', 'place-on-freeway', 'place-shared', 'place-unmarked'] as const;
 
 /** A stop's node this far outside the nearest drivable roadway (m), or off its surface vertically. */
-const OFF_ROAD_LIMITS = [1, 4, 12];
+const OFF_ROAD_LIMITS = [3, 8, 20];
 /** Freeway classes a rider cannot be waiting on. */
 const FREEWAY = /^motorway(_link)?$/;
 /** What names a place must stand within this of its stop (m): stops snap to a street up to 200 m off. */

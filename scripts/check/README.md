@@ -1,0 +1,39 @@
+# Map checks
+
+Headless, deterministic checks over the built map (`public/map`, plain or `.gz`), no browser and no
+timings. Each one exits 1 in CI when a count rises above its committed baseline. They share
+`loadmap.ts` (the shipped map in Node) and `baseline.ts` (the count gate).
+
+- `pnpm roads:check`: the road-surface audit. See the header of `roads.ts`.
+- `pnpm world:check`: buildings, props and people, places and water (below).
+- `pnpm budgets:check`: download, mesh and per-spot draw budgets (below).
+
+## world:check
+
+`pnpm world:check [--map public/map] [--only buildings,props,places,water] [--near=x,z,r] [--top 15] [--json out.json] [--baseline scripts/check/world.baseline.json] [--write-baseline] [--recall]`
+
+| section | kinds |
+|---|---|
+| buildings | `floating` (a solid's wall foot over the ground or roof under it), `buried` (its top under the ground), `in-lane` (a wall inside a roadway at its level), `on-sidewalk` (a wall across the band walkers keep to), `lidar-height` (the roof off the 2021 lidar's; only with `data/cache/buildings.bin`), `letters-size`, `letters-mirrored`, `letters-off-street`, `letters-glyph` (storefront lettering) |
+| props | `prop-in-lane` (furniture, trees, park kits, street-name posts, sitters and camp items inside a roadway), `canopy-deck` (a canopy into a deck over it), `walk-on-freeway` (an open sidewalk alongside a freeway) |
+| places | `place-unreachable` (from a daily-shift start), `place-off-road`, `place-on-freeway`, `place-shared` (two places on one stop), `place-unmarked` (a storefront record's sign not lettered near the stop) |
+| water | `road-underwater`, `water-open` (water the taxi can reach from a road with no collider between) |
+
+Findings are minor, major or severe, with a name (a street, a sign's text, a place), the game x/z
+and the measured value. `--recall` puts historical defects back into the loaded map (1221 Minor
+Ave's gap and its 5-storey guess, #51's 65 m lettering, signals on their OSM junction nodes, a tree
+through the Aurora approach, #52's sidewalks on I-5's shoulder, and a few synthetic cases) and
+reports which each check catches. A whole-map run takes about two minutes.
+
+Lowering a count after a fix: edit its line in `world.baseline.json`, or rerun with `--write-baseline`.
+
+## budgets:check
+
+`pnpm budgets:check [--map public/map] [--baseline scripts/check/budgets.baseline.json] [--write-baseline]`
+
+The first drive's download (map.bin, map.json, tables.bin and the tiles within 800 m of the spawn;
+limit 11 MB), the largest files, the largest tile mesh and far/region unit and how many meshes need
+32-bit indices, and at each benchmark spot (`scripts/bench/spots.ts`) for the desktop and phone
+tiers: tiles resident, meshes within draw distance and the triangles they draw at the runtime's LOD
+rules (tile LOD, terrain levels, prop ranges, far-field ranges). Fails over a limit or more than 5%
+over the baseline.
