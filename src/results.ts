@@ -810,7 +810,7 @@ const STYLE = `
     font-family: 'Rubik', sans-serif; font-style: italic; font-weight: 900; font-size: 13px;
     line-height: 1.05; text-transform: uppercase; color: #14130f; background: #ffe400;
   }
-  #st-results .st-memo-actions .st-memo-ok:not(:only-child) { color: #efece3; background: #232327; }
+  #st-results .st-memo-watch:not([hidden]) + .st-memo-ok { color: #efece3; background: #232327; }
   #st-results .st-memo-actions button:active { transform: translateY(3px); box-shadow: 0 1px 0 #0b0b0d; }
   #st-results .st-memo-actions button:focus-visible { outline: 3px solid #ffb000; outline-offset: 3px; }
   @media (prefers-reduced-motion: reduce) {

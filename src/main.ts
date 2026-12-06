@@ -236,6 +236,7 @@ game.onEvent = (kind) => {
   // The career files every finished shift, the daily included (progress is not a perk).
   const career = fileShift(shiftRecord(game));
   driverFile = loadDriverFile();
+  showCareerPanel();
   const takeHome = results.show({
     slotId: game.slot.id, slotLabel: daily ? `Today's shift · ${dailyLabel(daily)}` : SLOT_LABELS[game.slot.id], rides: game.completed,
     fares: game.fares, tips: game.tips, trainingData: game.trainingData, clips: game.clips, shortcuts, bestStreak: game.bestStreak,
@@ -481,10 +482,13 @@ function startLap() {
   ticker.restart('Autopilot engaged. Hands in your lap, please. This is what you trained.');
   moneyFeed.ledger.add({ key: 'autopilot', amount: 0, tone: 'note', reason: 'Autopilot · one lap of the block', detail: 'your replacement, driving · hands off' });
 }
-function endLap() {
+/** The lap is over: it made it round, or it gave up (stuck in traffic, LAP_TIMEOUT). */
+function endLap(arrived: boolean) {
   lap = null;
-  ticker.restart('Lap complete. Autopilot disengaged. No near misses, no clips, no training data: it still needs you, for now.');
-  moneyFeed.ledger.add({ key: 'autopilot', amount: 0, tone: 'note', reason: 'Autopilot disengaged', detail: 'the car is yours again' });
+  ticker.restart(arrived
+    ? 'Lap complete. Autopilot disengaged. The car is yours again; the footage is SeaTaxi\'s.'
+    : 'Autopilot disengaged: it has been waiting behind the same delivery van for some time. It will need more of your data.');
+  moneyFeed.ledger.add({ key: 'autopilot', amount: 0, tone: 'note', reason: 'Autopilot disengaged', detail: arrived ? 'lap complete · the car is yours again' : 'lap abandoned · the car is yours again' });
 }
 const playToday = () => startShift(todayShift());
 /** Whether this device finished today's shift; read on load and when going online (the date may
@@ -1050,6 +1054,7 @@ menu.onLivery = (id) => {
   showCareerPanel();
 };
 menu.onLap = () => { menu.close(); startLap(); };
+showCareerPanel();
 /** The menu's daily panel: today's card, then the top 20 (or 'offline'). */
 async function showDailyPanel() {
   const day = todayShift();
@@ -1121,6 +1126,7 @@ if (FLY_ENABLED) {
     saveDriverFile({ ...loadDriverFile(), points });
     driverFile = loadDriverFile();
     applyLivery();
+    showCareerPanel();
   };
   Object.assign(window, {
     __career: {
@@ -1199,7 +1205,8 @@ renderer.setAnimationLoop((now) => {
   }
   if (lap) {
     lapTime += dt;
-    if ((lap.arrived && car.speed < 0.5) || lapTime > LAP_TIMEOUT) endLap();
+    if (lap.arrived && car.speed < 0.5) endLap(true);
+    else if (lapTime > LAP_TIMEOUT) endLap(false);
   }
   car.sync(accumulator / STEP);
   profiler.section('game');
