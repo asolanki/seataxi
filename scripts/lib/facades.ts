@@ -21,7 +21,7 @@
  */
 import * as THREE from 'three';
 import { readdirSync, readFileSync } from 'node:fs';
-import type { BuildingRecord } from './buildingdata.ts';
+import { RoofKind, type BuildingRecord } from './buildingdata.ts';
 import type { Footprint, StreetProbe } from './city.ts';
 import { pointInRing, ringBounds, sampleGrid, signedArea, type MeshData, type Ring } from './mapdata.ts';
 import type { AwningRecord, SourceRecord, Sourced } from './storefrontkit.ts';
@@ -291,7 +291,15 @@ function clipSide(ring: Ring, l: { ax: number; az: number; dx: number; dz: numbe
 }
 
 /** The record, lidar and key a footprint carries into the build once its zone has looked at it. */
-export interface FacadeAssignment { key: string; record: FacadeRecord | null; zone: string; /** A cut piece's lidar key in the parcels file. */ measureKey?: string }
+export interface FacadeAssignment {
+  key: string;
+  record: FacadeRecord | null;
+  zone: string;
+  /** A cut piece's lidar key in the parcels file. */
+  measureKey?: string;
+  /** On a building:part: the recorded outline it is part of (its businesses' storefront host). */
+  host?: number;
+}
 
 export interface SplitReport { outlines: number; split: number; pieces: number; recorded: number; keys: string[] }
 
@@ -344,6 +352,7 @@ export function splitOutlines(
       if (a.record) { report.recorded++; report.keys.push(a.key); }
       const segs = a.record?.segments;
       if (!segs?.length || cutAll) {
+        b.data = behindParapet(b.data, a.record);
         out.push(b);
         return;
       }
@@ -364,7 +373,8 @@ export function splitOutlines(
         if (ring.length < 3 || Math.abs(signedArea(ring)) < 4) return;
         const measureKey = `${a.measureKey ?? a.key}#${i + 1}`;
         out.push({
-          outer: ring, holes: [], tags: pieceTags(b.tags), id: PIECE_BASE + f.id * 100 + n * 10 + i + 1, data: withLidar(b.data, pieces[measureKey]),
+          outer: ring, holes: [], tags: pieceTags(b.tags), id: PIECE_BASE + f.id * 100 + n * 10 + i + 1,
+          data: behindParapet(withLidar(b.data, pieces[measureKey]), a.record),
           facade: { key: `${a.key}#${i + 1}`, record: segmentRecord(a.record!, s), zone: a.zone, measureKey },
         });
       });
@@ -433,6 +443,15 @@ function withLidar(data: BuildingRecord | undefined, m: PieceMeasure | undefined
   return { lon: 0, lat: 0, trees: 0, colour: null, year: 0, storeys: 0, brick: 0, use: 0, cls: 0, ...data, ...m };
 }
 
+/**
+ * A recorded parapet or cornice hides a flat roof: the lidar's fit of a gentle slope or a rooftop
+ * unit as a gable must not raise one over a shop front (Broadway's commercial stock is flat-roofed).
+ */
+function behindParapet(data: BuildingRecord | undefined, r: FacadeRecord | null): BuildingRecord | undefined {
+  if (!data || !r || r.top.kind === 'flat' || data.roof === RoofKind.Flat) return data;
+  return { ...data, roof: RoofKind.Flat, rise: 0 };
+}
+
 /** A piece's lidar key in the parcels file: the outline and every parcel the building stands on. */
 const pieceKey = (base: string, pins: string[]) => `${base}:${[...pins].sort().join('+')}`;
 
@@ -481,17 +500,20 @@ const recordedW = (floor: number, material: WallMaterial, flags = 0) =>
 /** Quantised bay width as the shader reads it back. */
 const bayOf = (bay: number) => 1 + THREE.MathUtils.clamp(Math.round((bay - 1) / 0.2), 0, 31) * 0.2;
 
-/** The storefront band's glass head and awnings, handed to the storefront kit for this building's businesses. */
-export interface FacadeGround { head: number; awnings: { ax: number; az: number; dx: number; dz: number; g: number; t0: number; t1: number; awning: AwningRecord }[] | null }
+/** The storefront band (glass head and band top above the sidewalk, m) and its awnings, for the storefront kit. */
+export interface FacadeGround { head: number; band: number; awnings: { ax: number; az: number; dx: number; dz: number; g: number; t0: number; t1: number; awning: AwningRecord }[] | null }
 
 const RECESS = 0.3;
 const ENTRY_DEPTH = 1.3;
 const ENTRY_WIDTH = 1.7;
 const ENTRY_FLOOR = new THREE.Color('#8f8b84');
 const DEFAULT_TRIM = '#d9d2c3';
-/** A street face is a wall whose outside, this far out, is within STREET_REACH of a roadway. */
-const STREET_PROBE = 3;
-const STREET_REACH = 4;
+/**
+ * A street face is a wall whose outside, at any of these distances out (plazas and wide sidewalks
+ * set some walls back), is within STREET_REACH of a roadway.
+ */
+const STREET_PROBES = [2, 5, 8];
+const STREET_REACH = 3.5;
 const MIN_FACE = 2.5;
 
 export interface FacadeContext {
@@ -507,6 +529,10 @@ export interface FacadeContext {
   terrain: Float32Array;
   streets: StreetProbe;
   seed: number;
+  /** A building:part's volume: floors at a storey height of their own (the lidar wall is the part's, not the building's). */
+  part: boolean;
+  /** A part standing on another (min_height): no storefront band, only the floors it spans. */
+  raised: boolean;
 }
 
 /**
@@ -528,9 +554,9 @@ export function drawFacade(r: FacadeRecord, c: FacadeContext): FacadeGround | nu
     const dz = (bz - az) / len;
     const nx = -dz;
     const nz = dx;
-    const mx = (ax + bx) / 2 + nx * STREET_PROBE;
-    const mz = (az + bz) / 2 + nz * STREET_PROBE;
-    const street = len >= MIN_FACE && streets.clearance(mx, mz, -1) < STREET_REACH;
+    const mx = (ax + bx) / 2;
+    const mz = (az + bz) / 2;
+    const street = len >= MIN_FACE && STREET_PROBES.some((k) => streets.clearance(mx + nx * k, mz + nz * k, -1) < STREET_REACH);
     edges.push({ ax, az, dx, dz, nx, nz, len, g: Math.min(sampleGrid(terrain, ax, az), sampleGrid(terrain, bx, bz)), street });
   }
   const fronts = edges.filter((e) => e.street);
@@ -566,6 +592,7 @@ export function drawFacade(r: FacadeRecord, c: FacadeContext): FacadeGround | nu
   const groundH = Math.min(r.ground.height, Math.max(2.4, eaves - Math.max(...edges.map((e) => e.g)) - 0.6));
   const head = Math.min(r.ground.head, groundH - 0.2);
   const storefront = r.ground.bays > 0;
+  const ownBand = storefront && !c.raised;
   const bayW = storefront && primary ? primary.len / r.ground.bays : 0;
   const awnings: FacadeGround['awnings'] = r.ground.awnings ? [] : null;
 
@@ -575,7 +602,7 @@ export function drawFacade(r: FacadeRecord, c: FacadeContext): FacadeGround | nu
     const firstFloor = storefront ? groundH : 0;
     const upperFloors = Math.max(0, r.storeys - (storefront ? 1 : 0));
     const room = wallTop - firstFloor - parapetBand;
-    const sharedFloor = upperFloors ? THREE.MathUtils.clamp(room / upperFloors, 2.6, 5.5) : 3.4;
+    const sharedFloor = c.part ? 3.2 : upperFloors ? THREE.MathUtils.clamp(room / upperFloors, 2.6, 5.5) : 3.4;
     const front = e.street && (e === primary || r.ground.wrap || !storefront);
     let y = e.g + firstFloor;
     let floorsLeft = upperFloors;
@@ -599,8 +626,8 @@ export function drawFacade(r: FacadeRecord, c: FacadeContext): FacadeGround | nu
       continue;
     }
     // Storefront band.
-    if (storefront && front) drawStorefrontBand(e, groundH, head);
-    else if (storefront) {
+    if (ownBand && front) drawStorefrontBand(e, groundH, head);
+    else if (ownBand) {
       // A side street face of a corner shop: the band's wall with the upper floors' windows in it.
       const b = bands[0];
       const fit = fitBay(e.len, b.bay);
@@ -610,15 +637,16 @@ export function drawFacade(r: FacadeRecord, c: FacadeContext): FacadeGround | nu
     for (const b of bandList) {
       const w = b.spec.wall ?? r.wall;
       const fit = fitBay(e.len, b.spec.bay);
-      const base = storefront ? b.y0 : Math.max(bottom, b.y0);
+      const base = Math.max(storefront ? b.y0 : bottom, b.y0, c.raised ? bottom : -Infinity);
+      if (b.y1 <= base + 0.05) continue;
       quad(e, 0, e.len, base, b.y1, 0, new THREE.Color(w.colour), recordedW(b.floor, w.material, storefront ? 0 : STREET_BAND), fit.u0, storefront ? b.y0 : e.g,
         packWindows(b.spec.windows, fit.bay, b.spec.width, b.spec.height, b.spec.frame ?? 'wall'));
     }
     const topOfBands = bandList.length ? bandList[bandList.length - 1].y1 : e.g + (storefront ? groundH : 0);
-    blank(topOfBands, eaves, bands[bands.length - 1].wall ?? r.wall);
+    blank(Math.max(topOfBands, bottom), eaves, bands[bands.length - 1].wall ?? r.wall);
     // Belt course under the upper floors, and the cornice at the top.
     mesh.visualOnly(() => {
-      if (storefront && upperFloors > 0) box(e, -0.05, e.len + 0.05, e.g + groundH - 0.18, e.g + groundH + 0.1, 0, 0.12, trim);
+      if (ownBand && upperFloors > 0 && e.g + groundH < eaves - 0.5) box(e, -0.05, e.len + 0.05, e.g + groundH - 0.18, e.g + groundH + 0.1, 0, 0.12, trim);
       if (top.kind === 'cornice') {
         const h = top.height ?? 0.7;
         const d = top.depth ?? 0.45;
@@ -628,7 +656,7 @@ export function drawFacade(r: FacadeRecord, c: FacadeContext): FacadeGround | nu
       } else if (top.kind === 'parapet' && c.parapet > 0) {
         box(e, -0.08, e.len + 0.08, eaves + c.parapet - 0.12, eaves + c.parapet + 0.08, 0, 0.1, new THREE.Color(top.colour ?? r.wall.trim ?? DEFAULT_TRIM));
       }
-      if (e === primary) for (const d of r.details ?? []) drawDetail(e, d, bandList);
+      if (e === primary && !c.raised) for (const d of r.details ?? []) drawDetail(e, d, bandList);
     });
   }
   // Courtyard walls: blank, in the wall's material.
@@ -643,7 +671,7 @@ export function drawFacade(r: FacadeRecord, c: FacadeContext): FacadeGround | nu
       quad(e, 0, len, bottom, eaves, 0, new THREE.Color(r.wall.colour), recordedW(3, r.wall.material), 0, bottom, blankSeed);
     }
   }
-  return storefront && primary ? { head, awnings } : null;
+  return ownBand && primary ? { head, band: groundH, awnings } : null;
 
   /** Evenly fitted window bays on a wall of length `len`, centred: the shader's bay and the u at the wall's start. */
   function fitBay(len: number, bay: number) {

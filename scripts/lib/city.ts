@@ -1490,13 +1490,15 @@ function extrude(
       u += len;
     }
   };
-  // A facade record draws its own walls (facades.ts), unless the building bridges a street.
-  const look = f.facade?.record && !s.passage && !s.overhead && !split ? f.facade.record : null;
+  // A facade record draws its own walls (facades.ts), unless the building bridges a street; an outline
+  // drawn under its parts leaves them to its parts.
+  const look = f.facade?.record && !s.passage && !s.underParts && !split && !(s.overhead && !f.tags['building:part']) ? f.facade.record : null;
   if (!look && style.facade === Facade.Recorded) style.facade = Facade.Storefront;
   if (look) {
     const parapet = roof.shape === 'flat' && !s.underParts ? (height > 45 ? 1.6 : 0.9) : 0;
-    const ground = drawFacade(look, { mesh, outer, holes, bottom, eaves, parapet, terrain, streets, seed: style.seed });
-    if (ground) grounds?.set(f.id, ground);
+    const part = !!f.tags['building:part'];
+    const ground = drawFacade(look, { mesh, outer, holes, bottom, eaves, parapet, terrain, streets, seed: style.seed, part, raised: s.overhead });
+    if (ground) grounds?.set(f.facade!.host ?? f.id, ground);
   } else if (split) {
     walls(split.core, eaves);
     for (const w of wings!) walls(w.ring, w.eaves);

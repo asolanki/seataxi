@@ -930,6 +930,12 @@ async function main() {
   if (facades.problems.length) throw new Error(`scripts/data/facades/:\n  ${facades.problems.join('\n  ')}`);
   const facadeSplit = splitOutlines(outlines, facades.zones, project, (f) => parts.some((p) => pointInRing(...ringCentroid(p.outer), f.outer)));
   outlines = facadeSplit.outlines;
+  // A recorded building drawn by its building:parts: each part wears the building's record.
+  for (const p of parts) {
+    const [px, pz] = ringCentroid(p.outer);
+    const o = outlines.find((f) => f.facade?.record && pointInRing(px, pz, f.outer));
+    if (o) p.facade = { ...o.facade!, host: o.id };
+  }
   const facadeReport = facadeSplit.report;
   console.log(`facades: ${facades.zones.length} zones, ${facadeReport.outlines} outlines, ${facadeReport.split} cut into ${facadeReport.pieces} buildings by parcel, ${facadeReport.recorded} recorded`);
   // Commercial-zone storefronts (scripts/lib/storefronts.ts): every named business on its own

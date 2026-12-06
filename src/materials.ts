@@ -443,7 +443,7 @@ const FACADE_HELPERS = /* glsl */ `
       vec2 w = vec2(fwidth(bu), fwidth(course));
       float joint = max(1.0 - box1(fract(course), 0.14, 1.0, w.y), 1.0 - box1(fract(bu), 0.05, 1.0, w.x));
       vec3 brick = base * mix(0.86, 1.1, h21(vec2(floor(bu), row)));
-      return mix(base, mix(brick, mix(base, vec3(0.8, 0.78, 0.74), 0.5), joint), 1.0 - smoothstep(0.25, 0.8, max(w.x, w.y)));
+      return mix(base, mix(brick, mix(base, vec3(0.8, 0.78, 0.74), 0.5), joint), 1.0 - smoothstep(0.1, 0.4, max(w.x, w.y)));
     }
     if (material < 1.5) {
       // Glazed terracotta blocks, 60 x 45 cm, with fine pale joints and a little sheen.
@@ -451,7 +451,7 @@ const FACADE_HELPERS = /* glsl */ `
       vec2 w = fwidth(t);
       float joint = max(1.0 - box1(fract(t.y), 0.04, 1.0, w.y), 1.0 - box1(fract(t.x + 0.5 * mod(floor(t.y), 2.0)), 0.03, 1.0, w.x));
       vec3 block = base * mix(0.95, 1.06, h21(floor(t)));
-      return mix(base, mix(block, base * 1.12, joint), 1.0 - smoothstep(0.2, 0.7, max(w.x, w.y)));
+      return mix(base, mix(block, base * 1.12, joint), 1.0 - smoothstep(0.1, 0.4, max(w.x, w.y)));
     }
     if (material < 2.5) {
       // Stucco: a soft, blotchy trowel finish.
@@ -466,7 +466,7 @@ const FACADE_HELPERS = /* glsl */ `
       float joint = 1.0 - box1(fract(t.y), 0.02, 1.0, w.y);
       float ties = box1(fract(t.x * 4.0), 0.47, 0.53, w.x * 4.0) * box1(fract(t.y * 2.0), 0.45, 0.55, w.y * 2.0);
       vec3 c = base * mix(0.95, 1.04, h21(floor(t)));
-      return mix(base, mix(c, base * 0.82, max(joint, ties * 0.6)), 1.0 - smoothstep(0.2, 0.7, max(w.x, w.y)));
+      return mix(base, mix(c, base * 0.82, max(joint, ties * 0.6)), 1.0 - smoothstep(0.1, 0.4, max(w.x, w.y)));
     }
     if (material < 4.5) {
       // Metal or fibre-cement panels: a grid of dark reveals, two panels a floor.
@@ -474,7 +474,7 @@ const FACADE_HELPERS = /* glsl */ `
       vec2 w = fwidth(t);
       float joint = max(1.0 - box1(fract(t.y), 0.02, 0.98, w.y), 1.0 - box1(fract(t.x), 0.015, 0.985, w.x));
       vec3 c = base * mix(0.96, 1.05, h21(floor(t)));
-      return mix(base, mix(c, base * 0.55, joint), 1.0 - smoothstep(0.2, 0.7, max(w.x, w.y)));
+      return mix(base, mix(c, base * 0.55, joint), 1.0 - smoothstep(0.1, 0.4, max(w.x, w.y)));
     }
     if (material < 5.5) {
       // Lap siding, 18 cm boards.

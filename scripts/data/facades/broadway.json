@@ -2155,7 +2155,7 @@
    "storeys": 5,
    "wall": {
     "material": "panel",
-    "colour": "#7a3b2c",
+    "colour": "#6a3a2e",
     "trim": "#2e2e2e"
    },
    "ground": {

@@ -650,13 +650,15 @@ function drawFrontage(kit: Kit, f: Frame, fr: Frontage, r: StorefrontRecord | un
 
   // Signs: the record's (an empty list: the door carries no sign, like the Pink Door's, or its sign is
   // built by hand, like a theatre's marquee), or (unless its awning carries the name) the name on a
-  // dark fascia board.
+  // dark fascia board. On a recorded facade a wall sign's letters fill about half its sign band, as
+  // Broadway's shop signs do, so they read from the far kerb.
+  const cap = ground ? THREE.MathUtils.clamp((ground.band - ground.head) * 0.45, MIN_CAP, 0.6) : MIN_CAP;
   const signs: SignRecord[] = r?.signs
     ? r.signs
     : r?.awning?.valance && r.awning.type !== 'none'
       ? []
-      : [{ kind: 'fascia', lines: [{ text: signName(fr.business.name), style: 'sans', colour: FALLBACK_INK, size: 0.36 }], board: FALLBACK_BOARD, src: 'osm', date: '' }];
-  for (const s of signs) drawSign(kit, f, s, at(s.at ?? 0.5), head, wallHeight, share);
+      : [{ kind: 'fascia', lines: [{ text: signName(fr.business.name), style: 'sans', colour: FALLBACK_INK, size: Math.max(0.36, cap) }], board: FALLBACK_BOARD, src: 'osm', date: '' }];
+  for (const s of signs) drawSign(kit, f, s, at(s.at ?? 0.5), head, wallHeight, share, cap);
 
   if (r?.awning && r.awning.type !== 'none' && !ground?.awnings) drawAwning(kit, f, r.awning, at(r.awning.from ?? 0.04), at(r.awning.to ?? 0.96), head);
   for (const e of r?.extras ?? []) {
@@ -677,7 +679,7 @@ function drawFrontage(kit: Kit, f: Frame, fr: Frontage, r: StorefrontRecord | un
   }
 }
 
-function drawSign(kit: Kit, f: Frame, s: SignRecord, t: number, head: number, wallHeight: number, share: number) {
+function drawSign(kit: Kit, f: Frame, s: SignRecord, t: number, head: number, wallHeight: number, share: number, minCap = MIN_CAP) {
   const g = f.g;
   const art = s.art?.length ? s.art : null;
   const [artW, artH] = art ? artSize(art) : [0, 0];
@@ -730,7 +732,7 @@ function drawSign(kit: Kit, f: Frame, s: SignRecord, t: number, head: number, wa
   const window = s.kind === 'window';
   const flat = s.kind === 'channel' || window;
   const maxW = Math.min(s.width ?? share - 0.4, share - 0.2);
-  const sizes = fitLines(kit, signLines, maxW - (flat ? 0 : 0.3), window ? 0.18 : 0.34, window ? 0 : MIN_CAP) ?? [];
+  const sizes = fitLines(kit, signLines, maxW - (flat ? 0 : 0.3), window ? 0.18 : 0.34, window ? 0 : minCap) ?? [];
   const lines = sizes.length ? signLines : [];
   if (!lines.length && !art) return;
   const textH = sizes.reduce((a, x) => a + x * 1.55, 0);
