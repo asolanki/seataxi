@@ -14,6 +14,7 @@
     "drive": "tsx scripts/drive/drive.ts",
     "storefronts": "tsx scripts/storefronts.ts",
     "storefronts:svg": "tsx scripts/storefront-svg.ts",
+    "facades": "tsx scripts/facades.ts",
     "roads:check": "tsx scripts/check/roads.ts",
     "world:check": "tsx scripts/check/world.ts",
     "budgets:check": "tsx scripts/check/budgets.ts",

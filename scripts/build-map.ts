@@ -41,6 +41,7 @@ import { BUILDINGS_FILE, BuildingIndex, decodeBuildings, ringCentroid } from './
 import { buildCoreFreewayBarriers, buildEdgeBarricades, buildRoads, buildStreetMesh, carveRoads, closeSidewalks, exportStreets, freewayRoads, groundBridges, moveRoadbeds, parkRings, placeFurniture, roadRoughness, SegmentIndex, sinkCoveredFreeway, spanCovers, type Road } from './lib/streets.ts';
 import { buildPassages, buildPiers, buildPortals, buildTrusses, buildTubes, raiseLids } from './lib/structures.ts';
 import { buildBuildings, collectFootprints, footprintRaster, NEIGHBORHOODS, placeTrees, residentialLand, SHOPFRONT_AREA, StreetPoints, type ResidentialLand } from './lib/city.ts';
+import { loadFacades, splitOutlines } from './lib/facades.ts';
 import { buildLandmarks, LANDMARK_BUILDING_NAMES, northSites, PARK_LANDMARK_WAYS, RESERVOIR_WAY, type ParkLandmarks, type PikeCorner, type PoolRing } from './lib/landmarks.ts';
 import { trollReady } from './lib/troll.ts';
 import { dicksAprons, dicksLotMarks, dicksSites } from './lib/dicks.ts';
@@ -887,7 +888,7 @@ async function main() {
     for (const [px, pz] of ring) { x += px; z += pz; }
     return sampleGrid(terrain, x / ring.length, z / ring.length) <= LAKE_LEVEL - 0.5;
   };
-  const outlines = poolOutlines.filter((f) => {
+  let outlines = poolOutlines.filter((f) => {
     if (isFloatingStructure(f.tags) && centroidOnWater(f.outer)) {
       floating.push({ id: f.id, ring: f.outer, tags: f.tags });
       floatRings.push(f.outer);
@@ -923,6 +924,14 @@ async function main() {
       if (f.data) matched++;
     }
   }
+  // Facade zones (scripts/lib/facades.ts): outlines cut into their buildings along parcel lines, and
+  // each building's facade record (scripts/data/facades/).
+  const facades = loadFacades();
+  if (facades.problems.length) throw new Error(`scripts/data/facades/:\n  ${facades.problems.join('\n  ')}`);
+  const facadeSplit = splitOutlines(outlines, facades.zones, project, (f) => parts.some((p) => pointInRing(...ringCentroid(p.outer), f.outer)));
+  outlines = facadeSplit.outlines;
+  const facadeReport = facadeSplit.report;
+  console.log(`facades: ${facades.zones.length} zones, ${facadeReport.outlines} outlines, ${facadeReport.split} cut into ${facadeReport.pieces} buildings by parcel, ${facadeReport.recorded} recorded`);
   // Commercial-zone storefronts (scripts/lib/storefronts.ts): every named business on its own
   // frontage, its sign, awning and shopfront from its zone's look records (scripts/data/storefronts/).
   const looks = loadZones();
@@ -940,7 +949,7 @@ async function main() {
     new Set(fronts.frontages.map((f) => f.run.host)), wallColoursOf(fronts.frontages, looks.records),
   );
   const glyphAtlas = buildGlyphAtlas();
-  const kit = drawStorefronts(buildings.mesh, fronts.frontages, looks.records, glyphAtlas, terrain, buildings.hosts);
+  const kit = drawStorefronts(buildings.mesh, fronts.frontages, looks.records, glyphAtlas, terrain, buildings.hosts, buildings.grounds);
   // Lettering rides in the tile holding the middle of its line; traced fields in their tile's art page.
   const artPages = pageArt(buildings.mesh, kit.layers, kit.artVerts, tileKey);
   const tileRuns = new Map<string, LetterRun[]>();
