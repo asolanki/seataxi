@@ -26,6 +26,7 @@ import { Juice } from './juice';
 import { ResultsScreen } from './results';
 import { FlyCam } from './flycam';
 import { WATER_LEVEL } from './water';
+import { swamped } from './waterline';
 import { Surroundings } from './surroundings';
 import { MonorailTrains } from './monorail';
 import { Ferries } from './ferries';
@@ -1093,32 +1094,96 @@ const fly = FLY_ENABLED
     groundAt: (x, z) => Math.max(world.terrain.heightAt(x, z), WATER_LEVEL),
   })
   : null;
+/** The heading along the street through node `id` closest to `yaw`: every hop touching it, either way (a one-way street's way in counts too). */
+function roadHeading(id: number, yaw: number): number {
+  const { pos, first, next, count } = graph;
+  const n = id * 3;
+  let heading = yaw;
+  let best = -Infinity;
+  for (let a = 0; a < count; a++) {
+    for (let e = first[a]; e < first[a + 1]; e++) {
+      const other = a === id ? next[e] : next[e] === id ? a : -1;
+      if (other < 0) continue;
+      const dx = pos[other * 3] - pos[n];
+      const dz = pos[other * 3 + 2] - pos[n + 2];
+      const along = (dx * Math.sin(yaw) + dz * Math.cos(yaw)) / (Math.hypot(dx, dz) || 1);
+      if (along > best) { best = along; heading = Math.atan2(dx, dz); }
+    }
+  }
+  return heading;
+}
 if (fly) {
   // T: put the taxi on the nearest drivable street under the camera, pointed along that street
   // (whichever way is closer to where you look). The stream hold keeps it parked until that
   // street's tiles and colliders are resident.
   fly.onDrop = (x, z, yaw) => {
-    const { pos, first, next, count } = graph;
     const id = router.nearest(x, z);
-    const n = id * 3;
-    let heading = yaw;
-    let best = -Infinity;
-    // Every hop touching the node, either way (a one-way street's way in counts too).
-    for (let a = 0; a < count; a++) {
-      for (let e = first[a]; e < first[a + 1]; e++) {
-        const other = a === id ? next[e] : next[e] === id ? a : -1;
-        if (other < 0) continue;
-        const dx = pos[other * 3] - pos[n];
-        const dz = pos[other * 3 + 2] - pos[n + 2];
-        const along = (dx * Math.sin(yaw) + dz * Math.cos(yaw)) / (Math.hypot(dx, dz) || 1);
-        if (along > best) { best = along; heading = Math.atan2(dx, dz); }
-      }
-    }
-    car.body.setTranslation({ x: pos[n], y: pos[n + 1] + 1.2, z: pos[n + 2] }, true);
-    car.body.setRotation(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), heading), true);
-    car.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
-    car.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+    placeCar(graph.pos[id * 3], graph.pos[id * 3 + 1], graph.pos[id * 3 + 2], roadHeading(id, yaw));
   };
+}
+
+// Water has no collider: the sensor here notices a taxi in the bay or a lake (the map build's
+// water marks in each stream tile, src/waterline.ts), lets it wallow a moment with a splash, and
+// tows it to the nearest street on dry ground, on the shift's damage bill.
+/** Seconds the taxi wallows before the tow truck's hook. */
+const DUNK_SECONDS = 1.2;
+/** While it wallows: the fastest it sinks (m/s) and the share of its speed each physics step keeps. */
+const DUNK_SINK = 0.6;
+const DUNK_DRAG = 0.9;
+/** A tow sets the taxi down on a street node on the ground (within this of the terrain, m), not on a deck over the water. */
+const TOW_GROUND = 1.5;
+/** Nodes this fast (m/s typical) are freeways and ramps: the truck leaves you on a street. */
+const TOW_SPEED_MAX = 15;
+let dunk: { water: 'bay' | 'lake'; time: number } | null = null;
+/** Each physics step: is the taxi in the water now? Then splash. */
+function senseWater() {
+  const p = car.body.translation();
+  const surface = world.terrain.waterAt(p.x, p.z);
+  if (!swamped(surface, world.terrain.heightAt(p.x, p.z), p.y)) return;
+  const water = surface === WATER_LEVEL ? 'bay' : 'lake';
+  dunk = { water, time: 0 };
+  track('tow', { ...whereTaxi(), water });
+  juice.pop('SPLASH!', car.mesh.position, '#5ec8ff');
+  juice.kick(0.6);
+  audio.impact(0.7, 'land');
+  input.rumble(0.8, 300);
+}
+/** While it wallows: drag, a slow sink, then the tow. */
+function wallow(dt: number) {
+  const d = dunk!;
+  const v = car.body.linvel();
+  car.body.setLinvel({ x: v.x * DUNK_DRAG, y: Math.max(v.y * DUNK_DRAG, -DUNK_SINK), z: v.z * DUNK_DRAG }, true);
+  const w = car.body.angvel();
+  car.body.setAngvel({ x: w.x * DUNK_DRAG, y: w.y * DUNK_DRAG, z: w.z * DUNK_DRAG }, true);
+  d.time += dt;
+  if (d.time < DUNK_SECONDS) return;
+  dunk = null;
+  const p = car.body.translation();
+  const id = towNode(p.x, p.z);
+  const n = id * 3;
+  const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(car.mesh.quaternion);
+  car.placeAt(graph.pos[n], graph.pos[n + 1], graph.pos[n + 2], roadHeading(id, Math.atan2(fwd.x, fwd.z)));
+  car.mesh.position.set(graph.pos[n], graph.pos[n + 1] + 1.2, graph.pos[n + 2]);
+  stunts.noteReset();
+  const fee = game.tow(d.water);
+  const what = d.water === 'bay' ? 'out of the bay' : 'out of the lake';
+  if (fee) moneyFeed.ledger.add({ key: 'tow', amount: -fee, reason: 'Tow · water ingress', detail: `${what} · billed at shift end` });
+  else moneyFeed.ledger.add({ key: 'tow', amount: 0, tone: 'note', reason: 'Tow · water ingress', detail: `${what} · off shift: no charge` });
+  audio.chime('disengage');
+}
+/** The nearest street node on dry ground that isn't a freeway or ramp; the nearest node of any kind if none. */
+function towNode(x: number, z: number): number {
+  const { pos, speed, count } = graph;
+  let best = -1, distance = Infinity;
+  for (let i = 0; i < count; i++) {
+    const d = (pos[i * 3] - x) ** 2 + (pos[i * 3 + 2] - z) ** 2;
+    if (d >= distance || speed[i] > TOW_SPEED_MAX) continue;
+    const nx = pos[i * 3], ny = pos[i * 3 + 1], nz = pos[i * 3 + 2];
+    const g = world.terrain.heightAt(nx, nz);
+    if (Math.abs(ny - g) > TOW_GROUND || world.terrain.waterAt(nx, nz) > g) continue;
+    best = i; distance = d;
+  }
+  return best >= 0 ? best : router.nearest(x, z);
 }
 if (FLY_ENABLED) {
   /** Career test hooks (?debug): move the file's contribution, and script a shift to the statement. */
@@ -1185,6 +1250,11 @@ renderer.setAnimationLoop((now) => {
       car.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
       car.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
     }
+    // In the water the controls do nothing: the tow truck is on its way.
+    if (dunk) {
+      drive.throttle = 0; drive.brake = 0; drive.steer = 0;
+      drive.handbrake = false; drive.boost = false; drive.reset = false;
+    }
     drive.boost = override.gate(drive.boost && game.phase !== 'ended', STEP);
     if (drive.reset) {
       // Reset costs shift time (and, aboard, rider comfort) and voids any shortcut under way.
@@ -1201,6 +1271,8 @@ renderer.setAnimationLoop((now) => {
     }
     car.step(STEP, drive);
     stepPhysics();
+    if (dunk) wallow(STEP);
+    else if (!flying && !streamHold) senseWater();
     accumulator -= STEP;
   }
   if (lap) {

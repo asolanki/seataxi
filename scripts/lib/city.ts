@@ -969,8 +969,6 @@ const PART_SLIVER = 3;
 const OUTLINE_INSET = 0.25;
 /** Most a building:part steps in from its footprint and up from its top (see extrude). */
 const PART_SEPARATION = 0.08;
-/** A raised part counts as supported by a volume whose top is within this of its base. */
-const SUPPORT_TOLERANCE = 2;
 
 /** A footprint resolved to world heights, ready to extrude. */
 export interface Solid {
@@ -1162,7 +1160,11 @@ export function planSolids(
       }
     }
   }
-  /** Top of the highest volume under the draft's base (centroid or any corner), or null if none. */
+  /**
+   * What holds the draft's base up, at its centroid or any corner: the highest roof at or under the
+   * base (`roof`, null if none), and whether some volume runs up through the base level instead
+   * (a core the part wraps).
+   */
   const restingOn = (d: Draft) => {
     const base = d.ref + d.minHeight;
     const [cx, cz] = centroid(d.f.outer);
@@ -1172,26 +1174,30 @@ export function planSolids(
       const t = Math.min(0.5, len / 2) / len;
       return [x + (cx - x) * t, z + (cz - z) * t];
     })];
-    let best: number | null = null;
+    let roof: number | null = null;
+    let through = false;
     for (const [x, z] of probes) {
       for (const q of buckets.get(`${Math.floor(x / size)},${Math.floor(z / size)}`) ?? []) {
         if (q === d || q.ref + q.minHeight >= base - 0.5 || !insideFootprint(x, z, q.f)) continue;
-        best = Math.max(best ?? -Infinity, Math.min(base, q.ref + q.height));
+        const top = q.ref + q.height;
+        if (top <= base + 0.5) roof = Math.max(roof ?? -Infinity, Math.min(base, top));
+        else through = true;
       }
     }
-    return best;
+    return { roof, through };
   };
 
   const solids: Solid[] = [];
   for (const d of drafts) {
     const { streets, ceiling } = d;
     // Outlines keep their min_height as tagged, as do canopies, bridges and anything over a street.
-    // A raised part rests on whatever is under it (stacked parts whose tags leave a gap close it)
-    // and comes down to the ground when nothing is.
+    // A raised part comes down onto the highest roof under it (stacked sections whose tags leave a
+    // storey's gap between them close it, even where a core runs up through both), stays where a
+    // core alone holds it, and comes down to the ground when nothing is under it.
     let base = d.minHeight > 0 ? d.ref + d.minHeight : null;
     if (base !== null && !d.canopy && !d.spans && !streets && d.f.tags['building:part']) {
-      const rest = restingOn(d);
-      base = rest === null ? null : base - rest > SUPPORT_TOLERANCE ? rest : base;
+      const { roof, through } = restingOn(d);
+      base = roof !== null ? roof : through ? base : null;
     }
     const overhead = base !== null || (d.spans && streets !== null);
     const top = d.ref + d.height - (d.underParts ? OUTLINE_INSET : 0);

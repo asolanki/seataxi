@@ -496,6 +496,7 @@ export function buildRoutes(roads: Road[], osm: OsmData, spawn: { x: number; z: 
   const speed: number[] = [];
   const shared = new Map<number, number>();
   const pickupNodes = new Set<number>();
+  const rampNodes = new Set<number>();
   /** The named streets through each pickup node, so a home can stand on its own street. */
   const nodeStreets = new Map<number, string[]>();
   const addNode = (x: number, y: number, z: number, typical: number) => {
@@ -531,8 +532,9 @@ export function buildRoutes(roads: Road[], osm: OsmData, spawn: { x: number; z: 
       } else {
         speed[id] = Math.max(speed[id], typical);
       }
-      // Riders never wait on a freeway or a bridge, and never on a ramp.
-      if (!road.bridge && road.name && !freeway && !ramp) {
+      // Riders never wait on a freeway or a bridge, and never on a ramp (nor where one meets the street).
+      if (freeway || ramp) rampNodes.add(id);
+      else if (!road.bridge && road.name) {
         pickupNodes.add(id);
         const streets = nodeStreets.get(id);
         if (!streets) nodeStreets.set(id, [road.name]);
@@ -545,6 +547,7 @@ export function buildRoutes(roads: Road[], osm: OsmData, spawn: { x: number; z: 
       previous = id;
     }
   }
+  for (const id of rampNodes) pickupNodes.delete(id);
   const coreNodes = graph.nodes.length;
   // Region junctions are shared OSM nodes: same plan position, same deck. A lower deck of the
   // Ship Canal express lanes sits within STACK_GAP metres below the mainline, so height splits them.

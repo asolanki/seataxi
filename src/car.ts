@@ -1131,6 +1131,14 @@ export class Car {
     if (this.stuckTimer > STUCK_RESET_TIME) this.respawn();
   }
 
+  /** Set the taxi down at (x, y, z) heading `yaw`, at rest; it becomes the safe spot a later respawn returns to. */
+  placeAt(x: number, y: number, z: number, yaw: number) {
+    this.safe.position.set(x, y, z);
+    this.safe.yaw = yaw;
+    this.safeTimer = 0;
+    this.respawn();
+  }
+
   private respawn() {
     const p = this.safe.position;
     this.ray.origin = { x: p.x, y: p.y + 3, z: p.z };

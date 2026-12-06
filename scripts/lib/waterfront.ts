@@ -12,6 +12,8 @@ import { CELL, COLS, ROWS, LAKE_LEVEL, SEABED, X0, Z0, MeshData, hash01, pointIn
 
 /** The seawall's stretch of shoreline, in map meters (Pier 70 at Broad St to S Washington St). */
 const ZONE = { x0: -1180, x1: -150, z0: 220, z1: 1400 };
+/** On the central waterfront: the seawall's stretch, where the public piers and Colman Dock stand. */
+export const centralWaterfront = (x: number, z: number) => x >= ZONE.x0 && x <= ZONE.x1 && z >= ZONE.z0 && z <= ZONE.z1;
 /** Promenade / Alaskan Way level (measured from the carved streets along the waterfront). */
 export const PROMENADE = 4.8;
 /**
@@ -40,7 +42,7 @@ interface Seg { ax: number; az: number; bx: number; bz: number; nx: number; nz: 
  * to `decks`, which is collidable. Returns the wall length in meters.
  */
 export function buildSeawall(terrain: Float32Array, ways: OsmWay[], nodes: Map<number, [number, number]>, decks: MeshData, piers: Ring[]): number {
-  const inZone = (x: number, z: number) => x >= ZONE.x0 && x <= ZONE.x1 && z >= ZONE.z0 && z <= ZONE.z1;
+  const inZone = centralWaterfront;
   const segs: Seg[] = [];
   for (const w of ways) {
     if (w.tags.natural !== 'coastline') continue;

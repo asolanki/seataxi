@@ -103,6 +103,8 @@ interface TileHeader {
   holes?: number[];
   /** With holes: the ground's collision mesh, built at map build in place of the heightfield. */
   groundCollision?: BufferView;
+  /** Where water stands over the ground: the water sensor's crop (WaterCrop). */
+  water?: CropView & { levels: number[] };
   /** Storefront lettering as glyph runs (src/lettering.ts). */
   letters?: LetterRunsView;
   /** The tile's traced-sign fields, one byte per texel, for its own building material. */
@@ -166,6 +168,18 @@ export interface HeightCrop {
    * would close the bore): one byte per quad of the geometry rect, (cols-3) x (rows-3), or none.
    */
   holes?: Uint8Array;
+  /** Where water stands over the ground (scripts/lib/watertable.ts), for the water sensor; none on a dry tile. */
+  water?: WaterCrop;
+}
+
+/** One byte per 2 m cell over the geometry rect: 0 dry, else 1 + the index in `levels` of the surface (m). */
+export interface WaterCrop {
+  data: Uint8Array;
+  cols: number;
+  rows: number;
+  x0: number;
+  z0: number;
+  levels: number[];
 }
 
 /** A tile's own ground class raster over its geometry rect. */
@@ -211,6 +225,11 @@ export interface HeightSampler {
    * start from the same heightfield.
    */
   heightAt(x: number, z: number): number;
+  /**
+   * The water surface standing over (x, z) (the bay, a lake), or -Infinity: from the resident
+   * tile's water marks, so off the resident tiles it is always dry.
+   */
+  waterAt(x: number, z: number): number;
 }
 
 export interface StreamMapMeta {
@@ -336,7 +355,9 @@ export function decodeTileHeights(opened: OpenedTile): HeightCrop | undefined {
     holes = new Uint8Array((view.cols - 3) * (view.rows - 3));
     for (const cell of opened.header.holes) holes[cell] = 1;
   }
-  return { q, cols: view.cols, rows: view.rows, x0: view.x0, z0: view.z0, holes };
+  const w = opened.header.water;
+  const water = w ? { data: viewOf<Uint8Array>(opened.buffer, opened.base, w), cols: w.cols, rows: w.rows, x0: w.x0, z0: w.z0, levels: w.levels } : undefined;
+  return { q, cols: view.cols, rows: view.rows, x0: view.x0, z0: view.z0, holes, water };
 }
 
 export function decodeTileGround(opened: OpenedTile): GroundCrop | undefined {
@@ -1169,6 +1190,23 @@ export class StreamWorld implements HeightSampler {
       }
     }
     return sampleCoarse(this.map.coarse, this.coarseHeights, x, z);
+  }
+
+  waterAt(x: number, z: number): number {
+    const { cols, rows, cell, x0, z0 } = this.map.terrain;
+    const fc = Math.floor((x - x0) / cell);
+    const fr = Math.floor((z - z0) / cell);
+    if (fc < 0 || fc >= cols || fr < 0 || fr >= rows) return -Infinity;
+    const ti = this.colTile[fc];
+    const tj = this.rowTile[fr];
+    if (ti === NO_TILE || tj === NO_TILE) return -Infinity;
+    const w = this.crops.get(tileTerrainKey(ti, tj))?.water;
+    if (!w) return -Infinity;
+    const c = Math.round((x - w.x0) / cell);
+    const r = Math.round((z - w.z0) / cell);
+    if (c < 0 || c >= w.cols || r < 0 || r >= w.rows) return -Infinity;
+    const k = w.data[r * w.cols + c];
+    return k ? w.levels[k - 1] : -Infinity;
   }
 
   /**

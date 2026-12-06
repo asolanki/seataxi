@@ -29,6 +29,9 @@ export interface MapTile {
     collision?: BufferView;
     groundCollision?: BufferView;
     heights?: TileSection & { cols: number; rows: number; x0: number; z0: number };
+    water?: TileSection & { cols: number; rows: number; x0: number; z0: number; levels: number[] };
+    ground?: TileSection & { cols: number; rows: number; x0: number; z0: number };
+    field?: TileSection & { cols: number; rows: number };
   };
   buffer: ArrayBuffer;
   /** First byte of the section data (4-byte aligned after the header). */
@@ -280,6 +283,50 @@ export function terrainGrid(map: ShippedMap): TerrainGrid {
       const i = r * cols + c;
       return (h[i] * (1 - tx) + h[i + 1] * tx) * (1 - tz) + (h[i + cols] * (1 - tx) + h[i + cols + 1] * tx) * tz;
     },
+  };
+}
+
+/** The water sensor's marks (scripts/lib/watertable.ts) from every tile: the surface standing over (x, z), or -Infinity. */
+export function waterMarks(map: ShippedMap): (x: number, z: number) => number {
+  const { cell } = map.meta.terrain;
+  const crops: { data: Uint8Array; cols: number; rows: number; x0: number; z0: number; levels: number[] }[] = [];
+  for (const meta of map.meta.tiles.list) {
+    const tile = map.tile(meta);
+    const view = tile.header.water;
+    if (view) crops.push({ data: map.section<Uint8Array>(tile, view), cols: view.cols, rows: view.rows, x0: view.x0, z0: view.z0, levels: view.levels });
+  }
+  return (x, z) => {
+    for (const w of crops) {
+      const c = Math.round((x - w.x0) / cell);
+      const r = Math.round((z - w.z0) / cell);
+      if (c < 0 || c >= w.cols || r < 0 || r >= w.rows) continue;
+      const k = w.data[r * w.cols + c];
+      if (k) return w.levels[k - 1];
+    }
+    return -Infinity;
+  };
+}
+
+/**
+ * The drawn roadway's edge distance (m, negative on the asphalt) from every tile's street field
+ * (scripts/lib/streets.ts StreetField, red channel), at the nearest 2 m cell; NaN off the tiles.
+ * It saturates at ±6.35 m.
+ */
+export function roadwayEdge(map: ShippedMap): (x: number, z: number) => number {
+  const { cell } = map.meta.terrain;
+  const crops: { data: Uint8Array; cols: number; rows: number; x0: number; z0: number }[] = [];
+  for (const meta of map.meta.tiles.list) {
+    const tile = map.tile(meta);
+    const { field, ground } = tile.header;
+    if (field && ground) crops.push({ data: map.section<Uint8Array>(tile, field), cols: field.cols, rows: field.rows, x0: ground.x0, z0: ground.z0 });
+  }
+  return (x, z) => {
+    for (const f of crops) {
+      const c = Math.round((x - f.x0) / cell);
+      const r = Math.round((z - f.z0) / cell);
+      if (c >= 0 && c < f.cols && r >= 0 && r < f.rows) return (f.data[(r * f.cols + c) * 4] - 128) * 0.05;
+    }
+    return NaN;
   };
 }
 

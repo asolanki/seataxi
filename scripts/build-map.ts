@@ -48,6 +48,7 @@ import { buildRoutes, poiSigns } from './lib/routes.ts';
 import { buildParks } from './lib/parks.ts';
 import { Prop } from './lib/parktypes.ts';
 import { buildHouseboats, buildSeawall, isFloatingStructure, PROMENADE } from './lib/waterfront.ts';
+import { waterTable, type WaterTable } from './lib/watertable.ts';
 import { buildFarField, FAR_CACHE_FILES, type FarBlock, type FarLayer } from './lib/farfield.ts';
 import { buildRegion, REG_X0, REG_X1, REG_Z0, REG_Z1, type RegionBuild } from './lib/highways.ts';
 import { buildVectorMap, type VectorField, type VectorMapInput } from './lib/mapvector.ts';
@@ -271,6 +272,11 @@ interface TileHeader {
   ground?: Section & { cols: number; rows: number; x0: number; z0: number };
   /** Crop cells cut out of the chunk and its collider (the region's I-90 tunnel mouths). */
   holes?: number[];
+  /**
+   * Where water stands over the ground (watertable.ts), one byte per 2 m cell over the crop: 0 dry,
+   * else 1 + the index in `levels` of its surface (m). Only tiles with water carry it.
+   */
+  water?: Section & { cols: number; rows: number; x0: number; z0: number; levels: number[] };
   /**
    * With holes, the tile's ground collision mesh in place of a heightfield (which cannot leave a
    * cell out): COLLISION_WORDS Int32 per trimesh collider, like `collision`.
@@ -642,6 +648,7 @@ function packTile(
   runs: LetterRun[] | undefined,
   art: ArtPage | undefined,
   scenery: SceneryCell[] | undefined,
+  water: WaterTable,
 ): { payload: Buffer; collisionBytes: number; letterBytes: number } {
   const writer = new BinWriter();
   const header: TileHeader = { id, x: i * TILE, z: j * TILE, layers: {} };
@@ -707,6 +714,15 @@ function packTile(
       classes.set(ground.subarray((r0 + r) * COLS + c0, (r0 + r) * COLS + c0 + cols), r * cols);
     }
     header.ground = { ...writer.add('ground', classes), cols, rows, x0: crop.x, z0: crop.z };
+    // The water sensor's crop, on the ground class's cells.
+    const wet = new Uint8Array(cols * rows);
+    let any = false;
+    for (let r = 0; r < rows; r++) {
+      const row = water.cells.subarray((r0 + r) * COLS + c0, (r0 + r) * COLS + c0 + cols);
+      wet.set(row, r * cols);
+      any ||= row.some((v) => v > 0);
+    }
+    if (any) header.water = { ...writer.add('water', wet), cols, rows, x0: crop.x, z0: crop.z, levels: water.levels };
     // Cells cut out under the region's I-90 tunnel mouths (i90cut.ts), indexed over the crop's
     // (cols - 1) x (rows - 1) cells: the runtime leaves them out of the chunk, and its ground
     // collides as the mesh built here instead of a heightfield.
@@ -1260,11 +1276,15 @@ async function main() {
   let letterRaw = 0;
   let letterGz = 0;
   let artGz = 0;
+  // The water sensor's marks (watertable.ts): the bay wherever the ground is under sea level, the
+  // lake-level water in its rings (Lake Union, Portage Bay, the ship canal and the region's lakes).
+  const water = waterTable(terrain, [{ level: MAP_WATER_LEVEL, rings: [] }, { level: LAKE_LEVEL, rings: allLakes }]);
+  console.log(`water table: ${water.cells.reduce((n, v) => n + (v ? 1 : 0), 0)} wet 2 m cells at ${water.levels.join(', ')} m`);
   for (const [i, j] of cellsSorted) {
     const id = `x${i}z${j}`;
     const runs = tileRuns.get(`${i},${j}`);
     const art = artPages.get(`${i},${j}`);
-    const { payload, collisionBytes, letterBytes } = packTile(id, i, j, layerPacks, corePieces.get(`${i},${j}`), streetField, heights, { y0, yScale }, ground, i90?.holes ?? null, runs, art, scenery.get(`${i},${j}`));
+    const { payload, collisionBytes, letterBytes } = packTile(id, i, j, layerPacks, corePieces.get(`${i},${j}`), streetField, heights, { y0, yScale }, ground, i90?.holes ?? null, runs, art, scenery.get(`${i},${j}`), water);
     tileCollisionBytes += collisionBytes;
     if (runs || art) {
       // What lettering and traced art cost this tile on the wire, gzipped on their own.
