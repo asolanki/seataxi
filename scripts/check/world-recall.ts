@@ -23,6 +23,8 @@ interface Case {
   radius: number;
   /** Findings that must appear (default 1). */
   min?: number;
+  /** Needs data/cache/buildings.bin. */
+  lidar?: boolean;
   run(world: World): Promise<Finding[]> | Finding[];
 }
 
@@ -104,6 +106,20 @@ const CASES: Case[] = [
         }
         const lift = low + 0.32 - bottom;
         for (const v of verts) mesh.pos[v * 3 + 1] += lift;
+      });
+      return checkBuildings(world);
+    },
+  },
+  {
+    check: 'buildings', kind: 'lidar-height', what: "1221 Minor Ave at the 5-storey guess (18.7 m over its ground) the lidar sees as 10", source: '988d06a (BUILDING_LOOKS: 10 levels)', lidar: true,
+    at: () => MINOR_AVE, radius: 40,
+    run(world) {
+      editBuilding(world, MINOR_AVE.x, MINOR_AVE.z, (mesh, verts) => {
+        // The guess: 18.7 m over its mean ground (96.52 then); everything above that height comes down to it.
+        const roof = 96.52 + 18.7;
+        let top = -Infinity;
+        for (const v of verts) top = Math.max(top, mesh.pos[v * 3 + 1]);
+        for (const v of verts) if (mesh.pos[v * 3 + 1] > roof) mesh.pos[v * 3 + 1] = roof + (mesh.pos[v * 3 + 1] - top) * 0.01;
       });
       return checkBuildings(world);
     },
@@ -204,7 +220,7 @@ export async function runRecall(base: World, only?: string[]): Promise<number> {
   console.log('\nrecall: each historical defect put back, and whether its check finds it\n');
   const rows: string[] = [];
   let missed = 0;
-  const cases = CASES.filter((c) => !only || only.includes(c.check));
+  const cases = CASES.filter((c) => (!only || only.includes(c.check)) && (!c.lidar || base.buildingsBin));
   for (const c of cases) {
     const clean = loadWorld(base.map, base.buildingsBin);
     const spot = c.at(clean);

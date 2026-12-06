@@ -37,6 +37,9 @@ const { values: args } = parseArgs({
   },
 });
 
+/** Findings this close to the core terrain's edge (m) are dropped. */
+const EDGE = 15;
+
 export const SECTIONS = {
   buildings: { kinds: BUILDING_KINDS, run: (w: World) => checkBuildings(w) },
   props: { kinds: PROP_KINDS, run: (w: World) => checkProps(w) },
@@ -45,8 +48,7 @@ export const SECTIONS = {
 };
 type Section = keyof typeof SECTIONS;
 
-const t0 = performance.now();
-const seconds = () => ((performance.now() - t0) / 1000).toFixed(1);
+const seconds = () => process.uptime().toFixed(1);
 const map = openMap(args.map);
 const lidar = existsSync(args['buildings-bin']) ? args['buildings-bin'] : undefined;
 const world = loadWorld(map, lidar);
@@ -70,6 +72,9 @@ if (args.recall) {
     findings.push(...found);
   }
   if (near) findings = findings.filter((f) => Math.hypot(f.x - near[0], f.z - near[1]) <= near[2]);
+  // The core terrain's edge: half-built blocks and roads cut by the map's boundary (as roads:check drops them).
+  const { x0, z0, cols, rows, cell } = world.terrain;
+  findings = findings.filter((f) => Math.min(f.x - x0, x0 + (cols - 1) * cell - f.x, f.z - z0, z0 + (rows - 1) * cell - f.z) > EDGE);
   const rank = (f: Finding) => SEVERITIES.indexOf(f.severity) * 1e6 + Math.abs(f.value);
   findings.sort((a, b) => a.section.localeCompare(b.section) || a.kind.localeCompare(b.kind) || rank(b) - rank(a));
   const line = (f: Finding) =>

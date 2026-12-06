@@ -22,13 +22,15 @@ const FLOAT_LIMITS = [0.25, 1, 3];
 const BURY_DEPTH = 0.3;
 const BURY_SHARES = [0.5, 0.8, 0.99];
 /** A grounded wall standing this far inside a roadway's edge (m), or inside a sidewalk's. */
-const LANE_LIMITS = [0.5, 1.5, 3];
-const WALK_LIMITS = [0.3, 0.8, 1.5];
-/** Walkers keep this far inside a sidewalk's outer edge (src/streetlife.ts WALK_EDGE_PAD). */
-const WALK_EDGE_PAD = 0.5;
+const LANE_LIMITS = [1, 2, 3];
+/** How far past the inner edge of the band walkers keep to (src/streetlife.ts WALK_EDGE_MIN) a wall stands (m): every walker passes through it; most of the sidewalk; at the kerb. */
+const WALK_EDGE_MIN = 1.7;
+const WALK_LIMITS = [0, 0.8, 1.5];
 /** A roof this far off the lidar's roof band (m, and as a share of the lidar height), each level doubling. */
-const LIDAR_MIN = 4;
-const LIDAR_SHARE = 0.3;
+const LIDAR_MIN = 6;
+const LIDAR_SHARE = 0.25;
+/** A lidar building this short (m) under a taller game roof is not compared (see lidarHeights). */
+const LIDAR_SMALL = 10;
 /** A lettering em past these (m) is oversized: the #51 bug wrapped -0.06 m into 65 m. */
 const EM_LIMITS = [1.6, 4, 12];
 /** A sign faces a street when a drivable or walked street's centreline lies within this far in front of it (m). */
@@ -139,19 +141,19 @@ export function checkBuildings(world: World, letterEdit?: LetterEdit): Finding[]
             const depth = hit.line.half - hit.d;
             if (depth > lane) { lane = depth; lx = s.x; lz = s.z; laneRoad = hit.line.name || hit.line.kind; }
           }
-          // The band walkers keep to (src/streetlife.ts latMagnitude): a wall in it is walked through.
-          for (const hit of world.walks.near(s.x, s.z, (l) => l.half + l.sidewalk - WALK_EDGE_PAD)) {
+          // Across the whole band walkers keep to (src/streetlife.ts latMagnitude): every one walks through it.
+          for (const hit of world.walks.near(s.x, s.z, (l) => l.half + WALK_EDGE_MIN)) {
             if (hit.d < hit.line.half) continue;
             const ry = Number.isNaN(hit.y) ? g : hit.y;
             if (ry < s.y - 0.5 || ry > s.y + w.height) continue;
-            const depth = hit.line.half + hit.line.sidewalk - WALK_EDGE_PAD - hit.d;
+            const depth = hit.line.half + WALK_EDGE_MIN - hit.d;
             if (depth > walk) { walk = depth; sx = s.x; sz = s.z; walkRoad = hit.line.name || hit.line.kind; }
           }
         }
         const laneSev = severityOf(lane, LANE_LIMITS);
         if (laneSev) found.push({ section: 'buildings', kind: 'in-lane', severity: laneSev, name: laneRoad, x: lx, z: lz, value: lane, unit: 'm', detail: `wall stands ${lane.toFixed(1)} m inside the roadway of ${laneRoad}` });
         const walkSev = severityOf(walk, WALK_LIMITS);
-        if (walkSev && !laneSev) found.push({ section: 'buildings', kind: 'on-sidewalk', severity: walkSev, name: walkRoad, x: sx, z: sz, value: walk, unit: 'm', detail: `wall stands ${walk.toFixed(1)} m into the band people walk on ${walkRoad}` });
+        if (walkSev && !laneSev) found.push({ section: 'buildings', kind: 'on-sidewalk', severity: walkSev, name: walkRoad, x: sx, z: sz, value: walk, unit: 'm', detail: `wall stands across the walk on ${walkRoad}, ${walk.toFixed(1)} m inside its inner edge` });
       });
       found.push(...floatingRings(world, feet, surfaces), ...buriedRings(world, tops));
     }
@@ -204,10 +206,12 @@ function floatingRings(world: World, feet: Foot[], surfaces: SurfaceGrid): Findi
     if (ring.some((f) => f.onMesh || f.span)) continue;
     const gaps = ring.filter((f) => f.gap >= FLOAT_LIMITS[0]);
     if (gaps.length * SAMPLE < 1 || heldInside(ring, surfaces)) continue;
-    const worst = gaps.reduce((a, b) => (b.gap > a.gap ? b : a));
+    // Its smallest gap: the whole stretch hangs at least this high (the largest is often an overhang's drop to the street).
+    const least = gaps.reduce((a, b) => (b.gap < a.gap ? b : a));
+    const most = Math.max(...gaps.map((f) => f.gap));
     out.push({
-      section: 'buildings', kind: 'floating', severity: severityOf(worst.gap, FLOAT_LIMITS)!, name: world.nearName(worst.x, worst.z), x: worst.x, y: worst.y, z: worst.z, value: worst.gap, unit: 'm',
-      detail: `wall foot ${worst.gap.toFixed(2)} m over what is under it along ${gaps.length * SAMPLE} of ${ring.length * SAMPLE} m`,
+      section: 'buildings', kind: 'floating', severity: severityOf(least.gap, FLOAT_LIMITS)!, name: world.nearName(least.x, least.z), x: least.x, y: least.y, z: least.z, value: least.gap, unit: 'm',
+      detail: `wall foot ${least.gap.toFixed(2)}-${most.toFixed(1)} m over what is under it along ${gaps.length * SAMPLE} of ${ring.length * SAMPLE} m`,
     });
   }
   return out;
@@ -262,8 +266,9 @@ function rings<T extends { x: number; y: number; z: number }>(feet: T[]): T[][] 
 }
 
 /**
- * Another solid passes through the ring's own span somewhere under its roof: a cap or a crown
- * wrapped round a tower's top, or an outline drawn around its parts.
+ * Another solid holds the ring up from inside: it passes through the ring's span under its roof
+ * (a cap or a crown wrapped round a tower's top, an outline drawn around its parts), or a lower
+ * section's top edge runs under its foot (a stacked tower's section overhanging the one below).
  */
 function heldInside(ring: Foot[], surfaces: SurfaceGrid): boolean {
   let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
@@ -274,8 +279,10 @@ function heldInside(ring: Foot[], surfaces: SurfaceGrid): boolean {
   for (let z = z0 + step / 2; z < z1; z += step) {
     for (let x = x0 + step / 2; x < x1; x += step) {
       const hs = surfaces.heights(x, z);
-      // Under its own roof, and some other surface between its foot (or just under) and that roof.
-      if (hs.some((h) => Math.abs(h - top) < 0.1) && hs.some((h) => h > foot - 0.5 && h < top - 0.1)) return true;
+      // Under its own roof: some other surface between its foot (or just under) and that roof, or a
+      // lower section's top edge at its foot level (a stacked tower whose upper section overhangs).
+      if (!hs.some((h) => Math.abs(h - top) < 0.1)) continue;
+      if (hs.some((h) => h > foot - 0.5 && h < top - 0.1) || surfaces.onEdge(x, z, foot, 0.5, 0.5, step)) return true;
     }
   }
   return false;
@@ -348,8 +355,10 @@ function lidarHeights(world: World): Finding[] {
       // No game building over the record's centroid (a courtyard, a dropped shed, a landmark's stand-in).
       if (!(roof > g + 2)) continue;
       const tall = r.top - r.ground;
-      if (tall < 2.5) continue;
+      if (tall < 4) continue;
       const off = roof > r.top ? roof - r.top : roof < r.level ? roof - r.level : 0;
+      // A tower over a small 2021 lidar footprint is mostly new construction since the flight.
+      if (off > 0 && tall < LIDAR_SMALL) continue;
       const limit = Math.max(LIDAR_MIN, LIDAR_SHARE * tall);
       const sev = severityOf(Math.abs(off), [limit, limit * 2, limit * 4]);
       if (!sev) continue;

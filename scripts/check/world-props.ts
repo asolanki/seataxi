@@ -134,6 +134,8 @@ export function checkProps(world: World, edit?: PropEdit): Finding[] {
     let depth = -Infinity, road = '', dy = 0;
     for (const hit of world.roads.near(p.x, p.z, (l) => l.half - LANE_LIMITS[0])) {
       if (Number.isNaN(hit.y) || Math.abs(hit.y - p.y) > LEVEL) continue;
+      // Freeway lamps stand on the median and shoulder barriers, inside OSM's roadway width by design.
+      if (p.what === 'lamp' && FREEWAY.test(hit.line.kind)) continue;
       if (hit.line.half - hit.d > depth) { depth = hit.line.half - hit.d; road = hit.line.name || hit.line.kind; dy = p.y - hit.y; }
     }
     const sev = severityOf(depth, LANE_LIMITS);
@@ -148,7 +150,8 @@ export function checkProps(world: World, edit?: PropEdit): Finding[] {
     const tile = canopies[i]?.tile ?? map.tile(tiles.find((t) => c.x >= t.x && c.x < t.x + size && c.z >= t.z && c.z < t.z + size)!);
     const grid = decks.around(tile);
     let worst = -Infinity;
-    for (const [dx, dz] of [[0, 0], [0.7, 0], [-0.7, 0], [0, 0.7], [0, -0.7]]) {
+    // The crown's core: a canopy's rim brushing a deck's edge is not through it.
+    for (const [dx, dz] of [[0, 0], [0.35, 0], [-0.35, 0], [0, 0.35], [0, -0.35]]) {
       for (const h of grid.heights(c.x + dx * c.r, c.z + dz * c.r)) {
         // A deck over the canopy's foot: how far the canopy reaches into its structure.
         if (h < c.base + 0.5) continue;
