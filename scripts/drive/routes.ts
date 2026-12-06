@@ -1,0 +1,70 @@
+/**
+ * The drive regression suite's routes: every bridge, freeway and ramp a road fix has been checked
+ * against. Each is waypoints [x, y | null, z] in map metres (+x east, +z south), resolved on the
+ * loaded map's own route graph (scripts/drive/page.ts plan), so a rebuilt map is driven along its
+ * own surface. A height picks a deck where decks stack (Ship Canal Bridge, the express lanes).
+ */
+import type { RouteSpec } from './page';
+
+export const ROUTES: Record<string, RouteSpec> = {
+  // I-5 through downtown, under Freeway Park, and the reversible express lanes beside it.
+  i5_SB: { wps: [[858, null, -5900], [851, 61, -4391], [892, 47, 1510], [1045, null, 3400]] },
+  i5_NB: { wps: [[1037, 31, 1996], [851, 61, -4391], [858, null, -5900]] },
+  i5_express_N: { wps: [[345, null, 745], [387, null, -588]] },
+  i5_express_S: { wps: [[387, null, -588], [345, null, 745]] },
+  // Ship Canal Bridge: the upper deck (I-5) both ways, the lower deck (express lanes).
+  shipcanal_upper_N: { wps: [[849, 43, -3829], [851, 61, -4391], [855, 52, -4811]] },
+  shipcanal_upper_S: { wps: [[837, 51, -4811], [832, 61, -4391], [823, null, -3890]] },
+  shipcanal_lower_N: { wps: [[838, 44, -4044], [843, 54, -4461], [846, 48, -4710]] },
+  shipcanal_lower_S: { wps: [[846, 48, -4710], [843, 54, -4461], [838, 44, -4044]] },
+  // Aurora Avenue and its bridge.
+  aurora_N: { wps: [[-760, null, -1100], [-1013, null, -3800], [-1000, null, -5600]] },
+  aurora_S: { wps: [[-1000, null, -5600], [-1013, null, -3800], [-760, null, -1100]] },
+  // The bascule bridges and NE 45th's viaduct.
+  fremont_N: { wps: [[-1149, null, -3620], [-1200, null, -4060], [-1210, null, -4240]], cap: 20 },
+  fremont_S: { wps: [[-1210, null, -4240], [-1200, null, -4060], [-1149, null, -3620]], cap: 20 },
+  university_N: { wps: [[1060, null, -3900], [1200, null, -4850]] },
+  university_S: { wps: [[1200, null, -4850], [1060, null, -3900]] },
+  montlake_N: { wps: [[2210, null, -3640], [2290, null, -4300]] },
+  montlake_S: { wps: [[2290, null, -4300], [2210, null, -3640]] },
+  ne45_E: { wps: [[1945, null, -5387], [2180, null, -5383], [2657, null, -5368]] },
+  ne45_W: { wps: [[2657, null, -5368], [2180, null, -5383], [1945, null, -5387]] },
+  // SR 520 over Portage Bay to the Montlake lid and on to the floating bridge.
+  sr520_EB: { wps: [[1300, null, -3345], [1960, null, -3428], [3640, null, -3531]] },
+  sr520_WB: { wps: [[3640, null, -3548], [1960, null, -3440], [1300, null, -3352]] },
+  // Capitol Hill to Kirkland over the Evergreen Point floating bridge and I-405, and back.
+  caphill_kirkland: { wps: [[1053, null, -1379], [10439, null, -7450]] },
+  kirkland_caphill: { wps: [[10439, null, -7450], [1053, null, -1379]] },
+  // Pine Street and Boren Avenue: both streets, and the turns between them.
+  pine_E: { wps: [[97, 46.9, -61], [296, null, -184], [439, null, -270]], cap: 25 },
+  boren_S: { wps: [[175, null, -376], [296, null, -184], [431, null, 35]], cap: 25 },
+  boren_N: { wps: [[431, null, 35], [296, null, -184], [175, null, -376]], cap: 25 },
+  pine_E_boren_N: { wps: [[234, null, -146], [296, null, -184], [255, null, -250]], cap: 25 },
+  pine_W_boren_N: { wps: [[356, null, -223], [296, null, -184], [255, null, -250]], cap: 25 },
+  // Over I-5: 8th Avenue, Pike Street, Madison Street's crest.
+  eighth_over_i5_N: { wps: [[200, 58, 220], [262, 69, 327], [405, 79.1, 555]], cap: 15 },
+  // The route graph does not link Pike Street's bridge over I-5 (296,-34 to 203,24): driven straight.
+  pike_over_i5_W: { wps: [[444, null, -124], [296, 59, -34], [203, 52.5, 24], [150, null, 57]], straight: [2], cap: 15 },
+  pike_over_i5_E: { wps: [[150, null, 57], [203, 52.5, 24], [296, 59, -34], [444, null, -124]], straight: [2], cap: 15 },
+  madison_E: { wps: [[228, 68.8, 643], [948, 102.8, 197]], cap: 20 },
+  madison_W: { wps: [[948, 102.8, 197], [-21, 34.7, 797]], cap: 20 },
+  // I-90 through the Mount Baker tunnel and over the floating bridge.
+  i90_EB: { wps: [[1200, null, 2030], [5596, 8, 2609]], cap: 25 },
+  i90_WB: { wps: [[5602, 8, 2561], [1200, null, 2030]], cap: 25 },
+  i90_WB_4th: { wps: [[2200, null, 2471], [352, null, 2065]] },
+  // I-90 eastbound and westbound west of the tunnel at the centreline and off it: 2 m and 3.5 m
+  // left, 3 m right of the planned line (the carriageway's edge barriers and the median wall).
+  i90_EB_centre: { wps: [[1081, null, 2081], [1440, null, 2020]], cap: 25 },
+  i90_EB_left2: { wps: [[1081, null, 2081], [1440, null, 2020]], cap: 25, offset: -2 },
+  i90_EB_left3_5: { wps: [[1081, null, 2081], [1440, null, 2020]], cap: 25, offset: -3.5 },
+  i90_EB_right3: { wps: [[1081, null, 2081], [1440, null, 2020]], cap: 25, offset: 3 },
+  i90_WB_centre: { wps: [[1440, null, 2010], [1081, null, 2071]], cap: 25 },
+  i90_WB_left2: { wps: [[1440, null, 2010], [1081, null, 2071]], cap: 25, offset: -2 },
+  i90_WB_left3_5: { wps: [[1440, null, 2010], [1081, null, 2071]], cap: 25, offset: -3.5 },
+  i90_WB_right3: { wps: [[1440, null, 2010], [1081, null, 2071]], cap: 25, offset: 3 },
+  // SoDo: Edgar Martinez Drive onto I-90, Royal Brougham Way both ways, I-5 south to Lander.
+  edgar_martinez_EB: { wps: [[150, null, 2504], [355, null, 2503], [2200, null, 2531]] },
+  royal_brougham_E: { wps: [[-110, null, 2266], [800, null, 2240]] },
+  royal_brougham_W: { wps: [[800, null, 2240], [-110, null, 2266]] },
+  i5_to_lander: { wps: [[892, 47, 1510], [537, 6, 3669]] },
+};

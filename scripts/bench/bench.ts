@@ -22,11 +22,10 @@
  * catch up with extra physics steps, as a player gets. It adds fps, the frame interval and the
  * physics steps per frame. The drive is not repeatable then, so its fingerprint is not compared.
  */
-import { spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
+import { browserUrl, Cdp, sleep, type Tab } from '../cdp.ts';
 import type { BenchResult, PassName } from './page';
 
 const TIERS = {
@@ -62,110 +61,6 @@ export interface Drive {
 }
 
 interface PassStats { calls: number; triangles: number; gpu: number | null }
-
-/** A DevTools protocol connection over the browser's WebSocket (flattened sessions). */
-class Cdp {
-  private seq = 0;
-  private readonly waiting = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void; method: string }>();
-  /** Uncaught page exceptions, newest last (reported when a wait times out). */
-  readonly errors: string[] = [];
-
-  private constructor(private readonly ws: WebSocket) {
-    ws.addEventListener('message', (e) => {
-      const msg = JSON.parse(String(e.data)) as {
-        id?: number; result?: unknown; error?: { message: string };
-        method?: string; params?: { exceptionDetails?: { text: string; exception?: { description?: string } } };
-      };
-      if (msg.method === 'Runtime.exceptionThrown') {
-        const d = msg.params!.exceptionDetails!;
-        this.errors.push((d.exception?.description ?? d.text).slice(0, 500));
-        return;
-      }
-      const w = msg.id === undefined ? undefined : this.waiting.get(msg.id);
-      if (!w) return;
-      this.waiting.delete(msg.id!);
-      if (msg.error) w.reject(new Error(`${w.method}: ${msg.error.message}`));
-      else w.resolve(msg.result);
-    });
-    ws.addEventListener('close', () => {
-      for (const w of this.waiting.values()) w.reject(new Error(`${w.method}: the browser connection closed`));
-      this.waiting.clear();
-    });
-  }
-
-  static async connect(url: string) {
-    const ws = new WebSocket(url);
-    await new Promise((resolve, reject) => {
-      ws.addEventListener('open', resolve, { once: true });
-      ws.addEventListener('error', () => reject(new Error(`cannot connect to ${url}`)), { once: true });
-    });
-    return new Cdp(ws);
-  }
-
-  send<T = Record<string, unknown>>(method: string, params: object = {}, sessionId?: string): Promise<T> {
-    const id = ++this.seq;
-    this.ws.send(JSON.stringify({ id, method, params, sessionId }));
-    return new Promise((resolve, reject) => this.waiting.set(id, { resolve: resolve as (v: unknown) => void, reject, method }));
-  }
-
-  close() {
-    this.ws.close();
-  }
-}
-
-/** A tab, driven through its session. */
-class Tab {
-  constructor(private readonly cdp: Cdp, readonly session: string) {}
-
-  send<T = Record<string, unknown>>(method: string, params: object = {}) {
-    return this.cdp.send<T>(method, params, this.session);
-  }
-
-  async eval<T>(expression: string): Promise<T> {
-    const r = await this.send<{ result: { value: T }; exceptionDetails?: { exception?: { description?: string }; text: string } }>(
-      'Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
-    if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
-    return r.result.value;
-  }
-
-  async until(expression: string, timeoutMs: number, what: string) {
-    const end = Date.now() + timeoutMs;
-    const errors = this.cdp.errors.length;
-    // A frame that throws every time never gets there: stop after a burst of page exceptions.
-    while (Date.now() < end && this.cdp.errors.length - errors < 50) {
-      if (await this.eval<boolean>(expression).catch(() => false)) return;
-      await sleep(500);
-    }
-    const state = await this.eval<unknown>('window.__game && { stream: (({ loaded, pending, inflight, gate, center }) => ({ loaded, pending, inflight, gate, center }))(__game.world.streamStats()), deferred: performance.getEntriesByName("seataxi-deferred-done").length > 0 }').catch(() => null);
-    throw new Error(`timed out waiting for ${what}: ${JSON.stringify(state)}; page errors: ${this.cdp.errors.slice(errors).slice(-3).join(' | ') || 'none'}`);
-  }
-}
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-async function browserUrl(browser: string | undefined, chrome: string | undefined) {
-  if (browser?.startsWith('ws')) return browser;
-  if (browser) {
-    const v = await (await fetch(new URL('/json/version', browser))).json() as { webSocketDebuggerUrl: string };
-    return v.webSocketDebuggerUrl;
-  }
-  const exe = chrome ?? process.env.CHROME ?? (process.platform === 'darwin' ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : 'google-chrome');
-  const proc = spawn(exe, [
-    '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${mkdtempSync(join(tmpdir(), 'seataxi-bench-'))}`,
-    '--no-first-run', '--disable-background-timer-throttling', '--disable-renderer-backgrounding',
-    '--disable-backgrounding-occluded-windows', '--autoplay-policy=no-user-gesture-required',
-  ], { stdio: ['ignore', 'ignore', 'pipe'] });
-  process.on('exit', () => proc.kill());
-  return new Promise<string>((resolve, reject) => {
-    let err = '';
-    proc.stderr.on('data', (d: Buffer) => {
-      err += d;
-      const m = /DevTools listening on (ws:\/\/\S+)/.exec(err);
-      if (m) resolve(m[1]);
-    });
-    proc.on('exit', (code) => reject(new Error(`Chrome exited (${code}): ${err.slice(-500)}`)));
-  });
-}
 
 const quantile = (sorted: number[], q: number) => sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))];
 const round = (v: number, d = 2) => Math.round(v * 10 ** d) / 10 ** d;
@@ -376,13 +271,7 @@ async function main() {
     return;
   }
   const cdp = await Cdp.connect(await browserUrl(values.browser, values.chrome));
-  // Its own window: in a shared browser another tab brought to front would stop this one's frames.
-  const { targetId } = await cdp.send<{ targetId: string }>('Target.createTarget', { url: 'about:blank', newWindow: true });
-  const { sessionId } = await cdp.send<{ sessionId: string }>('Target.attachToTarget', { targetId, flatten: true });
-  for (const signal of ['SIGINT', 'SIGTERM'] as const) {
-    process.on(signal, () => void cdp.send('Target.closeTarget', { targetId }).finally(() => process.exit(130)));
-  }
-  const tab = new Tab(cdp, sessionId);
+  const tab = await cdp.openTab();
   await tab.send('Page.enable');
   await tab.send('Runtime.enable');
   await tab.send('Performance.enable');
@@ -402,7 +291,7 @@ async function main() {
       }
     }
   } finally {
-    await cdp.send('Target.closeTarget', { targetId }).catch(() => {});
+    await tab.close();
     cdp.close();
   }
   console.log(table(drives));
