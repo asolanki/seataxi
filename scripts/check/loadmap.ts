@@ -136,3 +136,100 @@ export async function collisionWorld(map: ShippedMap): Promise<CollisionWorld> {
   world.step(); // builds the scene-query structures
   return { world, labels };
 }
+
+/** One street (an OSM way) as the game ships it. */
+export interface Street {
+  /** The road's id in the shipped tables. */
+  id: number;
+  name: string;
+  /** OSM highway class. */
+  kind: string;
+  /** 0 footway/service up to 7 motorway. */
+  rank: number;
+  /** Roadway width (m). */
+  width: number;
+  oneway: boolean;
+  bridge: boolean;
+  /** A motorway outside the core, driven on Traffic's freeway lanes. */
+  freeway: boolean;
+  /** x, z per point. */
+  pts: Float64Array;
+}
+
+/** The street network and the route graph's nodes (x, y, z each, y on the road surface). */
+export interface StreetNetwork {
+  streets: Street[];
+  nodes: Float64Array;
+}
+
+export function streetNetwork(map: ShippedMap): StreetNetwork {
+  const t = map.tables();
+  const s = t.streets;
+  const streets: Street[] = [];
+  for (let r = 0; r < s.count; r++) {
+    streets.push({
+      id: r,
+      name: s.name[r] >= 0 ? s.names[s.name[r]] : '',
+      kind: s.kinds[s.kind[r]],
+      rank: s.rank[r],
+      width: s.width[r],
+      oneway: s.oneway[r] === 1,
+      bridge: s.bridge[r] === 1,
+      freeway: t.traffic.freeway[r] === 1,
+      pts: s.pts.slice(s.start[r] * 2, s.start[r + 1] * 2),
+    });
+  }
+  return { streets, nodes: t.graph.pos };
+}
+
+/** A drivable road with the surface height the build gave its points. */
+export interface MapRoad {
+  /** The road's id in the shipped tables. */
+  index: number;
+  name: string;
+  kind: string;
+  width: number;
+  oneway: boolean;
+  freeway: boolean;
+  /** x, z per point. */
+  pts: Float64Array;
+  /** Surface height the build gave each point (route graph nodes), NaN where unknown. */
+  hint: Float64Array;
+}
+
+/** The drivable roads (what the route graph takes: rank 1+, not pedestrian), with their height hints. */
+export function drivableRoads(map: ShippedMap): MapRoad[] {
+  const { streets, nodes: pos } = streetNetwork(map);
+  // Graph nodes sit on road points at the build's surface height; a stacked deck shares a plan point.
+  const nodes = new Map<number, number[]>();
+  const key = (x: number, z: number) => Math.round(x * 10) * 1e6 + Math.round(z * 10);
+  for (let n = 0; n < pos.length; n += 3) {
+    const k = key(pos[n], pos[n + 2]);
+    const list = nodes.get(k);
+    if (list) list.push(pos[n + 1]);
+    else nodes.set(k, [pos[n + 1]]);
+  }
+  const roads: MapRoad[] = [];
+  for (const s of streets) {
+    if (s.rank < 1 || s.kind === 'pedestrian') continue;
+    const pts = s.pts;
+    const n = pts.length / 2;
+    const hint = new Float64Array(n).fill(NaN);
+    const many: number[] = [];
+    for (let i = 0; i < n; i++) {
+      const list = nodes.get(key(pts[i * 2], pts[i * 2 + 1]));
+      if (!list) continue;
+      if (list.length === 1) hint[i] = list[0];
+      else many.push(i);
+    }
+    // A shared plan point: take the height nearest the road's own neighbouring hints.
+    for (const i of many) {
+      const list = nodes.get(key(pts[i * 2], pts[i * 2 + 1]))!;
+      let ref = NaN;
+      for (let d = 1; d < n && Number.isNaN(ref); d++) ref = !Number.isNaN(hint[i - d] ?? NaN) ? hint[i - d] : hint[i + d] ?? NaN;
+      hint[i] = Number.isNaN(ref) ? Math.max(...list) : list.reduce((a, b) => (Math.abs(b - ref) < Math.abs(a - ref) ? b : a));
+    }
+    roads.push({ index: s.id, name: s.name, kind: s.kind, width: s.width, oneway: s.oneway, freeway: s.freeway, pts, hint });
+  }
+  return roads;
+}
