@@ -33,10 +33,12 @@ export interface Settings {
   quality: Quality;
   /** 0..1 */
   volume: number;
+  /** Race the ghost of your best run in the timed challenges. */
+  ghost: boolean;
 }
 
 const STORAGE_KEY = 'seataxi.settings';
-const DEFAULTS: Settings = { quality: 'auto', volume: 0.8 };
+const DEFAULTS: Settings = { quality: 'auto', volume: 0.8, ghost: true };
 
 /** Auto picks the render tier from the device (perf.ts); Phone is that tier for a phone, selectable anywhere. */
 const QUALITY_LABELS: Record<Quality, string> = {
@@ -53,6 +55,7 @@ function load(): Settings {
     return {
       quality: s.quality && s.quality in QUALITY_LABELS ? s.quality : DEFAULTS.quality,
       volume: typeof s.volume === 'number' ? Math.min(1, Math.max(0, s.volume)) : DEFAULTS.volume,
+      ghost: typeof s.ghost === 'boolean' ? s.ghost : DEFAULTS.ghost,
     };
   } catch {
     return { ...DEFAULTS };
@@ -88,6 +91,10 @@ export class Menu {
     const volume = this.root.querySelector<HTMLInputElement>('#volume')!;
     volume.value = String(Math.round(this.settings.volume * 100));
     volume.addEventListener('input', () => this.set({ volume: Number(volume.value) / 100 }));
+
+    const ghost = this.root.querySelector<HTMLInputElement>('#ghost')!;
+    ghost.checked = this.settings.ghost;
+    ghost.addEventListener('change', () => this.set({ ghost: ghost.checked }));
 
     this.root.querySelector('#resume')!.addEventListener('click', () => this.close());
     this.dailyPlay.addEventListener('click', () => this.onDailyPlay?.());

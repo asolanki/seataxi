@@ -5,7 +5,8 @@
  *   POST /api/events       client telemetry batches -> Analytics Engine (events.ts)
  *   POST /api/scores       leaderboard submissions -> D1 (scores.ts)
  *   GET  /api/leaderboard  a board's top entries from D1 (scores.ts)
- *   GET  /dash, /api/dash/* the owner's dashboard, behind Cloudflare Access (dash.ts)
+ *   GET  /dash, /api/dash/* the owner's dashboard, behind a password (dash.ts, password.ts);
+ *   POST /dash/login, /dash/logout start and end its session
  *
  * Production data is written only from the production hostnames (PROD_HOSTS). Everywhere else
  * (PR preview URLs, version URLs, wrangler dev) uses the preview D1 database and dataset.
@@ -26,14 +27,9 @@ export interface Env {
   PROD_HOSTS: string;
   /** The account that owns the Analytics Engine dataset (for the SQL API). */
   ACCOUNT_ID: string;
-  /** The only identity the dashboard accepts, besides Access's own policy. */
-  OWNER_EMAIL: string;
-  /** Secrets (scripts/setup-analytics.sh): Zero Trust team domain, the Access app's AUD tag, an Account Analytics Read token. */
-  ACCESS_TEAM_DOMAIN?: string;
-  ACCESS_AUD?: string;
+  /** Secrets (scripts/setup-analytics.sh): the dashboard password, an Account Analytics Read token. */
+  DASH_PASSWORD?: string;
   ANALYTICS_TOKEN?: string;
-  /** Local development only (.dev.vars): skip the Access check on localhost. */
-  DASH_DEV_BYPASS?: string;
 }
 
 /** The bindings a request may write to: production only from a production hostname. */

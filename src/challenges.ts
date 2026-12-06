@@ -3,6 +3,7 @@ import type { Car } from './car';
 import type { FareGame } from './fares';
 import type { MapPlace } from './minimap';
 import type { NodePos, Place, Router } from './routing';
+import { dropGhost, GhostCar, GhostRecorder, loadGhost, saveGhost, type GhostRun } from './ghost';
 import { track } from './telemetry';
 
 /**
@@ -33,6 +34,8 @@ const FINISH_EXTRA_RADIUS = 6;
 const GATE_HEIGHT = 12;
 const WRONG_WAY_SPEED = 5; // m/s
 const WRONG_WAY_SECONDS = 1.3;
+/** A gate split stays on the plate this long. */
+const SPLIT_SECONDS = 4;
 
 // Painted chevrons: the same moving light run as the fare route, in challenge paint.
 const CHEVRON_FIRST = 6; // m ahead of the taxi's nearest point
@@ -242,6 +245,16 @@ const shortClock = (seconds: number) => {
   const s = Math.max(0, Math.ceil(seconds));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 };
+/** A signed tenth of a second: -1.2, +0.8, 0.0 (ASCII minus: the segment font has no U+2212). */
+const splitText = (delta: number) => {
+  const d = Math.round(delta * 10);
+  return `${d < 0 ? '-' : d > 0 ? '+' : ''}${(Math.abs(d) / 10).toFixed(1)}`;
+};
+/** Green ahead, red behind, plain when even to the tenth shown. */
+const splitTone = (delta: number) => {
+  const d = Math.round(delta * 10);
+  return d < 0 ? 'good' : d > 0 ? 'bad' : '';
+};
 
 function loadBests(): Record<string, number> {
   try {
@@ -350,6 +363,16 @@ export class Challenges {
   private wrongFor = 0;
   private wrong = false;
   private waitingTiles = false;
+  /** The stored best run for the staged challenge, and the one being raced this attempt. */
+  private ghostRun: GhostRun | null = null;
+  private raced: GhostRun | null = null;
+  private readonly ghost: GhostCar;
+  private readonly recorder = new GhostRecorder();
+  /** Elapsed seconds at each gate passed this run. */
+  private splits: number[] = [];
+  private splitLeft = 0;
+  /** Bytes the last saved ghost takes in localStorage (0: none saved, or no room). */
+  ghostBytes = 0;
   private progress = 0;
   private projSeg = 1;
   private projT = 0;
@@ -364,6 +387,7 @@ export class Challenges {
   private readonly hudClock: HTMLElement;
   private readonly hudGate: HTMLElement;
   private readonly hudNote: HTMLElement;
+  private readonly hudSplit: HTMLElement;
   private readonly countBox: HTMLElement;
   private readonly countText: HTMLElement;
   private readonly overlay: HTMLElement;
@@ -411,6 +435,7 @@ export class Challenges {
     this.hudClock = document.getElementById('challenge-clock')!;
     this.hudGate = document.getElementById('challenge-gate')!;
     this.hudNote = document.getElementById('challenge-note')!;
+    this.hudSplit = document.getElementById('challenge-split')!;
     this.countBox = document.getElementById('challenge-count')!;
     this.countText = document.getElementById('challenge-count-text')!;
     this.overlay = document.getElementById('challenge-overlay')!;
@@ -429,6 +454,7 @@ export class Challenges {
     this.listEl = document.getElementById('challenge-list')!;
     this.panelNote = document.getElementById('challenge-panel-note')!;
     this.cancelBtn = document.getElementById('challenge-cancel') as HTMLButtonElement;
+    this.ghost = new GhostCar(scene, car.mesh);
 
     this.retryBtn.addEventListener('click', () => this.retry());
     this.doneBtn.addEventListener('click', () => this.done());
@@ -541,6 +567,8 @@ export class Challenges {
     this.route = built.route;
     this.routeS = built.routeS;
     this.gates = built.gates;
+    this.ghostRun = loadGhost(def.id, this.gatePositions());
+    this.ghost.load(this.ghostRun);
     this.stagedRoute = [];
     this.nextGate = 1;
     this.passedGates = 0;
@@ -587,6 +615,10 @@ export class Challenges {
     this.route = [];
     this.routeS = [];
     this.gates = [];
+    this.ghostRun = null;
+    this.raced = null;
+    this.ghost.load(null);
+    this.hudSplit.hidden = true;
     this.stagedRoute = [];
     this.nextGate = 1;
     this.passedGates = 0;
@@ -602,6 +634,16 @@ export class Challenges {
 
   noteCrash() {
     if (this.phase === 'run') this.crashes++;
+  }
+
+  /** The menu's ghost setting. */
+  setGhost(on: boolean) {
+    this.ghost.setEnabled(on);
+  }
+
+  /** Gate positions (x, z pairs, start first): a stored ghost is only raced on the route it was driven. */
+  private gatePositions(): number[] {
+    return this.gates.flatMap((g) => { const p = this.at(g.node); return [p[0], p[2]]; });
   }
 
   /** Rebuild the menu rows and note. Called when the pause menu's challenge panel opens. */
@@ -626,6 +668,7 @@ export class Challenges {
       // A retry teleports to the start; the grid streams the destination under it. Do not burn
       // the countdown on a car that is still being held over unloaded ground.
       const pending = this.car.mesh.position;
+      this.ghost.update(0, pending, camera);
       this.waitingTiles = !!this.hooks.readyAt && !this.hooks.readyAt(pending.x, pending.z);
       if (this.waitingTiles) { this.updateHud(dt); return; }
       this.countdown -= dt;
@@ -641,9 +684,14 @@ export class Challenges {
     }
     if (this.phase === 'run') {
       this.elapsed += dt;
+      this.recorder.push(this.elapsed, this.car.mesh.position, this.car.mesh.quaternion);
       this.project();
       this.checkGates();
-      if (this.phase === 'run') this.trackWrongWay(dt);
+      if (this.phase === 'run') {
+        this.trackWrongWay(dt);
+        this.ghost.update(this.elapsed, this.car.mesh.position, camera);
+      }
+      if (this.splitLeft > 0 && (this.splitLeft -= dt) <= 0) this.hudSplit.hidden = true;
       if (this.goLeft > 0 && (this.goLeft -= dt) <= 0) this.countBox.hidden = true;
       this.updateChevrons(time);
       this.updateHud(dt);
@@ -750,6 +798,13 @@ export class Challenges {
     this.wrongFor = 0;
     this.wrong = false;
     this.startDwell = 0;
+    this.splits = [];
+    this.splitLeft = 0;
+    this.hudSplit.hidden = true;
+    // A retry races the best run from the top, including one set on the attempt just finished.
+    this.raced = this.ghostRun;
+    this.ghost.load(this.raced);
+    this.ghost.begin();
     for (const m of this.markers) this.resetMarker(m);
     // The board above the ring is for finding it, not for covering the launch view.
     const start = this.markers[0];
@@ -766,6 +821,7 @@ export class Challenges {
     this.phase = 'run';
     this.elapsed = 0;
     this.goLeft = GO_SECONDS;
+    this.recorder.start(this.car.mesh.position, this.car.mesh.quaternion);
     this.showCount('GO!', true);
     this.hooks.chime('pickup');
     const start = this.markers[0];
@@ -829,12 +885,15 @@ export class Challenges {
     const visual = this.markers[this.nextGate];
     if (visual) visual.passed = true;
     this.passedGates++;
+    this.splits.push(this.elapsed);
     this.hooks.chime('tick');
     if (gate.kind === 'finish') {
       this.finishRun();
       return;
     }
     this.hooks.pop(`GATE ${this.nextGate}`, new THREE.Vector3(p[0], p[1] + 4, p[2]), GATE_TEAL);
+    const ref = this.raced?.splits[this.splits.length - 1];
+    if (ref !== undefined) this.showSplit(this.elapsed - ref);
     this.nextGate++;
   }
 
@@ -842,6 +901,8 @@ export class Challenges {
     const def = this.active;
     if (!def) return;
     this.hooks.setTraffic?.(false);
+    this.ghost.stop();
+    this.hudSplit.hidden = true;
     this.phase = 'result';
     this.chevrons.visible = false;
     this.chevrons.count = 0;
@@ -856,14 +917,21 @@ export class Challenges {
     if (pb) {
       this.bests[def.id] = seconds;
       saveBests(this.bests);
+      const rec = this.recorder.finish(this.elapsed, this.splits, this.gatePositions(), this.car.mesh.position, this.car.mesh.quaternion);
+      // Out of room, the ghost is not kept on the device; this session still races it. A best
+      // too long to record leaves no ghost rather than the slower one it replaced.
+      if (!rec) dropGhost(def.id);
+      this.ghostBytes = rec ? saveGhost(def.id, rec.run, rec.quantized) : 0;
+      this.ghostRun = rec?.run ?? null;
     }
     this.title.textContent = def.name;
     this.blurb.textContent = def.blurb;
     this.timeEl.textContent = clockText(seconds);
     this.medalEl.textContent = valid ? (medal ? medal.toUpperCase() : 'NO MEDAL') : 'DISQUALIFIED';
     this.card.dataset.medal = valid ? medal ?? 'none' : 'void';
+    this.bestEl.classList.toggle('behind', valid && !pb && old !== undefined);
     if (!valid) this.bestEl.textContent = 'NO RECORD · INCIDENT REPORT';
-    else if (pb) this.bestEl.textContent = 'PERSONAL BEST';
+    else if (pb) this.bestEl.textContent = old !== undefined ? `PERSONAL BEST · -${(old - seconds).toFixed(1)}s` : 'PERSONAL BEST';
     else if (old !== undefined) this.bestEl.textContent = `BEST ${clockText(old)} · +${(seconds - old).toFixed(1)}s`;
     else this.bestEl.textContent = 'FIRST RUN';
     this.ladderEl.replaceChildren(...(['gold', 'silver', 'bronze'] as Medal[]).map((name) => {
@@ -880,6 +948,12 @@ export class Challenges {
     ];
     if (def.ferryAt !== undefined) {
       meta.push(['THE 7:05', seconds <= def.ferryAt ? 'MADE IT' : 'MISSED', seconds <= def.ferryAt ? 'good' : 'bad']);
+    }
+    // The finish delta is on the time line above; these are the gates on the way.
+    const raced = this.raced;
+    const gateSplits = raced ? this.splits.slice(0, -1).map((t, i) => t - raced.splits[i]) : [];
+    if (gateSplits.length) {
+      meta.push(['GATE SPLITS VS BEST', gateSplits.map(splitText).join('  '), splitTone(gateSplits[gateSplits.length - 1])]);
     }
     this.metaEl.replaceChildren(...meta.map(([name, value, tone]) => {
       const row = document.createElement('div');
@@ -1109,6 +1183,17 @@ export class Challenges {
     this.countBox.classList.remove('fresh');
     void this.countBox.offsetWidth;
     this.countBox.classList.add('fresh');
+  }
+
+  /** Your time at a gate against the best run's: green ahead, red behind. */
+  private showSplit(delta: number) {
+    this.hudSplit.textContent = splitText(delta);
+    this.hudSplit.dataset.tone = splitTone(delta);
+    this.hudSplit.hidden = false;
+    this.splitLeft = SPLIT_SECONDS;
+    this.hudSplit.classList.remove('fresh');
+    void this.hudSplit.offsetWidth;
+    this.hudSplit.classList.add('fresh');
   }
 
   private renderMenu() {
