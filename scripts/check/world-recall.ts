@@ -206,7 +206,7 @@ const CASES: Case[] = [
     },
   },
   {
-    check: 'water', kind: 'water-open', what: 'an upland lake with no collider beside a road (Green Lake on the streaming branch)', source: 'synthetic (Green Lake is outside main\'s map)',
+    check: 'water', kind: 'water-open', what: 'an upland lake drawn beside a road with no collider and no water sensor (Green Lake on the streaming branch)', source: 'synthetic (Green Lake is outside main\'s map)',
     at: (world) => placeAt(world, 'Cal Anderson Park'), radius: 60,
     run(world) {
       const { x, z } = placeAt(world, 'Cal Anderson Park');
