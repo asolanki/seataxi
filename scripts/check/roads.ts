@@ -12,6 +12,10 @@
 // --trace prints the sampled surface heights of every track within r m of (x, z). A negative x needs
 // the = form: --near=-1009,-4419,30. Whole-map runs split the roads over --workers threads (default:
 // up to 4); the result does not depend on the count.
+//
+// It then sums up the findings where roads at different levels meet: a finding is multi-level when
+// another road within LEVEL_REACH m runs more than LEVEL_GAP m above or below it all along that reach;
+// its major and severe ones within ZONE_JOIN m of each other form a zone, listed core first.
 import RAPIER from '@dimforge/rapier3d-compat';
 import { writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
@@ -83,6 +87,15 @@ const HINT_GRADE = 0.15;
 const HINT_TRUST = 2.5;
 /** Faces closer than this (m) under another are a deck's underside: I-5's decks are 1.3 m thick. */
 const SLAB = 1.6;
+/** Multi-level: another road's wheel tracks within LEVEL_REACH m along x and z, all of them more than LEVEL_GAP m above or below the finding. */
+const LEVEL_REACH = 12;
+const LEVEL_GAP = 3;
+/** Every LEVEL_STRIDE-th sample of a lane's surface is kept for that test (1 m). */
+const LEVEL_STRIDE = 2;
+/** Multi-level findings this close (m) are one zone. */
+const ZONE_JOIN = 60;
+/** The core: downtown, South Lake Union, Capitol Hill, First Hill, the ID. */
+const CORE = { x0: -1500, x1: 2200, z0: -1600, z1: 2600 };
 
 type Kind = 'step' | 'launch' | 'dip' | 'obstruction' | 'hole';
 const KINDS: Kind[] = ['step', 'launch', 'dip', 'obstruction', 'hole'];
@@ -696,8 +709,16 @@ interface Sample {
   speed: number;
 }
 
+/** Wheel tracks kept for the multi-level test: x, z, y per point and the road each belongs to. */
+interface Levels {
+  xzy: Float32Array;
+  road: Int32Array;
+  names: [number, string][];
+}
+
 interface Scan {
   samples: Sample[];
+  levels: Levels;
   roads: number;
   laneKm: number;
   rays: number;
@@ -723,6 +744,8 @@ async function scan(dir: string, part: number, parts: number, near?: number[], t
     return d < EDGE;
   };
   const samples: Sample[] = [];
+  const levelXzy: number[] = [], levelRoad: number[] = [];
+  const names: [number, string][] = [];
   let laneKm = 0;
   let checked = 0;
   roads.forEach((road, r) => {
@@ -752,13 +775,15 @@ async function scan(dir: string, part: number, parts: number, near?: number[], t
       if (!t) tracks.set(key, (t = prober.track(sm, lat)));
       return t;
     };
+    const label = road.name || `(unnamed ${road.kind})`;
+    names.push([road.index, label]);
     const keep = (found: Raw[], lane: string) => {
       for (const f of found) {
         const x = f.track.x[f.k], z = f.track.z[f.k];
         if (atEdge(x, z)) continue;
         samples.push({
           kind: f.kind, value: f.value, detail: f.detail, intrude: f.intrude, x, y: f.track.y[f.k], z,
-          road: road.name || `(unnamed ${road.kind})`, road_index: road.index, kind_of_road: road.kind, lane, speed,
+          road: label, road_index: road.index, kind_of_road: road.kind, lane, speed,
         });
       }
     };
@@ -770,6 +795,13 @@ async function scan(dir: string, part: number, parts: number, near?: number[], t
       drive(right, lane.dir, speed, k0, k1, found);
       obstructions(world, prober, labels, sm, lane, left, right, k0, k1, found, trackAt(lane.lat));
       keep(found, lane.label);
+    }
+    for (const t of tracks.values()) {
+      for (let k = k0; k <= Math.min(k1, t.y.length - 1); k += LEVEL_STRIDE) {
+        if (Number.isNaN(t.y[k])) continue;
+        levelXzy.push(t.x[k], t.z[k], t.y[k]);
+        levelRoad.push(road.index);
+      }
     }
     if (trace) {
       for (const [key, t] of tracks) {
@@ -786,7 +818,7 @@ async function scan(dir: string, part: number, parts: number, near?: number[], t
       keep(found, 'track');
     }
   });
-  return { samples, roads: checked, laneKm, rays: prober.rays, loadMs };
+  return { samples, levels: { xzy: new Float32Array(levelXzy), road: new Int32Array(levelRoad), names }, roads: checked, laneKm, rays: prober.rays, loadMs };
 }
 
 /** Severity of a finding. */
@@ -798,6 +830,115 @@ function severity(f: Sample): Severity | null {
     case 'obstruction': return f.intrude! >= INTRUDE_LIMITS[2] ? 'severe' : f.intrude! >= INTRUDE_LIMITS[1] ? 'major' : 'minor';
     case 'hole': return severityOf(f.value, HOLE_LIMITS);
   }
+}
+
+interface Zone {
+  core: boolean;
+  severe: number;
+  /** Major and severe findings. */
+  findings: number;
+  x: number;
+  z: number;
+  roads: string[];
+  kinds: Partial<Record<Kind, number>>;
+}
+
+/**
+ * Which findings are multi-level (by the wheel tracks of the other roads around them), and their
+ * major and severe ones joined into zones: worst first, the core's before the rest.
+ */
+function levelZones(findings: readonly Finding[], scans: readonly Scan[]) {
+  const names = new Map(scans.flatMap((s) => s.levels.names));
+  // The surface points near any finding, by LEVEL_REACH cell.
+  const wanted = new Set<string>();
+  for (const f of findings) {
+    const cx = Math.floor(f.x / LEVEL_REACH), cz = Math.floor(f.z / LEVEL_REACH);
+    for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) wanted.add(`${cx + dx},${cz + dz}`);
+  }
+  const cells = new Map<string, number[]>();
+  for (const s of scans) {
+    const { xzy, road } = s.levels;
+    for (let i = 0; i < road.length; i++) {
+      const x = xzy[i * 3], z = xzy[i * 3 + 1];
+      const key = `${Math.floor(x / LEVEL_REACH)},${Math.floor(z / LEVEL_REACH)}`;
+      if (!wanted.has(key)) continue;
+      const list = cells.get(key);
+      if (list) list.push(x, z, xzy[i * 3 + 2], road[i]);
+      else cells.set(key, [x, z, xzy[i * 3 + 2], road[i]]);
+    }
+  }
+  /** The other roads entirely above or below the finding within reach (none: not multi-level). */
+  const levelled = (f: Finding): string[] => {
+    const own: number[] = [];
+    const range = new Map<number, [number, number]>();
+    const cx = Math.floor(f.x / LEVEL_REACH), cz = Math.floor(f.z / LEVEL_REACH);
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        const p = cells.get(`${cx + dx},${cz + dz}`);
+        if (!p) continue;
+        for (let i = 0; i < p.length; i += 4) {
+          if (Math.abs(p[i] - f.x) >= LEVEL_REACH || Math.abs(p[i + 1] - f.z) >= LEVEL_REACH) continue;
+          const y = p[i + 2], r = p[i + 3];
+          if (r === f.road_index) {
+            own.push(y);
+            continue;
+          }
+          const lh = range.get(r);
+          if (lh) {
+            lh[0] = Math.min(lh[0], y);
+            lh[1] = Math.max(lh[1], y);
+          } else range.set(r, [y, y]);
+        }
+      }
+    }
+    // A finding off the surface (a hole) is at its own road's middle height there.
+    own.sort((a, b) => a - b);
+    const y0 = Number.isNaN(f.y) ? own[own.length >> 1] : f.y;
+    if (y0 === undefined) return [];
+    return [...range].filter(([, [lo, hi]]) => lo > y0 + LEVEL_GAP || hi < y0 - LEVEL_GAP).map(([r]) => names.get(r) ?? `#${r}`);
+  };
+  const inCore = (f: { x: number; z: number }) => f.x >= CORE.x0 && f.x <= CORE.x1 && f.z >= CORE.z0 && f.z <= CORE.z1;
+  const multi = findings.map((f) => ({ f, others: levelled(f) })).filter((m) => m.others.length);
+  const totals = { severe: 0, coreSevere: 0, major: 0, coreMajor: 0 };
+  for (const { f } of multi) {
+    if (f.severity === 'severe') {
+      totals.severe++;
+      if (inCore(f)) totals.coreSevere++;
+    } else if (f.severity === 'major') {
+      totals.major++;
+      if (inCore(f)) totals.coreMajor++;
+    }
+  }
+  // Zones: major and severe multi-level findings west to east, each joining the first zone holding
+  // one within ZONE_JOIN m. Not a chain across a whole interchange: neighbouring zones stay apart.
+  const groups: (typeof multi)[] = [];
+  for (const m of multi.filter((m) => m.f.severity !== 'minor').sort((a, b) => a.f.x - b.f.x || a.f.z - b.f.z)) {
+    const g = groups.find((g) => g.some((o) => Math.hypot(o.f.x - m.f.x, o.f.z - m.f.z) < ZONE_JOIN));
+    if (g) g.push(m);
+    else groups.push([m]);
+  }
+  const zones: Zone[] = groups.map((g) => {
+    // Roads involved: the findings' own roads count double, the roads above and below them once.
+    const weight = new Map<string, number>();
+    const kinds: Partial<Record<Kind, number>> = {};
+    for (const { f, others } of g) {
+      weight.set(f.road, (weight.get(f.road) ?? 0) + 2);
+      for (const o of others) weight.set(o, (weight.get(o) ?? 0) + 1);
+      kinds[f.kind] = (kinds[f.kind] ?? 0) + 1;
+    }
+    const x = Math.round(g.reduce((t, m) => t + m.f.x, 0) / g.length), z = Math.round(g.reduce((t, m) => t + m.f.z, 0) / g.length);
+    return {
+      core: inCore({ x, z }),
+      severe: g.filter((m) => m.f.severity === 'severe').length,
+      findings: g.length,
+      x,
+      z,
+      roads: [...weight].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 3).map(([n]) => n),
+      kinds,
+    };
+  });
+  zones.sort((a, b) => Number(b.core) - Number(a.core) || b.severe - a.severe || b.findings - a.findings || a.x - b.x || a.z - b.z);
+  return { totals, zones };
 }
 
 const parsed = parseArgs({
@@ -877,12 +1018,23 @@ if (!isMainThread) {
     `roads:check ${args.map}${near ? ` near ${near.join(',')}` : ''}: ${sum('roads')} roads, ${sum('laneKm').toFixed(0)} lane-km, ${(sum('rays') / 1e6).toFixed(1)} M rays, ${parts} thread${parts > 1 ? 's' : ''}; load ${(Math.max(...scans.map((s) => s.loadMs)) / 1000).toFixed(1)} s, total ${((performance.now() - started) / 1000).toFixed(1)} s`,
   );
   printCounts(counts);
+  const levels = levelZones(findings, scans);
+  const { totals } = levels;
+  console.log(
+    `\nmulti-level (another road within ${LEVEL_REACH} m, over ${LEVEL_GAP} m above or below): severe ${totals.severe} (core ${totals.coreSevere}), major ${totals.major} (core ${totals.coreMajor}); ${levels.zones.length} zones (major and severe within ${ZONE_JOIN} m):`,
+  );
+  console.log(`${'area'.padEnd(6)}${'severe'.padStart(7)}${'major+'.padStart(7)}  ${'centre'.padEnd(12)} roads; kinds`);
+  for (const zn of levels.zones) {
+    console.log(
+      `${(zn.core ? 'core' : 'outer').padEnd(6)}${String(zn.severe).padStart(7)}${String(zn.findings).padStart(7)}  ${`${zn.x},${zn.z}`.padEnd(12)} ${zn.roads.join(' / ')}; ${Object.entries(zn.kinds).map(([k, n]) => `${k} ${n}`).join(', ')}`,
+    );
+  }
   const top = Number(args.top);
   if (top > 0) {
     console.log(`\nworst ${Math.min(top, findings.length)} of ${findings.length}:`);
     for (const f of findings.slice(0, top)) console.log(line(f));
   }
-  if (args.json) writeFileSync(args.json, JSON.stringify({ counts, findings }, null, 1));
+  if (args.json) writeFileSync(args.json, JSON.stringify({ counts, multiLevel: levels, findings }, null, 1));
   if (args.baseline || args['write-baseline']) {
     process.exitCode = gate({
       path: args.baseline ?? 'scripts/check/roads.baseline.json',
