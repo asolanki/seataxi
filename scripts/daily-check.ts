@@ -10,6 +10,7 @@ import { DAILY_STARTS, DAILY_THEMES, SCENARIOS } from '../src/lore.ts';
 import { Router, type Place } from '../src/routing.ts';
 import { decodeBackbone, type DistrictsMeta, type RouteMeta } from '../src/districts.ts';
 import { decodeDistrict } from '../src/tables.ts';
+import { parseSubmission } from '../worker/submission.ts';
 
 // fares.ts reads SeaTaxi's autonomy level from localStorage.
 const store = new Map<string, string>();
@@ -35,9 +36,12 @@ function check(ok: boolean, what: string) {
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`);
 }
 
-const idle: CarTelemetry = { speed: 0, forwardSpeed: 0, throttle: 0, braking: false, boosting: false, drifting: false, slipSpeed: 0, slipAngle: 0, grounded: 4, rear: [], torque: 0 };
+const idle: CarTelemetry = {
+  speed: 0, forwardSpeed: 0, throttle: 0, braking: false, boosting: false, drifting: false, slipSpeed: 0, slipAngle: 0, grounded: 4, rear: [], torque: 0,
+  airTime: 0, wheelSpin: 0, scrape: 0, landings: 0, landSpeed: 0, landAt: { x: 0, y: 0, z: 0 },
+};
 const airborne: CarTelemetry = { ...idle, grounded: 0 };
-const still = { impact: 0, landing: 0 };
+const still = { impact: 0, landing: 0, hit: 0, kind: null };
 
 function dailyGame(day: DailyShift, x: number, z: number) {
   const game = new FareGame(router, places);
@@ -71,9 +75,9 @@ function scriptedShift(day: DailyShift, rides: number) {
     for (let t = 0; t < seconds; t += 0.25) game.update(0.25, px, py, pz, idle, still, false);
   };
   for (let i = 0; i < rides && (game.phase === 'pickup' || game.phase === 'dropoff'); i++) {
-    log.push(`offers: ${game.offers.map(offerLine).join(' | ')}`);
-    // A rider waiting right at the last drop-off boards during the dwell there: drive them on.
+    // A rider waiting where the last one got out is already aboard.
     if (game.phase === 'pickup') {
+      log.push(`offers: ${game.offers.map(offerLine).join(' | ')}`);
       const offer = game.focused ?? game.offers[0];
       if (!offer) break;
       at(offer.place, 6 + i);
@@ -118,6 +122,36 @@ check(JSON.stringify(scriptedShift(days[2], 6)) !== JSON.stringify(a), 'the next
 check(stringifyFirst(day) === stringifyFirst(day), 'offers from a fixed spot are stable across calls');
 function stringifyFirst(d: DailyShift) { return firstOffers(d, fixed, 5).join('\n'); }
 
+// 2b. Licence strikes: escalating fines, and the retraining pause delays the dealt riders without changing them.
+/** Offers from a fixed spot (riders waiting out their patience) and the second each appeared; `strikes` land at the start. */
+function offerTimeline(d: DailyShift, at: Place, n: number, strikes: number) {
+  const [x, y, z] = node(at.node);
+  const game = dailyGame(d, x, z);
+  const fines = Array.from({ length: strikes }, () => game.incident('pedestrian', 'crosswalk', 1));
+  const seen = new Map<number, { line: string; t: number }>();
+  let pausedDeals = 0;
+  for (let t = 0; seen.size < n && t < 600; t++) {
+    for (const o of game.offers) {
+      if (seen.has(o.id)) continue;
+      seen.set(o.id, { line: offerLine(o), t });
+      if (game.retraining > 0) pausedDeals++;
+    }
+    game.update(1, x, y, z, airborne, still, false);
+  }
+  return { game, fines, pausedDeals, offers: [...seen.values()].slice(0, n) };
+}
+const calm = offerTimeline(day, fixed, 8, 0);
+const struck = offerTimeline(day, fixed, 8, 5);
+console.log(`\nFive strikes at the start of ${day.date}: fines ${struck.fines.join(', ')}; first offers at ${calm.offers.map((o) => o.t).join(', ')} s unpaused, ${struck.offers.map((o) => o.t).join(', ')} s after the strikes`);
+check(struck.fines.join() === '0,25,50,100,100', 'the first licence strike is a warning, then fines escalate $25, $50, $100 and stay at $100');
+check(struck.game.retrainings === 2 && struck.game.strikeFines.length === 5, 'the third and fourth fines each start a retraining module');
+check(offerTimeline(day, fixed, 4, 3).game.retrainings === 0, 'a warning and two fines do not pause dispatch');
+check(struck.pausedDeals === 3, 'no riders are dealt during the retraining module (only the three already waiting)');
+check(JSON.stringify(struck.offers.map((o) => o.line)) === JSON.stringify(calm.offers.map((o) => o.line)), 'the retraining pause deals the same riders as an unpaused shift of the same day');
+check(struck.offers.slice(3).every((o, i) => o.t - calm.offers[i + 3].t === 20), 'every later rider is dealt exactly the 20 s pause later');
+struck.game.start(0, 0, { slot: day.slot, dispatch: day.dispatch(), chatter: day.chatter(), bountyRate: 1 });
+check(struck.game.strikeFines.length === 0 && struck.game.retraining === 0, 'strikes reset with the next shift');
+
 // 3. Every start place on the map deals riders, and every theme names real riders.
 for (const s of DAILY_STARTS) {
   const place = places.find((p) => p.name === s.place);
@@ -159,6 +193,18 @@ for (const [what, fetchStub, want] of cases) {
 }
 globalThis.fetch = answer(200, '{"board":"daily-2026-11-29","entries":[{"rank":1,"handle":"Ada","score":4210,"at":0,"stats":{}}]}');
 check((await fetchBoard('daily-2026-11-29', 10))[0]?.handle === 'Ada', 'leaderboard GET parses entries');
+
+// 6. The Worker accepts exactly what the game files: a submission built the way src/main.ts builds it
+// (board and seed from the day's shift) passes the Worker's own validation; another day's seed doesn't.
+const filed = (shift: DailyShift) => ({
+  board: shift.board, handle: 'Ada', score: 4210, seed: shift.seed, v: 'dev', session: crypto.randomUUID(),
+  stats: { rides: 3, earnings: 70, clips: 9, crashes: 1, seconds: 260 },
+});
+const noonOf = (date: string) => Date.parse(`${date}T20:00:00Z`);
+const accepted = parseSubmission(filed(day), noonOf(day.date));
+check(typeof accepted !== 'string', `Worker accepts the game's daily submission${typeof accepted === 'string' ? `: ${accepted}` : ''}`);
+const swapped = { ...filed(day), seed: dailyShift(addDays(day.date, -1), places, router).seed };
+check(parseSubmission(swapped, noonOf(day.date)) === 'seed does not match the board', "Worker refuses another day's seed");
 
 console.log(failures ? `\n${failures} failed` : '\nall passed');
 process.exit(failures ? 1 : 0);

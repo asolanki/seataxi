@@ -28,8 +28,9 @@ export class Override {
     this.bar = this.root.querySelector('i')!;
   }
 
-  reset() {
-    this.charge = SHIFT_START_CHARGE;
+  /** A new shift: half a meter, or a full one with the career's Override pre-charge (free shifts only). */
+  reset(full = false) {
+    this.charge = full ? 1 : SHIFT_START_CHARGE;
     this.active = false;
   }
 

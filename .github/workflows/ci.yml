@@ -53,7 +53,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: public/map
-          key: ${{ steps.metro.outputs.on == 'yes' && format('map-metro-{0}', hashFiles('scripts/build-map.ts', 'scripts/area.ts', 'scripts/lib/**', 'data/VERSION', 'pnpm-lock.yaml', 'data/METRO_CELLS', 'scripts/metro-build.ts')) || format('map-{0}', hashFiles('scripts/build-map.ts', 'scripts/area.ts', 'scripts/lib/**', 'data/VERSION', 'pnpm-lock.yaml')) }}
+          key: ${{ steps.metro.outputs.on == 'yes' && format('map-metro-{0}', hashFiles('scripts/build-map.ts', 'scripts/area.ts', 'scripts/lib/**', 'scripts/data/**', 'data/VERSION', 'pnpm-lock.yaml', 'data/METRO_CELLS', 'scripts/metro-build.ts')) || format('map-{0}', hashFiles('scripts/build-map.ts', 'scripts/area.ts', 'scripts/lib/**', 'scripts/data/**', 'data/VERSION', 'pnpm-lock.yaml')) }}
       - name: Download the map data snapshot
         if: steps.map.outputs.cache-hit != 'true'
         run: scripts/data.sh pull

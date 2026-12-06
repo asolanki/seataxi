@@ -710,6 +710,9 @@ export const enum Facade {
   Tiled = 8, // fine mosaic cladding (Sutton Place's lavender tile) under a ribbon window grid
   House = 9, // painted lap siding, punched sash windows and a door (Seattle's house blocks)
   Neon = 10, // lit signage and lanterns: the colour itself glows (Public Market sign, tower lanterns)
+  Lit = 11, // a sculpture's baked light: u = daylight lift, v = night floodlight, both x1000 (the Fremont Troll)
+  ShopGlass = 12, // a storefront kit's glazing: frame, mullions, transom and door; lit inside at night (storefrontkit.ts)
+  Lettering = 13, // sign lettering, traced sign art and sign board faces: a field's texels in u/v, flags in the high bits (storefrontkit.ts)
 }
 
 /**
@@ -1222,7 +1225,15 @@ export function buildBuildings(
   land: ResidentialLand,
   excluded: (f: Footprint) => boolean,
   signs: StorefrontSign[] = [],
-): { mesh: MeshData; total: number; estimated: number; lifted: number; houses: number; storefronts: number; sources: Record<HeightSource, number>; audit: BuildingAudit[] } {
+  /** Outlines whose shopfronts the storefront kit draws: no generic awnings of their own. */
+  storefrontHosts: Set<number> = new Set(),
+  /** Wall colours (sRGB hex) from storefront look records, for outlines one business fronts. */
+  wallColours: Map<number, string> = new Map(),
+): {
+  mesh: MeshData; total: number; estimated: number; lifted: number; houses: number; storefronts: number; sources: Record<HeightSource, number>; audit: BuildingAudit[];
+  /** Each drawn outline's roof height, and whether it bridges a street (no shopfront under a passage). */
+  hosts: Map<number, { top: number; skip: boolean }>;
+} {
   const mesh = new MeshData('building');
   // Hand-built landmarks stand in for their OSM outlines (and so all their parts), the towers for their parts.
   const solids = planSolids(outlines, parts, terrain, streetPoints, (f) => excluded(f) || LANDMARK_WAYS.has(f.id) || TOWER_WAYS.has(f.id), land);
@@ -1258,9 +1269,16 @@ export function buildBuildings(
   let storefronts = 0;
   const sources: Record<HeightSource, number> = { tagged: 0, lidar: 0, assessor: 0, estimated: 0 };
   const audit: BuildingAudit[] = [];
+  const hosts = new Map<number, { top: number; skip: boolean }>();
   for (const s of solids) {
-    const style = styleFor(s.f, s.height, s.district, !!signed.get(s.f.id)?.length, s.house, s.storefront);
-    const facade = extrude(mesh, s, terrain, streets, style, signed.get(s.f.id));
+    const style = styleFor(s.f, s.height, s.district, !!signed.get(s.f.id)?.length || storefrontHosts.has(s.f.id), s.house, s.storefront);
+    const recorded = wallColours.get(s.f.id);
+    if (recorded) style.wall = new THREE.Color(recorded);
+    const facade = extrude(mesh, s, terrain, streets, style, signed.get(s.f.id), storefrontHosts.has(s.f.id));
+    // Outlines, and parts tagged buildings themselves (a storefront host when no outline holds them: frontageHosts).
+    if (!s.f.tags['building:part'] || (s.f.tags.building && s.f.tags.building !== 'no')) {
+      hosts.set(s.f.id, { top: Math.max(s.top, hosts.get(s.f.id)?.top ?? -Infinity), skip: !!s.passage || s.overhead });
+    }
     if (facade === Facade.House) houses++;
     else if (facade === Facade.Storefront) storefronts++;
     sources[s.source]++;
@@ -1291,6 +1309,7 @@ export function buildBuildings(
     storefronts,
     sources,
     audit,
+    hosts,
   };
 }
 
@@ -1382,7 +1401,7 @@ function passageLintel(x: number, z: number, runs: StreetRun[]): number | null {
   return lintel;
 }
 
-function extrude(mesh: MeshData, s: Solid, terrain: Float32Array, streets: StreetProbe, style: Style, signs?: StorefrontSign[]): Facade {
+function extrude(mesh: MeshData, s: Solid, terrain: Float32Array, streets: StreetProbe, style: Style, signs?: StorefrontSign[], kitFront = false): Facade {
   const { f, area, height, bottom, roof } = s;
   const massing = MASSING.get(f.id);
   if (massing) {
@@ -1398,8 +1417,20 @@ function extrude(mesh: MeshData, s: Solid, terrain: Float32Array, streets: Stree
   const [cx, cz] = centroid(outer);
   // Walls stop at the eaves; a pitched roof rises from there to the top.
   const eaves = top - roof.height;
+  // A house's porches and bays stand lower, under shed roofs of their own that meet its walls
+  // below the eaves, and its roof spans the main block only (houseWings).
+  let split = s.house && !f.tags['building:part'] && !holes.length && !s.passage && !s.overhead && roof.shape !== 'flat' &&
+    roof.shape !== 'pyramidal' && roof.shape !== 'dome' ? houseWings(outer, roof.frame) : null;
+  const wings = split?.wings.map(({ ring, frame }) => {
+    const ground = Math.max(s.ref, ...ring.map(([x, z]) => sampleGrid(terrain, x, z)));
+    const rise = Math.min(2 * frame.B * WING_PITCH, WING_RISE);
+    const high = Math.min(eaves - 0.3, ground + WING_TOP);
+    return { ring, eaves: high - rise, ground, roof: { shape: 'skillion', height: rise, frame } satisfies Roof };
+  });
+  // Under a low eave or on the uphill side a wing would come out a kerb: that house keeps one roof.
+  if (wings?.some((w) => w.eaves < w.ground + 2.2)) split = null;
 
-  for (const ring of [outer, ...holes]) {
+  const walls = (ring: Ring, eaves: number) => {
     let u = 0;
     for (let i = 0; i < ring.length; i++) {
       const [ax, az] = ring[i];
@@ -1431,6 +1462,12 @@ function extrude(mesh: MeshData, s: Solid, terrain: Float32Array, streets: Stree
       }
       u += len;
     }
+  };
+  if (split) {
+    walls(split.core, eaves);
+    for (const w of wings!) walls(w.ring, w.eaves);
+  } else {
+    for (const ring of [outer, ...holes]) walls(ring, eaves);
   }
 
   // The passage ceiling: the underside of the floors above the street.
@@ -1438,14 +1475,24 @@ function extrude(mesh: MeshData, s: Solid, terrain: Float32Array, streets: Stree
 
   // Awnings over street-facing ground floors (over the sidewalk, above the taxi's roof).
   const awning = style.awning;
-  if (awning && !s.overhead && !s.passage && height > 4.5) mesh.visualOnly(() => addAwnings(mesh, outer, f.id, awning, terrain, streets));
+  if (awning && !kitFront && !s.overhead && !s.passage && height > 4.5) mesh.visualOnly(() => addAwnings(mesh, outer, f.id, awning, terrain, streets));
   // A house's front stoop: one shallow concrete step where the house faces the street. Real
   // Seattle houses all have one, and it is the only geometry that reads "house" from the kerb.
   if (s.house && !s.overhead && !s.passage && !f.tags['building:part'] && height > 4) addStoop(mesh, outer, f.id, terrain, streets);
   if (signs?.length && !s.passage && height > 5) mesh.visualOnly(() => { for (const sign of signs) storefrontSign(mesh, outer, sign, terrain, streets); });
 
   if (roof.shape !== 'flat') {
-    pitchedRoof(mesh, outer, eaves, roof, style, s.house && !f.tags['building:part'] ? HOUSE_EAVES : 0);
+    const overhang = s.house && !f.tags['building:part'] ? HOUSE_EAVES : 0;
+    if (split) {
+      const { rx, rz, nx, nz } = roof.frame;
+      const core = frameAlong(split.core, rx, rz, nx, nz);
+      // A hip's ridge stays along the block's long side.
+      const frame = roof.shape === 'hipped' && core.A < core.B ? frameAlong(split.core, nx, nz, rx, rz) : core;
+      pitchedRoof(mesh, split.core, eaves, { ...roof, frame }, style, overhang);
+      for (const w of wings!) pitchedRoof(mesh, w.ring, w.eaves, w.roof, style, overhang);
+    } else {
+      pitchedRoof(mesh, outer, eaves, roof, style, overhang);
+    }
     return style.facade;
   }
   // Flat roof with a parapet and rooftop kit. An outline drawn under its parts stays a plain slab:
@@ -1588,6 +1635,98 @@ function areaCentroid(ring: Ring): [number, number] {
     z += (pz + qz) * c;
   }
   return Math.abs(a) < 1e-9 ? centroid(ring) : [x / (3 * a), z / (3 * a)];
+}
+
+/**
+ * A side slab of a house's box that its outline fills less than this is a wing (porch, entry,
+ * bay), not house: past a gable end, where the main roof carried over it is a slice of the gable
+ * standing up on a narrow box, and along an eave side, where it is the main slope carried down.
+ * Lidar over wings filling half to 0.6 of their side: at a gable end, 31 of 44 sit nearer the
+ * shed than the gable slice; along an eave, 9 of 14 nearer the main slope.
+ */
+const WING_FILL_GABLE = 0.6;
+const WING_FILL_EAVE = 0.5;
+/** How far a wing reaches out from the house: deeper and it is an addition that carries the roof on. */
+const WING_DEPTH = 4.5;
+/** Shallower steps are the outline's survey noise, not a wing. */
+const WING_MIN = 0.8;
+/**
+ * A wing's shed roof meets the house this far above the ground: a porch roof over a raised first
+ * floor. On 109 wings of 73 random lidar-measured houses, lidar's median height over each wing's
+ * outer part is off the shed by 1.8 m (gable ends) and 2.2 m (eave sides) on average, against
+ * 3.6 m and 2.7 m for the main roof carried over them.
+ */
+const WING_TOP = 4.2;
+/** The shed's fall per meter out from the house (~19°), and at most this much in all. */
+const WING_PITCH = 0.35;
+const WING_RISE = 1.2;
+
+interface HouseWings { core: Ring; wings: { ring: Ring; frame: RoofFrame }[] }
+
+/**
+ * A house's main block and the porches, entries and bays standing out from it. OSM draws a house
+ * with its front porch or a bay in one outline, and the roof's box spans them all: the ridge
+ * slides off the main block and each bay rises to the eaves under a slice of the main roof (at a
+ * gable end, a narrow full-height box with half a gable on its front). The outline's box is
+ * trimmed side by side along its walls: a slab 0.8-4.5 m deep that the outline fills sparsely
+ * (WING_FILL_*), standing out as one boxy piece, is a wing. Null when none is.
+ */
+function houseWings(ring: Ring, ridge: RoofFrame): HouseWings | null {
+  const f = boxFrame(ring);
+  const axes: [number, number][] = [[f.rx, f.rz], [f.nx, f.nz]];
+  const box = axes.map(([ux, uz]) => {
+    const d = ring.map(([x, z]) => x * ux + z * uz);
+    return [Math.min(...d), Math.max(...d)];
+  });
+  // The part of r inside the box with axis k's range replaced by [lo, hi].
+  const within = (r: Ring, k: number, lo: number, hi: number) => {
+    let out = r;
+    for (let j = 0; j < 2; j++) {
+      const [ux, uz] = axes[j];
+      const [l, h] = j === k ? [lo, hi] : box[j];
+      out = clipBelow(clipBelow(out, [-h, ux, uz]), [l, -ux, -uz]);
+    }
+    return out;
+  };
+  const total = Math.abs(signedArea(ring));
+  let core = ring;
+  const wings: HouseWings['wings'] = [];
+  for (let pass = 0, trimmed = true; trimmed && pass < 3; pass++) {
+    trimmed = false;
+    for (let side = 0; side < 4; side++) {
+      const k = side >> 1;
+      const dir = side & 1 ? -1 : 1;
+      const [ux, uz] = axes[k];
+      const edge = box[k][dir > 0 ? 1 : 0];
+      const coord = core.map(([x, z]) => x * ux + z * uz);
+      // Cuts at the outline's own steps, outermost first, a hair out so walls on the line stay house.
+      const cuts = [...new Set(coord)].map((c) => c + 0.02 * dir).filter((c) => {
+        const depth = (edge - c) * dir;
+        return depth >= WING_MIN && depth <= WING_DEPTH;
+      }).sort((p, q) => (q - p) * dir);
+      for (const cut of cuts) {
+        const [lo, hi] = dir > 0 ? [cut, edge] : [edge, cut];
+        const out = within(core, k, lo, hi);
+        const area = Math.abs(signedArea(out));
+        const across = box[1 - k][1] - box[1 - k][0];
+        const [ox, oz] = [ux * dir, uz * dir];
+        const fill = Math.abs(ox * ridge.rx + oz * ridge.rz) > 0.7 ? WING_FILL_GABLE : WING_FILL_EAVE;
+        if (area > fill * (hi - lo) * across) continue;
+        // One wing per side (two bays on one wall stay under the roof), and boxy: not the sliver
+        // a slanted wall leaves.
+        let crossings = 0;
+        for (let i = 0; i < coord.length; i++) if ((coord[i] - cut) * (coord[(i + 1) % coord.length] - cut) < 0) crossings++;
+        const frame = frameAlong(out, -oz, ox, ox, oz);
+        if (crossings !== 2 || area < 2 || area < 0.6 * 4 * frame.A * frame.B) break;
+        wings.push({ ring: out, frame });
+        core = dir > 0 ? within(core, k, box[k][0], cut) : within(core, k, cut, box[k][1]);
+        box[k][dir > 0 ? 1 : 0] = cut;
+        trimmed = true;
+        break;
+      }
+    }
+  }
+  return wings.length && Math.abs(signedArea(core)) >= 0.6 * total ? { core, wings } : null;
 }
 
 /** How far a house's roof overhangs its walls: Seattle's bungalows and foursquares carry deep eaves. */

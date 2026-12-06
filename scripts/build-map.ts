@@ -10,14 +10,17 @@
  * → trees and props.
  *
  * map.bin keeps only whole-map overview rasters (16 m terrain for global consumers and unloaded
- * tiles, 16 m ground class and shore heights), the lake rings and the route backbone. The minimap
- * and the full map draw from the vector chunks (scripts/lib/mapvector.ts); the street-name blades
- * from the district atlases rasterised here (scripts/lib/signatlas.ts).
+ * tiles, 16 m ground class and shore heights), the lake rings and the route backbone. The
+ * encampments are placed here in every sweep state (scripts/lib/encampments.ts, in map.json). The
+ * minimap and the full map draw from the vector chunks (scripts/lib/mapvector.ts); the street-name
+ * blades from the district atlases rasterised here (scripts/lib/signatlas.ts).
  * Everything the eye sees of the core city is split into 500 m stream tiles, each its own packed
  * binary with a small JSON header. Each tile carries its collision mesh separately from what it
  * draws (scripts/lib/collision.ts: buildings, decks and landmarks welded and simplified, drawn-only
- * detail left out), its own 2 m heights (with a one-cell halo), ground class, and the
- * street-field and surface-kind raster crops for its terrain chunk. The runtime builds a
+ * detail left out), its own 2 m heights (with a one-cell halo), ground class, the street-field
+ * and surface-kind raster crops for its terrain chunk, and the instance matrices of the trees,
+ * street furniture and park kits of the 300 m prop cells centred in it (scripts/lib/scenery.ts),
+ * which the page uploads as they are. The runtime builds a
  * heightfield collider per resident tile, fetches the spawn ring before the first frame, then
  * streams by distance and releases tiles behind the taxi, so the first drive stays small as the
  * city grows.
@@ -31,14 +34,16 @@ import * as THREE from 'three';
 import { existsSync } from 'node:fs';
 import { CACHE_DIR, OUT_DIR } from './area.ts';
 import {
-  buildTerrain, CELL, COLS, DEPTH, LAKE_LEVEL, MeshData, pointInRing, project, rawDem, ringMask, ROWS, sampleGrid, SEABED, signedArea, UPLAND_LAKE_DEPTH, uplandLakes, waterHoles, waterLevelRings, WIDTH, wayRing, X0, X1, Z0, Z1, loadOsm,
+  buildTerrain, CELL, COLS, DEPTH, LAKE_LEVEL, MeshData, pointInRing, project, rawDem, ringBounds, ringMask, ROWS, sampleGrid, SEABED, signedArea, UPLAND_LAKE_DEPTH, uplandLakes, waterHoles, waterLevelRings, WIDTH, wayRing, X0, X1, Z0, Z1, loadOsm,
   type Ring, type UplandLake,
 } from './lib/mapdata.ts';
 import { BUILDINGS_FILE, BuildingIndex, decodeBuildings, ringCentroid } from './lib/buildingdata.ts';
-import { buildCoreFreewayBarriers, buildEdgeBarricades, buildRoads, buildStreetMesh, carveRoads, exportStreets, freewayRoads, groundBridges, metroDecks, moveRoadbeds, parkRings, placeFurniture, roadRoughness, SegmentIndex, sinkCoveredFreeway, spanCovers, type Road } from './lib/streets.ts';
+import { buildCoreFreewayBarriers, buildEdgeBarricades, buildRoads, buildStreetMesh, carveRoads, closeSidewalks, exportStreets, freewayRoads, groundBridges, metroDecks, moveRoadbeds, parkRings, placeFurniture, roadRoughness, SegmentIndex, sinkCoveredFreeway, spanCovers, type Road } from './lib/streets.ts';
 import { buildPassages, buildPiers, buildPortals, buildTrusses, buildTubes, raiseLids } from './lib/structures.ts';
 import { buildBuildings, collectFootprints, footprintRaster, NEIGHBORHOODS, placeTrees, residentialLand, SHOPFRONT_AREA, StreetPoints, type ResidentialLand } from './lib/city.ts';
 import { buildLandmarks, LANDMARK_BUILDING_NAMES, northSites, PARK_LANDMARK_WAYS, RESERVOIR_WAY, type ParkLandmarks, type PikeCorner, type PoolRing } from './lib/landmarks.ts';
+import { trollReady } from './lib/troll.ts';
+import { dicksAprons, dicksLotMarks, dicksSites } from './lib/dicks.ts';
 import { buildRoutes, poiSigns } from './lib/routes.ts';
 import { buildParks } from './lib/parks.ts';
 import { Prop } from './lib/parktypes.ts';
@@ -47,8 +52,13 @@ import { buildFarField, FAR_CACHE_FILES, type FarBlock, type FarLayer } from './
 import { buildRegion, REG_X0, REG_X1, REG_Z0, REG_Z1, type RegionBuild } from './lib/highways.ts';
 import { buildVectorChunks, type VectorField, type VectorMapInput } from './lib/mapvector.ts';
 import { buildSignAtlas, type SignAtlas } from './lib/signatlas.ts';
+import { buildGlyphAtlas } from './lib/glyphatlas.ts';
+import { drawStorefronts, loadZones, lookCredit, matchOverrides, packRuns, pageArt, wallColoursOf, type ArtPage, type LetterRun } from './lib/storefrontkit.ts';
+import { collectBusinesses, frontageHosts, matchFrontages, namedStreets } from './lib/storefronts.ts';
+import { placeSitters } from './lib/sitters.ts';
 import { buildStadiums, onStadiumSite, type StadiumBuild } from './lib/stadiums.ts';
 import { meshEncoderReady, packMeshLayer, type SectionSink } from './lib/meshpack.ts';
+import { MeshoptSimplifier } from 'meshoptimizer/simplifier';
 import { buildCollision, COLLISION_BUILDING, COLLISION_GROUND, COLLISION_ROAD, COLLISION_SOLID, COLLISION_TERRAIN, COLLISION_WALL, collisionReady, writeColliders, type CollisionBound, type CollisionBuild, type CollisionPiece } from './lib/collision.ts';
 import { auditGrades } from './lib/grades.ts';
 import type { SignData, StreetNetwork } from './lib/streets.ts';
@@ -59,6 +69,8 @@ import { packOverview, writeDistricts } from './lib/mapindex.ts';
 import { CELL_M, cellOf, METRO_X0, METRO_Z0 } from './lib/metro.ts';
 import { cellSpawn, HEIGHT_RANGE, OPEN_EDGES, OWNER, owns } from './lib/tiling.ts';
 import { seatRegionI90 } from './lib/i90cut.ts';
+import { bakeScenery, packScenery, type SceneryCell, type SceneryTileView } from './lib/scenery.ts';
+import { placeEncampments } from './lib/encampments.ts';
 
 /**
  * Terrain ground classes, 2 bits per cell in map.bin (src/materials.ts GROUND_COLORS paints them).
@@ -78,9 +90,10 @@ const LAWN_SETBACK = 0.3;
 /**
  * Land, water, greenbelt and the house-block yards. `lid`: rebuilt freeway lids (structures.ts),
  * whose edges are retaining walls, not greenbelt. `walk`: the street field's RGBA8 sidewalk SDF
- * channel, in the same 128 + m/0.05 encoding the terrain shader samples.
+ * channel, in the same 128 + m/0.05 encoding the terrain shader samples. `lots`: cells inside a
+ * mapped surface parking lot, never yard.
  */
-function classifyGround(parks: Ring[], terrain: Float32Array, lid: Uint8Array, land: ResidentialLand, walk: Uint8Array): Uint8Array {
+function classifyGround(parks: Ring[], terrain: Float32Array, lid: Uint8Array, land: ResidentialLand, walk: Uint8Array, lots: Uint8Array): Uint8Array {
   const cls = new Uint8Array(ROWS * COLS);
   for (let k = 0; k < cls.length; k++) if (terrain[k] <= SEABED) cls[k] = Ground.Water;
   for (let r = 1; r < ROWS - 1; r++) {
@@ -122,11 +135,11 @@ function classifyGround(parks: Ring[], terrain: Float32Array, lid: Uint8Array, l
   }
   // House-block yards and front gardens. The residential context (city.ts) reads the block's
   // building mix; the sidewalk SDF keeps the parking strip, curb cuts and driveway aprons paved,
-  // and mapped driveways and parking aisles cut the lawn where they run between houses.
+  // and mapped driveways, parking aisles and surface lots cut the lawn where they run between houses.
   for (let r = 1; r < ROWS - 1; r++) {
     for (let c = 1; c < COLS - 1; c++) {
       const k = r * COLS + c;
-      if (cls[k] !== Ground.Urban || lid[k]) continue;
+      if (cls[k] !== Ground.Urban || lid[k] || lots[k]) continue;
       if ((walk[k * 4 + 1] - 128) * 0.05 < LAWN_SETBACK) continue;
       const x = X0 + c * CELL;
       const z = Z0 + r * CELL;
@@ -275,7 +288,8 @@ interface TileHeader {
   id: string;
   x: number;
   z: number;
-  layers: Record<string, { pos: Section; col: Section; attr?: Section; idx: Section; min: number[]; scale: number[] }>;
+  /** `lod`: the layer's simplified triangles over the same vertices, within `error` m (tileLod). */
+  layers: Record<string, { pos: Section; col: Section; attr?: Section; idx: Section; lod?: Section & { error: number }; min: number[]; scale: number[] }>;
   /** The tile's collision mesh: COLLISION_WORDS Int32 per trimesh collider (src/meshpack.ts). */
   collision?: Section;
   field?: Section & { cols: number; rows: number };
@@ -295,6 +309,12 @@ interface TileHeader {
    * cell out): COLLISION_WORDS Int32 per trimesh collider, like `collision`.
    */
   groundCollision?: Section;
+  /** Storefront lettering runs (storefrontkit.ts packRuns; src/lettering.ts reads them). */
+  letters?: { lines: number; origin: Section; line: Section; ink: Section; kind: Section; glyph: Section };
+  /** The tile's traced-sign fields, one byte per texel (storefrontkit.ts pageArt). */
+  art?: Section & { width: number; height: number };
+  /** Instance matrices and colours of the prop cells centred in the tile (scripts/lib/scenery.ts). */
+  scenery?: SceneryTileView;
 }
 
 /** One tile's 2 m terrain crop, in detail-grid cells plus its world origin. */
@@ -666,6 +686,49 @@ function packProps(writer: BinWriter, i: number, j: number, props: TileProps): R
 }
 
 /**
+ * Error bound (m) of a tile layer's simplified triangles, which a tier that cannot resolve the
+ * full meshes draws from far enough away (RenderTier.farLodAngle: from ~455 m on a phone). Colour
+ * and facade changes count against it, so walls keep their window grid, kind and wall height.
+ * Seams stay seams (no 'Permissive'): the page computes normals from the full triangles, so a
+ * collapse across a crease would light the simplified faces with the wrong normals.
+ */
+const TILE_LOD_ERROR = 1;
+/**
+ * The layers that ship simplified triangles. Landmarks are left out: they are flat-shaded triangle
+ * soups, all seams, and keep 95% of their triangles.
+ */
+const TILE_LOD_LAYERS: CoreLayer[] = ['buildings', 'decks', 'marks'];
+/** Facade attribute weights against TILE_LOD_ERROR: u, v (m along the wall), seed (0..65), kind + 16 × wall height. */
+const TILE_LOD_FACADE = [0.1, 0.1, 1, 10];
+const tileLodTriangles = new Map<CoreLayer, { full: number; lod: number }>();
+
+/** One tile layer simplified within TILE_LOD_ERROR: indices into the tile's own vertices. */
+function tileLod(name: CoreLayer, pos: Int16Array, rec: TileRecord, col: Uint8Array, attr: Uint16Array | undefined, idx: Uint16Array | Uint32Array): Uint16Array | Uint32Array {
+  const n = rec.n;
+  const stride = attr ? 7 : 3;
+  const p = new Float32Array(n * 3);
+  const a = new Float32Array(n * stride);
+  for (let v = 0; v < n; v++) {
+    for (let k = 0; k < 3; k++) {
+      p[v * 3 + k] = (pos[k * n + v] + 32768) * rec.scale[k] + rec.min[k];
+      a[v * stride + k] = col[v * 3 + k] / 255;
+    }
+    if (!attr) continue;
+    a[v * 7 + 3] = attr[v * 4] / 10;
+    a[v * 7 + 4] = attr[v * 4 + 1] / 10;
+    a[v * 7 + 5] = attr[v * 4 + 2] / 1000;
+    a[v * 7 + 6] = attr[v * 4 + 3];
+  }
+  const weights = attr ? [1, 1, 1, ...TILE_LOD_FACADE] : [1, 1, 1];
+  const [out] = MeshoptSimplifier.simplifyWithAttributes(Uint32Array.from(idx), p, 3, a, stride, weights, null, 0, TILE_LOD_ERROR, ['ErrorAbsolute']);
+  const count = tileLodTriangles.get(name) ?? { full: 0, lod: 0 };
+  count.full += idx.length / 3;
+  count.lod += out.length / 3;
+  tileLodTriangles.set(name, count);
+  return idx instanceof Uint16Array ? Uint16Array.from(out) : out;
+}
+
+/**
  * Pack one 500 m stream tile: uint32 header length + JSON header, then the 4-byte aligned
  * binary holding this tile's slice of every core layer, its street-field/kind crop, its 2 m
  * heights/ground/footprints and the props standing in it. The header's section offsets are
@@ -684,7 +747,10 @@ function packTile(
   footprints: Uint8Array,
   holes: Uint8Array | null,
   props: TileProps | undefined,
-): { payload: Buffer; collisionBytes: number } {
+  runs: LetterRun[] | undefined,
+  art: ArtPage | undefined,
+  scenery: SceneryCell[] | undefined,
+): { payload: Buffer; collisionBytes: number; letterBytes: number } {
   const writer = new BinWriter();
   const header: TileHeader = { id, x: i * TILE, z: j * TILE, layers: {} };
   for (const name of CORE_LAYERS) {
@@ -698,12 +764,19 @@ function packTile(
     pos.set(packed.pos.subarray(packed.total + rec.v, packed.total + rec.v + n), n);
     pos.set(packed.pos.subarray(2 * packed.total + rec.v, 2 * packed.total + rec.v + n), 2 * n);
     const posPacked = packDeltas(pos);
-    const idxPacked = packDeltas(packed.idx.subarray(rec.i, rec.i + rec.c));
+    const idx = packed.idx.subarray(rec.i, rec.i + rec.c);
+    const idxPacked = packDeltas(idx);
+    const col = packed.col.subarray(rec.v * 3, (rec.v + n) * 3);
+    const attr = packed.attr?.subarray(rec.v * 4, (rec.v + n) * 4);
+    // A layer whose simplification removes nothing ships no copy.
+    const simplified = TILE_LOD_LAYERS.includes(name) ? tileLod(name, pos, rec, col, attr, idx) : null;
+    const lod = simplified && simplified.length < idx.length ? packDeltas(simplified) : null;
     header.layers[name] = {
       pos: writer.add(`${name}.pos`, posPacked.data, posPacked.packed),
-      col: writer.add(`${name}.col`, packed.col.subarray(rec.v * 3, (rec.v + n) * 3)),
-      ...(packed.attr ? { attr: writer.add(`${name}.attr`, packed.attr.subarray(rec.v * 4, (rec.v + n) * 4)) } : {}),
+      col: writer.add(`${name}.col`, col),
+      ...(attr ? { attr: writer.add(`${name}.attr`, attr) } : {}),
       idx: writer.add(`${name}.idx`, idxPacked.data, idxPacked.packed),
+      ...(lod ? { lod: { ...writer.add(`${name}.lod`, lod.data, lod.packed), error: TILE_LOD_ERROR } } : {}),
       min: rec.min,
       scale: rec.scale,
     };
@@ -789,7 +862,19 @@ function packTile(
   }
   const packedProps = props ? packProps(writer, i, j, props) : undefined;
   if (packedProps) header.props = packedProps;
-  return { payload: container(header, writer), collisionBytes };
+  // Storefront lettering (a few bytes a letter) and the traced signs' art page.
+  let letterBytes = 0;
+  if (runs?.length) {
+    const p = packRuns(runs);
+    letterBytes = p.origin.byteLength + p.line.byteLength + p.ink.byteLength + p.kind.byteLength + p.glyph.byteLength;
+    header.letters = {
+      lines: runs.length, origin: writer.add('letters.origin', p.origin), line: writer.add('letters.line', p.line),
+      ink: writer.add('letters.ink', p.ink), kind: writer.add('letters.kind', p.kind), glyph: writer.add('letters.glyph', p.glyph),
+    };
+  }
+  if (art) header.art = { ...writer.add('art', art.bytes), width: art.width, height: art.height };
+  if (scenery) header.scenery = packScenery(scenery, writer);
+  return { payload: container(header, writer), collisionBytes, letterBytes };
 }
 
 async function main() {
@@ -956,13 +1041,40 @@ async function main() {
       if (f.data) matched++;
     }
   }
-  // Named shops from the POI passes: their buildings get shopfronts and painted signs.
-  const shopSigns = poiSigns(osm);
+  // Commercial-zone storefronts (scripts/lib/storefronts.ts): every named business on its own
+  // frontage, its sign, awning and shopfront from its zone's look records (scripts/data/storefronts/).
+  const looks = loadZones();
+  if (looks.problems.length) throw new Error(`scripts/data/storefronts/:\n  ${looks.problems.join('\n  ')}`);
+  const businesses = collectBusinesses(osm, looks.zones);
+  const fronts = matchFrontages(businesses, frontageHosts(outlines, parts), namedStreets(osm), matchOverrides(looks.records));
+  // Named shops from the POI passes: their buildings get shopfronts and painted signs, unless the
+  // business now has its own frontage.
+  const shopSigns = poiSigns(osm).filter((s) => !fronts.frontages.some((f) => Math.hypot(f.business.x - s.x, f.business.z - s.z) < 3));
   // Lumen Field and T-Mobile Park are built whole by stadiums.ts: their OSM blocks are skipped.
   const buildings = buildBuildings(
     outlines, parts, terrain, streetIndex, new StreetPoints(roads), land,
     (f) => skip.has(f.tags.name ?? '') || onStadiumSite(...ringCentroid(f.outer)), shopSigns,
+    new Set(fronts.frontages.map((f) => f.run.host)), wallColoursOf(fronts.frontages, looks.records),
   );
+  const glyphAtlas = buildGlyphAtlas();
+  const kit = drawStorefronts(buildings.mesh, fronts.frontages, looks.records, glyphAtlas, terrain, buildings.hosts);
+  // Lettering rides in the tile holding the middle of its line; traced fields in their tile's art page.
+  const artPages = pageArt(buildings.mesh, kit.layers, kit.artVerts, tileKey);
+  const tileRuns = new Map<string, LetterRun[]>();
+  for (const run of kit.runs) {
+    const key = tileKey(run.cx, run.cz);
+    const list = tileRuns.get(key);
+    if (list) list.push(run);
+    else tileRuns.set(key, [run]);
+  }
+  console.log(
+    `storefronts: ${businesses.length} businesses in ${looks.zones.length} zones, ${fronts.frontages.length} on a frontage, ${fronts.skipped.length} skipped as duplicates; ` +
+      `${kit.drawn} drawn (${kit.recorded} from look records, ${kit.traced} with traced signs), ${kit.quads} quads, ` +
+      `${kit.runs.length} lettering lines of ${kit.runs.reduce((n, r) => n + r.glyphs.length, 0)} glyphs, ${kit.layers.length} art fields on ${artPages.size} tile pages; ${glyphAtlas.summary}`,
+  );
+  // People sitting on the pilot blocks' sidewalks (sitters.ts); the runtime rolls who is there.
+  const sitters = placeSitters(fronts.frontages, terrain, streetIndex);
+  console.log(`sitters: ${sitters.spots.length / 8} spots${sitters.dropped.length ? `; dropped ${sitters.dropped.join(', ')}` : ''}`);
   const s = buildings.sources;
   console.log(
     `buildings: ${buildings.total} solids, ${(buildings.mesh.idx.length / 3 / 1000).toFixed(0)}k tris (${buildings.estimated} heights estimated, ${buildings.lifted} lifted over streets) ` +
@@ -1007,7 +1119,10 @@ async function main() {
   for (const [name, ring] of Object.entries(park)) {
     if (!ring) console.log(`landmarks: no OSM outline for ${name}, the hand-built version is skipped`);
   }
-  const landmarks = buildLandmarks(terrain, piers, monorailLines, canStand, pioneer, poolRings, park, northSites(osm, roads));
+  // 3DEP bare earth: the troll's bank is laid back on it, and the grade audit reads it.
+  const dem = await rawDem();
+  await trollReady;
+  const landmarks = buildLandmarks(terrain, piers, monorailLines, canStand, pioneer, poolRings, park, northSites(osm, roads), { mesh: buildings.mesh, dem });
   console.log(`landmarks: ${landmarks.names.join(', ')}`);
 
   // The park pass: footpaths, plazas, courts, playgrounds, furniture and the hand-built park sites.
@@ -1016,7 +1131,16 @@ async function main() {
   const parkPass = buildParks({ osm, byId, terrain, roads, streetIndex, footprints: footprintCells, poolAt, marks, solids: landmarks.mesh });
   for (const line of parkPass.log) console.log(`parks: ${line}`);
 
-  const ground = classifyGround(parks, terrain, lids.mask, land, streetField.field);
+  // Surface parking lots are asphalt even on a house block (the Dick's lot on N 45th St was
+  // lawn), and so is the walk under each Dick's canopy.
+  const surfaceLots = new Uint8Array(ROWS * COLS);
+  for (const w of osm.ways) {
+    if (w.tags.amenity !== 'parking' || /^(underground|multi-storey|rooftop)$/.test(w.tags.parking ?? '')) continue;
+    const ring = wayRing(w, osm.nodes);
+    if (ring) blockRing(surfaceLots, ring);
+  }
+  for (const ring of dicksAprons()) blockRing(surfaceLots, ring);
+  const ground = classifyGround(parks, terrain, lids.mask, land, streetField.field, surfaceLots);
   {
     const counts = [0, 0, 0, 0];
     for (let k = 0; k < ground.length; k++) counts[ground[k]]++;
@@ -1069,9 +1193,11 @@ async function main() {
       marks.vert(t.x + s2 + c, y, t.z + c - s2, GRATE), marks.vert(t.x + s2 - c, y, t.z + c + s2, GRATE),
     );
   }
+  // Dick's lots: the stall lines, painted after every terrain edit like the grates.
+  console.log(`Dick's: ${dicksLotMarks(marks, terrain)} stall lines on ${dicksSites().length} lots`);
   console.log(`trees: ${trees.length}, signals: ${signals.length}, lamps: ${lamps.length}, signs: ${signs.length}, hydrants: ${hydrants.length}, bins: ${bins.length}`);
   // Every terrain edit is done: compare the street grades the car drives against the raw lidar.
-  const grades = auditGrades(roads, terrain, await rawDem());
+  const grades = auditGrades(roads, terrain, dem);
   console.log(grades.summary);
   if (process.env.GRADE_DETAIL) console.log(grades.lines.join('\n'));
 
@@ -1133,12 +1259,17 @@ async function main() {
   const farSink: SectionSink = (name, data) => farBin.add(name, data);
   // The horizon ring is its own layer: its 60 km extent would coarsen the far ground's own
   // Int16 quantisation past the precision its stitched inner edge needs. The two ground layers
-  // ship smooth normals; the buildings are flat-shaded in the page.
-  const farParts: [string, FarLayer, boolean, boolean][] = far
-    ? [['far', far.ground, true, true], ['farBuildings', far.buildings, false, false]]
+  // ship smooth normals; the buildings are flat-shaded in the page. The two ground layers also
+  // ship simplified units (error bound in m, last field) for a tier that can't resolve the full grid
+  // that far out (RenderTier.farLodAngle): the far ground is seen from a few hundred metres, the
+  // horizon from 7 km on. Buildings are boxes already.
+  const farParts: [string, FarLayer, boolean, boolean, number][] = far
+    ? [['far', far.ground, true, true, 2], ['farBuildings', far.buildings, false, false, 0]]
     : [];
-  if (far?.horizon) farParts.push(['farHorizon', far.horizon, false, true]);
-  const farLayers = farParts.map(([name, layer, receiveShadow, normals]) => packMeshLayer(layer, { name, receiveShadow, normals }, farSink));
+  if (far?.horizon) farParts.push(['farHorizon', far.horizon, false, true, 8]);
+  const farLayers = farParts.map(([name, layer, receiveShadow, normals, error]) =>
+    packMeshLayer(layer, { name, receiveShadow, normals, ...(error > 0 && { lod: { error } }) }, farSink));
+  console.log(`far field LOD: ${farLayers.filter((l) => l.lod).map((l) => `${l.name} keeps ${Math.round(l.lod!.share * 100)}% of its triangles within ${l.lod!.error} m`).join(', ')}`);
   // ---------- deferred highway region: own file, fetched with the far field ----------
   const regionBin = new BinWriter();
   const regionSink: SectionSink = (name, data) => regionBin.add(name, data);
@@ -1208,6 +1339,18 @@ async function main() {
     tree.r = round(tree.r, 1000);
   }
 
+  // Sidewalks on a freeway's shoulder, at a jersey wall or deck edge, or on water: nobody walks them.
+  // Lake-level and tidal water stand on their dropped beds; an upland lake's bed sits under its own level.
+  const lakeBounds = lakes.map((ring) => ({ ring, ...ringBounds(ring) }));
+  const walks = closeSidewalks(roads, terrain, freeways, (x, z, h) => h < MAP_WATER_LEVEL
+    || (h < LAKE_LEVEL && lakeBounds.some((l) => x >= l.minX && x <= l.maxX && z >= l.minZ && z <= l.maxZ && pointInRing(x, z, l.ring)))
+    || upland.some((l) => h < l.level && pointInRing(x, z, l.ring)));
+  console.log(
+    `sidewalks: ${walks.closed} of ${walks.sides} street sides lose a stretch (${Math.round(walks.length)} m: freeway ${walks.by.freeway}, deck ${walks.by.deck}, water ${walks.by.water} sides)` +
+      `${walks.where.length ? ` — ${walks.where.slice(0, 8).join(' | ')}` : ''}`,
+  );
+  if (process.env.SIDEWALK_AUDIT) for (const line of walks.where) console.log(`closed sidewalk: ${line}`);
+
   // ---------- districts: the street network and the route graph, cut into 2 km cells ----------
   // A metro cell build exports only the streets it owns (by their first point; lib/tiling.ts `owns`,
   // always true for today's map); scripts/metro-build.ts joins the cells' graphs and redoes this.
@@ -1236,6 +1379,42 @@ async function main() {
     await writeFile(new URL('join.bin', OUT_DIR), container(header, join));
   }
 
+  // The scenery, placed once here: each 300 m prop cell rides in the stream tile that holds its
+  // centre. A metro cell build places only what stands in its own square, and a prop cell the
+  // square cuts rides in an owned tile (bakeScenery's `owner`); its neighbour places the rest.
+  // Posts are Float32, as the runtime's tables carried them on today's map.
+  const posts = (list: { x: number; y: number; z: number; r: number }[]) =>
+    Float32Array.from(list.filter((p) => owns(p.x, p.z)).flatMap((p) => [p.x + 0, p.y + 0, p.z + 0, p.r + 0]));
+  const ownParkProps: number[] = [];
+  for (let k = 0; k + 5 < parkProps.length; k += 6) if (owns(parkProps[k + 1], parkProps[k + 3])) ownParkProps.push(...parkProps.slice(k, k + 6));
+  const scenery = bakeScenery(
+    trees.filter((t) => owns(t.x, t.z)),
+    { lamps: posts(lamps), signals: posts(signals), hydrants: posts(hydrants), bins: posts(bins) },
+    ownParkProps,
+    TILE,
+    OWNER,
+  );
+  // The encampments, in every sweep state, on the streets this build exports.
+  const encampments = placeEncampments({
+    streets,
+    footprints: footprintCells,
+    terrain: { cols: COLS, rows: ROWS, cell: CELL, x0: X0, z0: Z0 },
+    // Bilinear on the quantized 2 m grid, as a resident stream tile answers heightAt.
+    heightAt: (x, z) => {
+      const fx = Math.min(Math.max((x - X0) / CELL, 0), COLS - 1);
+      const fz = Math.min(Math.max((z - Z0) / CELL, 0), ROWS - 1);
+      const c = Math.min(Math.floor(fx), COLS - 2);
+      const r = Math.min(Math.floor(fz), ROWS - 2);
+      const tx = fx - c;
+      const tz = fz - r;
+      const k = r * COLS + c;
+      const a = y0 + heights[k] * yScale, b = y0 + heights[k + 1] * yScale;
+      const d = y0 + heights[k + COLS] * yScale, e = y0 + heights[k + COLS + 1] * yScale;
+      return (a * (1 - tx) + b * tx) * (1 - tz) + (d * (1 - tx) + e * tx) * tz;
+    },
+  });
+  const sceneryInstances = [...scenery.values()].flat().reduce((n, cell) => n + cell.groups.reduce((m, g) => m + g.matrices.length / 16, 0), 0);
+  console.log(`scenery: ${sceneryInstances} instances in ${[...scenery.values()].flat().length} prop cells over ${scenery.size} tiles; encampments: ${encampments.sites.map((site) => site.states.map((state) => state.items.length).join('/')).join(', ')} items per sweep state`);
   // ---------- streamed core city: one small binary per 500 m tile ----------
   const tileDir = new URL('tiles/', OUT_DIR);
   await rm(tileDir, { recursive: true, force: true });
@@ -1285,6 +1464,7 @@ async function main() {
     bucket.signAtlas = { id, atlas: signAtlases.get(id)!.atlas };
   }
   for (const key of corePieces.keys()) cells.add(key);
+  for (const key of [...tileRuns.keys(), ...artPages.keys(), ...scenery.keys()]) cells.add(key);
   // A metro cell build writes only its own 4x4 tiles (props included: each stands in its tile);
   // the halo's tiles belong to its neighbours.
   const cellsSorted = [...cells].map((key) => key.split(',').map(Number)).filter(([i, j]) => owns(i * TILE, j * TILE)).sort((a, b) => a[1] - b[1] || a[0] - b[0]);
@@ -1292,10 +1472,27 @@ async function main() {
   let tileGzTotal = 0;
   let tileTerrainRaw = 0;
   let tileCollisionBytes = 0;
+  const letterTiles: string[] = [];
+  let letterRaw = 0;
+  let letterGz = 0;
+  let artGz = 0;
   for (const [i, j] of cellsSorted) {
     const id = `x${i}z${j}`;
-    const { payload, collisionBytes } = packTile(id, i, j, layerPacks, corePieces.get(`${i},${j}`), streetField, heights, { y0, yScale }, ground, footprintCells, i90?.holes ?? null, tileProps.get(`${i},${j}`));
+    const runs = tileRuns.get(`${i},${j}`);
+    const art = artPages.get(`${i},${j}`);
+    const { payload, collisionBytes, letterBytes } = packTile(id, i, j, layerPacks, corePieces.get(`${i},${j}`), streetField, heights, { y0, yScale }, ground, footprintCells, i90?.holes ?? null, tileProps.get(`${i},${j}`), runs, art, scenery.get(`${i},${j}`));
     tileCollisionBytes += collisionBytes;
+    if (runs || art) {
+      // What lettering and traced art cost this tile on the wire, gzipped on their own.
+      const p = runs ? packRuns(runs) : null;
+      const runGz = p ? gzipSync(Buffer.concat([p.origin, p.line, p.ink, p.kind, p.glyph].map((a) => Buffer.from(a.buffer, a.byteOffset, a.byteLength))), { level: 9 }).length : 0;
+      const pageGz = art ? gzipSync(art.bytes, { level: 9 }).length : 0;
+      letterRaw += letterBytes;
+      letterGz += runGz;
+      artGz += pageGz;
+      letterTiles.push(`${id} ${runs?.length ?? 0} lines/${runs?.reduce((n, r) => n + r.glyphs.length, 0) ?? 0} glyphs ${(runGz / 1024).toFixed(1)} KB` +
+        (art ? `, art ${art.width}x${art.height} (${art.layers} fields) ${(pageGz / 1024).toFixed(1)} KB` : ''));
+    }
     const gz = gzipSync(payload, { level: 9 });
     await writeFile(new URL(`${id}.bin`, tileDir), payload);
     await writeFile(new URL(`${id}.bin.gz`, tileDir), gz);
@@ -1307,6 +1504,8 @@ async function main() {
     tileList.push({ id, x: i * TILE, z: j * TILE, bytes: gz.length, ...(terrain ? { terrain } : {}) });
     tileGzTotal += gz.length;
   }
+  console.log(`tile LOD within ${TILE_LOD_ERROR} m: ${[...tileLodTriangles].map(([name, t]) => `${name} keeps ${Math.round((100 * t.lod) / t.full)}% of ${(t.full / 1000).toFixed(0)}k triangles`).join(', ')}`);
+  console.log(`storefront lettering in tiles: ${(letterRaw / 1024).toFixed(0)} KB raw, ${(letterGz / 1024).toFixed(0)} KB gzip; art pages ${(artGz / 1024).toFixed(0)} KB gzip; ${letterTiles.join('; ')}`);
 
   // Lake Union and Portage Bay from the core, then Lake Washington, the ship canal and the cut,
   // packed into map.bin as integers.
@@ -1356,13 +1555,19 @@ async function main() {
       { x0: X0, z0: Z0, x1: X0 + (COLS - 1) * CELL, z1: Z0 + (ROWS - 1) * CELL },
     ),
     vector: { size: CELL_M, x0: METRO_X0, z0: METRO_Z0, list: vector.chunks.map(({ id, i, j, gzip }) => ({ id, i, j, bytes: gzip.length })) },
+    // The storefront glyph atlas (glyphs.bin): where each character's field sits, per sign font.
+    glyphs: glyphAtlas.meta,
+    sitters: sitters.spots,
+    encampments,
     neighborhoods: NEIGHBORHOODS,
     monorail: landmarks.monorail,
+    // Each Dick's place's lots (a drop-off in one pays a Deluxe) and the lines at its windows.
+    dicks: dicksSites(),
     // The deferred highway region's geometry layers and collision mesh; its props follow in region.json.
     region: region ? { layers: regionLayers, collision: regionCollisionTable } : null,
     // Building heights, roofs and colours (buildings.bin): USGS 3DEP lidar and USDA NAIP are public
     // domain; King County lets its assessor data be copied and redistributed but not sold.
-    attribution: `© OpenStreetMap contributors (ODbL) · Elevation: USGS 3DEP${measured ? ' · Buildings: USGS 3DEP lidar, USDA NAIP, King County Assessor' : ''}`,
+    attribution: `© OpenStreetMap contributors (ODbL) · Elevation: USGS 3DEP${measured ? ' · Buildings: USGS 3DEP lidar, USDA NAIP, King County Assessor' : ''}${lookCredit(looks.zones)}`,
   };
 
   const json = Buffer.from(JSON.stringify(meta));
@@ -1411,6 +1616,8 @@ async function main() {
     signMax = Math.max(signMax, atlas.gzip.length);
   }
   console.log(`sign atlases: ${signAtlases.size} districts, ${(signGz / 1e6).toFixed(2)} MB gzip total (largest ${(signMax / 1e3).toFixed(0)} KB), ${new Set(signs.flatMap((s) => s.blades.map((b) => b.text))).size} distinct blade texts`);
+  await writeFile(new URL('glyphs.bin', OUT_DIR), glyphAtlas.bytes);
+  await writeFile(new URL('glyphs.bin.gz', OUT_DIR), glyphAtlas.gzip);
 
   const mb = (n: number) => (n / 1e6).toFixed(2);
   const kb = (n: number) => (n / 1e3).toFixed(1);

@@ -3,8 +3,8 @@ import type { RouteOverlay } from './routing';
 
 /**
  * A district's tables: the street network, StreetLookup's segment grid, Traffic's junction graph
- * and spawn grid, StreetLife's walking graph and spawn grid, the encampment streets and the local
- * route graph, built once at map build time over the whole map (scripts/lib/tables.ts) and cut into
+ * and spawn grid, StreetLife's walking graph and spawn grid and the local route graph, built once
+ * at map build time over the whole map (scripts/lib/tables.ts) and cut into
  * the 2 km districts the game streams. The page views them in place; what is cheaper to derive
  * than to download (each point's road, a junction's reference axis, distances along a road) is
  * derived from them, in one pass at decode or per road when first asked for.
@@ -34,9 +34,8 @@ export const DISTRICT_SECTIONS = [
   'traffic.limit', 'traffic.freeway', 'traffic.endNode', 'traffic.closedEnd', 'traffic.escape',
   'traffic.signal', 'traffic.seed', 'traffic.linkFirst', 'traffic.linkRoad', 'traffic.linkI0', 'traffic.linkDir', 'traffic.linkS',
   'traffic.grid.box', 'traffic.grid.count', 'traffic.grid.items', 'traffic.gridFreeway',
-  'life.mask', 'life.sidewalk', 'life.endNode', 'life.endsFirst', 'life.ends', 'life.hop',
+  'life.mask', 'life.sidewalk', 'life.walkClosed', 'life.endNode', 'life.endsFirst', 'life.ends', 'life.hop',
   'life.grid.box', 'life.grid.count', 'life.grid.items',
-  'camp',
   'route.pos', 'route.speed', 'route.start', 'route.next',
 ] as const;
 
@@ -108,6 +107,11 @@ export interface LifeTables {
   mask: Uint8Array;
   /** Per road: sidewalk width per side (m). */
   sidewalk: Float32Array;
+  /**
+   * Per point: the closed sidewalks of the segment it starts (bit 1 its +n side, offset (-dz, dx)
+   * from the road's point order, bit 2 its -n side): a freeway's shoulder, jersey wall, deck edge or water.
+   */
+  walkClosed: Uint8Array;
   /** Per road end: its node, or -1. */
   endNode: Int32Array;
   /** Node i's road ends (local road * 2 + end) are ends[endsFirst[i]] .. ends[endsFirst[i + 1] - 1]. */
@@ -145,8 +149,6 @@ export interface DistrictTables {
   lookup: CellGrid;
   traffic: TrafficTables;
   life: LifeTables;
-  /** Segments (their first point) of the streets the encampments can line (src/campsites.ts). */
-  camp: Uint16Array | Uint32Array;
   route: RouteOverlay;
   /** Per road, its points (see `roadPoints`) and its distances along (see `roadCum`) as views, made when first asked for. */
   views: Float64Array[];
@@ -315,13 +317,13 @@ export function decodeDistrict(buffer: ArrayBuffer, index: number): DistrictTabl
     life: {
       mask: read('life.mask'),
       sidewalk: read('life.sidewalk'),
+      walkClosed: read('life.walkClosed'),
       endNode: read('life.endNode'),
       endsFirst: read('life.endsFirst'),
       ends: read('life.ends'),
       hop: read('life.hop'),
       grid: lifeGrid,
     },
-    camp: read('camp'),
     route,
     views: new Array<Float64Array>(roadId.length),
     cums: new Array<Float32Array>(roadId.length),

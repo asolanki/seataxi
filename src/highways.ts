@@ -1,7 +1,7 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { NIGHT, flatMaterial } from './materials';
+import { NIGHT, flatMaterial, instancedDepth, standIn } from './materials';
 import { UNIT_BOUNDS, UnitMeshes, colliderDesc, decodeUnit, dequantize, discardHoles, holeTest, unitBounds, unitGeometry, unitWords, COLLISION_WORDS, type Hole, type PackedLayerMeta } from './meshpack';
 import type { BufferView } from './binview';
 
@@ -40,6 +40,12 @@ const SIGN_ATLAS_WIDTH = 2048;
 const SIGN_SLOT = 96;
 const PX_PER_M = SIGN_SLOT / 0.8;
 const LAMP_GLOW = 1.9;
+/**
+ * Lamps are instanced per square of this side (m): each square's own bounding sphere lets the
+ * camera's and the shadow map's frustums skip the lamps they cannot see, where one region-wide
+ * instance set drew all ~1,250 poles in both passes every frame.
+ */
+const LAMP_CELL = 2000;
 
 interface Slot { u0: number; u1: number; v0: number; v1: number; width: number }
 
@@ -93,6 +99,7 @@ function drawSignAtlas(signs: RegionSignData[]): { canvas: HTMLCanvasElement; sl
 function signGroup(signs: RegionSignData[], anisotropy: number): THREE.Group {
   const group = new THREE.Group();
   group.name = 'region-signs';
+  group.matrixAutoUpdate = false; // never moves
   if (!signs.length) return group;
   const { canvas, slots } = drawSignAtlas(signs);
   const texture = new THREE.CanvasTexture(canvas);
@@ -157,21 +164,67 @@ function signGroup(signs: RegionSignData[], anisotropy: number): THREE.Group {
   geo.setIndex(idx);
   // FrontSide only: a DoubleSide board shows the back of the far face through the near one,
   // which reads as mirrored text from every approach.
-  group.add(new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ map: texture, side: THREE.FrontSide })));
+  group.add(new THREE.Mesh(geo, boardMaterial(texture)));
   if (postPos.length) {
     const postGeo = new THREE.BufferGeometry();
     postGeo.setAttribute('position', new THREE.Float32BufferAttribute(postPos, 3));
     postGeo.setIndex(postIdx);
     postGeo.computeVertexNormals();
-    group.add(new THREE.Mesh(postGeo, new THREE.MeshLambertMaterial({ color: '#9aa0a6', side: THREE.DoubleSide })));
+    group.add(new THREE.Mesh(postGeo, postMaterial()));
   }
   return group;
 }
 
-/** Region lamps: instanced cobra heads, lit at night like the core's street lights. */
+/** The sign boards' and posts' materials, shared with the stand-ins so both compile the same program. */
+const boardMaterial = (texture: THREE.Texture) => new THREE.MeshBasicMaterial({ map: texture, side: THREE.FrontSide });
+const postMaterial = () => new THREE.MeshLambertMaterial({ color: '#9aa0a6', side: THREE.DoubleSide });
+
+/**
+ * A draw unit's material: vertex colours, flat-shaded unless the layer ships normals, dequantized
+ * in the shader; with `test` (holeTest of a metro join's cell squares) it discards its fragments there.
+ */
+function layerMaterial(layer: PackedLayerMeta, gradient: THREE.Texture, test: string | null): THREE.Material {
+  // three honours flatShading on any lit material; MeshToonMaterial's parameter type omits it.
+  const material =
+    layer.name === 'glow'
+      ? new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide })
+      : Object.assign(
+          flatMaterial(gradient, {
+            side: layer.name === 'roads' || layer.name === 'ground' ? THREE.FrontSide : THREE.DoubleSide,
+            polygonOffset: layer.name === 'ground',
+            polygonOffsetFactor: layer.name === 'ground' ? -1 : 0,
+            polygonOffsetUnits: layer.name === 'ground' ? -2 : 0,
+          }),
+          { flatShading: !layer.normals },
+        );
+  material.onBeforeCompile = (shader) => {
+    dequantize(shader, layer);
+    if (test) discardHoles(shader, test);
+  };
+  // The holes are baked into the shader source: programs with different holes must not share.
+  if (test) material.customProgramCacheKey = () => `region-holes:${test}`;
+  return material;
+}
+
+/**
+ * Stand-ins for every material the region draws with, so their programs compile behind the
+ * loading screen instead of stalling the frame the region first shows (PostFX.warm).
+ */
+export function regionStandIns(meta: Pick<RegionMeta, 'layers'>, gradient: THREE.Texture, holes: readonly Hole[]): THREE.Object3D[] {
+  const test = holeTest(holes);
+  return [
+    ...meta.layers.map((layer) => standIn(layerMaterial(layer, gradient, test), { color: true, normal: layer.normals })),
+    standIn(boardMaterial(new THREE.Texture()), { uv: true }),
+    standIn(postMaterial(), { normal: true }),
+    lampGroup([], gradient).group,
+  ];
+}
+
+/** Region lamps: instanced cobra heads per LAMP_CELL square, lit at night like the core's street lights. */
 function lampGroup(lamps: RegionLampData[], gradient: THREE.Texture): { group: THREE.Group; luminaire: THREE.MeshToonMaterial } {
   const group = new THREE.Group();
   group.name = 'region-lamps';
+  group.matrixAutoUpdate = false; // never moves
   const poleGeo = mergeGeometries([
     new THREE.CylinderGeometry(0.11, 0.17, 10.4, 6).translate(0, 5.2, 0),
     new THREE.CylinderGeometry(0.06, 0.06, 2.4, 5).rotateX(Math.PI / 2 - 0.12).translate(0, 10.5, 1.15),
@@ -179,21 +232,35 @@ function lampGroup(lamps: RegionLampData[], gradient: THREE.Texture): { group: T
   const poleMat = new THREE.MeshToonMaterial({ color: '#7d8580', gradientMap: gradient });
   const headGeo = new THREE.BoxGeometry(0.46, 0.18, 0.95).translate(0, 10.6, 2.35);
   const luminaire = new THREE.MeshToonMaterial({ color: '#7d8580', emissive: new THREE.Color('#ffd9a0'), emissiveIntensity: 0, gradientMap: gradient });
-  const poles = new THREE.InstancedMesh(poleGeo, poleMat, Math.max(1, lamps.length));
-  const heads = new THREE.InstancedMesh(headGeo, luminaire, Math.max(1, lamps.length));
+  const cells = new Map<string, RegionLampData[]>();
+  for (const l of lamps) {
+    const key = `${Math.floor(l.x / LAMP_CELL)},${Math.floor(l.z / LAMP_CELL)}`;
+    const cell = cells.get(key);
+    if (cell) cell.push(l);
+    else cells.set(key, [l]);
+  }
+  // The stand-in (no lamps) still needs one pair of meshes to compile the programs.
+  if (!cells.size) cells.set('', []);
   const m = new THREE.Matrix4();
   const q = new THREE.Quaternion();
   const up = new THREE.Vector3(0, 1, 0);
   const one = new THREE.Vector3(1, 1, 1);
-  lamps.forEach((l, i) => {
-    m.compose(new THREE.Vector3(l.x, l.y, l.z), q.setFromAxisAngle(up, l.r), one);
-    poles.setMatrixAt(i, m);
-    heads.setMatrixAt(i, m);
-  });
-  poles.count = lamps.length;
-  heads.count = lamps.length;
-  poles.castShadow = true;
-  group.add(poles, heads);
+  const at = new THREE.Vector3();
+  for (const cell of cells.values()) {
+    const poles = new THREE.InstancedMesh(poleGeo, poleMat, Math.max(1, cell.length));
+    const heads = new THREE.InstancedMesh(headGeo, luminaire, Math.max(1, cell.length));
+    cell.forEach((l, i) => {
+      m.compose(at.set(l.x, l.y, l.z), q.setFromAxisAngle(up, l.r), one);
+      poles.setMatrixAt(i, m);
+      heads.setMatrixAt(i, m);
+    });
+    poles.count = cell.length;
+    heads.count = cell.length;
+    poles.castShadow = true;
+    poles.customDepthMaterial = instancedDepth(poles);
+    poles.matrixAutoUpdate = heads.matrixAutoUpdate = false;
+    group.add(poles, heads);
+  }
   return { group, luminaire };
 }
 
@@ -220,6 +287,7 @@ export function createRegion(
 ): { group: THREE.Group; steps: Generator<void>; update(camera: THREE.Vector3): void } {
   const group = new THREE.Group();
   group.name = 'region';
+  group.matrixAutoUpdate = false; // never moves
   scene.add(group);
   const units = new UnitMeshes();
   const inHole = (x: number, z: number) => holes.some((h) => x >= h.x0 && x < h.x1 && z >= h.z0 && z < h.z1);
@@ -238,25 +306,7 @@ export function createRegion(
       yield;
     }
     for (const layer of meta.layers) {
-      // three honours flatShading on any lit material; MeshToonMaterial's parameter type omits it.
-      const material =
-        layer.name === 'glow'
-          ? new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide })
-          : Object.assign(
-              flatMaterial(gradient, {
-                side: layer.name === 'roads' || layer.name === 'ground' ? THREE.FrontSide : THREE.DoubleSide,
-                polygonOffset: layer.name === 'ground',
-                polygonOffsetFactor: layer.name === 'ground' ? -1 : 0,
-                polygonOffsetUnits: layer.name === 'ground' ? -2 : 0,
-              }),
-              { flatShading: !layer.normals },
-            );
-      material.onBeforeCompile = (shader) => {
-        dequantize(shader, layer);
-        if (test) discardHoles(shader, test);
-      };
-      // The holes are baked into the shader source: programs with different holes must not share.
-      if (test) material.customProgramCacheKey = () => `region-holes:${test}`;
+      const material = layerMaterial(layer, gradient, test);
       const words = unitWords(bin, layer);
       const bounds = unitBounds(bin, layer);
       for (let u = 0; u < bounds.length / UNIT_BOUNDS; u++) {

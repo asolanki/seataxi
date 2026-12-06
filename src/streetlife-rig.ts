@@ -75,11 +75,12 @@ export const FLAG = {
   shorts: 2048,
 } as const;
 
-export const POSE = { walk: 0, jog: 1, scooter: 2, cyclist: 3 } as const;
+/** Walkers and riders, and people sitting on the sidewalk (legs out, back to a wall: sitters.ts). */
+export const POSE = { walk: 0, jog: 1, scooter: 2, cyclist: 3, sit: 4 } as const;
 
-/** Pack the outfit word: flags, pose (2 bits), rain threshold step 0..15, scale step 0..15 (0.9 + 0.01 * step). */
+/** Pack the outfit word: flags, pose (3 bits), rain threshold step 0..15, scale step 0..15 (0.9 + 0.01 * step). */
 export function packLook(flags: number, pose: number, rainStep: number, scaleStep: number) {
-  return flags | (pose << 12) | (rainStep << 14) | (scaleStep << 18);
+  return flags | (pose << 12) | (rainStep << 15) | (scaleStep << 19);
 }
 
 /** Shared uniforms: the taxi (xyz, w = how much it draws looks 0..1), plus the game's night and wet values. */
@@ -123,7 +124,7 @@ attribute vec4 iPalB; // hat, gear, accent, outfit word
 int slFlags() { return int(iPalB.w + 0.5); }
 bool slHas(int f, int bits) { return (f & bits) != 0; }
 float slRain(int f) {
-  float thr = 0.12 + float((f >> 14) & 15) * 0.045;
+  float thr = 0.12 + float((f >> 15) & 15) * 0.045;
   return smoothstep(thr, thr + 0.1, slWet);
 }
 bool slShown(int f, float part, float rain) {
@@ -143,7 +144,7 @@ void slPose(out mat3 M, out vec3 T) {
   M = mat3(1.0);
   T = vec3(0.0);
   if (!slShown(f, aRig.z, rain)) { M = mat3(0.0); T = iPos.xyz; return; }
-  int pose = (f >> 12) & 3;
+  int pose = (f >> 12) & 7;
   float seg = aRig.y;
   float side = aRig.w;
   float ph = iAnim.x;
@@ -159,6 +160,8 @@ void slPose(out mat3 M, out vec3 T) {
   if (pose == 1) { armBase = -0.5; armAmp = amp * 1.12; pitch = 0.08; }
   else if (pose == 2) { armBase = -0.85; armAmp = 0.0; pitch = 0.06; lift = 0.15; }
   else if (pose == 3) { legBase = -0.1; armBase = -1.15; armAmp = 0.0; pitch = 0.3; lift = 0.1; back = 0.45; }
+  // Sitting on the pavement: legs straight out, hands in the lap, leaning back on the wall.
+  else if (pose == 4) { legBase = -1.5; armBase = -0.5; armAmp = 0.0; pitch = -0.12; lift = -0.8; }
   bool walk = pose < 2;
   // Shoulders counter-rotate against the hips.
   float tw = walk ? sw * 0.28 * amp : 0.0;
@@ -194,7 +197,7 @@ void slPose(out mat3 M, out vec3 T) {
   // Hips drop as the legs spread, so the feet stay on the pavement.
   float la = amp * sw;
   float bob = walk ? -0.9 * (1.0 - cos(la)) * (pose == 1 ? 0.45 : 0.85) : 0.0;
-  float scale = 0.9 + float((f >> 18) & 15) * 0.01;
+  float scale = 0.9 + float((f >> 19) & 15) * 0.01;
   mat3 B = slRy(iPos.w) * slRx(pitch) * slRz(iAnim.w) * scale;
   M = B * M;
   T = B * T + iPos.xyz + vec3(-sin(iPos.w) * back, lift + bob * scale, -cos(iPos.w) * back);

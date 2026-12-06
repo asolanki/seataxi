@@ -58,7 +58,7 @@ function woffTables(file: Uint8Array): Map<string, DataView> {
 type Point = [x: number, y: number];
 
 /** A TrueType font reduced to what blade lettering needs: cmap, metrics, outlines, pair kerning. */
-class Font {
+export class Font {
   readonly unitsPerEm: number;
   readonly ascent: number;
   readonly descent: number;
@@ -297,7 +297,7 @@ class Font {
 }
 
 /** Signed-area coverage accumulator for one blade (one extra column for the right edge). */
-class Raster {
+export class Raster {
   readonly acc: Float32Array;
   constructor(readonly w: number, readonly h: number) {
     this.acc = new Float32Array(w * h + 1 + 1);
@@ -379,24 +379,81 @@ class Raster {
 /** Fraction of pixel column/row [p, p + 1) inside [a, b). */
 const span = (p: number, a: number, b: number) => Math.max(0, Math.min(p + 1, b) - Math.max(p, a));
 
+/** A line of text laid out the way canvas `fillText` does: glyphs, pen positions and width, in font units. */
+export interface TextLayout { text: string; glyphs: number[]; xs: number[]; width: number }
+
+export function layoutText(font: Font, text: string, fontName: string): TextLayout {
+  const glyphs = [...text].map((ch) => {
+    const glyph = font.glyph(ch.codePointAt(0)!);
+    if (!glyph && ch.trim()) throw new Error(`signatlas: ${fontName} has no glyph for ${JSON.stringify(ch)} (in ${JSON.stringify(text)})`);
+    return glyph;
+  });
+  let pen = 0;
+  const xs: number[] = [];
+  glyphs.forEach((glyph, i) => {
+    xs.push(pen);
+    pen += font.advance(glyph) + (i + 1 < glyphs.length ? font.kern(glyph, glyphs[i + 1]) : 0);
+  });
+  return { text, glyphs, xs, width: pen };
+}
+
+/** What fillText draws into: a coverage raster, or anything else that takes lines and quadratics in pixels. */
+export interface OutlineSink {
+  line(x0: number, y0: number, x1: number, y1: number): void;
+  quad(x0: number, y0: number, cx: number, cy: number, x1: number, y1: number): void;
+}
+
+/** Accumulate a laid-out line into `raster`, its pen origin at (left, baseline) px, `scale` px per font unit. */
+export function fillText(raster: OutlineSink, font: Font, layout: TextLayout, left: number, baseline: number, scale: number) {
+  layout.glyphs.forEach((glyph, g) => {
+    const ox = left + layout.xs[g] * scale;
+    for (const { pts, on } of font.outline(glyph)) {
+      const n = pts.length;
+      const X = (k: number) => ox + pts[k % n][0] * scale;
+      const Y = (k: number) => baseline - pts[k % n][1] * scale;
+      // Start on an on-curve point (or the midpoint of two controls).
+      let s = on.indexOf(true);
+      let sx: number;
+      let sy: number;
+      if (s < 0) { s = 0; sx = (X(0) + X(1)) / 2; sy = (Y(0) + Y(1)) / 2; } else { sx = X(s); sy = Y(s); }
+      let cx = sx;
+      let cy = sy;
+      let ctrl: Point | null = null;
+      for (let k = 1; k <= n; k++) {
+        const j = s + k;
+        const x = X(j);
+        const y = Y(j);
+        if (on[j % n]) {
+          if (ctrl) raster.quad(cx, cy, ctrl[0], ctrl[1], x, y);
+          else raster.line(cx, cy, x, y);
+          ctrl = null;
+          cx = x;
+          cy = y;
+        } else {
+          if (ctrl) {
+            const mx = (ctrl[0] + x) / 2;
+            const my = (ctrl[1] + y) / 2;
+            raster.quad(cx, cy, ctrl[0], ctrl[1], mx, my);
+            cx = mx;
+            cy = my;
+          }
+          ctrl = [x, y];
+        }
+      }
+      if (ctrl) raster.quad(cx, cy, ctrl[0], ctrl[1], sx, sy);
+      else if (cx !== sx || cy !== sy) raster.line(cx, cy, sx, sy);
+    }
+  });
+}
+
 export function buildSignAtlas(texts: string[]): { atlas: SignAtlas; bytes: Uint8Array; gzip: Uint8Array; summary: string } {
   const t0 = performance.now();
   const font = new Font(readFileSync(FONT_FILE));
   const scale = FONT_PX / font.unitsPerEm;
   const layouts = texts.map((text) => {
-    const glyphs = [...text].map((ch) => {
-      const glyph = font.glyph(ch.codePointAt(0)!);
-      if (!glyph && ch.trim()) throw new Error(`signatlas: Overpass has no glyph for ${JSON.stringify(ch)} (in ${JSON.stringify(text)})`);
-      return glyph;
-    });
-    let pen = 0;
-    const xs: number[] = [];
-    glyphs.forEach((glyph, i) => {
-      xs.push(pen);
-      pen += font.advance(glyph) + (i + 1 < glyphs.length ? font.kern(glyph, glyphs[i + 1]) : 0);
-    });
-    const width = pen * scale;
-    return { text, glyphs, xs, width, w: Math.ceil(width + PAD * 2) };
+    const layout = layoutText(font, text, 'Overpass');
+    const width = layout.width * scale;
+    return { ...layout, width, w: Math.ceil(width + PAD * 2) };
   });
 
   // Shelf-pack, widest first, each blade on the first row it fits (first-fit decreasing).
@@ -425,45 +482,7 @@ export function buildSignAtlas(texts: string[]): { atlas: SignAtlas; bytes: Uint
     const { w } = layout;
     const raster = new Raster(w, SIGN_SLOT_PX);
     const left = w / 2 - layout.width / 2;
-    layout.glyphs.forEach((glyph, g) => {
-      const ox = left + layout.xs[g] * scale;
-      for (const { pts, on } of font.outline(glyph)) {
-        const n = pts.length;
-        const X = (k: number) => ox + pts[k % n][0] * scale;
-        const Y = (k: number) => baseline - pts[k % n][1] * scale;
-        // Start on an on-curve point (or the midpoint of two controls).
-        let s = on.indexOf(true);
-        let sx: number;
-        let sy: number;
-        if (s < 0) { s = 0; sx = (X(0) + X(1)) / 2; sy = (Y(0) + Y(1)) / 2; } else { sx = X(s); sy = Y(s); }
-        let cx = sx;
-        let cy = sy;
-        let ctrl: Point | null = null;
-        for (let k = 1; k <= n; k++) {
-          const j = s + k;
-          const x = X(j);
-          const y = Y(j);
-          if (on[j % n]) {
-            if (ctrl) raster.quad(cx, cy, ctrl[0], ctrl[1], x, y);
-            else raster.line(cx, cy, x, y);
-            ctrl = null;
-            cx = x;
-            cy = y;
-          } else {
-            if (ctrl) {
-              const mx = (ctrl[0] + x) / 2;
-              const my = (ctrl[1] + y) / 2;
-              raster.quad(cx, cy, ctrl[0], ctrl[1], mx, my);
-              cx = mx;
-              cy = my;
-            }
-            ctrl = [x, y];
-          }
-        }
-        if (ctrl) raster.quad(cx, cy, ctrl[0], ctrl[1], sx, sy);
-        else if (cx !== sx || cy !== sy) raster.line(cx, cy, sx, sy);
-      }
-    });
+    fillText(raster, font, layout, left, baseline, scale);
     const text = raster.coverage();
     for (let y = 0; y < SIGN_SLOT_PX; y++) {
       const ringY = span(y, outer, SIGN_SLOT_PX - outer);

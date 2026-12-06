@@ -951,8 +951,9 @@ async function assemble(): Promise<void> {
   await writeFile(new URL('map.json.gz', out), jsonGz);
   await writeFile(new URL('map.bin', out), binBytes);
   await writeFile(new URL('map.bin.gz', out), binGz);
+  // The core's far field and region, and the storefront glyph atlas (constant, the same in every piece).
   if (core) {
-    for (const f of ['far.bin', 'far.bin.gz', 'region.bin', 'region.bin.gz', 'region.json', 'region.json.gz']) {
+    for (const f of ['far.bin', 'far.bin.gz', 'region.bin', 'region.bin.gz', 'region.json', 'region.json.gz', 'glyphs.bin', 'glyphs.bin.gz']) {
       if (existsSync(new URL(f, core.dir))) await cp(new URL(f, core.dir), new URL(f, out));
     }
   }

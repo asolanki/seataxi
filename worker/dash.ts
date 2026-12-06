@@ -4,30 +4,19 @@
  * queries against the Analytics Engine SQL API (ANALYTICS_TOKEN: Account Analytics Read) and D1, and
  * returns `{ section, days, dataset, queries: { [name]: { title, rows } | { title, error } } }`.
  *
- * Cloudflare Access guards both paths on the production hostname; the Worker checks the Access JWT
- * as well (access.ts), so neither is open if Access is misconfigured or the request came in on a
- * hostname Access doesn't cover (workers.dev, preview URLs).
+ * Both need a session from the password gate (password.ts): GET /dash without one shows the login
+ * form, which posts to POST /dash/login; POST /dash/logout ends the session. The API answers 401 without
+ * one. With no DASH_PASSWORD secret everything stays closed.
  */
-import { verifyAccess } from './access';
 import page from './dash.html';
-import { error, json, targetFor, type Env, type Target } from './index';
+import { clientIp, error, json, targetFor, type Env, type Target } from './index';
+import { CLEAR_SESSION, hasSession, loginPage, newSession, passwordMatches } from './password';
 import { col } from './schema';
 
 type Rows = Record<string, unknown>[];
 type Result = { title: string; rows: Rows } | { title: string; error: string };
 interface Query { title: string; run: (ctx: QueryContext) => Promise<Rows> }
 interface QueryContext { env: Env; target: Target; days: number; since: number }
-
-/** Why the request may not see the dashboard, or null if it may. */
-async function refusal(request: Request, env: Env, url: URL): Promise<string | null> {
-  const local = url.hostname === 'localhost' || url.hostname === '127.0.0.1';
-  if (local && env.DASH_DEV_BYPASS === '1') return null;
-  if (!env.ACCESS_TEAM_DOMAIN || !env.ACCESS_AUD) return 'Cloudflare Access is not configured for this Worker';
-  const who = await verifyAccess(request, env.ACCESS_TEAM_DOMAIN, env.ACCESS_AUD);
-  if (typeof who === 'string') return who;
-  if (who.email.toLowerCase() !== env.OWNER_EMAIL.toLowerCase()) return `${who.email} is not the owner`;
-  return null;
-}
 
 /** Runs one Analytics Engine SQL query; numeric columns come back as numbers. */
 async function sql(env: Env, query: string): Promise<Rows> {
@@ -131,18 +120,41 @@ const PAGE_HEADERS = {
   'content-security-policy': "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'",
 };
 
+const html = (body: string, status = 200) => new Response(body, { status, headers: PAGE_HEADERS });
+const toDash = (headers: Record<string, string> = {}) =>
+  new Response(null, { status: 303, headers: { location: '/dash', 'cache-control': 'no-store', ...headers } });
+
+/** POST /dash/login. Attempts count against SCORE_LIMITER per IP, under their own key. */
+async function login(request: Request, env: Env, secret: string): Promise<Response> {
+  if (!(await env.SCORE_LIMITER.limit({ key: `dash-login:${clientIp(request)}` })).success) {
+    return html(loginPage('Too many attempts. Try again in a minute.'), 429);
+  }
+  const body = await request.text();
+  const given = (body.length <= 4096 && new URLSearchParams(body).get('password')) || '';
+  if (!(await passwordMatches(given, secret))) {
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    return html(loginPage('Wrong password.'), 401);
+  }
+  return toDash({ 'set-cookie': await newSession(secret) });
+}
+
 export async function handleDash(request: Request, env: Env, url: URL): Promise<Response> {
-  if (request.method !== 'GET') return error(405, 'GET only');
-  // Access covers the canonical hostname; the alias forwards there before anything else.
+  // Sessions live on the canonical hostname; the alias forwards there before anything else.
   const canonical = env.PROD_HOSTS.split(',')[0].trim();
   const prodHosts = env.PROD_HOSTS.split(',').map((h) => h.trim());
   if (prodHosts.includes(url.hostname) && url.hostname !== canonical) {
     return Response.redirect(`https://${canonical}${url.pathname}${url.search}`, 302);
   }
-  const refused = await refusal(request, env, url);
-  if (refused) return error(403, `Dashboard: ${refused}`);
+  const secret = env.DASH_PASSWORD;
+  if (!secret) return error(403, 'Dashboard: the DASH_PASSWORD secret is not set');
+  const path = url.pathname;
+  if (path === '/dash/login') return request.method === 'POST' ? await login(request, env, secret) : toDash();
+  if (path === '/dash/logout') return request.method === 'POST' ? toDash({ 'set-cookie': CLEAR_SESSION }) : error(405, 'POST only');
+  if (request.method !== 'GET') return error(405, 'GET only');
 
-  if (url.pathname === '/dash' || url.pathname === '/dash/') return new Response(page, { headers: PAGE_HEADERS });
+  const isPage = path === '/dash' || path === '/dash/';
+  if (!(await hasSession(request, secret))) return isPage ? html(loginPage()) : error(401, 'Not signed in: open /dash');
+  if (isPage) return html(page);
   const name = url.pathname.slice('/api/dash/'.length);
   const section = Object.hasOwn(SECTIONS, name) ? SECTIONS[name] : null;
   if (!section) return error(404, 'Sections: summary, perf, quality, game, users');

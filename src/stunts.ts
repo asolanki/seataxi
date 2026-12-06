@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { CarTelemetry, Jolts } from './car';
 import { MIN_SAVED, ShortcutDetector, type ShortcutEvent, type ShortcutRun, type VoidCause } from './shortcut';
+import type { Footing, PersonEvent } from './streetlife';
 
 /**
  * Training data. SeaTaxi tells riders the car drives itself; really its autopilot watches the
@@ -19,8 +20,9 @@ import { MIN_SAVED, ShortcutDetector, type ShortcutEvent, type ShortcutRun, type
  *
  * Streak: each clip raises the multiplier (×1 … ×5). The 3.5 s window to log the next one only
  * counts down while nothing is building, so a long run (drift into the oncoming lane, past a
- * lamp post, back out) chains instead of timing out mid-move. A crash or a pedestrian having to
- * jump clear (an incident report) ends the streak, and voids any shortcut under way.
+ * lamp post, back out) chains instead of timing out mid-move. A crash, or a person who had to
+ * jump clear of a taxi that would have hit them in a crosswalk or on a sidewalk or plaza (an
+ * incident report), ends the streak; the sidewalk kind also voids any shortcut under way.
  */
 export type StuntKind = 'drift' | 'air' | 'shave' | 'graze' | 'oncoming' | 'wrongWay' | 'sidewalk' | 'ton' | 'shortcut';
 
@@ -45,8 +47,8 @@ export interface StuntContext {
   wallGap: number;
   /** Street furniture and traffic passed within the graze gap this frame (stable ids), with its kind. */
   grazes: { id: number; label: string }[];
-  /** People (and their scooters, bikes, delivery robots) who just leapt out of the taxi's way. */
-  people: { id: number; label: string }[];
+  /** People (and their scooters, bikes, delivery robots) passed close or who leapt clear this frame. */
+  people: PersonEvent[];
   /** The taxi's position, and whether it's on a service road (alley) right now. */
   x: number;
   y: number;
@@ -158,10 +160,13 @@ export class StuntTracker {
   /** Every crash: its impact (m/s), the streak it ended (1 if none) and any clip it voided. */
   onCrash?: (impact: number, lostStreak: number, voided: StuntKind | null) => void;
   /**
-   * A near miss with a person (they had to leap clear): it generates `dataValue` of training
-   * data for SeaTaxi, the driver is fined and loses any streak (`lostStreak` > 1).
+   * Someone leapt clear of a taxi that would have hit them in a crosswalk or on a sidewalk or
+   * plaza: it generates `dataValue` of training data for SeaTaxi, the driver is fined and loses
+   * any streak (`lostStreak` > 1); on a sidewalk or plaza the clip building there is `voided`.
    */
-  onIncident?: (label: string, dataValue: number, lostStreak: number) => void;
+  onIncident?: (label: string, where: Footing, dataValue: number, lostStreak: number, voided: StuntKind | null) => void;
+  /** Someone leapt clear and the driver isn't at fault: SeaTaxi still sells the footage. */
+  onScare?: (label: string, where: Footing, dataValue: number) => void;
   /**
    * A shortcut under way was voided by a crash, a person or a reset: `value` is the bounty it
    * would have paid so far (before the streak), `run` what it had done.
@@ -230,12 +235,30 @@ export class StuntTracker {
         this.grazed.set(id, this.clock);
         this.bank('graze', BOUNTIES.graze.label, BOUNTIES.graze.rate * r, label);
       }
-      // People are the long tail the model most needs, so SeaTaxi bills for them: the data
-      // value goes to the company and the driver gets an incident report. Nobody is hit.
-      for (const person of ctx.people) {
-        const lostStreak = this.streakAlive ? this.multiplier : 1;
-        this.endStreak();
-        this.onIncident?.(person.label, Math.round(INCIDENT_DATA_VALUE * r * 100) / 100, lostStreak);
+      // People are the long tail the model most needs, so SeaTaxi bills for them. A close pass
+      // on the roadway pays like a lamp post (on a sidewalk or plaza it pays nothing).
+      for (const p of ctx.people) if (p.event === 'pass' && ctx.lane !== 'offRoad') this.bank('graze', BOUNTIES.graze.label, BOUNTIES.graze.rate * r, p.label);
+    }
+    // A leap sells its clip to SeaTaxi either way. The driver is at fault only for a taxi that
+    // would have hit them in a crosswalk or on a sidewalk or plaza: not a rider in the roadway,
+    // not someone who stepped out mid-block or off the kerb into it. Nobody is ever actually hit.
+    for (const p of ctx.people) {
+      if (p.event === 'pass') continue;
+      const dataValue = Math.round(INCIDENT_DATA_VALUE * risk(Math.max(t.speed, MIN_SPEED)) * 100) / 100;
+      if (p.event === 'jump' || p.where === 'road' || p.where === 'jaywalk' || p.where === 'kerb') {
+        this.onScare?.(p.label, p.where, dataValue);
+        continue;
+      }
+      const lostStreak = this.streakAlive ? this.multiplier : 1;
+      this.endStreak();
+      const offWalk = p.where === 'sidewalk' || p.where === 'plaza';
+      const walk = offWalk ? this.running.get('sidewalk') : undefined;
+      if (walk) {
+        this.running.delete('sidewalk');
+        if (this.active === walk) this.active = null;
+      }
+      this.onIncident?.(p.label, p.where, dataValue, lostStreak, walk && walk.value >= VOID_REPORT_MIN ? 'sidewalk' : null);
+      if (offWalk) {
         this.settle(this.shortcut.void('person'));
         this.reportVoid();
       }

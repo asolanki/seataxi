@@ -79,6 +79,96 @@ export type NodePos = readonly [number, number, number];
 const MIN_SPEED = 3;
 const NONE = 0xffff;
 
+/** Side (m) of the nearest-node grids' cells. */
+const CELL = 100;
+/** Starting points whose routes stay cached: the taxi's node, plus a few pickup places dealt from it. */
+const CACHED_SOURCES = 8;
+
+/**
+ * Nodes bucketed by CELL-sized square, in id order within a cell (CSR): one over the transit nodes,
+ * one per loaded district.
+ */
+interface Grid {
+  pos: Float32Array;
+  /** Global id of the grid's node 0. */
+  first: number;
+  minX: number;
+  minZ: number;
+  maxX: number;
+  maxZ: number;
+  cols: number;
+  rows: number;
+  cellFirst: Int32Array;
+  /** Node indexes (global id - first), cell by cell. */
+  cellNodes: Int32Array;
+}
+
+function makeGrid(pos: Float32Array, count: number, first: number): Grid {
+  let minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity;
+  for (let i = 0; i < count; i++) {
+    const x = pos[i * 3], z = pos[i * 3 + 2];
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (z < minZ) minZ = z;
+    if (z > maxZ) maxZ = z;
+  }
+  if (!count) minX = minZ = maxX = maxZ = 0;
+  const cols = Math.floor((maxX - minX) / CELL) + 1;
+  const rows = Math.floor((maxZ - minZ) / CELL) + 1;
+  const cellOf = new Int32Array(count);
+  const cellFirst = new Int32Array(cols * rows + 1);
+  for (let i = 0; i < count; i++) {
+    const c = Math.floor((pos[i * 3 + 2] - minZ) / CELL) * cols + Math.floor((pos[i * 3] - minX) / CELL);
+    cellOf[i] = c;
+    cellFirst[c + 1]++;
+  }
+  for (let c = 0; c < cols * rows; c++) cellFirst[c + 1] += cellFirst[c];
+  const fill = cellFirst.slice(0, -1);
+  const cellNodes = new Int32Array(count);
+  for (let i = 0; i < count; i++) cellNodes[fill[cellOf[i]]++] = i;
+  return { pos, first, minX, minZ, maxX, maxZ, cols, rows, cellFirst, cellNodes };
+}
+
+/** The best node so far of a nearest() query, across grids. */
+interface Nearest { best: number; distance: number }
+
+/**
+ * Improve `q` with the grid's node closest to (x, z) on the ground plane, the lowest id on a tie:
+ * rings of cells outward until every cell left is farther than the best node.
+ */
+function searchGrid(g: Grid, x: number, z: number, q: Nearest) {
+  const { pos, first, cols, rows, minX, minZ, cellFirst, cellNodes } = g;
+  const cx = Math.min(cols - 1, Math.max(0, Math.floor((x - minX) / CELL)));
+  const cz = Math.min(rows - 1, Math.max(0, Math.floor((z - minZ) / CELL)));
+  for (let r = 0; ; r++) {
+    const x0 = Math.max(0, cx - r), x1 = Math.min(cols - 1, cx + r);
+    const z0 = Math.max(0, cz - r), z1 = Math.min(rows - 1, cz + r);
+    // Ring r: the square's edge cells (the one cell when r = 0); inner rows only at both ends.
+    for (let gz = z0; gz <= z1; gz++) {
+      const full = gz === cz - r || gz === cz + r;
+      for (let gx = full ? x0 : cx - r; gx <= x1; gx += full ? 1 : 2 * r) {
+        if (gx < 0) continue;
+        const c = gz * cols + gx;
+        for (let k = cellFirst[c]; k < cellFirst[c + 1]; k++) {
+          const i = cellNodes[k];
+          const d = (pos[i * 3] - x) ** 2 + (pos[i * 3 + 2] - z) ** 2;
+          if (d < q.distance || (d === q.distance && first + i < q.best)) { q.distance = d; q.best = first + i; }
+        }
+      }
+    }
+    // Every cell not yet searched lies past one of the square's open sides: stop once the
+    // nearest such side is farther than the best node (with room for rounding, so no tie hides).
+    let bound = Infinity;
+    if (x0 > 0) bound = Math.min(bound, x - (minX + x0 * CELL));
+    if (x1 < cols - 1) bound = Math.min(bound, minX + (x1 + 1) * CELL - x);
+    if (z0 > 0) bound = Math.min(bound, z - (minZ + z0 * CELL));
+    if (z1 < rows - 1) bound = Math.min(bound, minZ + (z1 + 1) * CELL - z);
+    if (bound === Infinity) return;
+    const clear = bound - 1e-6;
+    if (q.best >= 0 && clear > 0 && clear * clear > q.distance) return;
+  }
+}
+
 interface Loaded {
   district: number;
   first: number;
@@ -92,6 +182,82 @@ interface Loaded {
   /** CSR over local nodes then the district's transit members (slot = count + member index). */
   start: Uint32Array;
   next: Uint32Array;
+  /** Each hop's seconds (same layout as `next`), worked out on first use (NaN until then). */
+  hops: Float64Array;
+  grid: Grid;
+}
+
+/**
+ * One A* search that can stop and pick up again. Its scratch arrays are indexed by search slot and
+ * valid for a slot only while the slot's `seen` stamp is this search's, so starting one never
+ * clears them. A search is dropped (`reset`) whenever districts come or go, as slots move.
+ */
+class Search {
+  from = -1;
+  to = -1;
+  /** Over transit hops and cliques only (Router.ride). */
+  oracle = false;
+  /** The route once settled (empty if `to` is unreachable); null while the search runs. */
+  path: number[] | null = null;
+  cost = new Float64Array(0);
+  /** Node ids (not slots), so the path is read back directly. */
+  parent = new Int32Array(0);
+  seen = new Uint32Array(0);
+  closed = new Uint32Array(0);
+  stamp = 0;
+  /** Binary min-heap of (score, node) pairs, interleaved so a comparison and its move share a cache line. */
+  private heap = new Float64Array(2048);
+  size = 0;
+  tx = 0;
+  ty = 0;
+  tz = 0;
+
+  resize(size: number) {
+    this.cost = new Float64Array(size);
+    this.parent = new Int32Array(size);
+    this.seen = new Uint32Array(size);
+    this.closed = new Uint32Array(size);
+    this.stamp = 0;
+  }
+
+  reset() {
+    this.from = this.to = -1;
+    this.path = null;
+    this.size = 0;
+  }
+
+  push(node: number, score: number) {
+    if (this.size * 2 === this.heap.length) {
+      const grown = new Float64Array(this.heap.length * 2);
+      grown.set(this.heap);
+      this.heap = grown;
+    }
+    const heap = this.heap;
+    let i = this.size++;
+    while (i > 0) {
+      const p = (i - 1) >> 1;
+      if (heap[p * 2] <= score) break;
+      heap[i * 2] = heap[p * 2]; heap[i * 2 + 1] = heap[p * 2 + 1]; i = p;
+    }
+    heap[i * 2] = score; heap[i * 2 + 1] = node;
+  }
+
+  pop(): number {
+    const heap = this.heap;
+    const out = heap[1];
+    const size = --this.size;
+    if (!size) return out;
+    const score = heap[size * 2], node = heap[size * 2 + 1];
+    let i = 0;
+    while (i * 2 + 1 < size) {
+      let child = i * 2 + 1;
+      if (child + 1 < size && heap[child * 2 + 2] < heap[child * 2]) child++;
+      if (heap[child * 2] >= score) break;
+      heap[i * 2] = heap[child * 2]; heap[i * 2 + 1] = heap[child * 2 + 1]; i = child;
+    }
+    heap[i * 2] = score; heap[i * 2 + 1] = node;
+    return out;
+  }
 }
 
 /** Routing follows shared OSM junctions, never geometric crossings of overpasses. */
@@ -102,20 +268,23 @@ export class Router {
   private readonly tNodes: NodePos[] = [];
   private readonly crossStart: Int32Array;
   private readonly crossNext: Uint32Array;
+  /** Each cross-district hop's seconds (same layout as `crossNext`), worked out on first use. */
+  private readonly crossHops: Float64Array;
   /** Index of each transit node inside its district's clique. */
   private readonly member: Int32Array;
+  private readonly tGrid: Grid;
+  private readonly query: Nearest = { best: -1, distance: Infinity };
   private readonly loaded = new Map<number, Loaded>();
   /** Loaded districts sorted by first id, for id -> district lookups. */
   private order: Loaded[] = [];
   private readonly fastest: number;
-  // A* state over search slots: transit ids, then every loaded district's local nodes.
-  private cost = new Float64Array(0);
-  private parent = new Int32Array(0);
-  private seen = new Uint32Array(0);
-  private closed = new Uint32Array(0);
-  private generation = 0;
-  private readonly heap: number[] = [];
-  private readonly scores: number[] = [];
+  /** Search slots the scratch arrays hold: transit ids, then every loaded district's local nodes. */
+  private capacity = 0;
+  /** route()'s searches (and ride()'s), and prefetch()'s, which route() finishes when it asks for the same ends. */
+  private readonly now = new Search();
+  private readonly ahead = new Search();
+  /** Routes are a pure function of their ends and what is loaded: the last few sources' routes by destination. */
+  private readonly routes = new Map<number, Map<number, readonly number[]>>();
 
   constructor(readonly backbone: RouteBackbone) {
     const { pos, speed, cross, district, cliques } = backbone;
@@ -128,6 +297,7 @@ export class Router {
     this.crossNext = new Uint32Array(cross.length / 2);
     const fill = this.crossStart.slice(0, this.transit);
     for (let k = 0; k < cross.length; k += 2) this.crossNext[fill[cross[k]]++] = cross[k + 1];
+    this.crossHops = new Float64Array(this.crossNext.length).fill(NaN);
     this.member = new Int32Array(this.transit).fill(-1);
     for (const clique of cliques) clique.members.forEach((id, m) => { this.member[id] = m; });
     let fast = 10;
@@ -135,6 +305,7 @@ export class Router {
     for (let i = 0; i < district.length; i++) if (district[i] >= cliques.length) throw new Error('routing: transit node outside the district list');
     // The highest speed any node can have (motorways): the A* estimate must never overestimate.
     this.fastest = Math.max(fast, 29);
+    this.tGrid = makeGrid(pos, this.transit, 0);
     this.resize();
   }
 
@@ -143,7 +314,9 @@ export class Router {
     if (this.loaded.has(overlay.district)) return;
     const range = this.backbone.districts[overlay.district];
     const { pos, speed, start, next } = overlay;
-    this.loaded.set(overlay.district, { district: overlay.district, first: range.first, count: range.count, base: 0, pos, speed, nodes: new Array<NodePos>(range.count), start, next });
+    const hops = new Float64Array(next.length).fill(NaN);
+    const grid = makeGrid(pos, range.count, range.first);
+    this.loaded.set(overlay.district, { district: overlay.district, first: range.first, count: range.count, base: 0, pos, speed, nodes: new Array<NodePos>(range.count), start, next, hops, grid });
     this.reorder();
   }
 
@@ -182,18 +355,19 @@ export class Router {
     }
     this.resize();
     this.version++;
+    // Slots moved and routes may now be finer: nothing cached or half-searched still holds.
+    this.routes.clear();
+    this.now.reset();
+    this.ahead.reset();
   }
 
   private resize() {
     let total = this.transit;
     for (const d of this.order) total += d.count;
-    if (this.cost.length >= total) return;
-    const size = Math.ceil(total * 1.25);
-    this.cost = new Float64Array(size);
-    this.parent = new Int32Array(size);
-    this.seen = new Uint32Array(size);
-    this.closed = new Uint32Array(size);
-    this.generation = 0;
+    if (this.capacity >= total) return;
+    this.capacity = Math.ceil(total * 1.25);
+    this.now.resize(this.capacity);
+    this.ahead.resize(this.capacity);
   }
 
   /** The loaded district holding a local node id, or undefined. */
@@ -219,7 +393,8 @@ export class Router {
     return (d.nodes[i] ??= [d.pos[i * 3], d.pos[i * 3 + 1], d.pos[i * 3 + 2]]);
   }
 
-  private speedOf(id: number): number {
+  /** Typical speed (m/s) at a resident node. */
+  speedOf(id: number): number {
     if (id < this.transit) return this.backbone.speed[id] / 2;
     const d = this.localOf(id)!;
     return d.speed[id - d.first] / 2;
@@ -231,8 +406,26 @@ export class Router {
     return d ? d.base + id - d.first : -1;
   }
 
-  /** The nearest node that is resident: transit nodes and loaded districts. */
+  /** The nearest node that is resident (transit nodes and loaded districts); the lowest id on a tie. */
   nearest(x: number, z: number): number {
+    if (!Number.isFinite(x) || !Number.isFinite(z)) return this.scan(x, z);
+    const q = this.query;
+    q.best = -1;
+    q.distance = Infinity;
+    searchGrid(this.tGrid, x, z, q);
+    for (const d of this.order) {
+      // A district whose box is already farther than the best node holds nothing nearer.
+      const g = d.grid;
+      const dx = Math.max(g.minX - x, 0, x - g.maxX);
+      const dz = Math.max(g.minZ - z, 0, z - g.maxZ);
+      if (dx * dx + dz * dz > q.distance) continue;
+      searchGrid(g, x, z, q);
+    }
+    return q.best;
+  }
+
+  /** nearest() for a point off the number line: what the full scan gives (no node, for NaN or ±Infinity). */
+  private scan(x: number, z: number): number {
     let best = -1;
     let distance = Infinity;
     const pos = this.backbone.pos;
@@ -294,51 +487,58 @@ export class Router {
   /** The nodes one hop out of `id` over what is loaded (a jump's far end where its district is not). */
   neighbours(id: number): number[] {
     const out: number[] = [];
-    if (this.node(id)) this.expand(id, false, (to) => { out.push(to); });
+    if (!this.node(id)) return out;
+    const local = id < this.transit ? this.loaded.get(this.backbone.district[id]) : this.localOf(id);
+    if (id < this.transit) {
+      for (let k = this.crossStart[id]; k < this.crossStart[id + 1]; k++) out.push(this.crossNext[k]);
+      if (!local) {
+        const clique = this.backbone.cliques[this.backbone.district[id]];
+        const n = clique.members.length;
+        const row = this.member[id] * n;
+        for (let m = 0; m < n; m++) if (clique.cost[row + m] !== NONE) out.push(clique.members[m]);
+        return out;
+      }
+    }
+    const s = id < this.transit ? local!.count + this.member[id] : id - local!.first;
+    for (let k = local!.start[s]; k < local!.start[s + 1]; k++) out.push(local!.next[k]);
     return out;
   }
 
-  /** Visit every hop out of `id` with its cost in seconds (`oracle`: transit hops and cliques only). */
-  private expand(id: number, oracle: boolean, visit: (to: number, seconds: number) => void) {
-    if (id < this.transit) {
-      for (let k = this.crossStart[id]; k < this.crossStart[id + 1]; k++) {
-        const to = this.crossNext[k];
-        visit(to, this.hop(id, to));
-      }
-      const d = this.backbone.district[id];
-      const local = oracle ? undefined : this.loaded.get(d);
-      if (local) {
-        const s = local.count + this.member[id];
-        for (let k = local.start[s]; k < local.start[s + 1]; k++) {
-          const to = local.next[k];
-          visit(to, this.hop(id, to));
-        }
-        return;
-      }
-      const clique = this.backbone.cliques[d];
-      const n = clique.members.length;
-      const row = this.member[id] * n;
-      for (let m = 0; m < n; m++) {
-        const c = clique.cost[row + m];
-        if (c !== NONE) visit(clique.members[m], c / 10);
-      }
-      return;
-    }
-    const local = this.localOf(id);
-    if (!local) return;
-    const s = id - local.first;
-    for (let k = local.start[s]; k < local.start[s + 1]; k++) {
-      const to = local.next[k];
-      visit(to, this.hop(id, to));
-    }
+  /**
+   * The cheapest route from `from` to `to` over what is loaded (jumps across the rest), `from`
+   * first. Empty when either end is not resident or no route exists. Shared: never mutate it.
+   */
+  route(from: number, to: number): readonly number[] {
+    const hit = this.routes.get(from)?.get(to);
+    if (hit) return hit;
+    let search = this.ahead;
+    if (search.from !== from || search.to !== to || search.oracle) { search = this.now; this.start(search, from, to, false); }
+    this.run(search, Infinity);
+    return this.keep(from, to, search.path!);
   }
 
   /**
-   * The cheapest route from `from` to `to` over what is loaded (jumps across the rest). Empty when
-   * either end is not resident or no route exists.
+   * Work toward route(from, to) for at most `budget` settled nodes, so that asking for it later is a
+   * cache hit; asking for other ends meanwhile, or a district coming or going, drops the unfinished
+   * one. Returns the budget left once the route is ready, or -1 while it is not.
    */
-  route(from: number, to: number): number[] {
-    return this.search(from, to, false);
+  prefetch(from: number, to: number, budget: number): number {
+    if (this.routes.get(from)?.has(to)) return budget;
+    const search = this.ahead;
+    if (search.from !== from || search.to !== to || search.oracle) this.start(search, from, to, false);
+    const left = this.run(search, budget);
+    if (left >= 0) this.keep(from, to, search.path!);
+    return left;
+  }
+
+  private keep(from: number, to: number, path: readonly number[]) {
+    let cached = this.routes.get(from);
+    if (!cached) {
+      if (this.routes.size >= CACHED_SOURCES) this.routes.delete(this.routes.keys().next().value!);
+      this.routes.set(from, cached = new Map());
+    }
+    cached.set(to, path);
+    return path;
   }
 
   /**
@@ -347,12 +547,15 @@ export class Router {
    * shift's offers must not depend on what happens to be streamed in. Both ends must be transit
    * nodes (places are); anything else falls back to `route`.
    */
-  ride(from: number, to: number): { path: number[]; distance: number } {
+  ride(from: number, to: number): { path: readonly number[]; distance: number } {
     if (from >= this.transit || to >= this.transit) {
       const path = this.route(from, to);
       return { path, distance: path.length ? this.distance(path) : Infinity };
     }
-    const path = this.search(from, to, true);
+    const search = this.now;
+    this.start(search, from, to, true);
+    this.run(search, Infinity);
+    const path = search.path!;
     if (!path.length) return { path, distance: Infinity };
     let distance = 0;
     for (let i = 1; i < path.length; i++) {
@@ -362,83 +565,91 @@ export class Router {
     return { path, distance };
   }
 
-  private search(from: number, to: number, oracle: boolean): number[] {
+  private start(search: Search, from: number, to: number, oracle: boolean) {
+    search.from = from; search.to = to; search.oracle = oracle;
+    search.size = 0;
+    const source = this.node(from);
     const target = this.node(to);
-    if (!this.node(from) || !target) return [];
-    const slot = (id: number) => (oracle ? id : this.slot(id));
-    if (++this.generation === 0xffffffff) {
-      this.seen.fill(0);
-      this.closed.fill(0);
-      this.generation = 1;
-    }
-    const gen = this.generation;
-    const cost = this.cost;
-    const parent = this.parent;
-    const seen = this.seen;
-    const closed = this.closed;
-    this.heap.length = this.scores.length = 0;
-    const s0 = slot(from);
-    seen[s0] = gen;
-    cost[s0] = 0;
-    parent[s0] = -1;
-    // Parent links hold node ids (not slots) so the path is read back directly.
-    const estimate = (id: number) => {
-      const p = this.node(id)!;
-      return Math.hypot(p[0] - target[0], p[1] - target[1], p[2] - target[2]) / this.fastest;
-    };
-    this.push(from, estimate(from));
-    let at = -1;
-    let atCost = 0;
-    const visit = (next: number, seconds: number) => {
-      const s = slot(next);
-      if (s < 0) return;
-      if (closed[s] === gen) return;
-      const c = atCost + seconds;
-      if (seen[s] === gen && c >= cost[s]) return;
-      seen[s] = gen;
-      cost[s] = c;
-      parent[s] = at;
-      this.push(next, c + estimate(next));
-    };
-    while (this.heap.length) {
-      at = this.pop();
-      const s = slot(at);
-      if (closed[s] === gen) continue;
+    if (!source || !target) { search.path = []; return; }
+    search.path = null;
+    if (++search.stamp === 0xffffffff) { search.seen.fill(0); search.closed.fill(0); search.stamp = 1; }
+    search.tx = target[0]; search.ty = target[1]; search.tz = target[2];
+    const s = oracle ? from : this.slot(from);
+    search.cost[s] = 0;
+    search.parent[s] = -1;
+    search.seen[s] = search.stamp;
+    search.push(from, Math.hypot(source[0] - target[0], source[1] - target[1], source[2] - target[2]) / this.fastest);
+  }
+
+  /** Relax the hop at -> node (search slot `s`, position pos[i * 3..]) at total cost `c`. */
+  private relax(search: Search, at: number, node: number, s: number, c: number, pos: Float32Array, i: number) {
+    if (search.closed[s] === search.stamp) return;
+    if (search.seen[s] === search.stamp && c >= search.cost[s]) return;
+    search.seen[s] = search.stamp;
+    search.cost[s] = c;
+    search.parent[s] = at;
+    // A*'s straight-line estimate to `to` at the fastest speed in the graph: never an overestimate.
+    const estimate = Math.hypot(pos[i * 3] - search.tx, pos[i * 3 + 1] - search.ty, pos[i * 3 + 2] - search.tz) / this.fastest;
+    search.push(node, c + estimate);
+  }
+
+  /** Settle up to `budget` nodes (queue entries popped); returns the budget left, or -1 while still searching. */
+  private run(search: Search, budget: number): number {
+    if (search.path) return budget;
+    const { cost, parent, closed, stamp, to, oracle } = search;
+    const T = this.transit;
+    const { pos: tpos, district, cliques } = this.backbone;
+    const { crossStart, crossNext, crossHops, member } = this;
+    while (search.size) {
+      if (budget-- <= 0) return -1;
+      const at = search.pop();
+      const own = at < T ? undefined : this.localOf(at)!;
+      const s = own ? own.base + at - own.first : at;
+      if (closed[s] === stamp) continue;
       if (at === to) {
         const path: number[] = [];
-        for (let i = at; i !== -1; i = parent[slot(i)]) path.push(i);
-        return path.reverse();
+        for (let i = at; i !== -1; i = parent[oracle ? i : this.slot(i)]) path.push(i);
+        search.path = path.reverse();
+        return budget;
       }
-      closed[s] = gen;
-      atCost = cost[s];
-      this.expand(at, oracle, visit);
+      closed[s] = stamp;
+      const atCost = cost[s];
+      let local = own;
+      let row: number;
+      if (!own) {
+        for (let k = crossStart[at]; k < crossStart[at + 1]; k++) {
+          const node = crossNext[k];
+          let hop = crossHops[k];
+          if (hop !== hop) hop = crossHops[k] = this.hop(at, node);
+          this.relax(search, at, node, node, atCost + hop, tpos, node);
+        }
+        const d = district[at];
+        local = oracle ? undefined : this.loaded.get(d);
+        if (!local) {
+          const clique = cliques[d];
+          const n = clique.members.length;
+          const r = member[at] * n;
+          for (let m = 0; m < n; m++) {
+            const c = clique.cost[r + m];
+            if (c === NONE) continue;
+            const node = clique.members[m];
+            this.relax(search, at, node, node, atCost + c / 10, tpos, node);
+          }
+          continue;
+        }
+        row = local.count + member[at];
+      } else row = at - own.first;
+      // Hops inside the district: to its own local nodes, or to its transit members.
+      const { start, next, hops, first, base, pos } = local!;
+      for (let k = start[row]; k < start[row + 1]; k++) {
+        const node = next[k];
+        let hop = hops[k];
+        if (hop !== hop) hop = hops[k] = this.hop(at, node);
+        if (node < T) this.relax(search, at, node, node, atCost + hop, tpos, node);
+        else this.relax(search, at, node, base + node - first, atCost + hop, pos, node - first);
+      }
     }
-    return [];
-  }
-
-  private push(node: number, score: number) {
-    let i = this.heap.length;
-    this.heap.push(node); this.scores.push(score);
-    while (i > 0) {
-      const p = (i - 1) >> 1;
-      if (this.scores[p] <= score) break;
-      this.heap[i] = this.heap[p]; this.scores[i] = this.scores[p]; i = p;
-    }
-    this.heap[i] = node; this.scores[i] = score;
-  }
-
-  private pop(): number {
-    const out = this.heap[0];
-    const node = this.heap.pop()!, score = this.scores.pop()!;
-    if (!this.heap.length) return out;
-    let i = 0;
-    while (i * 2 + 1 < this.heap.length) {
-      let child = i * 2 + 1;
-      if (child + 1 < this.heap.length && this.scores[child + 1] < this.scores[child]) child++;
-      if (this.scores[child] >= score) break;
-      this.heap[i] = this.heap[child]; this.scores[i] = this.scores[child]; i = child;
-    }
-    this.heap[i] = node; this.scores[i] = score;
-    return out;
+    search.path = [];
+    return budget;
   }
 }

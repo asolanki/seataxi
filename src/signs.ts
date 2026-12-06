@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { instancedDepth } from './materials';
 
 /** One corner post; each blade runs parallel to its street (yaw = atan2(dx, dz) of the street). */
 export interface SignData {
@@ -61,6 +62,8 @@ export interface SignSet {
   /** Geometry bytes the set holds (the atlas is shared), for the memory stats. */
   readonly bytes: number;
   readonly blades: THREE.Mesh;
+  /** Sign k's blade vertices are bladeStart[k] .. bladeStart[k + 1] - 1. */
+  readonly bladeStart: Int32Array;
   readonly atlas: string;
 }
 
@@ -138,7 +141,9 @@ export class SignKit {
     const idx: number[] = [];
     const up = new THREE.Vector3(0, 1, 0);
     const pxPerM = atlas.slot / BLADE_HEIGHT;
-    for (const sign of signs) {
+    const bladeStart = new Int32Array(signs.length + 1);
+    signs.forEach((sign, k) => {
+      bladeStart[k] = pos.length / 3;
       sign.blades.forEach((blade, i) => {
         const slot = blade.slot;
         if (!slot) return;
@@ -166,7 +171,8 @@ export class SignKit {
           idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
         }
       });
-    }
+    });
+    bladeStart[signs.length] = pos.length / 3;
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
     geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
@@ -179,12 +185,14 @@ export class SignKit {
     const m = new THREE.Matrix4();
     signs.forEach((s, i) => poles.setMatrixAt(i, m.makeTranslation(s.x, s.y, s.z)));
     poles.castShadow = true;
+    poles.customDepthMaterial = instancedDepth(poles);
     poles.computeBoundingSphere();
     poles.matrixAutoUpdate = false;
 
     const group = new THREE.Group();
+    group.matrixAutoUpdate = false; // never moves
     group.add(blades, poles);
-    return { group, poles, blades, bytes: (pos.length + uv.length + idx.length) * 4 + signs.length * 64, atlas: atlas.id };
+    return { group, poles, blades, bladeStart, bytes: (pos.length + uv.length + idx.length) * 4 + signs.length * 64, atlas: atlas.id };
   }
 
   /** Free a set's geometry and instances; the last set of a district frees its atlas. */
@@ -197,5 +205,169 @@ export class SignKit {
     use.material.map?.dispose();
     use.material.dispose();
     this.atlases.delete(set.atlas);
+  }
+}
+
+/** Street-name blades are 0.3 m tall: half a pixel 600 m out; past this a tile's signs switch off. */
+const SIGN_RANGE = 950;
+/**
+ * A tile's signs are built once its centre comes within SIGN_BUILD (ahead of the taxi at any
+ * speed) and freed past SIGN_DROP, so only a dozen or so tiles hold an atlas at a time.
+ */
+const SIGN_BUILD = SIGN_RANGE + 150;
+const SIGN_DROP = SIGN_RANGE + 450;
+/** The shadow map covers 240 m around the car; posts farther out cast nothing. */
+const SIGN_SHADOW_RANGE = 240;
+
+/** One stream tile's signs: built while the camera is near the tile, freed when it is far. */
+interface SignTile {
+  id: string;
+  /** Centre of the tile and its half side. */
+  x: number;
+  z: number;
+  half: number;
+  signs: SignData[];
+  atlas: SignAtlasRef;
+  set: SignSet | null;
+}
+
+/**
+ * The street-name signs of the resident stream tiles (each tile carries its own, with its
+ * district's atlas ref). A tile's set is built by a loader job when the camera comes near
+ * (StreamWorld runs `job`), shown inside SIGN_RANGE and freed past SIGN_DROP.
+ */
+export class StreetSigns {
+  readonly group = new THREE.Group();
+  private readonly kit: SignKit;
+  private readonly tiles = new Map<string, SignTile>();
+  /** The nearest tile whose signs should be built, picked by `update`. */
+  private want: SignTile | null = null;
+  private camX = Infinity;
+  private camZ = Infinity;
+  private shadowRange = SIGN_SHADOW_RANGE;
+  private built = 0;
+  private bytes = 0;
+
+  constructor(anisotropy: number) {
+    this.group.matrixAutoUpdate = false; // never moves
+    this.kit = new SignKit(anisotropy);
+  }
+
+  /** A tile's signs arrived with it (x0, z0: its min corner; size: its side). */
+  add(id: string, x0: number, z0: number, size: number, signs: SignData[], atlas: SignAtlasRef) {
+    this.remove(id);
+    this.tiles.set(id, { id, x: x0 + size / 2, z: z0 + size / 2, half: size / 2, signs, atlas, set: null });
+  }
+
+  remove(id: string) {
+    const tile = this.tiles.get(id);
+    if (!tile) return;
+    this.drop(tile);
+    this.tiles.delete(id);
+    if (this.want === tile) this.want = null;
+  }
+
+  /** Per frame: sets past SIGN_RANGE hide, far ones are freed, and the nearest unbuilt one is wanted. */
+  update(camera: THREE.Vector3) {
+    this.camX = camera.x;
+    this.camZ = camera.z;
+    let want: SignTile | null = null;
+    let wantDist = SIGN_BUILD;
+    for (const tile of this.tiles.values()) {
+      const dist = Math.hypot(tile.x - camera.x, tile.z - camera.z);
+      if (!tile.set) {
+        if (dist <= wantDist) { want = tile; wantDist = dist; }
+        continue;
+      }
+      if (dist > SIGN_DROP) this.drop(tile);
+      else this.apply(tile, tile.set, dist);
+    }
+    this.want = want;
+  }
+
+  /** The loader job building the nearest wanted tile's signs, if any (StreamWorld runs it). */
+  job(): { tile: string; label: string; run: () => void } | null {
+    const tile = this.want;
+    if (!tile) return null;
+    this.want = null;
+    return { tile: tile.id, label: 'signs', run: () => this.build(tile) };
+  }
+
+  /** Build the signs of every tile around (x, z) at once (the spawn ring, before the first frame). */
+  prime(x: number, z: number) {
+    for (const tile of this.tiles.values()) if (Math.hypot(tile.x - x, tile.z - z) <= SIGN_BUILD) this.build(tile);
+  }
+
+  /** Where the district blade atlases come from (public/map/signs/<id>.bin, see SignKit). */
+  setSource(fetch: (id: string) => Promise<ArrayBuffer>) {
+    this.kit.setSource(fetch);
+  }
+
+  setShadowRange(m: number) {
+    this.shadowRange = m;
+  }
+
+  /**
+   * Hide sign `index` of a tile (knocked over: src/breakaway.ts): its post instance and blades.
+   * Returns what puts it back, or null when the tile's signs are not built.
+   */
+  hide(id: string, index: number): (() => void) | null {
+    const set = this.tiles.get(id)?.set;
+    if (!set) return null;
+    const m = new THREE.Matrix4();
+    const saved = new THREE.Matrix4();
+    set.poles.getMatrixAt(index, saved);
+    set.poles.setMatrixAt(index, m.makeScale(0, 0, 0));
+    set.poles.instanceMatrix.needsUpdate = true;
+    const attr = set.blades.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const a = attr.array as Float32Array;
+    const start = set.bladeStart[index] * 3;
+    const end = set.bladeStart[index + 1] * 3;
+    const blades = a.slice(start, end);
+    for (let i = start + 1; i < end; i += 3) a[i] -= 50;
+    attr.addUpdateRange(start, end - start);
+    attr.needsUpdate = true;
+    return () => {
+      set.poles.setMatrixAt(index, saved);
+      set.poles.instanceMatrix.needsUpdate = true;
+      a.set(blades, start);
+      attr.addUpdateRange(start, end - start);
+      attr.needsUpdate = true;
+    };
+  }
+
+  stats(): { tiles: number; bytes: number } {
+    return { tiles: this.built, bytes: this.bytes };
+  }
+
+  private build(tile: SignTile) {
+    if (tile.set || !this.tiles.has(tile.id)) return;
+    const set = this.kit.build(tile.signs, tile.atlas);
+    tile.set = set;
+    this.group.add(set.group);
+    this.built++;
+    this.bytes += set.bytes;
+    this.apply(tile, set, Math.hypot(tile.x - this.camX, tile.z - this.camZ));
+  }
+
+  private drop(tile: SignTile) {
+    const set = tile.set;
+    if (!set) return;
+    tile.set = null;
+    this.group.remove(set.group);
+    this.kit.release(set);
+    this.built--;
+    this.bytes -= set.bytes;
+  }
+
+  /** Signs show inside SIGN_RANGE of the tile centre; their posts cast near the taxi. */
+  private apply(tile: SignTile, set: SignSet, dist: number) {
+    const visible = dist < SIGN_RANGE;
+    if (set.group.visible !== visible) set.group.visible = visible;
+    if (!visible) return;
+    const dx = Math.max(Math.abs(tile.x - this.camX) - tile.half, 0);
+    const dz = Math.max(Math.abs(tile.z - this.camZ) - tile.half, 0);
+    const cast = Math.hypot(dx, dz) < this.shadowRange;
+    if (set.poles.castShadow !== cast) set.poles.castShadow = cast;
   }
 }

@@ -6,8 +6,8 @@
  * - StreetLookup's 24 m segment grid;
  * - Traffic's junction graph: merged road ends, links (including the mid-road joins), signals,
  *   signal phases, closed ends, freeway escapes, per-point distance along each road, 40 m spawn grid;
- * - StreetLife's walking graph: foot/cycle masks, road-end nodes, dead-end hops, 40 m spawn grid;
- * - the encampments' camp-street segments.
+ * - StreetLife's walking graph: foot/cycle masks, closed sidewalk stretches, road-end nodes,
+ *   dead-end hops, 40 m spawn grid.
  *
  * The graphs are built over every road of the map, by the code the runtime classes ran over the
  * loaded roads, unchanged in its decisions: a district's tables are exactly the whole-map graph
@@ -17,7 +17,6 @@
  * of that district; a grid cell ships with every district it overlaps, so the district under any
  * point answers for that point's cell.
  */
-import { campSegment, campStreet } from '../../src/campsites.ts';
 import { LIFE_CELL, LOOKUP_CELL, ROAD_SCALE, TRAFFIC_CELL } from '../../src/tables.ts';
 import type { BinWriter } from './binpack.ts';
 import type { DistrictPlan } from './districts.ts';
@@ -440,6 +439,8 @@ function trafficGraph(input: TablesInput): TrafficGraph {
 interface LifeGraph {
   mask: Uint8Array;
   sidewalk: Float32Array;
+  /** Per road: its segments' closed sidewalks (StreetNetwork `c`) where anyone walks it at all. */
+  closed: (number[] | undefined)[];
   endNode: Int32Array;
   nodeX: number[];
   nodeZ: number[];
@@ -448,12 +449,18 @@ interface LifeGraph {
   hop: Int32Array;
 }
 
-/** Who may use each road; road ends at one point share a node; a dead end within HOP_RADIUS of another node hops to it. */
+/**
+ * Who may use each road and which stretches of its sidewalks are closed (a freeway's shoulder,
+ * jersey wall, deck edge or water: scripts/lib/streets.ts closeSidewalks); a street with a segment
+ * closed on both sides is walked by nobody, there being no side to cross to. Road ends at one
+ * point share a node; a dead end within HOP_RADIUS of another node hops to it.
+ */
 function lifeGraph(input: TablesInput): LifeGraph {
   const roads = input.streets.roads;
   const n = roads.length;
   const mask = new Uint8Array(n);
   const sidewalk = new Float32Array(n);
+  const closed: (number[] | undefined)[] = new Array(n);
   const endNode = new Int32Array(n * 2).fill(-1);
   const { cols, rows, cell, x0, z0 } = input.terrain;
   const gx0 = x0 + CORE_MARGIN;
@@ -468,13 +475,16 @@ function lifeGraph(input: TablesInput): LifeGraph {
   roads.forEach((road, r) => {
     if (road.b === 1 || road.p.length < 4 || NO_FOOT[road.h] || !inCore(road.p)) return;
     const walk = SIDEWALK[road.h];
+    const c = walk ? road.c : undefined;
+    const walked = walk !== undefined && !c?.includes(3);
     let m = 0;
-    if (walk !== undefined) m |= PED;
+    if (walked) m |= PED;
     if (walk !== undefined || road.h === 'service') m |= SCOOTER;
     if (CYCLE_ROADS[road.h]) m |= CYCLIST;
-    if (walk !== undefined && walk > 0) m |= ROBOT;
+    if (walked && walk > 0) m |= ROBOT;
     mask[r] = m;
     sidewalk[r] = walk ?? 0;
+    if (walked) closed[r] = c;
   });
 
   const ids = new Map<number, number>();
@@ -518,7 +528,7 @@ function lifeGraph(input: TablesInput): LifeGraph {
       }
     }
   });
-  return { mask, sidewalk, endNode, nodeX, nodeZ, ends, hop };
+  return { mask, sidewalk, closed, endNode, nodeX, nodeZ, ends, hop };
 }
 
 /** Build node indices (-1 = none) as the ids the districts ship (see numberNodes). */
@@ -602,7 +612,7 @@ function within(cells: Map<number, number[]>, keep: (key: number) => boolean): M
   return cells;
 }
 
-/** Write district d's street, lookup, traffic, street-life and camp sections; `roads` are its global road ids, ascending. */
+/** Write district d's street, lookup, traffic and street-life sections; `roads` are its global road ids, ascending. */
 export function writeDistrictTables(out: BinWriter, tables: MapTables, plan: DistrictPlan, d: number, roads: number[]) {
   const { streets } = tables.input;
   const all = streets.roads;
@@ -719,6 +729,13 @@ export function writeDistrictTables(out: BinWriter, tables: MapTables, plan: Dis
   const lg = tables.life;
   out.add('life.mask', Uint8Array.from(roads, (g) => lg.mask[g]));
   out.add('life.sidewalk', Float32Array.from(roads, (g) => lg.sidewalk[g]));
+  // Per point: the closed sidewalks of the segment it starts (bit 1 its +n side, bit 2 its -n side).
+  const walkClosed = new Uint8Array(start[roads.length]);
+  roads.forEach((g, r) => {
+    const c = lg.closed[g];
+    if (c) walkClosed.set(c, start[r]);
+  });
+  out.add('life.walkClosed', walkClosed);
   out.addPlanes('life.endNode', shipped(roads.flatMap((g) => [lg.endNode[g * 2], lg.endNode[g * 2 + 1]]), tables.lifeId));
   const lifeOwned = tables.lifeOwned[d];
   const endsFirst = new Uint32Array(lifeOwned.length + 1);
@@ -750,14 +767,4 @@ export function writeDistrictTables(out: BinWriter, tables: MapTables, plan: Dis
     }
   });
   writeGrid(out, 'life.grid', within(lifeGrid, domainOf(plan, d, LIFE_CELL)));
-
-  // Encampment streets: segments of camp streets with an anchor in their reach.
-  const camp: number[] = [];
-  roads.forEach((g, r) => {
-    const road = all[g];
-    if (!campStreet(road.k, road.b)) return;
-    const p = road.p;
-    for (let i = 2; i < p.length; i += 2) if (campSegment(p[i - 2], p[i - 1], p[i], p[i + 1])) camp.push(start[r] + i / 2 - 1);
-  });
-  out.add('camp', ids(camp));
 }

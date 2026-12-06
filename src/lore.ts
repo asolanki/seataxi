@@ -43,6 +43,7 @@ export const SLOTS: Slot[] = [
       'Empty SeaTaxis circling South Lake Union to avoid parking fees: 1,214. That is efficiency.',
       'Return-to-office day: 40,000 commuters walk past people who never had an office to return to.',
       'Sweep crews start at 6 AM so the commute looks clean by 8. The people are not removed, only rescheduled.',
+      'Dick\'s Drive-In pays its crew top wages, college scholarships and child care. Analysts are studying how a burger stand out-benefited the gig economy.',
     ],
   },
   {
@@ -58,6 +59,7 @@ export const SLOTS: Slot[] = [
       'Rain detected: 100% chance of it continuing. Tourists detected: 100% surprised.',
       'Cruise passengers are advised the Seattle experience is curated. The curation is done with pressure washers.',
       'The Gum Wall gets 400 photos an hour. The line outside the day shelter on 2nd gets none.',
+      'Dick\'s Wallingford has looked the same since 1954. A coworker told the tourists it\'s "the real Seattle." The coworker lives in Bothell.',
     ],
   },
   {
@@ -70,6 +72,7 @@ export const SLOTS: Slot[] = [
       'Last northbound Link train: 12:57 AM. After that it\'s you or the 49.',
       'Pike/Pine crowd density: high. Model confidence in "person": 97%. In "person holding a slice": 61%.',
       'Dick\'s Drive-In Broadway line: 31 people. Estimated deluxe wait: worth it.',
+      'Dick\'s took cash only for 62 years. Half of this line still carries a twenty for exactly this.',
       'Reminder: cleaning fees are charged to the vehicle. The vehicle is you.',
       '1:12 AM. An outreach van is idling on 3rd & Pine. It is the only vehicle downtown not optimizing anything.',
       'Outreach workers have used nine naloxone kits since midnight. The bars close at 2. The crisis does not.',
@@ -88,6 +91,7 @@ export const SLOTS: Slot[] = [
       'Ferry update: the 7:05 to Bainbridge is now the 7:50 to Bainbridge.',
       'Climate Pledge Arena: 17,100 heated seats. Under I-5: no seats, not heated.',
       'Forecast: 38°F and rain. Severe-weather shelters open when it is "severe," as defined by a committee that meets indoors.',
+      'Kraken game ends. Dick\'s Queen Anne, four blocks from the arena: 60 jerseys, one counter, zero complaints.',
     ],
   },
 ];
@@ -128,6 +132,9 @@ export const DISPATCH = [
   'Fremont has a troll, a rocket and a statue of Lenin. The startup incubator is still the weirdest thing on the block.',
   'The U District has a new robotaxi lab. It is training the model that will replace this one. Everyone is very excited.',
   'Gas Works Park: 35 feet of capped rubble, one kite, zero parking. The park is the only thing here that has been remediated.',
+  // Dick's Drive-In: the lot bonus (fares.ts), in the same voice.
+  'Drop a rider in a Dick\'s lot and they come back from the window with a Deluxe. SeaTaxi classifies burgers as non-cash compensation.',
+  'A Deluxe was $6.45 this year. A 2.3-mile SeaTaxi to go get one: $31. Riders say the burger is the better value.',
 ];
 
 /** Read on dispatch when a sweep moves an encampment between shifts. `{site}` and `{n}` are filled in. */
@@ -143,6 +150,18 @@ export const CAMP_PASSED = 'Tent camp · SeaTaxi doesn\'t train on this';
 
 /** Premium riders pay to avoid "visual discomfort." The route doesn't change; the fee does. */
 export const COMFORT_ROUTING_FEE = 4.99;
+
+/**
+ * A drop-off in a Dick's lot: the rider comes back from the window with a Deluxe for the driver,
+ * at the menu price (https://ddir.com/menu).
+ */
+export const DELUXE_TIP = 6.45;
+export const DELUXE_THANKS = [
+  'Here. A Deluxe. For you. Don\'t tell the app.',
+  'You pulled right up to the window. That\'s a Deluxe, that is. Still warm.',
+  'Got you a Deluxe. Paid cash. Old habits; they only took cash till 2016.',
+  'They asked if it was for the driver. I said there isn\'t one. They gave me two napkins anyway.',
+];
 
 /** How a rider reacts: tips, comfort, and whether the training team is riding along. */
 export interface Temperament {
@@ -248,7 +267,9 @@ const PARKS = [
   'Louisa Boren Park', 'Interlaken Park', 'Montlake Playfield', 'Madrona Park', 'Leschi Park', 'Victor Steinbrueck Park', 'Pier 62',
   'Hing Hay Park', 'Jose Rizal Park', 'Jimi Hendrix Park',
 ];
-const LATE_FOOD = ["Dick's Drive-In", "Dick's Drive-In Wallingford", "Dick's Drive-In Queen Anne", "Ezell's Famous Chicken"];
+/** The three Dick's Drive-Ins on the map: Wallingford (1954), Broadway (1955), Queen Anne (1974). */
+const DICKS = ["Dick's Drive-In Broadway", "Dick's Drive-In Wallingford", "Dick's Drive-In Queen Anne"];
+const LATE_FOOD = [...DICKS, "Ezell's Famous Chicken"];
 
 export const SCENARIOS: Scenario[] = [
   {
@@ -403,6 +424,58 @@ export const SCENARIOS: Scenario[] = [
     cheer: ['WOOOOO', 'Do it again, we didn\'t film it!', 'You\'re the best robot I\'ve ever met.'],
     crash: ['…I\'m gonna need the window down.'],
     thanks: ['I love you, robot. Five stars. Six stars. Where are my keys.'],
+  },
+  {
+    label: 'Dick\'s pilgrim, sent by a coworker', slots: ['sat', 'sun'], weight: 1.8,
+    profile: {
+      look: { outfit: '#e2672a', accessory: 'raincoat', bg: '#f2c230' }, age: [24, 38],
+      bios: [
+        'Moved up from the Bay for a job. A coworker said you aren\'t a Seattleite until you\'ve stood in line at Dick\'s. The coworker was laid off Tuesday.',
+        'Has a spreadsheet ranking every burger in the metro. Dick\'s is first. Their rent is in the same spreadsheet, in red.',
+      ],
+    },
+    from: [...SIGHTS, ...STATIONS, HOME], to: DICKS,
+    temperament: { ...INSIDER, tipShare: 0.3, urgency: 1.2 },
+    hello: [
+      '{place}. Pull into the lot, the line is part of it.',
+      '{place}. One Deluxe, fries, chocolate shake. I\'ve been practising the order so I don\'t hold anyone up.',
+      '{place}. They don\'t do substitutions. I respect a business that knows what it is.',
+    ],
+    cheer: ['Is that how locals drive to Dick\'s?', 'The shake is going to be so earned.'],
+    crash: ['If the fries are cold, that\'s on you.'],
+    thanks: ['The sign is orange! It\'s so orange! I\'m posting the sign.'],
+  },
+  {
+    label: 'Dick\'s crew, end of a double', slots: ['fri', 'mon'], weight: 1.2,
+    profile: {
+      look: { outfit: '#f07a1e', accessory: 'beanie', bg: '#f4ead2' }, age: [17, 26],
+      bios: [
+        'Works the Broadway window. The scholarship covers tuition; the shift covers everything a scholarship doesn\'t.',
+        'Their manager started at a Dick\'s window too. Every manager did. It is the only ladder on this route with rungs.',
+      ],
+    },
+    from: DICKS, to: [HOME, ...STATIONS],
+    temperament: { ...COMMUTER, tipShare: 0.2, comfortTip: 1.3 },
+    hello: ['{place}, please. I\'ve said "fries?" four thousand times tonight.', 'Home. {place}. I smell like a Deluxe and I\'m okay with it.'],
+    cheer: ['Faster than the grill on a Friday.', 'Okay, that was fun.'],
+    crash: ['That\'s the closing-time energy, yeah.'],
+    thanks: ['Thanks. Here, the extra fries were going in the bin anyway.'],
+  },
+  {
+    label: 'Kraken fans, post-game Dick\'s', slots: ['sun'], weight: 1.6,
+    profile: {
+      look: { outfit: '#001628', accessory: 'jersey', bg: '#ec6a1c' }, age: [19, 58],
+      bios: [
+        'Walked to the game. Will not walk four blocks to Dick\'s Queen Anne after it. Paid $19 for a beer; will pay $31 for the ride.',
+        'Shares a season seat with three coworkers. Shares a Deluxe with nobody.',
+      ],
+    },
+    from: ['Climate Pledge Arena', 'Space Needle', 'Seattle Center Armory'], to: ["Dick's Drive-In Queen Anne", "Dick's Drive-In Broadway"],
+    temperament: { ...THRILL, tipShare: 0.4, urgency: 1.4 },
+    hello: ['{place}. The line will be all jerseys. Get us in before the jerseys.', '{place}. Win or lose, it\'s a Deluxe.'],
+    cheer: ['RELEASE THE KRAKEN!', 'That was a breakaway.'],
+    crash: ['Two minutes for roughing. Two Deluxes for me.'],
+    thanks: ['Indoor seating! Queen Anne\'s the fancy one.'],
   },
   {
     label: 'Kraken fan', slots: ['sun'], weight: 3,
@@ -1197,8 +1270,15 @@ export const DRIVER_COSTS = {
   CLEANING_COMFORT: 45,
   /** Body work, $ per m/s of crash impact. */
   DAMAGE_PER_IMPACT: 3,
-  /** Taken from your cut on the spot every time someone has to jump out of your way. */
-  INCIDENT_FINE: 25,
+  /**
+   * Licence strikes: each time someone has to jump clear of a taxi that would have hit them in a
+   * crosswalk or on a sidewalk or plaza. Each strike in a shift costs the next amount here, taken
+   * from your cut on the spot (0: the first is a warning); past the end, the last one.
+   */
+  STRIKE_FINES: [0, 25, 50, 100] as readonly number[],
+  /** From this strike in a shift on (the third fined one), dispatch pauses for a retraining module. */
+  RETRAINING_STRIKE: 4,
+  RETRAINING_SECONDS: 20,
 };
 /** Seattle's minimum wage in 2026 ($/h); the shift statement compares your take-home to it. */
 export const SEATTLE_MINIMUM_WAGE = 21.3;
@@ -1240,6 +1320,104 @@ export function saveAutonomy(bounties: number): { before: number; after: number;
   const memos = AUTONOMY_MILESTONES.filter((m) => before < m.at && after >= m.at).map((m) => m.memo);
   return { before, after, memos };
 }
+
+/**
+ * A promotion's share of the remaining gap to 100% autonomy: the data that earned it goes into the
+ * fleet in one go. The last promotion closes the gap entirely.
+ */
+const PROMOTION_GAP = 0.1;
+
+/** Autonomy after a promotion (see CAREER_TIERS): 100% at the final tier. */
+export function promoteAutonomy(final: boolean): { before: number; after: number; memos: string[] } {
+  const before = loadAutonomy();
+  const after = final ? 100 : 100 - (100 - before) * (1 - PROMOTION_GAP);
+  localStorage.setItem(AUTONOMY_KEY, after.toFixed(4));
+  const memos = AUTONOMY_MILESTONES.filter((m) => before < m.at && after >= m.at).map((m) => m.memo);
+  return { before, after, memos };
+}
+
+/*
+ * The career (career.ts): a driver file that persists across shifts. Contribution (take-home plus
+ * training data, a little extra for a clean shift) climbs a ladder of partner tiers; each
+ * promotion is a memo, unlocks something small, and hands your data to the fleet.
+ */
+
+export type UnlockId = 'horn' | 'livery-heritage' | 'priority' | 'radio' | 'livery-night' | 'override' | 'livery-emeritus';
+export type LiveryId = 'fleet' | 'heritage' | 'night' | 'emeritus';
+
+/**
+ * What a promotion unlocks. Perks change play, so the daily shift, its board and the challenges
+ * leave them at home; cosmetics come everywhere.
+ */
+export const UNLOCKS: Record<UnlockId, { name: string; what: string; perk: boolean }> = {
+  horn: { name: 'Horn', what: 'H honks. The fleet has never honked; riders will assume a malfunction.', perk: false },
+  'livery-heritage': { name: 'Heritage Yellow livery', what: 'The colour cabs were when they had drivers. Focus groups called it "reassuring."', perk: false },
+  priority: { name: 'Priority dispatch', what: 'Riders wait 25% longer for you before they cancel.', perk: true },
+  radio: { name: 'Partner channel', what: 'Extra dispatch radio, for partners. Things get announced here before they happen to you.', perk: false },
+  'livery-night': { name: 'Night Shift livery', what: 'Charcoal with an amber stripe. Harder for the cameras to see. The cameras have been told.', perk: false },
+  override: { name: 'Override pre-charge', what: 'Every shift starts with a full Override meter instead of half: one more boost before the first clip.', perk: true },
+  'livery-emeritus': { name: 'Emeritus Gold livery', what: 'Gold paint on a car that no longer needs you.', perk: false },
+};
+
+/** Taxi paint: the body (white on the fleet car), the side stripe and the wordmark. */
+export const LIVERIES: Record<LiveryId, { name: string; body: string; stripe: string; word: string; unlock: UnlockId | null }> = {
+  fleet: { name: 'Fleet White', body: '#f7f8f8', stripe: '#1fb5a8', word: '#1fb5a8', unlock: null },
+  heritage: { name: 'Heritage Yellow', body: '#f2bf1d', stripe: '#1e2328', word: '#1e2328', unlock: 'livery-heritage' },
+  night: { name: 'Night Shift', body: '#2b2e34', stripe: '#ff9a1f', word: '#ff9a1f', unlock: 'livery-night' },
+  emeritus: { name: 'Emeritus Gold', body: '#c9a23a', stripe: '#f7f8f8', word: '#fbf3d5', unlock: 'livery-emeritus' },
+};
+
+export interface CareerTier {
+  name: string;
+  /** Lifetime contribution that reaches this tier. */
+  at: number;
+  /** The promotion memo (empty for the first tier: nobody promotes you to provisional). */
+  memo: string;
+  unlocks: UnlockId[];
+}
+
+/**
+ * The ladder. An average shift contributes about 60 (some $40 take-home plus $20 of training data;
+ * the statement's bronze tier is $28 take-home, gold $85), so: Partner during or right after the
+ * first shift, then about 5, 12, 22 and 33 shifts in.
+ */
+export const CAREER_TIERS: CareerTier[] = [
+  { name: 'Provisional Partner', at: 0, memo: '', unlocks: [] },
+  {
+    name: 'Partner', at: 40, unlocks: ['horn', 'livery-heritage'],
+    memo: 'Congratulations: "Provisional" has been removed from your title. It has been added to your employment status. Your first shift of training data is already in the fleet, which now honks less than you do. Here is a horn.',
+  },
+  {
+    name: 'Preferred Partner', at: 300, unlocks: ['priority'],
+    memo: 'You are now a Preferred Partner. Dispatch tells riders a "preferred partner" is coming, so they wait a little longer. Nobody has asked what you are preferred to. The fleet now merges the way you merge.',
+  },
+  {
+    name: 'Senior Partner', at: 750, unlocks: ['radio', 'livery-night'],
+    memo: 'Senior Partner. Seniority at SeaTaxi is measured in terabytes, and yours now steers a share of the fleet\'s left turns on Denny. You have been added to the partner channel and issued a darker car for the night shift you are already working.',
+  },
+  {
+    name: 'Distinguished Partner', at: 1300, unlocks: ['override'],
+    memo: 'Distinguished Partner. The fleet now drives like you on Pike and Pine, which legal has asked us to stop saying. Your Override meter starts every shift full: we would like more of the footage where you use it.',
+  },
+  {
+    name: 'Partner Emeritus', at: 2000, unlocks: ['livery-emeritus'],
+    memo: 'Full autonomy reached. Your data has trained your replacement, and it is ready. Thank you. As Partner Emeritus you may keep driving: the insurers want a human on file, and the lease runs to the end of the year. First, please watch your replacement take the car once around the block. It learned from you.',
+  },
+];
+
+/** The partner channel's radio lines (the 'radio' unlock), mixed in with dispatch. */
+export const PARTNER_RADIO = [
+  'Partner channel: the robotaxi that replaces you will also be called a partner. Partners are like that.',
+  'Partner channel: your driving style has been licensed to a fleet in Phoenix. Royalties: exposure.',
+  'Partner channel: please stop thanking riders. The model has started doing it and it unsettles them.',
+  'Partner channel: the quarterly all-hands is a podcast. You are mentioned at 41:12, as "edge cases."',
+  'Partner channel: a partner in Ballard asked what "emeritus" pays. The answer is in the handbook, in the part that was removed.',
+  'Partner channel: the fleet now pauses at yellow lights the way you do. Riders have filed it under "personality."',
+  'Partner channel: remember, a promotion is just the fleet saying thank you, in autonomy.',
+];
+
+/** On the radio once the fleet runs itself. */
+export const FULL_AUTONOMY_RADIO = 'SeaTaxi autonomy: 100%. You are still here. So is the lease.';
 
 /*
  * The daily shift (daily.ts): one seeded shift per Seattle calendar day, the same for everyone.

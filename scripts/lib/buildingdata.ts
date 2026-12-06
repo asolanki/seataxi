@@ -9,8 +9,9 @@
  *  - roof colour from USDA NAIP 2023 aerial imagery (public domain), sampled on the clear part of
  *    the roof;
  *  - year built, storeys, brick share, use and construction class from the King County Assessor's
- *    residential and commercial building records, joined by street address. King County lets anyone
- *    copy and redistribute its data but not sell it (credited in the map attribution).
+ *    residential and commercial building records and its condominium complexes, joined by street
+ *    address. King County lets anyone copy and redistribute its data but not sell it (credited in
+ *    the map attribution).
  *
  * Records are keyed by the footprint's vertex centroid in lon/lat, so the build finds them from its
  * own rings whatever the OSM element ids are, and a re-fetch after the map grows only adds records.
@@ -29,7 +30,7 @@ export const enum RoofKind {
   Skillion = 4,
 }
 
-/** Assessor use: a 1-3 unit residential building, or a commercial record (apartments included). */
+/** Assessor use: a 1-3 unit residential building, or a commercial record (apartments and condominium complexes included). */
 export const enum BuildingUse {
   None = 0,
   Residential = 1,

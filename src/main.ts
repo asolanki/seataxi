@@ -14,9 +14,9 @@ import { createSky } from './sky';
 import { TireEffects } from './effects';
 import { compass, StreetLookup } from './streets';
 import { CarAudio, type DriveSound } from './audio';
-import { FareGame, type RideReceipt } from './fares';
+import { FareGame, FOOTING_TEXT, type RideReceipt } from './fares';
 import { Navigation, TIER_COLORS } from './navigation';
-import { CAMP_PASSED, DISPATCH, DRIVER_CUT, loadAutonomy, RETRAIN_RATING, SEATTLE_MINIMUM_WAGE, SWEEP_NOTICES, type SlotId } from './lore';
+import { CAMP_PASSED, CAREER_TIERS, DISPATCH, DRIVER_COSTS, DRIVER_CUT, FULL_AUTONOMY_RADIO, LIVERIES, loadAutonomy, PARTNER_RADIO, RETRAIN_RATING, SEATTLE_MINIMUM_WAGE, SWEEP_NOTICES, type SlotId } from './lore';
 import { BOUNTIES, StuntTracker, STREAK_WINDOW } from './stunts';
 import { LedgerFeed } from './ledger';
 import type { VoidCause } from './shortcut';
@@ -28,9 +28,10 @@ import { Surroundings } from './surroundings';
 import { MonorailTrains } from './monorail';
 import { Ferries } from './ferries';
 import { FREE_DRIVE_WEATHER, SHIFT_WEATHER, Weather } from './weather';
-import { StreetLife } from './streetlife';
+import { StreetLife, type PersonEvent } from './streetlife';
 import { Traffic } from './traffic';
 import { Encampments } from './encampments';
+import { Sitters } from './sitters';
 import { AdaptiveResolution, COARSE_POINTER, DESKTOP_TIER, PHONE_TIER, Profiler, type RenderTier } from './perf';
 import { Menu, type Quality, type Settings } from './menu';
 import { Wallet } from './wallet';
@@ -40,6 +41,8 @@ import { BoostFX } from './boostfx';
 import { drawPortrait } from './portraits';
 import { Challenges } from './challenges';
 import { BoardError, checkHandle, dailyPlayed, dailyShift, dateLabel, fetchBoard, loadHandle, markDailyPlayed, postScore, saveHandle, seattleDate, stream, type DailyShift, type ScoreSubmission } from './daily';
+import { fileShift, liveryUnlocked, loadDriverFile, loadout, saveDriverFile, shiftRecord, tierAt, unlocked } from './career';
+import { Autopilot, blockLap } from './autopilot';
 
 const STEP = 1 / 60;
 const MAX_STEPS_PER_FRAME = 5;
@@ -61,6 +64,9 @@ renderer.shadowMap.type = THREE.PCFShadowMap;
 document.body.prepend(renderer.domElement);
 
 const scene = new THREE.Scene();
+// The scene root never moves. With its matrix auto-updating, every frame re-derived the world matrix
+// of all ~3,000 objects under it; the static parts (tiles, props, far field, region) now keep theirs.
+scene.matrixAutoUpdate = false;
 // Clear autumn afternoon: low sun from the southwest over the Sound, haze toward the horizon.
 const HORIZON = new THREE.Color('#d9e3ea');
 scene.background = HORIZON;
@@ -94,23 +100,21 @@ scene.add(sky.group);
 
 const physics = new RAPIER.World({ x: 0, y: -GRAVITY, z: 0 });
 physics.timestep = STEP;
+/**
+ * One physics step. `World.step` follows every step by walking all body and collider handles
+ * through the WASM boundary to re-sync its JS handle maps (≈1.5 ms a step on a phone with the
+ * city's colliders in). Those maps already track every body and collider, because the game only
+ * adds and removes them through the World's create/remove calls, so the pipeline steps alone.
+ */
+const stepPhysics = () => physics.physicsPipeline.step(
+  physics.gravity, physics.integrationParameters, physics.islands, physics.broadPhase, physics.narrowPhase,
+  physics.bodies, physics.colliders, physics.softBodies, physics.impulseJoints, physics.multibodyJoints, physics.ccdSolver,
+);
 const world = buildMap(scene, physics, gradient, renderer, map, SUN_DIR, HORIZON);
 // One empty step registers the static map with scene queries before the car raycasts for ground.
-physics.step();
+stepPhysics();
 const { spawn } = map.meta;
 const car = new Car(physics, scene, gradient, { position: new THREE.Vector3(spawn.x, 1000, spawn.z), yaw: spawn.yaw });
-/** The taxi's shadow casters and their size (m across): a phone keeps only the big ones (see RenderTier.shadowMinPart). */
-const carParts: { mesh: THREE.Mesh; size: number }[] = [];
-{
-  const scale = new THREE.Vector3();
-  car.mesh.updateWorldMatrix(true, true);
-  car.mesh.traverse((o) => {
-    if (!(o instanceof THREE.Mesh) || !o.castShadow) return;
-    o.geometry.computeBoundingSphere();
-    o.getWorldScale(scale);
-    carParts.push({ mesh: o, size: o.geometry.boundingSphere!.radius * 2 * Math.max(scale.x, scale.y, scale.z) });
-  });
-}
 /** Boost ignition shockwave, light trails, screen-edge heat. */
 const boostFX = new BoostFX(scene, car);
 let wasBoosting = false;
@@ -121,6 +125,19 @@ let reversing = false;
 document.getElementById('attribution-data')!.textContent = map.meta.attribution;
 // Headlights: one spot ahead of the bumper, off by day (see setTimeOfDay).
 const HEADLIGHT_INTENSITY = 260;
+/**
+ * Most light a surface takes from the headlight. The 1/d^1.3 falloff that still reaches the road
+ * 30 m out puts several times this on a wall 10 m ahead, which the toon ramp and the night bloom
+ * turn into a white disc; the spot saturates softly toward this instead (the only spot in the
+ * scene, so the shared chunk is the headlight's).
+ */
+const HEADLIGHT_CAP = 4.0;
+THREE.ShaderChunk.lights_pars_begin = THREE.ShaderChunk.lights_pars_begin.replace(
+  'light.color *= getDistanceAttenuation( lightDistance, spotLight.distance, spotLight.decay );',
+  `$&
+			float peak = max( light.color.r, max( light.color.g, light.color.b ) );
+			light.color *= ${HEADLIGHT_CAP.toFixed(2)} * ( 1.0 - exp( -peak / ${HEADLIGHT_CAP.toFixed(2)} ) ) / max( peak, 1e-4 );`,
+);
 const headlights = new THREE.SpotLight('#fff1d8', 0, 70, 0.55, 0.6, 1.3);
 headlights.position.set(0, 0.1, 2.3);
 headlights.target.position.set(0, -1.2, 14);
@@ -129,7 +146,7 @@ car.mesh.add(headlights, headlights.target);
 // Far enough for the 30 km horizon ring and the sea skirt behind it; depth precision at the near
 // city depends on the 0.3 m near plane, not on this.
 const camera = new THREE.PerspectiveCamera(62, innerWidth / innerHeight, 0.3, 60000);
-const weather = new Weather(scene, camera, sky);
+const weather = new Weather(scene, camera, sky, headlights);
 weather.set(FREE_DRIVE_WEATHER);
 const chase = new ChaseCamera(camera, physics, renderer.domElement);
 /** Screen shake, slow-mo, speed lines, boost FOV and streak pops. */
@@ -147,17 +164,22 @@ const streetNext = document.getElementById('street-next')!;
 const heading = new THREE.Vector3();
 const effects = new TireEffects(scene);
 const router = world.router;
-const game = new FareGame(router, map.meta.places);
+const dicks = map.meta.dicks ?? [];
+const game = new FareGame(router, map.meta.places, Math.random, dicks);
 const navigation = new Navigation(scene);
 const monorailTrains = new MonorailTrains(scene, map.meta.monorail ?? [], gradient);
 const ferries = new Ferries(scene, gradient);
-const streetLife = new StreetLife(scene, world.districts, world.terrain, gradient);
+const streetLife = new StreetLife(scene, world.districts, world.terrain, gradient, dicks.flatMap((d) => d.queues));
 /** Free drive (no shift): an ordinary weekday afternoon. */
 streetLife.setMix({ pedestrians: 130, scooters: 14, cyclists: 12, robots: 6, night: 0 });
 const traffic = new Traffic(scene, physics, world.districts, world.terrain, gradient);
 /** Traffic near misses pay like prop near misses; offset ids so they never share a prop's cooldown. */
 const TRAFFIC_ID_OFFSET = 1e7;
-const encampments = new Encampments(scene, physics, world.districts, world, gradient);
+const encampments = new Encampments(scene, physics, map.meta.encampments, gradient);
+const sitters = new Sitters(scene, physics, map.meta.sitters, gradient);
+// Who is out on the sidewalk: per time slot and calendar day, so the same slot on the same day matches.
+const sitterSlot = (slot: string) => `${slot}:${new Date().toISOString().slice(0, 10)}`;
+sitters.setSlot(sitterSlot('free'));
 /** The feed notes a camp the taxi passes at most this often (s), per camp. */
 const OOD_REPEAT = 30;
 const oodShownAt = new Map<number, number>();
@@ -182,6 +204,13 @@ const dailyLabel = (daily: DailyShift) => `${SLOT_LABELS[daily.slot.id].split(',
 const BUILD: string = import.meta.env.VITE_BUILD_SHA ?? 'dev';
 const SESSION = crypto.randomUUID();
 const results = new ResultsScreen();
+/** The driver file (career.ts): read at boot, and again after every shift is filed. */
+let driverFile = loadDriverFile();
+const applyLivery = () => {
+  const l = LIVERIES[driverFile.livery];
+  car.setLivery(l.body, l.stripe, l.word);
+};
+applyLivery();
 game.onEvent = (kind) => {
   audio.chime(kind);
   if (kind === 'dropoff') {
@@ -198,12 +227,18 @@ game.onEvent = (kind) => {
   if (kind !== 'gameover') return;
   const daily = dailyRun;
   track('shift_end', { slot: game.slot.id, earnings: game.earnings, rides: game.completed, clips: game.clips, crashes: game.crashes, seconds: game.elapsed, daily: daily ? 1 : 0 });
+  // The career files every finished shift, the daily included (progress is not a perk).
+  const career = fileShift(shiftRecord(game));
+  driverFile = loadDriverFile();
+  showCareerPanel();
   const takeHome = results.show({
     slotId: game.slot.id, slotLabel: daily ? `Today's shift · ${dailyLabel(daily)}` : SLOT_LABELS[game.slot.id], rides: game.completed,
     fares: game.fares, tips: game.tips, trainingData: game.trainingData, clips: game.clips, shortcuts, bestStreak: game.bestStreak,
     kept: game.kept, incidents: game.incidents, incidentData: game.incidentData, crashes: game.crashes,
+    strikes: game.strikeFines, retrainings: game.retrainings, scares: game.scares, scareData: game.scareData,
     costs: game.costs, hours: game.hours, minimumWage: SEATTLE_MINIMUM_WAGE,
     rating: game.rating, autonomy: game.autonomy,
+    career,
     daily: daily ? { day: dateLabel(daily.date) } : undefined,
   });
   if (!daily) return;
@@ -262,7 +297,8 @@ results.onSign = (raw) => {
 };
 const stunts = new StuntTracker();
 const override = new Override();
-const surroundings = new Surroundings(physics, streets, world.stream);
+const surroundings = new Surroundings(physics, streets, world.stream, scene);
+car.hooks = { knock: (c) => traffic.knock(c), props: (...a) => surroundings.step(...a) };
 /** Every dollar (and second) in or out, one line each: see ledger.ts. */
 const moneyFeed = new LedgerFeed(document.getElementById('ledger')!);
 /** Route optimizations sold this shift, for the statement. */
@@ -309,21 +345,34 @@ stunts.onCrash = (impact, lostStreak, voided) => {
   juice.pop('CRASH!', car.mesh.position, '#ff3b3b');
   audio.chime('disengage');
 };
-// A near miss with a person: training data for SeaTaxi, a fine for you.
-stunts.onIncident = (label, dataValue, lostStreak) => {
+// A person leapt clear of a taxi that would have hit them in a crosswalk or on a sidewalk:
+// training data for SeaTaxi, a licence strike (a warning, then an escalating fine) for you.
+stunts.onIncident = (label, where, dataValue, lostStreak, voided) => {
   track('incident', { ...whereTaxi(), label });
   challenges.noteIncident();
-  const fine = game.incident(label, dataValue);
-  const notes = [streakLost(lostStreak)].filter(Boolean);
-  if (fine) {
-    moneyFeed.ledger.add({
-      key: 'person', amount: -fine, reason: 'Fine · person jumped clear', detail: label,
-      notes: [...notes, `SeaTaxi sold the clip for $${dataValue.toFixed(2)}`],
-    });
-  } else moneyFeed.ledger.add({ key: 'person', amount: 0, tone: 'note', reason: `Near miss · ${label}`, notes });
+  const retraining = game.retrainings;
+  const strikes = game.strikeFines.length;
+  const fine = game.incident(label, where, dataValue);
+  const strike = game.strikeFines.length;
+  const notes = [streakLost(lostStreak), voided ? `${BOUNTIES[voided].label.toLowerCase()} lost` : ''].filter(Boolean);
+  const detail = `${label} ${FOOTING_TEXT[where]}`;
+  if (fine) moneyFeed.ledger.add({ key: 'person', amount: -fine, reason: `Fine · licence strike ${strike}`, detail, notes, sold: dataValue });
+  else if (strike > strikes) {
+    // The shift's first strike: a warning, no fine.
+    const fines = DRIVER_COSTS.STRIKE_FINES;
+    moneyFeed.ledger.add({ key: 'warning', amount: 0, tone: 'note', reason: `Warning: strike ${strike}`, detail, notes: [...notes, `next one $${fines[Math.min(strike, fines.length - 1)]}`], sold: dataValue });
+  } else moneyFeed.ledger.add({ key: 'person', amount: 0, tone: 'note', reason: 'Incident', detail, notes, sold: dataValue });
+  if (game.retrainings > retraining) {
+    moneyFeed.ledger.add({ key: 'retraining', amount: 0, tone: 'note', reason: 'Dispatch paused', detail: `mandatory retraining module · ${Math.round(game.retraining)} s` });
+  }
   audio.chime('disengage');
 };
-const VOID_REASONS: Record<VoidCause, string> = { crash: 'you crashed', person: 'a person had to jump clear', reset: 'you hit reset' };
+// A person leapt clear but you weren't at fault: SeaTaxi sells the footage anyway, you get nothing.
+stunts.onScare = (label, where, dataValue) => {
+  game.scare(dataValue);
+  moneyFeed.ledger.add({ key: 'footage', amount: 0, tone: 'note', reason: 'Jumped clear · not your fault', detail: `${label} ${FOOTING_TEXT[where]}`, sold: dataValue });
+};
+const VOID_REASONS: Record<VoidCause, string> = { crash: 'you crashed', person: 'you nearly hit someone on the sidewalk', reset: 'you hit reset' };
 // A shortcut cut short: what it would have paid, struck through, and why.
 stunts.onShortcutVoid = (cause, value, run) => {
   moneyFeed.ledger.add({
@@ -345,6 +394,7 @@ function logRide(r: RideReceipt) {
   });
   moneyFeed.ledger.add({ key: 'time', amount: r.timeBonus, unit: 's', reason: 'Time bonus', detail: `${'★'.repeat(r.stars)} drop-off` });
   if (r.cleaning) moneyFeed.ledger.add({ key: 'cleaning', amount: -r.cleaning, reason: 'Cleaning fee', detail: 'rider left rattled · billed at shift end' });
+  if (r.deluxe) moneyFeed.ledger.add({ key: 'deluxe', amount: 0, tone: 'note', reason: `Paid in Deluxe · $${r.deluxe.toFixed(2)} of the tips`, detail: 'dropped in the lot · non-cash compensation, still taxable' });
 }
 const startButton = document.getElementById('start-shift') as HTMLButtonElement;
 const muteButton = document.getElementById('mute') as HTMLButtonElement;
@@ -358,20 +408,30 @@ function placeCar(x: number, y: number, z: number, yaw: number) {
   car.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
   car.mesh.position.set(x, y + 1.2, z);
 }
+/** The career's last promotion: the autopilot takes the car once around the block (null otherwise). */
+let lap: Autopilot | null = null;
+let lapTime = 0;
+/** Cruise speed of the lap (m/s): the brochure's 25 mph. */
+const LAP_SPEED = 11;
+/** The lap gives the car back after this long, wherever it is (s); the longest laps take about 3 minutes. */
+const LAP_TIMEOUT = 240;
 /** Start a shift: a free one where the taxi is, or `daily` from its start place with its seeded streams. */
 const startShift = (daily: DailyShift | null = null) => {
   audio.start();
   challenges.cancel();
   stunts.reset();
-  override.reset();
+  // Career perks reach free shifts only: the daily asks for the standard loadout (career.ts).
+  const kit = loadout(driverFile, daily !== null);
+  override.reset(kit.fullOverride);
+  lap = null;
   dailyRun = daily;
   unfiled = null;
   filing++;
   if (daily) {
     const { x, y, z, yaw } = daily.start;
     placeCar(x, y, z, yaw);
-    game.start(x, z, { slot: daily.slot, dispatch: daily.dispatch(), chatter: daily.chatter(), boost: daily.boost, bountyRate: 1 });
-  } else game.start(car.mesh.position.x, car.mesh.position.z);
+    game.start(x, z, { slot: daily.slot, dispatch: daily.dispatch(), chatter: daily.chatter(), boost: daily.boost, bountyRate: 1, patience: kit.patience });
+  } else game.start(car.mesh.position.x, car.mesh.position.z, { patience: kit.patience });
   shiftRandom = daily ? stream(daily.seed, 'radio') : Math.random;
   track('shift_start', {
     slot: game.slot.id,
@@ -385,10 +445,15 @@ const startShift = (daily: DailyShift | null = null) => {
   } else if (game.bountyRate < 1) {
     moneyFeed.ledger.add({ key: 'rate', amount: 0, tone: 'note', reason: `Bounty rate ${Math.round(game.bountyRate * 100)}%`, detail: "SeaTaxi's autonomy memos trimmed it" });
   }
+  if (!daily && (kit.patience > 1 || kit.fullOverride)) {
+    const perks = [kit.patience > 1 ? 'priority dispatch' : '', kit.fullOverride ? 'Override pre-charged' : ''].filter(Boolean);
+    moneyFeed.ledger.add({ key: 'perks', amount: 0, tone: 'note', reason: 'Career perks', detail: `${perks.join(' · ')} · free shifts only` });
+  }
   setTimeOfDay(game.slot.night);
   ticker.restart(daily ? `Today's shift: ${daily.theme.line}` : game.slot.headline);
   if (daily) ticker.queue.push(game.slot.headline);
   const swept = encampments.sweep(SWEEPS_PER_SHIFT);
+  sitters.setSlot(sitterSlot(game.slot.id));
   const sweptTents = 6 + Math.floor(shiftRandom() * 12);
   const notice = SWEEP_NOTICES[Math.floor(shiftRandom() * SWEEP_NOTICES.length)];
   if (swept.length) ticker.queue.push(notice.replace('{site}', swept[0]).replace('{n}', String(sweptTents)));
@@ -396,6 +461,29 @@ const startShift = (daily: DailyShift | null = null) => {
   traffic.setMix({ ...game.slot.traffic, night: game.slot.night });
   weather.set(daily ? { rain: daily.weather.rain, overcast: daily.weather.overcast } : SHIFT_WEATHER[game.slot.id] ?? FREE_DRIVE_WEATHER);
 };
+/** Hand the car to the autopilot for one lap of the block from where it stands (off shift only). */
+function startLap() {
+  if (game.phase === 'pickup' || game.phase === 'dropoff' || challenges.racing) return;
+  const q = car.mesh.quaternion;
+  const forward = new THREE.Vector3(0, 0, 1).applyQuaternion(q);
+  const { node, points } = blockLap(router, router.nearest(car.mesh.position.x, car.mesh.position.z), forward.x, forward.z);
+  if (points.length < 2) return;
+  const [x, z] = points[0];
+  placeCar(x, router.node(node)![1], z, Math.atan2(points[1][0] - x, points[1][1] - z));
+  stunts.reset();
+  lap = new Autopilot(points, LAP_SPEED, traffic);
+  lapTime = 0;
+  ticker.restart('Autopilot engaged. Hands in your lap, please. This is what you trained.');
+  moneyFeed.ledger.add({ key: 'autopilot', amount: 0, tone: 'note', reason: 'Autopilot · one lap of the block', detail: 'your replacement, driving · hands off' });
+}
+/** The lap is over: it made it round, or it gave up (stuck in traffic, LAP_TIMEOUT). */
+function endLap(arrived: boolean) {
+  lap = null;
+  ticker.restart(arrived
+    ? 'Lap complete. Autopilot disengaged. The car is yours again; the footage is SeaTaxi\'s.'
+    : 'Autopilot disengaged: it has been waiting behind the same delivery van for some time. It will need more of your data.');
+  moneyFeed.ledger.add({ key: 'autopilot', amount: 0, tone: 'note', reason: 'Autopilot disengaged', detail: arrived ? 'lap complete · the car is yours again' : 'lap abandoned · the car is yours again' });
+}
 const playToday = () => startShift(todayShift());
 /** Whether this device finished today's shift; read on load and when going online (the date may
  * have rolled over), set when a daily ends. The start button's label reads it every HUD tick. */
@@ -410,12 +498,14 @@ const goOnline = () => {
 // One more shift: a daily retries the same day (same seed), a free shift deals a new one.
 results.onRestart = () => startShift(dailyRun);
 results.onDaily = playToday;
+results.onWatch = startLap;
 // The statement tallies like an arcade score: a blip per earning, a thud per cost, a slam at the end.
 results.onTick = (kind) => {
   if (kind === 'income') audio.bounty(2);
-  else if (kind === 'cost') audio.impact(0.35);
+  else if (kind === 'cost') audio.impact(0.35, 'land');
   else if (kind === 'total') audio.chime('dropoff');
-  else audio.impact(0.9);
+  else if (kind === 'promotion') audio.bounty(5);
+  else audio.impact(0.9, 'land');
 };
 startButton.addEventListener('click', goOnline);
 muteButton.addEventListener('click', () => {
@@ -429,7 +519,8 @@ addEventListener('keydown', (e) => {
   audio.start();
   if (e.code === 'Enter' && !e.repeat && !(e.target instanceof HTMLButtonElement) && !menu.open &&
       !minimap.expanded && !challenges.racing && (game.phase === 'idle' || game.phase === 'ended')) goOnline();
-  if (e.code === 'Tab' && game.phase === 'pickup' && !menu.open) { e.preventDefault(); if (!e.repeat) game.cycleFocus(); }
+  if (e.code === 'Tab' && game.phase === 'pickup' && !menu.open) { e.preventDefault(); if (!e.repeat) { game.cycleFocus(); flashRiderKey(); } }
+  if (e.code === 'KeyH' && !e.repeat && !menu.open && unlocked(driverFile.points, 'horn')) audio.ownHorn();
 });
 const placePins = map.meta.places.map((p) => {
   const [x, , z] = router.node(p.node)!;
@@ -477,6 +568,12 @@ const appNav = document.getElementById('app-nav')!;
 const fareTitle = document.getElementById('fare-title')!;
 const objective = document.getElementById('fare-objective')!;
 const appIntro = document.getElementById('app-intro')!;
+const licence = document.getElementById('licence')!;
+const licenceStrikes = document.getElementById('licence-strikes')!;
+const licenceNext = document.getElementById('licence-next')!;
+const retrainingEl = document.getElementById('retraining')!;
+const retrainingText = document.getElementById('retraining-text')!;
+let shownStrikes = -1;
 const appRating = document.getElementById('app-rating')!;
 const toast = document.getElementById('toast')!;
 const toastText = document.getElementById('toast-text')!;
@@ -537,6 +634,24 @@ function updateFareHud(dt: number) {
     ? `${game.target.name} · ${(router.distance(game.route) / 1000).toFixed(1)} km. ${stopHint}`
     : game.phase === 'ended' ? 'Dispatch has logged off.' : 'Free drive. Go online to take rides.';
   appIntro.hidden = active;
+  // Licence strikes this shift, and the retraining module's countdown while dispatch is paused.
+  const strikes = active ? game.strikeFines.length : 0;
+  licence.hidden = strikes === 0;
+  if (strikes !== shownStrikes) {
+    shownStrikes = strikes;
+    const fines = DRIVER_COSTS.STRIKE_FINES;
+    // A warning strike (no fine) is amber; fined ones red.
+    licenceStrikes.innerHTML = Array.from({ length: Math.max(DRIVER_COSTS.RETRAINING_STRIKE, strikes) }, (_, i) =>
+      `<i class="${i < strikes ? 'on' : ''}${fines[Math.min(i, fines.length - 1)] ? '' : ' warn'}"></i>`).join('');
+    const next = `next $${fines[Math.min(strikes, fines.length - 1)]}`;
+    licenceNext.textContent = strikes && !game.strikeFines[strikes - 1] ? `warned · ${next}` : next;
+    if (strikes) restart(licence);
+  }
+  retrainingEl.hidden = !(active && game.retraining > 0);
+  if (!retrainingEl.hidden) {
+    retrainingText.textContent = `0:${String(Math.ceil(game.retraining)).padStart(2, '0')}`;
+    retrainingEl.style.setProperty('--left', `${(game.retraining / DRIVER_COSTS.RETRAINING_SECONDS) * 100}%`);
+  }
   startButton.hidden = active || challenges.racing;
   // Keyboard hints (the Enter on the start button, Tab in the dispatch notice) are for keyboards.
   const touch = document.body.classList.contains('touch');
@@ -628,6 +743,7 @@ const leader = (label: string, value: string, cls = '') => `<div class="ln ${cls
 function receiptHtml(r: RideReceipt) {
   return `<div class="hd">SeaTaxi ★ Ride ${String(r.n).padStart(3, '0')}</div><div>${r.rider} → ${r.place}</div>` +
     leader('Fare', r.fare.toFixed(2)) + leader('Tips', r.tips.toFixed(2)) +
+    (r.deluxe ? leader('incl. 1 Deluxe', r.deluxe.toFixed(2)) : '') +
     (r.comfortFee ? leader('Comfort Routing™', r.comfortFee.toFixed(2)) + '<div>(route unchanged)</div>' : '') +
     leader('Rider paid', r.paid.toFixed(2)) + leader('SeaTaxi kept', r.kept.toFixed(2)) + leader('You', r.yours.toFixed(2), 'you') +
     `<div class="ft">${'★'.repeat(r.stars)}${'☆'.repeat(5 - r.stars)} · +${r.timeBonus}s<br>Thank you for your data</div>`;
@@ -635,6 +751,11 @@ function receiptHtml(r: RideReceipt) {
 
 /** Riders waiting: a ping each (ride-length color, portrait, fare, patience); the focused one shows their bio. */
 const offersEl = document.getElementById('offers')!;
+/** 'NEXT RIDER [Tab]' (or 'tap a rider' on touch) above the list while there is a choice to make. */
+const offersHint = document.getElementById('offers-hint')!;
+function flashRiderKey() {
+  if (game.offers.length > 1) restart(offersHint.querySelector('kbd')!, 'flash');
+}
 let offersKey = '';
 const offerDots: { x: number; z: number; color: string }[] = [];
 const seenOffers = new Set<number>();
@@ -671,6 +792,7 @@ function updateOffers() {
     minimap.setOffers(offerDots);
   }
   offersEl.hidden = game.phase !== 'pickup' || !game.offers.length;
+  offersHint.hidden = offersEl.hidden || game.offers.length < 2;
   game.offers.forEach((o, i) => {
     const li = offersEl.children[i] as HTMLElement | undefined;
     if (!li) return;
@@ -696,9 +818,11 @@ const ticker = {
     if (this.queue.length) return this.queue.shift()!;
     const pool = [...DISPATCH];
     if (game.phase === 'pickup' || game.phase === 'dropoff') pool.push(...game.slot.ticker, ...game.slot.ticker);
+    if (unlocked(driverFile.points, 'radio')) pool.push(...PARTNER_RADIO);
     const rating = game.rating;
     if (rating && rating < RETRAIN_RATING) pool.push(`Your rating is ${rating.toFixed(2)}. Below ${RETRAIN_RATING} you will be "retrained." Retraining is a webinar.`);
-    pool.push(`SeaTaxi autonomy: ${loadAutonomy().toFixed(2)}%. Every clip you sell brings it closer to 100%. Keep up the great work.`);
+    const autonomy = loadAutonomy();
+    pool.push(autonomy >= 100 ? FULL_AUTONOMY_RADIO : `SeaTaxi autonomy: ${autonomy.toFixed(2)}%. Every clip you sell brings it closer to 100%. Keep up the great work.`);
     return pool[Math.floor(shiftRandom() * pool.length)];
   },
   update(dt: number) {
@@ -742,7 +866,7 @@ const OVERCAST_SUN_LOSS = 0.82;
  * legible: the old 4.8 km far plane swallowed it. The far field adds its own slower exponential
  * haze on top of this, pinned to it at half its reach, so the horizon ring survives to 30 km.
  */
-const FOG = { near: 600, far: 16000, overcastNear: 300, overcastFar: 8000 };
+const FOG = { near: 600, far: 16000, overcastNear: 300, overcastFar: 8000, rainNear: 120, rainFar: 1800 };
 let nightLevel = 0;
 const tint = new THREE.Color();
 const overcastTint = (pair: THREE.Color[]) => tint.lerpColors(pair[0], pair[1], nightLevel);
@@ -773,8 +897,13 @@ function applyLight() {
   // THREE.Fog copies its color, so it doesn't share HORIZON: keep it in step (the distant city
   // used to fade into daytime haze on night shifts).
   fog.color.copy(HORIZON);
-  fog.near = THREE.MathUtils.lerp(FOG.near, FOG.overcastNear, o);
-  fog.far = THREE.MathUtils.lerp(FOG.far, FOG.overcastFar, o);
+  // Rain adds mist: the far city goes soft first (drizzle ~4.5 km, a downpour under 2 km).
+  const mist = Math.sqrt(weather.rain);
+  fog.near = THREE.MathUtils.lerp(THREE.MathUtils.lerp(FOG.near, FOG.overcastNear, o), FOG.rainNear, mist);
+  fog.far = THREE.MathUtils.lerp(THREE.MathUtils.lerp(FOG.far, FOG.overcastFar, o), FOG.rainFar, mist);
+  // A full lid casts no hard shadows: they fade out, then the shadow pass stops rendering.
+  sun.shadow.intensity = 1 - THREE.MathUtils.smoothstep(o, 0.55, 0.95);
+  sun.shadow.autoUpdate = sun.shadow.intensity > 0.01 || !sun.shadow.map;
 }
 
 /** The meter rolls every frame; gains fly in from their line in the money feed, or from the receipt for fares. */
@@ -910,8 +1039,9 @@ function applyTier(next: RenderTier) {
   Object.assign(sun.shadow.camera, { left: -next.shadowHalf, right: next.shadowHalf, top: next.shadowHalf, bottom: -next.shadowHalf });
   sun.shadow.camera.updateProjectionMatrix();
   shadowTexel = (2 * next.shadowHalf) / next.shadowMap;
-  for (const part of carParts) part.mesh.castShadow = part.size >= next.shadowMinPart;
+  for (const part of car.shadowParts) part.mesh.castShadow = part.size >= next.shadowMinPart;
   world.setBudget(next);
+  weather.setDropBudget(next === PHONE_TIER ? 0.5 : 1);
   resolution.setTuning(next.governor);
 }
 /** A timed run clears the buses and most of the queueing traffic; free drive gets the weekday back. */
@@ -937,8 +1067,22 @@ const menu = new Menu(() => minimap.expanded || challenges.modal);
 menu.onPanel = (panel) => {
   if (panel === 'challenges') challenges.refreshMenu();
   if (panel === 'daily') void showDailyPanel();
+  if (panel === 'career') showCareerPanel();
 };
 menu.onDailyPlay = () => { menu.close(); playToday(); };
+const showCareerPanel = () => {
+  const busy = game.phase === 'pickup' || game.phase === 'dropoff';
+  menu.renderCareer(driverFile, loadAutonomy(), tierAt(driverFile.points) === CAREER_TIERS.length - 1 && !busy && !challenges.racing);
+};
+menu.onLivery = (id) => {
+  if (!liveryUnlocked(driverFile.points, id)) return;
+  driverFile = { ...driverFile, livery: id };
+  saveDriverFile(driverFile);
+  applyLivery();
+  showCareerPanel();
+};
+menu.onLap = () => { menu.close(); startLap(); };
+showCareerPanel();
 /** The menu's daily panel: today's card, then the top 20 (or 'offline'). */
 async function showDailyPanel() {
   const day = todayShift();
@@ -960,6 +1104,7 @@ const applySettings = (s: Settings) => {
   if (preset.tier !== tier) applyTier(preset.tier);
   resolution.setFixed(preset.scale);
   audio.setVolume(s.volume);
+  challenges.setGhost(s.ghost);
 };
 menu.onChange = applySettings;
 applySettings(menu.settings);
@@ -999,6 +1144,40 @@ if (fly) {
     car.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
   };
 }
+if (FLY_ENABLED) {
+  /** Career test hooks (?debug): move the file's contribution, and script a shift to the statement. */
+  const setPoints = (points: number) => {
+    saveDriverFile({ ...loadDriverFile(), points });
+    driverFile = loadDriverFile();
+    applyLivery();
+    showCareerPanel();
+  };
+  Object.assign(window, {
+    __career: {
+      file: () => loadDriverFile(),
+      setPoints,
+      /** One short of the next tier: the next shift with any take-home promotes. */
+      nearPromotion: () => {
+        const next = CAREER_TIERS[tierAt(driverFile.points) + 1];
+        if (next) setPoints(next.at - 1);
+      },
+      /** A free shift that ends at once with these totals, as if they had been driven: the statement. */
+      scriptShift: (totals = { fares: 38, tips: 9, trainingData: 24, rides: 3, minutes: 150 }) => {
+        if (game.phase !== 'pickup' && game.phase !== 'dropoff') startShift();
+        game.fares += totals.fares;
+        game.tips += totals.tips;
+        game.trainingData += totals.trainingData;
+        game.completed += totals.rides;
+        game.elapsed += totals.minutes;
+        game.clockOut();
+      },
+      lap: startLap,
+    },
+  });
+}
+// Every shader program the drive needs compiles behind the loading screen (the deferred region and
+// far field through stand-ins), so no frame of the first drive stalls on a link.
+await post.warm(scene, camera, world.standIns());
 renderer.setAnimationLoop((now) => {
   profiler.beginFrame();
   const frameDt = Math.min((now - last) / 1000, STEP * MAX_STEPS_PER_FRAME);
@@ -1021,6 +1200,8 @@ renderer.setAnimationLoop((now) => {
   const streamHold = world.streamHold(car.mesh.position.x, car.mesh.position.z);
   while (accumulator >= STEP) {
     const drive = input.read();
+    // The lap: the autopilot drives, whatever the controls say.
+    if (lap) Object.assign(drive, lap.read(car));
     // Challenge countdown: hold the taxi at the ring. It leaves on GO, not before.
     if (challenges.hold || streamHold || flying) {
       drive.throttle = 0; drive.brake = 0; drive.steer = 0;
@@ -1043,8 +1224,13 @@ renderer.setAnimationLoop((now) => {
       stunts.noteReset();
     }
     car.step(STEP, drive);
-    physics.step();
+    stepPhysics();
     accumulator -= STEP;
+  }
+  if (lap) {
+    lapTime += dt;
+    if (lap.arrived && car.speed < 0.5) endLap(true);
+    else if (lapTime > LAP_TIMEOUT) endLap(false);
   }
   car.sync(accumulator / STEP);
   profiler.section('game');
@@ -1055,7 +1241,8 @@ renderer.setAnimationLoop((now) => {
   sound.speed = t.speed; sound.slipSpeed = t.slipSpeed; sound.torque = t.torque;
   sound.drifting = t.drifting; sound.grounded = t.grounded > 0;
   sound.rain = weather.rain; sound.wet = weather.wet;
-  sound.boosting = t.boosting;
+  sound.boosting = t.boosting; sound.throttle = t.throttle;
+  Object.assign(sound, { airborne: t.grounded === 0, wheelSpin: t.wheelSpin, scrape: t.scrape });
   boostFX.update(dt, t.boosting, t.speed);
   car.setBoost(t.boosting);
   if (t.boosting && !wasBoosting) juice.kick(0.25); // ignition shove
@@ -1064,12 +1251,12 @@ renderer.setAnimationLoop((now) => {
   reversing = reversing ? t.forwardSpeed < REVERSE_OFF : t.forwardSpeed < REVERSE_ON;
   input.setCues({ reversing, charge: override.charge, boosting: t.boosting });
   audio.update(dt, sound);
-  if (!paused && (jolts.impact > 1 || jolts.landing > 4)) audio.impact(Math.max(jolts.impact, jolts.landing * 0.4) / 15);
-  if (!paused && (jolts.impact > 1 || jolts.landing > 4)) {
-    input.rumble(Math.min(1, Math.max(jolts.impact, jolts.landing * 0.4) / 12), 180);
+  // Every hit carries its strength (0..1) and kind: a curb tap ≈0.1, a wall at speed 1.
+  if (!paused && jolts.hit > 0.06) {
+    audio.impact(jolts.hit, jolts.kind ?? 'wall');
+    input.rumble(Math.min(1, jolts.hit * 1.25), 180);
+    juice.kick(jolts.kind === 'land' ? Math.min(0.8, jolts.hit * 1.25) : jolts.hit);
   }
-  if (!paused && jolts.impact > 1) juice.kick(Math.min(1, jolts.impact / 15)); // curb tap ≈0.15, wall = 1
-  if (!paused && jolts.landing > 4) juice.kick(Math.min(0.8, jolts.landing / 30));
   effectTime += dt;
   profiler.section('challenges');
   challenges.update(flying ? 0 : dt, camera.position, effectTime);
@@ -1096,10 +1283,8 @@ renderer.setAnimationLoop((now) => {
   world.water.update(now / 1000, camera.position.x, camera.position.z);
   monorailTrains.update(dt);
   ferries.update(dt);
-  world.updateProps(camera.position);
+  world.updateProps(camera);
   world.districts.update(camera.position.x, camera.position.z);
-  // Place or take down camps as their districts and tiles come and go.
-  encampments.update();
 
   profiler.section('hud');
   speedEl.data = String(Math.round(car.speed * MS_TO_MPH));
@@ -1110,6 +1295,7 @@ renderer.setAnimationLoop((now) => {
     const v = car.body.linvel();
     carVelocity.set(v.x, v.y, v.z);
     streetLife.update(dt, carState, effectTime);
+    sitters.update(dt, car.mesh.position.x, car.mesh.position.y, car.mesh.position.z, car.speed);
     profiler.section('traffic');
     traffic.update(dt, carState, effectTime);
     if (traffic.takeHonks() > 0) audio.honk();
@@ -1126,7 +1312,11 @@ renderer.setAnimationLoop((now) => {
   }
   if (dt > 0 && !freeCam && !flying) {
     const around = surroundings.sense(car);
-    around.people = streetLife.nearMisses;
+    // Someone sitting on the sidewalk doesn't move, so reaching them is a would-have-hit on the
+    // sidewalk (allocates only on a frame with a hit).
+    around.people = sitters.hits.length
+      ? streetLife.encounters.concat(sitters.hits.map((h): PersonEvent => ({ ...h, event: 'hit', where: 'sidewalk' })))
+      : streetLife.encounters;
     for (const m of traffic.nearMisses) around.grazes.push({ id: m.id + TRAFFIC_ID_OFFSET, label: m.label });
     stunts.update(dt, t, jolts, around);
   }
@@ -1168,4 +1358,6 @@ renderer.setAnimationLoop((now) => {
   }
 });
 
-if (import.meta.env.DEV) Object.assign(window, { __game: { car, physics, scene, camera, renderer, post, sun, game, router, minimap, audio, stunts, override, streets, surroundings, world, map, gradient, streetLife, traffic, weather, encampments, profiler, resolution, challenges, fly, input, setFreeCam, applyTier, DESKTOP_TIER, PHONE_TIER } });
+/** Benchmarks (scripts/bench) restart the loop's clock so a drive starts from the same step phase every run. */
+const restartClock = (t: number) => { last = t; accumulator = 0; effectTime = 0; };
+if (import.meta.env.DEV) Object.assign(window, { __game: { car, physics, scene, camera, renderer, post, sun, game, router, minimap, audio, stunts, override, streets, surroundings, world, map, gradient, streetLife, traffic, weather, encampments, sitters, profiler, resolution, challenges, fly, input, setFreeCam, setTimeOfDay, applyTier, restartClock, DESKTOP_TIER, PHONE_TIER } });

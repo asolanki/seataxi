@@ -7,6 +7,8 @@
  */
 import './fonts';
 import type { ShiftCosts } from './fares';
+import { tierAt, type Filed } from './career';
+import { CAREER_TIERS, UNLOCKS } from './lore';
 
 export interface ShiftStats {
   slotId: 'mon' | 'sat' | 'fri' | 'sun';
@@ -24,10 +26,17 @@ export interface ShiftStats {
   bestStreak: number;
   /** SeaTaxi's share of fares plus its fees. */
   kept: number;
-  /** Near misses with people (they had to jump out of your way); each one is fined. */
+  /** Incidents: people who had to jump clear of a taxi that would have hit them (each a licence strike). */
   incidents: number;
-  /** Training data those near misses generated for SeaTaxi. */
+  /** Training data those incidents generated for SeaTaxi. */
   incidentData: number;
+  /** Each licence strike's fine, in order. */
+  strikes: number[];
+  /** Retraining modules (dispatch pauses) the strikes cost. */
+  retrainings: number;
+  /** People who jumped clear when the driver wasn't at fault, and what SeaTaxi sold that footage for. */
+  scares: number;
+  scareData: number;
   crashes: number;
   costs: ShiftCosts;
   /** Shift length on the game clock, in hours. */
@@ -38,6 +47,8 @@ export interface ShiftStats {
   autonomy: { before: number; after: number; memos: string[] } | null;
   /** A daily shift: the statement prints the day's board and Retry replays the same day. */
   daily?: { day: string };
+  /** The career: this shift filed on the driver file (career.ts); absent, no career block. */
+  career?: Filed;
 }
 
 /** One row of the daily board. */
@@ -120,6 +131,10 @@ const STAMP_GAP_MS = 80;
 const SLAM_MS = 420;
 /** By the time the fine print prints, the stamp has landed. */
 const PRINT_GAP_MS = 300;
+/** The career bar fills with the take-home, over this long (promotions flash as it crosses). */
+const CAREER_ROLL_MS = 1100;
+/** Enter on a promotion memo waits this long, so the Enter that skipped the tally cannot dismiss it. */
+const MEMO_ARM_MS = 450;
 
 /** A cost at least this big (dollars) shakes the running total when it lands. */
 const SHAKE_MIN = 15;
@@ -711,6 +726,97 @@ const STYLE = `
     #st-results .st-tag { transition: none; }
     #st-results .st-tag.on { animation: none; transform: rotate(-7deg); }
   }
+
+  /* Career: the ladder bar under the take-home, and the promotion memo stapled over the statement. */
+  #st-results .st-card { position: relative; }
+  #st-results .st-career { margin-top: 10px; padding-top: 7px; border-top: 2px dashed rgba(34, 34, 34, 0.3); opacity: 0.16; }
+  #st-results .st-career.st-on { opacity: 1; animation: st-print 240ms ease both; }
+  #st-results .st-career-row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-variant-numeric: tabular-nums; }
+  #st-results .st-career-tier {
+    font-family: 'Rubik', sans-serif; font-style: italic; font-weight: 900; font-size: 13px;
+    line-height: 1.1; text-transform: uppercase; color: #0f6b4a;
+  }
+  #st-results .st-career-tier::before {
+    content: "Career · "; font-family: 'IBM Plex Mono', monospace; font-style: normal;
+    font-weight: 700; font-size: 8.5px; letter-spacing: 0.04em; color: #222;
+  }
+  #st-results .st-career-next { font-size: 9px; font-weight: 500; color: #7d776a; text-align: right; }
+  #st-results .st-career-bar {
+    position: relative; height: 10px; margin-top: 4px; overflow: hidden;
+    border: 1.5px solid #222; border-radius: 2px;
+    background: repeating-linear-gradient(90deg, transparent 0 9px, rgba(34, 34, 34, 0.12) 9px 10px);
+  }
+  #st-results .st-career-fill {
+    position: absolute; inset: 0 auto 0 0; width: 0;
+    background: repeating-linear-gradient(45deg, #1f9e6b 0 5px, #157a52 5px 10px);
+  }
+  #st-results .st-career.st-up .st-career-bar { animation: st-career-up 600ms ease-out both; }
+  @keyframes st-career-up {
+    0% { box-shadow: 0 0 0 0 rgba(31, 158, 107, 0.9); background-color: rgba(31, 158, 107, 0.5); }
+    100% { box-shadow: 0 0 0 9px rgba(31, 158, 107, 0); background-color: transparent; }
+  }
+  #st-results .st-career-note { margin: 4px 0 0; font-size: 8.5px; line-height: 1.4; color: #7d776a; }
+  #st-results .st-memo {
+    position: absolute; inset: 0; z-index: 5; display: grid; place-items: center;
+    padding: 16px; box-sizing: border-box; background: rgba(4, 6, 8, 0.66);
+  }
+  #st-results .st-memo-paper {
+    position: relative; width: 100%; max-height: 100%; overflow-y: auto; box-sizing: border-box;
+    padding: 13px 15px 13px; background: #fbfaf5; color: #222;
+    border-top: 7px solid #1fb5a8; border-radius: 2px;
+    box-shadow: 0 18px 44px rgba(0, 0, 0, 0.65);
+    transform: rotate(-1.2deg);
+    animation: st-memo-in 420ms cubic-bezier(0.2, 0.9, 0.3, 1.15) both;
+  }
+  @keyframes st-memo-in {
+    from { opacity: 0; transform: translateY(46px) rotate(-7deg); }
+    to { opacity: 1; transform: rotate(-1.2deg); }
+  }
+  #st-results .st-memo-from {
+    margin: 0; padding-right: 92px; font-size: 8.5px; font-weight: 700; letter-spacing: 0.08em;
+    text-transform: uppercase; color: #7d776a;
+  }
+  #st-results .st-memo-re { margin: 2px 0 0; font-size: 9.5px; color: #3b362c; }
+  #st-results .st-memo-title {
+    margin: 7px 0 0; font-family: 'Rubik', sans-serif; font-style: italic; font-weight: 900;
+    font-size: 22px; line-height: 1.05; text-transform: uppercase; color: #0f6b4a;
+  }
+  #st-results .st-memo-body { margin: 7px 0 0; font-size: 10.5px; line-height: 1.5; color: #3b362c; }
+  #st-results .st-memo-unlocks {
+    display: flex; flex-direction: column; gap: 5px; margin: 9px 0 0; padding: 7px 0 0;
+    list-style: none; border-top: 2px dashed rgba(34, 34, 34, 0.3);
+  }
+  #st-results .st-memo-unlocks li { font-size: 9.5px; line-height: 1.4; color: #4a453a; }
+  #st-results .st-memo-unlocks b { display: block; font-size: 10.5px; color: #222; text-transform: uppercase; letter-spacing: 0.02em; }
+  #st-results .st-memo-unlocks b::before { content: "Unlocked · "; color: #0f6b4a; }
+  #st-results .st-memo-unlocks i { font-style: normal; color: #b8530f; }
+  #st-results .st-memo-auto {
+    margin: 9px 0 0; font-size: 9px; font-weight: 700; letter-spacing: 0.03em;
+    text-transform: uppercase; color: #222; font-variant-numeric: tabular-nums;
+  }
+  #st-results .st-memo-auto b { color: #b8530f; }
+  #st-results .st-memo-paper .st-memos:empty { display: none; }
+  #st-results .st-memo-stamp {
+    position: absolute; top: 13px; right: 12px; padding: 3px 8px 4px;
+    border: 2.5px solid #0f6b4a; border-radius: 4px; transform: rotate(7deg);
+    font-family: 'Rubik', sans-serif; font-style: italic; font-weight: 900; font-size: 13px;
+    text-transform: uppercase; color: #0f6b4a; mix-blend-mode: multiply;
+  }
+  #st-results .st-memo[data-final] .st-memo-stamp { border-color: #c40000; color: #c40000; }
+  #st-results .st-memo-actions { display: flex; gap: 8px; margin-top: 12px; }
+  #st-results .st-memo-actions button {
+    flex: 1 1 0; box-sizing: border-box; min-height: 42px; padding: 6px 9px; cursor: pointer;
+    border: 3px solid #0b0b0d; border-radius: 7px; box-shadow: 0 4px 0 #0b0b0d;
+    font-family: 'Rubik', sans-serif; font-style: italic; font-weight: 900; font-size: 13px;
+    line-height: 1.05; text-transform: uppercase; color: #14130f; background: #ffe400;
+  }
+  #st-results .st-memo-watch:not([hidden]) + .st-memo-ok { color: #efece3; background: #232327; }
+  #st-results .st-memo-actions button:active { transform: translateY(3px); box-shadow: 0 1px 0 #0b0b0d; }
+  #st-results .st-memo-actions button:focus-visible { outline: 3px solid #ffb000; outline-offset: 3px; }
+  @media (prefers-reduced-motion: reduce) {
+    #st-results .st-career, #st-results .st-career.st-up .st-career-bar, #st-results .st-memo-paper { animation: none; }
+    #st-results .st-career { opacity: 1; }
+  }
 `;
 
 export class ResultsScreen {
@@ -730,7 +836,9 @@ export class ResultsScreen {
    * in, 'total' when the take-home lands, 'stamp' when the verdict is stamped. Skipping fires
    * only 'stamp'; a reduced-motion visit fires nothing, since everything is already final.
    */
-  onTick?: (kind: 'income' | 'cost' | 'total' | 'stamp') => void;
+  onTick?: (kind: 'income' | 'cost' | 'total' | 'stamp' | 'promotion') => void;
+  /** 'Watch it drive' on the final promotion memo: hand the car to the autopilot for a lap. */
+  onWatch?: () => void;
 
   private readonly root: HTMLDivElement;
   private readonly bodyEl: HTMLElement;
@@ -778,6 +886,28 @@ export class ResultsScreen {
   private readonly handleInput: HTMLInputElement;
   private readonly boardStatus: HTMLElement;
   private readonly boardList: HTMLOListElement;
+  private readonly careerEl: HTMLElement;
+  private readonly careerTier: HTMLElement;
+  private readonly careerNext: HTMLElement;
+  private readonly careerFill: HTMLElement;
+  private readonly careerNote: HTMLElement;
+  private readonly memoEl: HTMLElement;
+  private readonly memoTitle: HTMLElement;
+  private readonly memoBody: HTMLElement;
+  private readonly memoUnlocks: HTMLUListElement;
+  private readonly memoAuto: HTMLElement;
+  private readonly memoNotes: HTMLUListElement;
+  private readonly memoWatch: HTMLButtonElement;
+  private readonly memoOk: HTMLButtonElement;
+  private career: Filed | null = null;
+  private careerAt = 0;
+  private careerStarted = false;
+  /** The tier the bar shows (-1 before the first write). */
+  private careerTierShown = -1;
+  /** Promotions still to show, one memo at a time. */
+  private memoQueue: Filed['promotions'] = [];
+  private memoFinal = false;
+  private memoAt = 0;
   private daily = false;
   private readonly lines: Line[] = [];
   /** The lines that print this shift, in the order they land. */
@@ -893,7 +1023,7 @@ export class ResultsScreen {
                 </div>
                 <div class="st-line" data-row="deductibles" data-cost="1" hidden>
                   <div class="st-row">
-                    <span class="st-key">Incident fines</span>
+                    <span class="st-key">Licence strikes</span>
                     <span class="st-lead"></span>
                     <span class="st-val"><b class="st-num">−$0.00</b></span>
                   </div>
@@ -921,6 +1051,12 @@ export class ResultsScreen {
                 <div class="st-total-panel"><i class="st-total-sign"></i><span class="st-total-cur">$</span><b class="st-total-num">0.00</b></div>
                 <p class="st-rate"><i class="st-rate-sign"></i><span class="st-rate-cur">$</span><b class="st-rate-num">0.00</b>/h<span class="st-rate-min"> · Seattle minimum wage $<b class="st-rate-min-num">0.00</b>/h</span></p>
                 <p class="st-best" aria-live="polite"></p>
+              </div>
+
+              <div class="st-career" hidden>
+                <div class="st-career-row"><span class="st-career-tier"></span><span class="st-career-next"></span></div>
+                <div class="st-career-bar" aria-hidden="true"><i class="st-career-fill"></i></div>
+                <p class="st-career-note"></p>
               </div>
 
               <div class="st-stamp-slot">
@@ -966,6 +1102,22 @@ export class ResultsScreen {
                 <p class="st-fine" aria-hidden="true">Thank you for driving · keep this statement</p>
               </div>
               <p class="st-sr" aria-live="polite"></p>
+            </div>
+          </div>
+        </div>
+        <div class="st-memo" role="alertdialog" aria-modal="true" aria-labelledby="st-memo-title" hidden>
+          <div class="st-memo-paper">
+            <p class="st-memo-from">SeaTaxi · Partner Success · Memo</p>
+            <p class="st-memo-re">Re: your promotion, effective this shift</p>
+            <span class="st-memo-stamp">Promoted</span>
+            <h3 class="st-memo-title" id="st-memo-title"></h3>
+            <p class="st-memo-body"></p>
+            <ul class="st-memo-unlocks"></ul>
+            <p class="st-memo-auto"></p>
+            <ul class="st-memos st-memo-notes"></ul>
+            <div class="st-memo-actions">
+              <button class="st-memo-watch" type="button" hidden>Watch it drive · Enter</button>
+              <button class="st-memo-ok" type="button">Noted · Enter</button>
             </div>
           </div>
         </div>
@@ -1019,6 +1171,21 @@ export class ResultsScreen {
     this.srEl = q('.st-sr');
     this.primary = q<HTMLButtonElement>('.st-primary');
     this.secondary = q<HTMLButtonElement>('.st-secondary');
+    this.careerEl = q('.st-career');
+    this.careerTier = q('.st-career-tier');
+    this.careerNext = q('.st-career-next');
+    this.careerFill = q('.st-career-fill');
+    this.careerNote = q('.st-career-note');
+    this.memoEl = q('.st-memo');
+    this.memoTitle = q('.st-memo-title');
+    this.memoBody = q('.st-memo-body');
+    this.memoUnlocks = q<HTMLUListElement>('.st-memo-unlocks');
+    this.memoAuto = q('.st-memo-auto');
+    this.memoNotes = q<HTMLUListElement>('.st-memo-notes');
+    this.memoWatch = q<HTMLButtonElement>('.st-memo-watch');
+    this.memoOk = q<HTMLButtonElement>('.st-memo-ok');
+    this.memoWatch.addEventListener('click', this.watch);
+    this.memoOk.addEventListener('click', () => this.nextMemo());
 
     for (const el of this.root.querySelectorAll<HTMLElement>('.st-line')) {
       const num = el.querySelector<HTMLElement>('.st-num');
@@ -1077,6 +1244,10 @@ export class ResultsScreen {
     const kept = positive(stats.kept);
     const incidents = Math.round(positive(stats.incidents));
     const incidentData = positive(stats.incidentData);
+    const strikes = (stats.strikes ?? []).map(positive);
+    const retrainings = Math.round(positive(stats.retrainings));
+    const scares = Math.round(positive(stats.scares));
+    const scareData = positive(stats.scareData);
     const crashes = Math.round(positive(stats.crashes));
     const hours = positive(stats.hours);
     const minimumWage = positive(stats.minimumWage);
@@ -1127,8 +1298,9 @@ export class ResultsScreen {
     this.renderVerdict(verdict, takeHome, hourly, minimumWage, hours);
     this.renderRating(stats.rating);
     this.renderAutonomy(stats.autonomy);
+    this.renderCareer(stats.career ?? null);
     this.renderTier(tierFor(takeHome, stats.rating));
-    this.renderFinePrint(kept, takeHome, incidents, incidentData, crashes);
+    this.renderFinePrint(kept, takeHome, incidents, scares, incidentData + scareData, crashes);
     this.bestLine.textContent = this.takeBest || this.bestBar <= 0
       ? ''
       : `Best take-home in this slot ${money(this.bestBar)}`;
@@ -1161,15 +1333,18 @@ export class ResultsScreen {
       training: clips > 0
         ? `${plural(clips, 'clip', 'clips')}${shortcuts > 0 ? ` incl. ${plural(shortcuts, 'route optimization', 'route optimizations')}` : ''}${bestStreak > 1 ? ` · best streak ×${bestStreak}` : ''}`
         : 'no clips sold',
-      deductibles: incidents > 0 ? plural(incidents, 'near miss with a person', 'near misses with people') : '',
+      deductibles: strikes.length > 0
+        ? `${plural(strikes.length, 'strike', 'strikes')}: ${strikes.map((f) => (f > 0 ? money(f) : 'warning')).join(' + ')}${retrainings > 0 ? ` · ${plural(retrainings, 'retraining module', 'retraining modules')}` : ''}`
+        : '',
       damage: crashes > 0 ? plural(crashes, 'crash', 'crashes') : '',
     };
 
     for (const line of this.lines) {
       const key = line.el.dataset.row ?? '';
       const value = values[key] ?? 0;
-      // Zero lines are noise on a printed statement; the fixed three always print.
-      const fixed = key === 'lease' || key === 'insurance' || key === 'charging';
+      // Zero lines are noise on a printed statement; the fixed three always print, and so do
+      // licence strikes once there is one (a lone warning prints at $0.00).
+      const fixed = key === 'lease' || key === 'insurance' || key === 'charging' || (key === 'deductibles' && strikes.length > 0);
       line.value = value;
       line.big = value >= SHAKE_MIN;
       line.start = 0;
@@ -1224,7 +1399,8 @@ export class ResultsScreen {
     this.rateAt = takeEnd + RATE_GAP_MS;
     this.stampAt = this.rateAt + RATE_ROLL_MS + STAMP_GAP_MS;
     this.printAt = this.stampAt + PRINT_GAP_MS;
-    this.endAt = this.stampAt + SLAM_MS;
+    this.careerAt = this.takeAt;
+    this.endAt = Math.max(this.stampAt + SLAM_MS, this.career ? this.careerAt + CAREER_ROLL_MS : 0);
 
     this.root.hidden = false;
     this.visible = true;
@@ -1296,6 +1472,8 @@ export class ResultsScreen {
     this.stopTicker();
     this.phase = 'off';
     this.root.hidden = true;
+    this.memoEl.hidden = true;
+    this.memoQueue = [];
     const focused = document.activeElement;
     if (focused instanceof HTMLElement && this.root.contains(focused)) focused.blur();
   }
@@ -1359,6 +1537,16 @@ export class ResultsScreen {
       this.onTick?.('stamp');
       this.reveal(this.stampEl);
     }
+
+    if (this.career && t >= this.careerAt) {
+      if (!this.careerStarted) {
+        this.careerStarted = true;
+        this.careerEl.classList.add('st-on');
+        this.reveal(this.careerEl);
+      }
+      const p = Math.min(1, (t - this.careerAt) / CAREER_ROLL_MS);
+      this.writeCareer(this.career.before + (this.career.after - this.career.before) * (1 - (1 - p) ** 3));
+    }
   }
 
   private land(line: Line, t: number) {
@@ -1421,6 +1609,15 @@ export class ResultsScreen {
     this.primary.textContent = this.daily ? DAILY_RESTART_LABEL : RESTART_LABEL;
     if (!this.signForm.hidden) this.handleInput.focus({ preventScroll: true });
     this.srEl.textContent = this.summary();
+    if (this.career) {
+      this.careerStarted = true;
+      this.careerEl.classList.add('st-on');
+      this.writeCareer(this.career.after);
+      if (this.career.promotions.length) {
+        this.memoQueue = [...this.career.promotions];
+        this.nextMemo();
+      }
+    }
     if (skipped && !this.reduced) this.onTick?.('stamp');
   }
 
@@ -1500,13 +1697,14 @@ export class ResultsScreen {
     this.stampSub.textContent = sub;
   }
 
-  private renderFinePrint(kept: number, takeHome: number, incidents: number, incidentData: number, crashes: number) {
+  private renderFinePrint(kept: number, takeHome: number, incidents: number, scares: number, footage: number, crashes: number) {
     const more = kept > takeHome + COST_EPS && takeHome >= 0;
     this.keptEl.innerHTML = `SeaTaxi kept <b>${money(kept)}</b>${more ? ' · more than you took home' : ''}`;
-    this.incidentsEl.hidden = incidents <= 0 && crashes <= 0;
+    const jumped = incidents + scares;
+    this.incidentsEl.hidden = jumped <= 0 && crashes <= 0;
     const parts: string[] = [];
-    if (incidents > 0) {
-      parts.push(`Your ${plural(incidents, 'near miss with a person', 'near misses with people')} generated <b>${money(incidentData)}</b> of training data for SeaTaxi`);
+    if (jumped > 0) {
+      parts.push(`${plural(jumped, 'person', 'people')} jumped clear (${incidents} on you) and generated <b>${money(footage)}</b> of training data for SeaTaxi`);
     }
     if (crashes > 0) parts.push(`${plural(crashes, 'crash', 'crashes')} on the record`);
     this.incidentsEl.innerHTML = parts.join(' · ');
@@ -1543,6 +1741,91 @@ export class ResultsScreen {
     this.tierBlurb.textContent = t.blurb;
   }
 
+  private renderCareer(career: Filed | null) {
+    this.career = career;
+    this.careerEl.hidden = !career;
+    this.careerEl.classList.remove('st-on', 'st-up');
+    this.careerStarted = false;
+    this.careerTierShown = -1;
+    this.memoQueue = [];
+    this.memoEl.hidden = true;
+    if (!career) return;
+    const c = career.credit;
+    const parts = [`take-home ${money(c.takeHome)}`, `training data ${money(c.trainingData)}`];
+    if (c.bonus > 0) parts.push(`clean shift ${money(c.bonus)}`);
+    this.careerNote.textContent = c.total > 0
+      ? `Contribution +${Math.round(c.total).toLocaleString('en-US')}: ${parts.join(' + ')}`
+      : 'Contribution +0: a losing shift adds nothing to the file. It takes nothing away either.';
+    this.writeCareer(career.before);
+  }
+
+  /** The bar at `points` of lifetime contribution: the tier, how far into it, and what is next. */
+  private writeCareer(points: number) {
+    const tier = tierAt(points);
+    const here = CAREER_TIERS[tier];
+    const next = CAREER_TIERS[tier + 1];
+    this.careerFill.style.width = `${(next ? (points - here.at) / (next.at - here.at) : 1) * 100}%`;
+    const shown = Math.floor(points).toLocaleString('en-US');
+    this.careerNext.textContent = next ? `${shown} / ${next.at.toLocaleString('en-US')} to ${next.name}` : `${shown} · top of the ladder`;
+    if (tier === this.careerTierShown) return;
+    if (this.careerTierShown >= 0 && tier > this.careerTierShown) {
+      this.careerEl.classList.remove('st-up');
+      void this.careerEl.offsetWidth; // restart the flash
+      this.careerEl.classList.add('st-up');
+      this.onTick?.('promotion');
+    }
+    this.careerTierShown = tier;
+    this.careerTier.textContent = here.name;
+  }
+
+  /** The next promotion memo, or back to the statement when there are none left. */
+  private nextMemo() {
+    const promotion = this.memoQueue.shift();
+    if (!promotion) {
+      this.memoEl.hidden = true;
+      this.primary.focus({ preventScroll: true });
+      return;
+    }
+    const tier = CAREER_TIERS[promotion.tier];
+    const { before, after, memos } = promotion.autonomy;
+    this.memoFinal = promotion.tier === CAREER_TIERS.length - 1;
+    this.memoEl.toggleAttribute('data-final', this.memoFinal);
+    this.memoTitle.textContent = tier.name;
+    this.memoBody.textContent = tier.memo;
+    this.memoUnlocks.replaceChildren(...tier.unlocks.map((id) => {
+      const unlock = UNLOCKS[id];
+      const li = document.createElement('li');
+      const name = document.createElement('b');
+      name.textContent = unlock.name;
+      li.append(name, unlock.what);
+      if (unlock.perk) {
+        const note = document.createElement('i');
+        note.textContent = ' Free shifts only: the daily shift runs the standard loadout.';
+        li.append(note);
+      }
+      return li;
+    }));
+    this.memoAuto.innerHTML = `Fleet autonomy <b>${before.toFixed(2)}% → ${after.toFixed(2)}%</b>${this.memoFinal ? ' · full autonomy' : ' · your data, in the fleet'}`;
+    this.memoNotes.replaceChildren(...memos.map((memo) => {
+      const li = document.createElement('li');
+      li.textContent = memo;
+      return li;
+    }));
+    this.memoWatch.hidden = !this.memoFinal || !this.onWatch;
+    this.memoOk.textContent = this.memoWatch.hidden ? 'Noted · Enter' : 'Later · Esc';
+    // A fresh memo slides in again.
+    this.memoEl.hidden = true;
+    void this.memoEl.offsetWidth;
+    this.memoEl.hidden = false;
+    this.memoAt = performance.now();
+    (this.memoWatch.hidden ? this.memoOk : this.memoWatch).focus({ preventScroll: true });
+  }
+
+  private readonly watch = () => {
+    this.hide();
+    this.onWatch?.();
+  };
+
   private readonly onUserScroll = () => {
     this.userScrolled = true;
   };
@@ -1569,6 +1852,19 @@ export class ResultsScreen {
 
   private readonly onKeyDown = (e: KeyboardEvent) => {
     if (!this.visible) return;
+    // A promotion memo takes Enter (its main button) and Escape (dismiss) first.
+    if (!this.memoEl.hidden) {
+      if (e.code !== 'Enter' && e.code !== 'Escape') return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (e.repeat) return;
+      if (e.code === 'Escape') this.nextMemo();
+      else if (performance.now() - this.memoAt >= MEMO_ARM_MS) {
+        if (this.memoFinal && !this.memoWatch.hidden) this.watch();
+        else this.nextMemo();
+      }
+      return;
+    }
     // Enter in the handle field signs the statement; it does not start a shift.
     if (e.target === this.handleInput && e.code === 'Enter') {
       e.preventDefault();
