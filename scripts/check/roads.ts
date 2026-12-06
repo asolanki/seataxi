@@ -15,7 +15,7 @@ import { writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import * as THREE from 'three';
 import { countFindings, gate, printCounts, SEVERITIES, type Severity } from './baseline.ts';
-import { collisionWorld, openMap, type ShippedMap } from './loadmap.ts';
+import { collisionWorld, drivableRoads, openMap, type MapRoad as Road } from './loadmap.ts';
 
 // src/car.ts pulls in src/perf.ts, which reads matchMedia at load: stub it before the import runs.
 Object.assign(globalThis, { matchMedia: () => ({ matches: false }) });
@@ -86,71 +86,8 @@ interface Finding {
   hits: number;
 }
 
-interface Road {
-  index: number;
-  name: string;
-  kind: string;
-  width: number;
-  oneway: boolean;
-  freeway: boolean;
-  /** x, z per point. */
-  pts: Float64Array;
-  /** Surface height the build gave each point (route graph nodes), NaN where unknown. */
-  hint: Float64Array;
-}
-
 const severityOf = (v: number, limits: readonly number[]): Severity | null =>
   v >= limits[2] ? 'severe' : v >= limits[1] ? 'major' : v >= limits[0] ? 'minor' : null;
-
-
-/** The drivable roads (what the route graph takes: rank 1+, not pedestrian), with their height hints. */
-function loadRoads(map: ShippedMap): Road[] {
-  const t = map.tables();
-  const s = t.streets;
-  const g = t.graph;
-  // Graph nodes sit on road points at the build's surface height; a stacked deck shares a plan point.
-  const nodes = new Map<number, number[]>();
-  const key = (x: number, z: number) => Math.round(x * 10) * 1e6 + Math.round(z * 10);
-  for (let n = 0; n < g.count; n++) {
-    const k = key(g.pos[n * 3], g.pos[n * 3 + 2]);
-    const list = nodes.get(k);
-    if (list) list.push(g.pos[n * 3 + 1]);
-    else nodes.set(k, [g.pos[n * 3 + 1]]);
-  }
-  const roads: Road[] = [];
-  for (let r = 0; r < s.count; r++) {
-    const kind = s.kinds[s.kind[r]];
-    if (s.rank[r] < 1 || kind === 'pedestrian') continue;
-    const pts = s.pts.slice(s.start[r] * 2, s.start[r + 1] * 2);
-    const n = pts.length / 2;
-    const hint = new Float64Array(n).fill(NaN);
-    const many: number[] = [];
-    for (let i = 0; i < n; i++) {
-      const list = nodes.get(key(pts[i * 2], pts[i * 2 + 1]));
-      if (!list) continue;
-      if (list.length === 1) hint[i] = list[0];
-      else many.push(i);
-    }
-    // A shared plan point: take the height nearest the road's own neighbouring hints.
-    for (const i of many) {
-      const list = nodes.get(key(pts[i * 2], pts[i * 2 + 1]))!;
-      let ref = NaN;
-      for (let d = 1; d < n && Number.isNaN(ref); d++) ref = !Number.isNaN(hint[i - d] ?? NaN) ? hint[i - d] : hint[i + d] ?? NaN;
-      hint[i] = Number.isNaN(ref) ? Math.max(...list) : list.reduce((a, b) => (Math.abs(b - ref) < Math.abs(a - ref) ? b : a));
-    }
-    roads.push({
-      index: r,
-      name: s.name[r] >= 0 ? s.names[s.name[r]] : '',
-      kind,
-      width: s.width[r],
-      oneway: s.oneway[r] === 1,
-      freeway: t.traffic.freeway[r] === 1,
-      pts,
-      hint,
-    });
-  }
-  return roads;
-}
 
 // ---- Geometry -----------------------------------------------------------------------------------
 /** A road extended onto the roads that continue it at each end: points, hints, and where the road itself starts and ends (m along). */
@@ -652,7 +589,7 @@ const { values: args } = parseArgs({
 const started = performance.now();
 const map = openMap(args.map);
 const { world, labels } = await collisionWorld(map);
-const roads = loadRoads(map);
+const roads = drivableRoads(map);
 const loaded = performance.now();
 const near = args.near?.split(',').map(Number);
 const inNear = (x: number, z: number) => !near || Math.hypot(x - near[0], z - near[1]) <= near[2];
