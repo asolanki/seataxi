@@ -194,7 +194,15 @@ function pathOf(road: Road, ends: ReturnType<typeof continuations>): Path {
   const after = extension(road, false, ends);
   const n = road.pts.length / 2;
   const all: [number, number, number][] = [...before];
-  for (let i = 0; i < n; i++) all.push([road.pts[i * 2], road.pts[i * 2 + 1], road.hint[i]]);
+  for (let i = 0, j = 0; i < n; i++) {
+    const x = road.pts[i * 2], z = road.pts[i * 2 + 1];
+    all.push([x, z, road.hint[i]]);
+    // The build's heights between this point and the next lie on the segment.
+    for (; j < road.mid.length && road.mid[j] === i; j += 3) {
+      const t = road.mid[j + 1];
+      all.push([x + (road.pts[i * 2 + 2] - x) * t, z + (road.pts[i * 2 + 3] - z) * t, road.mid[j + 2]]);
+    }
+  }
   all.push(...after);
   const m = all.length;
   const x = new Float64Array(m), z = new Float64Array(m), h = new Float64Array(m), s = new Float64Array(m);
@@ -213,7 +221,7 @@ function pathOf(road: Road, ends: ReturnType<typeof continuations>): Path {
     last = i;
   }
   if (last >= 0) for (let k = last + 1; k < m; k++) h[k] = h[last];
-  return { x, z, h, s, known, s0: s[before.length], s1: s[before.length + n - 1] };
+  return { x, z, h, s, known, s0: s[before.length], s1: s[m - after.length - 1] };
 }
 
 /** The path resampled every STEP m: centre, unit tangent, height hint and how far it may be off (m). */
@@ -701,7 +709,8 @@ async function scan(dir: string, part: number, parts: number, near?: number[], t
   const t0 = performance.now();
   const map = openMap(dir);
   const { world, labels } = await collisionWorld(map);
-  const roads = drivableRoads(map);
+  // Each road's heights from its own route graph nodes all along it, not only where they meet its points.
+  const roads = drivableRoads(map, true);
   const loadMs = performance.now() - t0;
   const ends = continuations(roads);
   const prober = new Prober(world);

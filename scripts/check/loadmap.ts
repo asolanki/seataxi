@@ -195,41 +195,137 @@ export interface MapRoad {
   pts: Float64Array;
   /** Surface height the build gave each point (route graph nodes), NaN where unknown. */
   hint: Float64Array;
+  /**
+   * Heights the build gave between the points, where the road's own route graph nodes lie on a
+   * segment: (segment i from point i to i + 1, fraction t along it, height) triples, in order.
+   */
+  mid: Float64Array;
 }
 
-/** The drivable roads (what the route graph takes: rank 1+, not pedestrian), with their height hints. */
-export function drivableRoads(map: ShippedMap): MapRoad[] {
+/**
+ * The export simplifies the build's centreline within 0.75 m and rounds it to 0.1 m: a route graph
+ * node of the road lies this close (m) to the shipped line.
+ */
+const ON_LINE = 0.9;
+
+/**
+ * The drivable roads (what the route graph takes: rank 1+, not pedestrian), with their height hints:
+ * the route graph nodes on their points. With `walk`, each road's own nodes along it too (`mid`),
+ * found by walking its hops, and points matched within MATCH.
+ */
+export function drivableRoads(map: ShippedMap, walk = false): MapRoad[] {
   const { streets, nodes: pos } = streetNetwork(map);
   // Graph nodes sit on road points at the build's surface height; a stacked deck shares a plan point.
+  // Road points are shipped in tenths of a metre and nodes in hundredths, each rounded from the
+  // build's own position: the same point can land in neighbouring tenths, so a walk matches within MATCH.
+  const MATCH = 0.08;
   const nodes = new Map<number, number[]>();
-  const key = (x: number, z: number) => Math.round(x * 10) * 1e6 + Math.round(z * 10);
   for (let n = 0; n < pos.length; n += 3) {
-    const k = key(pos[n], pos[n + 2]);
+    const k = Math.round(pos[n] * 10) * 1e6 + Math.round(pos[n + 2] * 10);
     const list = nodes.get(k);
-    if (list) list.push(pos[n + 1]);
-    else nodes.set(k, [pos[n + 1]]);
+    if (list) list.push(n);
+    else nodes.set(k, [n]);
+  }
+  /** The nodes (offsets into pos) at (x, z): in its tenth of a metre, or with `walk` within MATCH. */
+  const nodesAt = (x: number, z: number) => {
+    const cx = Math.round(x * 10), cz = Math.round(z * 10);
+    if (!walk) return nodes.get(cx * 1e6 + cz) ?? [];
+    const out: number[] = [];
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        for (const n of nodes.get((cx + dx) * 1e6 + cz + dz) ?? []) if (Math.hypot(pos[n] - x, pos[n + 2] - z) <= MATCH) out.push(n);
+      }
+    }
+    return out;
+  };
+  // The build keeps a route graph node every few points of a road and at its OSM nodes, while the
+  // export keeps the points the simplification needs: a ramp's rounded corners keep few that match.
+  // A node on a segment is the road's own when a hop of the graph runs from it along the line.
+  const { first, next } = map.tables().graph;
+  const GRID = 8;
+  const gridKey = (cx: number, cz: number) => (cx + 50000) * 100000 + cz + 50000;
+  const grid = new Map<number, number[]>();
+  for (let n = 0; walk && n < pos.length; n += 3) {
+    const k = gridKey(Math.floor(pos[n] / GRID), Math.floor(pos[n + 2] / GRID));
+    const list = grid.get(k);
+    if (list) list.push(n);
+    else grid.set(k, [n]);
   }
   const roads: MapRoad[] = [];
   for (const s of streets) {
     if (s.rank < 1 || s.kind === 'pedestrian') continue;
     const pts = s.pts;
     const n = pts.length / 2;
-    const hint = new Float64Array(n).fill(NaN);
-    const many: number[] = [];
-    for (let i = 0; i < n; i++) {
-      const list = nodes.get(key(pts[i * 2], pts[i * 2 + 1]));
-      if (!list) continue;
-      if (list.length === 1) hint[i] = list[0];
-      else many.push(i);
+    const s0 = new Float64Array(n);
+    for (let i = 1; i < n; i++) s0[i] = s0[i - 1] + Math.hypot(pts[i * 2] - pts[i * 2 - 2], pts[i * 2 + 1] - pts[i * 2 - 1]);
+    // Every node on the line: how far along it (m), at a point (t = 0) or inside segment i.
+    const on = new Map<number, { i: number; t: number; s: number }>();
+    const atPoint = Array.from({ length: n }, (_, i) => nodesAt(pts[i * 2], pts[i * 2 + 1]));
+    atPoint.forEach((list, i) => {
+      for (const node of list) if (!on.has(node)) on.set(node, { i, t: 0, s: s0[i] });
+    });
+    for (let i = 0; walk && i + 1 < n; i++) {
+      const ax = pts[i * 2], az = pts[i * 2 + 1];
+      const vx = pts[i * 2 + 2] - ax, vz = pts[i * 2 + 3] - az;
+      const len2 = vx * vx + vz * vz;
+      if (len2 < 1e-6) continue;
+      for (let cx = Math.floor((Math.min(ax, ax + vx) - ON_LINE) / GRID); cx <= Math.floor((Math.max(ax, ax + vx) + ON_LINE) / GRID); cx++) {
+        for (let cz = Math.floor((Math.min(az, az + vz) - ON_LINE) / GRID); cz <= Math.floor((Math.max(az, az + vz) + ON_LINE) / GRID); cz++) {
+          for (const node of grid.get(gridKey(cx, cz)) ?? []) {
+            const t = ((pos[node] - ax) * vx + (pos[node + 2] - az) * vz) / len2;
+            if (t <= 0 || t >= 1 || on.has(node)) continue;
+            if (Math.hypot(pos[node] - ax - vx * t, pos[node + 2] - az - vz * t) <= ON_LINE) on.set(node, { i, t, s: s0[i] + (s0[i + 1] - s0[i]) * t });
+          }
+        }
+      }
     }
-    // A shared plan point: take the height nearest the road's own neighbouring hints.
-    for (const i of many) {
-      const list = nodes.get(key(pts[i * 2], pts[i * 2 + 1]))!;
+    // The road's own nodes: the build linked them in order along it from its first point, so a
+    // walk over the hops that run on along the line never strays onto a road crossing or stacked on it.
+    let chain: number[] = [];
+    for (const start of walk ? atPoint[0] : []) {
+      const path = [start];
+      for (let cur = start; ; ) {
+        const here = on.get(cur)!.s;
+        let step = -1;
+        for (let e = first[cur / 3]; e < first[cur / 3 + 1]; e++) {
+          const there = on.get(next[e] * 3)?.s;
+          if (there !== undefined && there > here && (step < 0 || there < on.get(step)!.s)) step = next[e] * 3;
+        }
+        if (step < 0) break;
+        path.push(step);
+        cur = step;
+      }
+      if (!chain.length || on.get(path[path.length - 1])!.s > on.get(chain[chain.length - 1])!.s) chain = path;
+    }
+    const hint = new Float64Array(n).fill(NaN);
+    const mid: number[] = [];
+    for (const node of chain) {
+      const { i, t } = on.get(node)!;
+      if (t === 0) hint[i] = pos[node + 1];
+      else mid.push(i, t, pos[node + 1]);
+    }
+    // Points the walk passed without a node of their own take the heights either side along it;
+    // points past where it broke off (or with no walk), the node there, and at a shared plan point
+    // the height nearest the road's own neighbouring hints.
+    const walked = chain.length ? on.get(chain[chain.length - 1])!.s : -1;
+    for (let i = 0, k = 0; chain.length > 1 && i < n && s0[i] <= walked; i++) {
+      while (on.get(chain[k + 1])!.s < s0[i]) k++;
+      if (!Number.isNaN(hint[i])) continue;
+      const a = on.get(chain[k])!.s, b = on.get(chain[k + 1])!.s;
+      hint[i] = pos[chain[k] + 1] + ((pos[chain[k + 1] + 1] - pos[chain[k] + 1]) * (s0[i] - a)) / (b - a);
+    }
+    const many = new Map<number, number[]>();
+    atPoint.forEach((list, i) => {
+      if (!Number.isNaN(hint[i])) return;
+      if (list.length === 1) hint[i] = pos[list[0] + 1];
+      else if (list.length) many.set(i, list.map((node) => pos[node + 1]));
+    });
+    for (const [i, list] of many) {
       let ref = NaN;
       for (let d = 1; d < n && Number.isNaN(ref); d++) ref = !Number.isNaN(hint[i - d] ?? NaN) ? hint[i - d] : hint[i + d] ?? NaN;
       hint[i] = Number.isNaN(ref) ? Math.max(...list) : list.reduce((a, b) => (Math.abs(b - ref) < Math.abs(a - ref) ? b : a));
     }
-    roads.push({ index: s.id, name: s.name, kind: s.kind, width: s.width, oneway: s.oneway, freeway: s.freeway, pts, hint });
+    roads.push({ index: s.id, name: s.name, kind: s.kind, width: s.width, oneway: s.oneway, freeway: s.freeway, pts, hint, mid: Float64Array.from(mid) });
   }
   return roads;
 }
