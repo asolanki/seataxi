@@ -610,10 +610,12 @@ export function buildingHeight(f: Footprint, area: number, district: District, f
     const pitched = lidarShape !== undefined && lidarShape !== 'flat';
     const roofZ = pitched || area < 150 ? lidar.top : lidar.level;
     const above = roofZ - lidar.ground;
-    // Against the game's ground; where that disagrees with the lidar's own (a cut, a fill, a
-    // coarse cell) by more than a third of the height, the lidar's height above its ground.
+    // Against the game's ground; where the game's ground stands above the lidar's by more than a
+    // third of the height (a fill, a coarse cell), the lidar's height above its ground. Where it
+    // lies below (a pier or boathouse over the lake bed, a cut beside it) the measured roof
+    // elevation stands: the walls reach down to the game's ground anyway.
     const onRef = roofZ - measured!.ref;
-    walls = onRef > above * 0.67 && onRef < above * 1.33 + 1 ? onRef : above;
+    walls = onRef > above * 0.67 ? onRef : above;
     source = 'lidar';
     includesRoof = true;
   } else if (tagged !== null) walls = tagged;
@@ -974,8 +976,8 @@ const PART_SLIVER = 3;
 const OUTLINE_INSET = 0.25;
 /** Most a building:part steps in from its footprint and up from its top (see extrude). */
 const PART_SEPARATION = 0.08;
-/** A raised part counts as supported by a volume whose top is within this of its base. */
-const SUPPORT_TOLERANCE = 2;
+/** Levels-only parts stretch to their outline's lidar roof when it stands this far over the tallest: meters, and a share of the height. */
+const PART_STRETCH = { min: 6, share: 0.15 };
 
 /** A footprint resolved to world heights, ready to extrude. */
 export interface Solid {
@@ -1148,6 +1150,29 @@ export function planSolids(
   }
   /** Parts drawn in place of an outline they cover: the outline's id (Solid.host). */
   const standsFor = new Map<Footprint, number>();
+  // Parts tagged with levels only (or nothing) under a measured outline: where the lidar's roof
+  // stands well above the tallest of them, the levels undercount or the parts are guesses, so they
+  // all stretch, bases with them, until the tallest meets it. Parts with a tagged height keep it.
+  for (const [o, kids] of children) {
+    const data = o.data;
+    if (!data || !Number.isFinite(data.top) || !Number.isFinite(data.ground) || !Number.isFinite(data.level)) continue;
+    const drafted = kids.map((k) => partDrafts.get(k)).filter((d): d is Draft => !!d && !d.canopy);
+    if (!drafted.length || kids.some(excluded) || drafted.some((d) => d.f.tags.height || d.f.tags.min_height || MASSING.has(d.f.id))) continue;
+    const tallest = drafted.reduce((a, b) => (b.height > a.height ? b : a));
+    // A tallest part over most of the outline carries the median roof; a slimmer one the highest.
+    const roofZ = tallest.area >= 0.5 * Math.abs(signedArea(o.outer)) ? data.level : data.top;
+    const above = roofZ - data.ground;
+    const onRef = roofZ - tallest.ref;
+    const target = onRef > above * 0.67 ? onRef : above;
+    if (target - tallest.height <= Math.max(PART_STRETCH.min, PART_STRETCH.share * target)) continue;
+    const k = target / tallest.height;
+    for (const d of drafted) {
+      d.height *= k;
+      d.minHeight *= k;
+      d.source = 'lidar';
+      d.estimated = false;
+    }
+  }
   for (const o of outlines) {
     if (excluded(o)) continue;
     const kids = MASSING.get(o.id)?.replacesParts ? undefined : children.get(o);
@@ -1177,7 +1202,11 @@ export function planSolids(
       }
     }
   }
-  /** Top of the highest volume under the draft's base (centroid or any corner), or null if none. */
+  /**
+   * What holds the draft's base up, at its centroid or any corner: the highest roof at or under the
+   * base (`roof`, null if none), and whether some volume runs up through the base level instead
+   * (a core the part wraps).
+   */
   const restingOn = (d: Draft) => {
     const base = d.ref + d.minHeight;
     const [cx, cz] = centroid(d.f.outer);
@@ -1187,26 +1216,30 @@ export function planSolids(
       const t = Math.min(0.5, len / 2) / len;
       return [x + (cx - x) * t, z + (cz - z) * t];
     })];
-    let best: number | null = null;
+    let roof: number | null = null;
+    let through = false;
     for (const [x, z] of probes) {
       for (const q of buckets.get(`${Math.floor(x / size)},${Math.floor(z / size)}`) ?? []) {
         if (q === d || q.ref + q.minHeight >= base - 0.5 || !insideFootprint(x, z, q.f)) continue;
-        best = Math.max(best ?? -Infinity, Math.min(base, q.ref + q.height));
+        const top = q.ref + q.height;
+        if (top <= base + 0.5) roof = Math.max(roof ?? -Infinity, Math.min(base, top));
+        else through = true;
       }
     }
-    return best;
+    return { roof, through };
   };
 
   const solids: Solid[] = [];
   for (const d of drafts) {
     const { streets, ceiling } = d;
     // Outlines keep their min_height as tagged, as do canopies, bridges and anything over a street.
-    // A raised part rests on whatever is under it (stacked parts whose tags leave a gap close it)
-    // and comes down to the ground when nothing is.
+    // A raised part comes down onto the highest roof under it (stacked sections whose tags leave a
+    // storey's gap between them close it, even where a core runs up through both), stays where a
+    // core alone holds it, and comes down to the ground when nothing is under it.
     let base = d.minHeight > 0 ? d.ref + d.minHeight : null;
     if (base !== null && !d.canopy && !d.spans && !streets && d.f.tags['building:part']) {
-      const rest = restingOn(d);
-      base = rest === null ? null : base - rest > SUPPORT_TOLERANCE ? rest : base;
+      const { roof, through } = restingOn(d);
+      base = roof !== null ? roof : through ? base : null;
     }
     const overhead = base !== null || (d.spans && streets !== null);
     const top = d.ref + d.height - (d.underParts ? OUTLINE_INSET : 0);
@@ -2166,8 +2199,9 @@ function addStoop(mesh: MeshData, outer: Ring, id: number, terrain: Float32Array
     const d = streets.clearance((ax + bx) / 2 + nx * 1.4, (az + bz) / 2 + nz * 1.4, -1);
     if (!best || d < best.d) best = { x: (ax + bx) / 2, z: (az + bz) / 2, dx, dz, nx, nz, len, d };
   }
-  // Only a wall on the street gets a stoop; a rear garden wall would just be a step to grass.
-  if (!best || best.d > 3.2) return;
+  // Only a wall on the street gets a stoop; a rear garden wall would just be a step to grass. And
+  // never one stepping into the roadway, where a house stands at the kerb (`d` is measured 1.4 m out).
+  if (!best || best.d > 3.2 || best.d < 1.4 - STOOP_DEPTH + 0.3) return;
   const width = Math.min(2.0, best.len - 1.0);
   if (width < 0.8) return;
   const shift = (hash01(id + 61) - 0.5) * (best.len - width) * 0.6;
