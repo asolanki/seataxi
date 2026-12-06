@@ -756,6 +756,14 @@ export class Traffic {
     return n;
   }
 
+  /** Every live car's plan position, for the autopilot's look ahead (autopilot.ts). */
+  cars(visit: (x: number, z: number) => void) {
+    for (let a = 0; a < this.pools.length; a++) {
+      const pool = this.pools[a];
+      for (let i = 0; i < this.live[a]; i++) visit(pool[i].x, pool[i].z);
+    }
+  }
+
   // ---------------------------------------------------------------- street graph
 
   /** Spawn-grid cell of (x, z), or -1 when no drivable segment crosses it. */

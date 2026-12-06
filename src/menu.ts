@@ -1,11 +1,12 @@
-import { DRIVER_COSTS } from './lore';
+import { CLEAN_BONUS, liveryUnlocked, tierAt, UNLOCK_LIST, type DriverFile } from './career';
+import { CAREER_TIERS, DRIVER_COSTS, LIVERIES, type LiveryId } from './lore';
 import { COARSE_POINTER } from './perf';
 import { BOUNTIES, MAX_MULTIPLIER, STREAK_WINDOW, type BountyRule } from './stunts';
 
 /**
- * Pause menu, like a game's: a short list (Resume, Today's shift, Settings, What pays, What it
- * costs you, Challenges, Controls, Credits, and Clock out during a shift); each item opens one
- * panel. Esc (or the Menu button) opens it and closes it; inside a panel Esc goes back to the
+ * Pause menu, like a game's: a short list (Resume, Today's shift, Career, Settings, What pays,
+ * What it costs you, Challenges, Controls, Credits, and Clock out during a shift); each item opens
+ * one panel. Esc (or the Menu button) opens it and closes it; inside a panel Esc goes back to the
  * list. Arrow keys move between items. The game is paused while it's open. Settings persist in
  * localStorage.
  */
@@ -69,6 +70,10 @@ export class Menu {
   onPanel?: (panel: string) => void;
   /** 'Play today's shift' in the daily panel. */
   onDailyPlay?: () => void;
+  /** A livery picked in the career panel. */
+  onLivery?: (id: LiveryId) => void;
+  /** 'Watch your replacement drive' in the career panel (the top tier). */
+  onLap?: () => void;
   private readonly root = document.getElementById('menu')!;
   private readonly button = document.getElementById('menu-toggle') as HTMLButtonElement;
   private readonly title = this.root.querySelector('#menu-title')!;
@@ -80,6 +85,8 @@ export class Menu {
   private readonly dailyPlay = this.root.querySelector<HTMLButtonElement>('#daily-play')!;
   private readonly dailyStatus = this.root.querySelector<HTMLElement>('#daily-board-status')!;
   private readonly dailyBoard = this.root.querySelector<HTMLOListElement>('#daily-board')!;
+  private readonly career = this.root.querySelector<HTMLElement>('#career')!;
+  private readonly careerItem = this.root.querySelector<HTMLElement>('#career-item')!;
 
   /** `blocked()` is true while something else owns Esc (the full map). */
   constructor(private readonly blocked: () => boolean) {
@@ -98,6 +105,17 @@ export class Menu {
 
     this.root.querySelector('#resume')!.addEventListener('click', () => this.close());
     this.dailyPlay.addEventListener('click', () => this.onDailyPlay?.());
+    this.career.addEventListener('click', (e) => {
+      const button = (e.target as HTMLElement).closest<HTMLButtonElement>('button');
+      if (!button || button.disabled) return;
+      if (button.dataset.livery) {
+        const id = button.dataset.livery as LiveryId;
+        this.onLivery?.(id);
+        // The panel re-renders: keep the keyboard on the swatch just picked.
+        this.career.querySelector<HTMLButtonElement>(`[data-livery="${id}"]`)?.focus();
+      }
+      else if (button.id === 'career-lap') this.onLap?.();
+    });
     for (const item of this.list.querySelectorAll<HTMLButtonElement>('[data-open]')) {
       item.addEventListener('click', () => this.openPanel(item));
     }
@@ -222,6 +240,46 @@ export class Menu {
     set('daily-weather', card.weather);
     this.dailyPlay.disabled = card.blocked !== null;
     this.dailyPlay.querySelector('small')!.textContent = card.blocked ?? 'same riders for everyone';
+  }
+
+  /** The career panel: title, progress, the ladder, liveries and the file's lifetime totals. */
+  renderCareer(file: DriverFile, autonomy: number, lapReady: boolean) {
+    const tier = tierAt(file.points);
+    const here = CAREER_TIERS[tier];
+    const next = CAREER_TIERS[tier + 1];
+    const n = (v: number) => Math.floor(v).toLocaleString('en-US');
+    const dollars = (v: number) => `${v < 0 ? '-' : ''}$${Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    this.careerItem.textContent = here.name;
+    const fill = next ? (file.points - here.at) / (next.at - here.at) : 1;
+    const ladder = CAREER_TIERS.map((t, i) => {
+      const unlocks = UNLOCK_LIST.filter((u) => u.tier === i).map((u) => `${u.name}${u.perk ? ' (free shifts)' : ''}`).join(' · ');
+      return `<tr class="${i <= tier ? 'reached' : ''}"><td><b>${t.name}</b><span>${unlocks || 'A provisional title'}</span></td><td>${n(t.at)}</td></tr>`;
+    }).join('');
+    const liveries = (Object.keys(LIVERIES) as LiveryId[]).map((id) => {
+      const l = LIVERIES[id];
+      const open = liveryUnlocked(file.points, id);
+      const at = l.unlock ? CAREER_TIERS[UNLOCK_LIST.find((u) => u.id === l.unlock)!.tier].name : '';
+      return `<button type="button" class="career-livery" data-livery="${id}" aria-pressed="${file.livery === id}" ${open ? '' : 'disabled'} style="--body: ${l.body}; --stripe: ${l.stripe}">` +
+        `<i></i>${l.name}<small>${open ? (file.livery === id ? 'on the car' : 'paint it') : at}</small></button>`;
+    }).join('');
+    const facts: [string, string][] = [
+      ['Shifts', n(file.shifts)], ['Rides', n(file.rides)], ['Take-home', dollars(file.takeHome)],
+      ['Training data', dollars(file.trainingData)], ['Incidents', n(file.incidents)], ['Crashes', n(file.crashes)],
+      ['Clean shifts', n(file.cleanShifts)], ['Best streak', file.bestStreak > 1 ? `×${file.bestStreak}` : '—'],
+    ];
+    this.career.innerHTML =
+      `<p class="career-tier"><small>Your title</small>${here.name}</p>` +
+      `<div class="career-bar"><i style="width: ${(fill * 100).toFixed(1)}%"></i></div>` +
+      `<p class="career-next">${next ? `${n(file.points)} / ${n(next.at)} contribution to <b>${next.name}</b>` : `${n(file.points)} contribution · top of the ladder`}</p>` +
+      `<p class="career-how">Contribution is your take-home plus the training data you sell, with ${Math.round(CLEAN_BONUS * 100)}% on top for a clean shift (rides, no crash, no licence strike). A losing shift adds nothing. ` +
+      `Fleet autonomy: <b>${autonomy.toFixed(2)}%</b>. Every promotion moves it; the last one finishes it.</p>` +
+      (lapReady ? '<button id="career-lap" class="menu-item" type="button">Watch your replacement drive <small>one lap of the block</small></button>' : '') +
+      `<h3 class="daily-board-head">The ladder</h3><table class="menu-table career-ladder">${ladder}</table>` +
+      `<h3 class="daily-board-head">Livery</h3><div class="career-liveries">${liveries}</div>` +
+      `<h3 class="daily-board-head">On file</h3><dl class="daily-facts">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>` +
+      `<p class="career-how">Fair play: today's shift, its board and the challenges run the standard loadout, with no priority dispatch and no pre-charged Override. ` +
+      `Liveries, the horn and the partner channel are cosmetic and come along everywhere.</p>` +
+      '<p class="career-how">The file lives on this device only. Clearing site data ends your career, like most careers.</p>';
   }
 
   /** Today's top 20, or why there isn't one. */
