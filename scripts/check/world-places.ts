@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import type { GlyphAtlasMeta } from '../../src/lettering.ts';
 import { DAILY_STARTS } from '../../src/lore.ts';
 import type { Place } from '../../src/routing.ts';
+import { roadwayEdge } from './loadmap.ts';
 import { decodeLetterLines, lineText } from './world-buildings.ts';
 import { severityOf, type Finding, type World } from './worldgeo.ts';
 
@@ -63,7 +64,10 @@ export function checkPlaces(world: World, edit?: PlaceEdit): Finding[] {
     found.push({ section: 'places', kind: 'place-unreachable', severity: share >= 1 ? 'severe' : share >= 0.5 ? 'major' : 'minor', name: p.name, x, y, z, value: from.length, unit: 'starts', detail: `no route from ${from.length} of ${starts.length} daily starts (${from.slice(0, 3).join(', ')}${from.length > 3 ? ', …' : ''})` });
   }
 
-  // ---- on a drivable road at its level; not on a freeway
+  // ---- on a drivable road at its level; not on a freeway. A stop on the ground is measured on the
+  // drawn roadway (the tiles' street field): the street table's polylines are simplified, and a
+  // hint interpolated along a long segment misses the hill between its ends.
+  const edge = roadwayEdge(map);
   for (const p of places) {
     if (!inFocus(p)) continue;
     const { x, y, z } = at(p);
@@ -74,6 +78,8 @@ export function checkPlaces(world: World, edit?: PlaceEdit): Finding[] {
       if (d < off) { off = d; road = hit.line.name || hit.line.kind; }
       if (d < 0.5 && FREEWAY.test(hit.line.kind) && hit.d < hit.line.half) freeway = hit.line.name || hit.line.kind;
     }
+    const e = edge(x, z);
+    if (e < 6 && Math.abs(y - world.terrain.at(x, z)) < 0.5) off = Math.max(0, e);
     const sev = severityOf(off, OFF_ROAD_LIMITS);
     if (sev) found.push({ section: 'places', kind: 'place-off-road', severity: sev, name: p.name, x, y, z, value: Number.isFinite(off) ? off : 99, unit: 'm', detail: Number.isFinite(off) ? `stop is ${off.toFixed(1)} m off the roadway of ${road}` : 'no drivable road within 8 m of its stop' });
     if (freeway) found.push({ section: 'places', kind: 'place-on-freeway', severity: 'major', name: p.name, x, y, z, value: 1, unit: '', detail: `the rider waits on ${freeway}` });

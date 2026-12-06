@@ -1000,6 +1000,11 @@ export interface Solid {
   house: boolean;
   /** Shop frontage: OSM has a shop here, or the block is a shop strip. */
   storefront: boolean;
+  /**
+   * The storefront host it stands for: its own id, or for a part of an outline drawn only through
+   * its parts (they cover it), the outline's id, which is what the shops along its walls front.
+   */
+  host: number;
 }
 
 const segmentDistance = (x: number, z: number, [ax, az]: [number, number], [bx, bz]: [number, number]) => {
@@ -1088,7 +1093,7 @@ export function planSolids(
     else children.set(best, [p]);
   }
 
-  type Draft = Omit<Solid, 'bottom' | 'top' | 'overhead' | 'passage' | 'summit'> & { minHeight: number; canopy: boolean; spans: boolean; streets: StreetRun[] | null };
+  type Draft = Omit<Solid, 'bottom' | 'top' | 'overhead' | 'passage' | 'summit' | 'host'> & { minHeight: number; canopy: boolean; spans: boolean; streets: StreetRun[] | null };
   const drafts: Draft[] = [];
   const refs = new Map<Footprint, number>();
   const draft = (f: Footprint, underParts: boolean) => {
@@ -1136,10 +1141,15 @@ export function planSolids(
     const d = draft(p, false);
     if (d) partDrafts.set(p, d);
   }
+  /** Parts drawn in place of an outline they cover: the outline's id (Solid.host). */
+  const standsFor = new Map<Footprint, number>();
   for (const o of outlines) {
     if (excluded(o)) continue;
     const kids = MASSING.get(o.id)?.replacesParts ? undefined : children.get(o);
-    if (kids && partCoverage(o, kids, Math.abs(signedArea(o.outer))) >= OUTLINE_COVERAGE) continue;
+    if (kids && partCoverage(o, kids, Math.abs(signedArea(o.outer))) >= OUTLINE_COVERAGE) {
+      for (const k of kids) standsFor.set(k, o.id);
+      continue;
+    }
     const d = draft(o, !!kids);
     if (!d || !kids || !d.estimated) continue;
     // A guessed outline height never swallows the tagged parts standing on it.
@@ -1202,7 +1212,7 @@ export function planSolids(
     solids.push({
       f: d.f, district: d.district, area: d.area, ref: d.ref, height: d.height, bottom, top, estimated: d.estimated, source: d.source,
       overhead, passage: overhead ? null : streets, ceiling, underParts: d.underParts, roof: d.roof, summit: true,
-      house: d.house, storefront: d.storefront,
+      house: d.house, storefront: d.storefront, host: standsFor.get(d.f) ?? d.f.id,
     });
   }
   // Only a building's tallest solid is its summit: setbacks and podiums carry no penthouse.
@@ -1271,13 +1281,18 @@ export function buildBuildings(
   const audit: BuildingAudit[] = [];
   const hosts = new Map<number, { top: number; skip: boolean }>();
   for (const s of solids) {
-    const style = styleFor(s.f, s.height, s.district, !!signed.get(s.f.id)?.length || storefrontHosts.has(s.f.id), s.house, s.storefront);
-    const recorded = wallColours.get(s.f.id);
+    const style = styleFor(s.f, s.height, s.district, !!signed.get(s.f.id)?.length || storefrontHosts.has(s.host), s.house, s.storefront);
+    const recorded = wallColours.get(s.host);
     if (recorded) style.wall = new THREE.Color(recorded);
-    const facade = extrude(mesh, s, terrain, streets, style, signed.get(s.f.id), storefrontHosts.has(s.f.id));
+    const facade = extrude(mesh, s, terrain, streets, style, signed.get(s.f.id), storefrontHosts.has(s.host));
     // Outlines, and parts tagged buildings themselves (a storefront host when no outline holds them: frontageHosts).
     if (!s.f.tags['building:part'] || (s.f.tags.building && s.f.tags.building !== 'no')) {
       hosts.set(s.f.id, { top: Math.max(s.top, hosts.get(s.f.id)?.top ?? -Infinity), skip: !!s.passage || s.overhead });
+    }
+    // An outline drawn through its parts hosts its shops on its grounded parts' walls.
+    if (s.host !== s.f.id && !s.overhead) {
+      const was = hosts.get(s.host);
+      hosts.set(s.host, { top: Math.max(s.top, was?.top ?? -Infinity), skip: !!was?.skip || !!s.passage });
     }
     if (facade === Facade.House) houses++;
     else if (facade === Facade.Storefront) storefronts++;
