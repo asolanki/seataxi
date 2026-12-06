@@ -5,7 +5,7 @@
  */
 import * as THREE from 'three';
 import { AREA } from '../area.ts';
-import { CELL, COLS, hash01, LAKE_LEVEL, MeshData, mulberry32, pointInRing, project, relationRings, ROWS, sampleGrid, type OsmData, type Ring, type Tags, signedArea, SEABED, smoothstep, wayRing, X0, Z0 } from './mapdata.ts';
+import { CELL, COLS, hash01, LAKE_LEVEL, MeshData, mulberry32, osmLength, pointInRing, project, relationRings, ROWS, sampleGrid, type OsmData, type Ring, type Tags, signedArea, SEABED, smoothstep, wayRing, X0, Z0 } from './mapdata.ts';
 import { DECK_FASCIA, type Road } from './streets.ts';
 import { centralWaterfront, PROMENADE } from './waterfront.ts';
 import { fremontTroll, streetEdges, type TrollSite } from './troll.ts';
@@ -759,7 +759,7 @@ function piers(mesh: MeshData, piers: { ring: Ring; tags: Tags }[], terrain: Flo
       }
     } else {
       // Open way: a deck strip along the pier's centerline.
-      const half = Math.min(38, Math.max(9, (parseFloat(tags.width ?? '') || 30) / 2));
+      const half = Math.min(38, Math.max(9, (osmLength(tags.width) || 30) / 2));
       const pts = ring;
       for (let i = 1; i < pts.length; i++) {
         const [ax, az] = pts[i - 1];

@@ -54,6 +54,18 @@ export const regionOwnsI90 = (tags: Tags, x: number, z: number) =>
 
 export const smoothstep = (a: number, b: number, x: number) => THREE.MathUtils.smoothstep(x, a, b);
 
+/**
+ * An OSM length tag (`width`, `height`) in metres: plain numbers and `m` are metres, and US
+ * surveys write feet and inches (`24'0"`, `10 ft`, `6"`), which parseFloat would read as metres.
+ * NaN when unreadable.
+ */
+export function osmLength(value: string | undefined): number {
+  if (!value) return NaN;
+  const imperial = /^\s*(?:(\d+(?:\.\d+)?)\s*(?:'|ft|feet))?\s*(?:(\d+(?:\.\d+)?)\s*(?:"|in|inches))?\s*$/.exec(value);
+  if (imperial && (imperial[1] || imperial[2])) return (Number(imperial[1] ?? 0) + Number(imperial[2] ?? 0) / 12) * 0.3048;
+  return parseFloat(value);
+}
+
 export function mulberry32(seed: number) {
   return () => {
     seed = (seed + 0x6d2b79f5) | 0;
