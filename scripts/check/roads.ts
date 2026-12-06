@@ -20,6 +20,13 @@ import { collisionWorld, drivableRoads, openMap, type MapRoad as Road } from './
 // src/car.ts pulls in src/perf.ts, which reads matchMedia at load: stub it before the import runs.
 Object.assign(globalThis, { matchMedia: () => ({ matches: false }) });
 const car = await import('../../src/car.ts');
+/**
+ * The taxi's airtime and bump-stop rules (src/car.ts); branches with an older car differ only here.
+ * This car has neither: full gravity in the air, no launch kick, and no bump stop (its threshold
+ * still marks a dip). The nose follows the flight path at main's rate.
+ */
+const AIR = { gravity: 1, launchKeep: 0, noseFollow: 2.4 };
+const STOP = { share: 0.72, rate: 0 };
 
 // ---- What a defect is ---------------------------------------------------------------------------
 /** Sample spacing along every wheel track (m). */
@@ -386,7 +393,7 @@ function drive(t: Track, dir: 1 | -1, v: number, k0: number, k1: number, out: Ra
   const K = car.SPRING * 2; // two wheels per axle
   const D = car.DAMPER * 2;
   const L = car.RAY_LENGTH;
-  const stopAt = car.BUMP_STOP * car.SUSPENSION_REST;
+  const stopAt = STOP.share * car.SUSPENSION_REST;
   const cStatic = (M * car.GRAVITY) / (4 * car.SPRING);
   // Start where the first stretch of road is whole under the car.
   let a = 3;
@@ -433,7 +440,7 @@ function drive(t: Track, dir: 1 | -1, v: number, k0: number, k1: number, out: Ra
           worstC = c;
           worstCAt = wx;
         }
-        const stop = Math.max(0, c - stopAt) * K * car.BUMP_STOP_RATE;
+        const stop = Math.max(0, c - stopAt) * K * STOP.rate;
         const f = Math.max(0, K * c + stop + (D * (c - prevC[w])) / dt);
         force += f;
         torque += f * arm * cos;
@@ -444,7 +451,7 @@ function drive(t: Track, dir: 1 | -1, v: number, k0: number, k1: number, out: Ra
       if (air === 0) {
         airStart = a;
         // src/car.ts launch(): keep LAUNCH_KEEP of the climb the road was giving.
-        if (rampLast > 0.5 && vy < rampLast * car.LAUNCH_KEEP) vy = rampLast * car.LAUNCH_KEEP;
+        if (rampLast > 0.5 && vy < rampLast * AIR.launchKeep) vy = rampLast * AIR.launchKeep;
       }
       air += dt;
     } else {
@@ -456,10 +463,10 @@ function drive(t: Track, dir: 1 | -1, v: number, k0: number, k1: number, out: Ra
       air = 0;
       rampLast = rampSum / grounded;
     }
-    const gravity = car.GRAVITY * (air > 0 ? 1 + (car.AIR_GRAVITY - 1) * smoothstep(air, 0, 0.15) : 1);
+    const gravity = car.GRAVITY * (air > 0 ? 1 + (AIR.gravity - 1) * smoothstep(air, 0, 0.15) : 1);
     vy += (force / M - gravity) * dt;
     if (grounded) omega += (torque / inertia) * dt;
-    else omega = (Math.max(-0.42, Math.min(0.42, Math.atan2(vy, v))) - theta) * car.AIR_NOSE_FOLLOW;
+    else omega = (Math.max(-0.42, Math.min(0.42, Math.atan2(vy, v))) - theta) * AIR.noseFollow;
     y += vy * dt;
     theta += omega * dt;
     // Body box bottom against the road, every half metre along it.
