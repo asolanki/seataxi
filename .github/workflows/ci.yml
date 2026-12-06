@@ -63,6 +63,11 @@ jobs:
 
       # Daily shift: determinism, variety across days, handle rules (needs the built map).
       - run: pnpm check:daily
+      # Road surfaces: every lane driven over the map's colliders for steps, launches, dips, things
+      # in the lane and holes (scripts/check/roads.ts). Fails when a kind/severity count rises above
+      # scripts/check/roads.baseline.json, printing the findings it does not hold; lower its counts
+      # when defects are fixed.
+      - run: pnpm roads:check --top 10 --baseline scripts/check/roads.baseline.json
       - name: Build the site
         run: pnpm exec vite build
         env:
