@@ -1,10 +1,14 @@
 // world:check water: drivable roads (not bridges or tunnels) under the bay's or a lake's surface,
-// and water the taxi can drive into from a road: nothing in the game stops a car at a shore but a
-// collider (a seawall, a barrier, a building), and water has none, so a shore reached across open
-// ground is a drive along the lake bed. Uses the game's static colliders (scripts/check/loadmap.ts
-// collisionWorld) for what stands between a road and the water.
+// and water the taxi can drive into from a road with nothing to catch it. Nothing in the game stops
+// a car at a shore but a collider (a seawall, a pier's rail, a barrier, a building), and water has
+// none; the page's water sensor (src/waterline.ts, on the map build's water marks in each tile)
+// splashes a taxi that reaches water and tows it out. So a shore reached across open ground is a
+// finding only where the sensor would not notice the taxi on the bed: water drawn where the tiles
+// mark none. Uses the game's static colliders (scripts/check/loadmap.ts collisionWorld) for what
+// stands between a road and the water.
 import RAPIER from '@dimforge/rapier3d-compat';
-import { collisionWorld } from './loadmap.ts';
+import { SWAMP_DEPTH, swamped } from '../../src/waterline.ts';
+import { collisionWorld, waterMarks } from './loadmap.ts';
 import { mergeNear, pointInRing, SEA_LEVEL, severityOf, type Finding, type World } from './worldgeo.ts';
 
 export const WATER_KINDS = ['road-underwater', 'water-open'] as const;
@@ -12,7 +16,9 @@ export const WATER_KINDS = ['road-underwater', 'water-open'] as const;
 /** A road surface this far under the water drawn over it (m): minor, major, severe. */
 const UNDER_LIMITS = [0.1, 0.5, 1.5];
 /** Water this deep over the ground swamps the taxi (m): what counts as reaching water. */
-const SWAMP = 0.5;
+const SWAMP = SWAMP_DEPTH;
+/** The taxi's body centre over the bed it rolls on (m). */
+const RIDE = 0.55;
 /** How far from a roadway's edge the shore is looked for (m), and the step (m). */
 const SHORE_REACH = 30;
 const STEP = 1;
@@ -74,6 +80,8 @@ export async function checkWater(world: World, bodies = waterBodies(world)): Pro
   };
 
   const { world: physics } = await collisionWorld(world.map);
+  const marks = waterMarks(world.map);
+  let caught = 0;
   const ray = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 });
   for (const line of world.roads.lines) {
     if (line.bridge || !line.hint) continue;
@@ -108,8 +116,10 @@ export async function checkWater(world: World, bodies = waterBodies(world)): Pro
             ray.dir = { x: nx * side, y: 0, z: nz * side };
             if (physics.castRay(ray, STEP, true)) break;
             if (surface(qx, qz, qg) - qg >= SWAMP) {
+              // The page's sensor splashes and tows a taxi here: a reachable shore, not a defect.
+              if (swamped(marks(qx, qz), qg, qg + RIDE)) { caught++; break; }
               const sev = d <= OPEN_SEVERE ? 'severe' : d <= OPEN_MAJOR ? 'major' : 'minor';
-              found.push({ section: 'water', kind: 'water-open', severity: sev, name: `${line.name || line.kind} @${Math.round(qx)},${Math.round(qz)}`, x: qx, y: surface(qx, qz, qg), z: qz, value: d, unit: 'm', detail: `water ${(surface(qx, qz, qg) - qg).toFixed(1)} m deep ${d} m from the roadway's edge, nothing in between` });
+              found.push({ section: 'water', kind: 'water-open', severity: sev, name: `${line.name || line.kind} @${Math.round(qx)},${Math.round(qz)}`, x: qx, y: surface(qx, qz, qg), z: qz, value: d, unit: 'm', detail: `water ${(surface(qx, qz, qg) - qg).toFixed(1)} m deep ${d} m from the roadway's edge, nothing in between and no water sensor there` });
               break;
             }
             px = qx; pz = qz; pg = qg;
@@ -119,6 +129,7 @@ export async function checkWater(world: World, bodies = waterBodies(world)): Pro
     }
   }
   physics.free();
+  console.log(`water: ${caught} roadside probes reach water the sensor catches (splash and tow), none stopped by a collider first`);
   // Nearest first: the closest shore of a stretch is the one that matters.
   const byKind = (k: string) => found.filter((f) => f.kind === k);
   const open = byKind('water-open').map((f) => ({ ...f, value: SHORE_REACH - f.value }));
