@@ -9,7 +9,7 @@
  * map.json as flat `[kind, x, y, z, yaw, size]` tuples the runtime bakes into its prop tiles.
  */
 import * as THREE from 'three';
-import { hash01, relationRings, sampleGrid, type OsmData, type OsmWay, type Tags } from './mapdata.ts';
+import { hash01, osmLength, relationRings, sampleGrid, type OsmData, type OsmWay, type Tags } from './mapdata.ts';
 import { bar, fillPolygon, hex, polylineLength, resample, ribbon, tint } from './parkgeo.ts';
 import { drawPitch, drawPlayground, placeProp } from './parkfields.ts';
 import { AreaIndex, SegGrid, areaOf, cellAt, makeArea, markDisc, markRing, type Area, type ParkContext, Prop } from './parktypes.ts';
@@ -51,7 +51,7 @@ function pathColor(t: Tags): THREE.Color {
 }
 
 function pathWidth(t: Tags): number {
-  const tagged = parseFloat(t.width ?? '');
+  const tagged = osmLength(t.width);
   if (Number.isFinite(tagged) && tagged > 0.6) return Math.min(tagged, 8);
   switch (t.highway) {
     case 'steps': return 2.2;

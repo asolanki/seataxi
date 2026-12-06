@@ -31,6 +31,14 @@ const LIDAR_MIN = 6;
 const LIDAR_SHARE = 0.25;
 /** A lidar building this short (m) under a taller game roof is not compared (see lidarHeights). */
 const LIDAR_SMALL = 10;
+/**
+ * The lidar's roof band is the whole footprint's (median and highest), but the record only says
+ * where its centroid is: a podium part over the centroid with the tower beside it is not short.
+ * A roof under the band is compared at the highest drawn roof this close to the centroid (m).
+ */
+const LIDAR_REACH = 8;
+/** Deeper than a storefront awning or a roof's overhang strip (m): what covers this far in front of a sign is a building. */
+const AWNING_DEPTH = 2.5;
 /** A lettering em past these (m) is oversized: the #51 bug wrapped -0.06 m into 65 m. */
 const EM_LIMITS = [1.6, 4, 12];
 /** A sign faces a street when a drivable or walked street's centreline lies within this far in front of it (m). */
@@ -174,7 +182,9 @@ export function checkBuildings(world: World, letterEdit?: LetterEdit): Finding[]
       const right = l.width * l.em / 2;
       const mx = l.x + l.fz * right, mz = l.z - l.fx * right, my = l.y + l.em * 0.3;
       const covered = (d: number) => surfaces.above(mx + l.fx * d, mz + l.fz * d, my) < my + 60;
-      if (covered(1) && !covered(-1)) found.push({ section: 'buildings', kind: 'letters-mirrored', severity: 'major', name, x: mx, y: my, z: mz, value: 1, unit: '', detail: 'faces into the building it is on' });
+      // Built over in front, past an awning's depth (its own shop's awning or a canopy strip covers
+      // the first metre or two), and open behind.
+      if (covered(1) && covered(AWNING_DEPTH) && !covered(-1)) found.push({ section: 'buildings', kind: 'letters-mirrored', severity: 'major', name, x: mx, y: my, z: mz, value: 1, unit: '', detail: 'faces into the building it is on' });
       let street = false;
       for (const hit of world.streets.near(mx + l.fx * FACING_REACH / 2, mz + l.fz * FACING_REACH / 2, () => FACING_REACH / 2 + 4)) {
         const p = hit.line.pts;
@@ -356,7 +366,15 @@ function lidarHeights(world: World): Finding[] {
       if (!(roof > g + 2)) continue;
       const tall = r.top - r.ground;
       if (tall < 4) continue;
-      const off = roof > r.top ? roof - r.top : roof < r.level ? roof - r.level : 0;
+      let high = roof;
+      if (roof < r.level) {
+        for (let a = 0; a < 8; a++) {
+          for (const d of [LIDAR_REACH / 2, LIDAR_REACH]) {
+            for (const h of surfaces.heights(r.x + Math.cos((a * Math.PI) / 4) * d, r.z + Math.sin((a * Math.PI) / 4) * d)) high = Math.max(high, h);
+          }
+        }
+      }
+      const off = roof > r.top ? roof - r.top : high < r.level ? high - r.level : 0;
       // A tower over a small 2021 lidar footprint is mostly new construction since the flight.
       if (off > 0 && tall < LIDAR_SMALL) continue;
       const limit = Math.max(LIDAR_MIN, LIDAR_SHARE * tall);

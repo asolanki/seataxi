@@ -491,12 +491,18 @@ function routeStations(pts: [number, number][]): number[] {
   return out;
 }
 
+/** Bucket (m) for the ramp-lane probe, and how close in height (m) a ramp's roadway is at a street's level. */
+const LANE_BUCKET = 32;
+const LANE_LEVEL = 2;
+
 export function buildRoutes(roads: Road[], osm: OsmData, spawn: { x: number; z: number }, regionRoads: readonly RegionRoad[] = []) {
   const graph: Pick<GraphBuild, 'nodes' | 'edges'> = { nodes: [], edges: [] };
   const speed: number[] = [];
   const shared = new Map<number, number>();
   const pickupNodes = new Set<number>();
   const rampNodes = new Set<number>();
+  /** Freeway and ramp centreline segments with their half widths and heights. */
+  const laneSegs: { ax: number; az: number; ay: number; bx: number; bz: number; by: number; half: number }[] = [];
   /** The named streets through each pickup node, so a home can stand on its own street. */
   const nodeStreets = new Map<number, string[]>();
   const addNode = (x: number, y: number, z: number, typical: number) => {
@@ -533,7 +539,10 @@ export function buildRoutes(roads: Road[], osm: OsmData, spawn: { x: number; z: 
         speed[id] = Math.max(speed[id], typical);
       }
       // Riders never wait on a freeway or a bridge, and never on a ramp (nor where one meets the street).
-      if (freeway || ramp) rampNodes.add(id);
+      if (freeway || ramp) {
+        rampNodes.add(id);
+        if (i > 0) laneSegs.push({ ax: road.pts[i - 1][0], az: road.pts[i - 1][1], ay: road.heights[i - 1], bx: x, bz: z, by: road.heights[i], half: road.width / 2 });
+      }
       else if (!road.bridge && road.name) {
         pickupNodes.add(id);
         const streets = nodeStreets.get(id);
@@ -548,6 +557,29 @@ export function buildRoutes(roads: Road[], osm: OsmData, spawn: { x: number; z: 
     }
   }
   for (const id of rampNodes) pickupNodes.delete(id);
+  // Nor on a street where a ramp's roadway runs alongside it at its level (Convention Pl beside the
+  // I-5 ramp at Freeway Park): the rider would stand in the ramp's lanes.
+  const segGrid = new Map<string, typeof laneSegs>();
+  for (const s of laneSegs) {
+    for (let c = Math.floor((Math.min(s.ax, s.bx) - s.half) / LANE_BUCKET); c <= Math.floor((Math.max(s.ax, s.bx) + s.half) / LANE_BUCKET); c++) {
+      for (let r = Math.floor((Math.min(s.az, s.bz) - s.half) / LANE_BUCKET); r <= Math.floor((Math.max(s.az, s.bz) + s.half) / LANE_BUCKET); r++) {
+        const list = segGrid.get(`${c},${r}`);
+        if (list) list.push(s);
+        else segGrid.set(`${c},${r}`, [s]);
+      }
+    }
+  }
+  for (const id of pickupNodes) {
+    const [x, y, z] = graph.nodes[id];
+    for (const s of segGrid.get(`${Math.floor(x / LANE_BUCKET)},${Math.floor(z / LANE_BUCKET)}`) ?? []) {
+      const vx = s.bx - s.ax, vz = s.bz - s.az;
+      const t = Math.min(1, Math.max(0, ((x - s.ax) * vx + (z - s.az) * vz) / (vx * vx + vz * vz || 1)));
+      if (Math.hypot(x - s.ax - vx * t, z - s.az - vz * t) < s.half && Math.abs(s.ay + (s.by - s.ay) * t - y) < LANE_LEVEL) {
+        pickupNodes.delete(id);
+        break;
+      }
+    }
+  }
   const coreNodes = graph.nodes.length;
   // Region junctions are shared OSM nodes: same plan position, same deck. A lower deck of the
   // Ship Canal express lanes sits within STACK_GAP metres below the mainline, so height splits them.

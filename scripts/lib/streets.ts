@@ -12,7 +12,7 @@
  * traffic never hits a 15 cm lip; the fade reads as real curb ramps.
  */
 import * as THREE from 'three';
-import { MeshData, X0, Z0, CELL, COLS, ROWS, LAKE_LEVEL, smoothstep, sampleGrid, type OsmWay, type Tags, type Ring, wayRing, pointInRing, ringBounds, regionOwnsI90 } from './mapdata.ts';
+import { MeshData, X0, Z0, CELL, COLS, ROWS, LAKE_LEVEL, smoothstep, sampleGrid, type OsmWay, type Tags, type Ring, wayRing, pointInRing, ringBounds, regionOwnsI90, osmLength } from './mapdata.ts';
 import { AREA, REGION_RECTS } from '../area.ts';
 import {
   auditLaneClearance, BARRIER_CONCRETE, barrierRuns, BarrierRoadIndex, BarrierSoup, JERSEY_PROFILE, removeTrianglesByKind, stationNormal, sweepWall,
@@ -131,7 +131,7 @@ export interface Road {
 
 /** A road's width from its tags; `shoulders: false` leaves out a ramp's shoulders (its carriageway). */
 export function roadWidth(tags: Tags, shoulders = true): number {
-  const tagged = parseFloat(tags.width ?? '');
+  const tagged = osmLength(tags.width);
   if (Number.isFinite(tagged)) return THREE.MathUtils.clamp(tagged, 3.5, 24);
   const lanes = parseInt(tags.lanes ?? '', 10);
   const extra = (CURBSIDE[tags.highway] ?? 1) + (shoulders ? RAMP_SHOULDERS[tags.highway] ?? 0 : 0);

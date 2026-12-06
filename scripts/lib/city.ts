@@ -606,10 +606,12 @@ export function buildingHeight(f: Footprint, area: number, district: District, f
     const pitched = lidarShape !== undefined && lidarShape !== 'flat';
     const roofZ = pitched || area < 150 ? lidar.top : lidar.level;
     const above = roofZ - lidar.ground;
-    // Against the game's ground; where that disagrees with the lidar's own (a cut, a fill, a
-    // coarse cell) by more than a third of the height, the lidar's height above its ground.
+    // Against the game's ground; where the game's ground stands above the lidar's by more than a
+    // third of the height (a fill, a coarse cell), the lidar's height above its ground. Where it
+    // lies below (a pier or boathouse over the lake bed, a cut beside it) the measured roof
+    // elevation stands: the walls reach down to the game's ground anyway.
     const onRef = roofZ - measured!.ref;
-    walls = onRef > above * 0.67 && onRef < above * 1.33 + 1 ? onRef : above;
+    walls = onRef > above * 0.67 ? onRef : above;
     source = 'lidar';
     includesRoof = true;
   } else if (tagged !== null) walls = tagged;
@@ -969,6 +971,8 @@ const PART_SLIVER = 3;
 const OUTLINE_INSET = 0.25;
 /** Most a building:part steps in from its footprint and up from its top (see extrude). */
 const PART_SEPARATION = 0.08;
+/** Levels-only parts stretch to their outline's lidar roof when it stands this far over the tallest: meters, and a share of the height. */
+const PART_STRETCH = { min: 6, share: 0.15 };
 
 /** A footprint resolved to world heights, ready to extrude. */
 export interface Solid {
@@ -998,6 +1002,11 @@ export interface Solid {
   house: boolean;
   /** Shop frontage: OSM has a shop here, or the block is a shop strip. */
   storefront: boolean;
+  /**
+   * The storefront host it stands for: its own id, or for a part of an outline drawn only through
+   * its parts (they cover it), the outline's id, which is what the shops along its walls front.
+   */
+  host: number;
 }
 
 const segmentDistance = (x: number, z: number, [ax, az]: [number, number], [bx, bz]: [number, number]) => {
@@ -1086,7 +1095,7 @@ export function planSolids(
     else children.set(best, [p]);
   }
 
-  type Draft = Omit<Solid, 'bottom' | 'top' | 'overhead' | 'passage' | 'summit'> & { minHeight: number; canopy: boolean; spans: boolean; streets: StreetRun[] | null };
+  type Draft = Omit<Solid, 'bottom' | 'top' | 'overhead' | 'passage' | 'summit' | 'host'> & { minHeight: number; canopy: boolean; spans: boolean; streets: StreetRun[] | null };
   const drafts: Draft[] = [];
   const refs = new Map<Footprint, number>();
   const draft = (f: Footprint, underParts: boolean) => {
@@ -1134,10 +1143,38 @@ export function planSolids(
     const d = draft(p, false);
     if (d) partDrafts.set(p, d);
   }
+  // Parts tagged with levels only (or nothing) under a measured outline: where the lidar's roof
+  // stands well above the tallest of them, the levels undercount or the parts are guesses, so they
+  // all stretch, bases with them, until the tallest meets it. Parts with a tagged height keep it.
+  for (const [o, kids] of children) {
+    const data = o.data;
+    if (!data || !Number.isFinite(data.top) || !Number.isFinite(data.ground) || !Number.isFinite(data.level)) continue;
+    const drafted = kids.map((k) => partDrafts.get(k)).filter((d): d is Draft => !!d && !d.canopy);
+    if (!drafted.length || kids.some(excluded) || drafted.some((d) => d.f.tags.height || d.f.tags.min_height || MASSING.has(d.f.id))) continue;
+    const tallest = drafted.reduce((a, b) => (b.height > a.height ? b : a));
+    // A tallest part over most of the outline carries the median roof; a slimmer one the highest.
+    const roofZ = tallest.area >= 0.5 * Math.abs(signedArea(o.outer)) ? data.level : data.top;
+    const above = roofZ - data.ground;
+    const onRef = roofZ - tallest.ref;
+    const target = onRef > above * 0.67 ? onRef : above;
+    if (target - tallest.height <= Math.max(PART_STRETCH.min, PART_STRETCH.share * target)) continue;
+    const k = target / tallest.height;
+    for (const d of drafted) {
+      d.height *= k;
+      d.minHeight *= k;
+      d.source = 'lidar';
+      d.estimated = false;
+    }
+  }
+  /** Parts drawn in place of an outline they cover: the outline's id (Solid.host). */
+  const standsFor = new Map<Footprint, number>();
   for (const o of outlines) {
     if (excluded(o)) continue;
     const kids = MASSING.get(o.id)?.replacesParts ? undefined : children.get(o);
-    if (kids && partCoverage(o, kids, Math.abs(signedArea(o.outer))) >= OUTLINE_COVERAGE) continue;
+    if (kids && partCoverage(o, kids, Math.abs(signedArea(o.outer))) >= OUTLINE_COVERAGE) {
+      for (const k of kids) standsFor.set(k, o.id);
+      continue;
+    }
     const d = draft(o, !!kids);
     if (!d || !kids || !d.estimated) continue;
     // A guessed outline height never swallows the tagged parts standing on it.
@@ -1208,7 +1245,7 @@ export function planSolids(
     solids.push({
       f: d.f, district: d.district, area: d.area, ref: d.ref, height: d.height, bottom, top, estimated: d.estimated, source: d.source,
       overhead, passage: overhead ? null : streets, ceiling, underParts: d.underParts, roof: d.roof, summit: true,
-      house: d.house, storefront: d.storefront,
+      house: d.house, storefront: d.storefront, host: standsFor.get(d.f) ?? d.f.id,
     });
   }
   // Only a building's tallest solid is its summit: setbacks and podiums carry no penthouse.
@@ -1277,13 +1314,18 @@ export function buildBuildings(
   const audit: BuildingAudit[] = [];
   const hosts = new Map<number, { top: number; skip: boolean }>();
   for (const s of solids) {
-    const style = styleFor(s.f, s.height, s.district, !!signed.get(s.f.id)?.length || storefrontHosts.has(s.f.id), s.house, s.storefront);
-    const recorded = wallColours.get(s.f.id);
+    const style = styleFor(s.f, s.height, s.district, !!signed.get(s.f.id)?.length || storefrontHosts.has(s.host), s.house, s.storefront);
+    const recorded = wallColours.get(s.host);
     if (recorded) style.wall = new THREE.Color(recorded);
-    const facade = extrude(mesh, s, terrain, streets, style, signed.get(s.f.id), storefrontHosts.has(s.f.id));
+    const facade = extrude(mesh, s, terrain, streets, style, signed.get(s.f.id), storefrontHosts.has(s.host));
     // Outlines, and parts tagged buildings themselves (a storefront host when no outline holds them: frontageHosts).
     if (!s.f.tags['building:part'] || (s.f.tags.building && s.f.tags.building !== 'no')) {
       hosts.set(s.f.id, { top: Math.max(s.top, hosts.get(s.f.id)?.top ?? -Infinity), skip: !!s.passage || s.overhead });
+    }
+    // An outline drawn through its parts hosts its shops on its grounded parts' walls.
+    if (s.host !== s.f.id && !s.overhead) {
+      const was = hosts.get(s.host);
+      hosts.set(s.host, { top: Math.max(s.top, was?.top ?? -Infinity), skip: !!was?.skip || !!s.passage });
     }
     if (facade === Facade.House) houses++;
     else if (facade === Facade.Storefront) storefronts++;
@@ -2343,10 +2385,15 @@ const DECK_BUCKET = 32;
 /** A deck's structure below its road surface (slab and girders, m): a canopy must stay under this. */
 const DECK_DEPTH = 2.5;
 
+/** Freeway classes no crown may overhang at its own level: their jersey walls and fill-raised ramps stand at the roadway's edge. */
+const CROWN_FREE = /^(motorway|motorway_link)$/;
+
 /**
  * Probe for trees under bridge decks. The street index skips bridges, so without this a tree on the
  * bank under a low approach (the Aurora Bridge over the Fremont Troll) grows up through the deck.
- * Returns whether a deck passes within `reach` of the deck's edge over (x, z), below `y + top`.
+ * Freeways and their ramps count at grade too: a fir by a ramp raised on fill or walled off would
+ * reach over the wall into the lanes. Returns whether a deck (or freeway) passes within `reach` of
+ * its edge over (x, z), below `y + top`.
  */
 function deckOverhead(roads: Road[]) {
   type Seg = { ax: number; az: number; bx: number; bz: number; ha: number; hb: number; half: number };
@@ -2354,7 +2401,7 @@ function deckOverhead(roads: Road[]) {
   const key = (c: number, r: number) => c * 65536 + r;
   const PAD = 7;
   for (const road of roads) {
-    if (!road.bridge || road.heights.length !== road.pts.length) continue;
+    if (!(road.bridge || CROWN_FREE.test(road.way.tags.highway ?? '')) || road.heights.length !== road.pts.length) continue;
     const half = road.width / 2;
     for (let i = 1; i < road.pts.length; i++) {
       const [ax, az] = road.pts[i - 1];
