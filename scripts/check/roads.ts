@@ -75,6 +75,8 @@ const EDGE_KEEP = 0.3;
 /** Rays start this far above the expected surface and reach this far below it (m); see Prober.surface. */
 const RAY_UP = 1.0;
 const RAY_DOWN = 2.0;
+/** A hint carried this many metres from its point may be off by this grade times that distance. */
+const HINT_GRADE = 0.15;
 
 type Kind = 'step' | 'launch' | 'dip' | 'obstruction' | 'hole';
 const KINDS: Kind[] = ['step', 'launch', 'dip', 'obstruction', 'hole'];
@@ -109,6 +111,8 @@ interface Path {
   z: Float64Array;
   h: Float64Array;
   s: Float64Array;
+  /** Arc lengths of the points with a hint of their own (ascending). */
+  known: number[];
   s0: number;
   s1: number;
 }
@@ -192,6 +196,8 @@ function pathOf(road: Road, ends: ReturnType<typeof continuations>): Path {
     [x[i], z[i], h[i]] = all[i];
     if (i) s[i] = s[i - 1] + Math.hypot(x[i] - x[i - 1], z[i] - z[i - 1]);
   }
+  const known: number[] = [];
+  for (let i = 0; i < m; i++) if (!Number.isNaN(h[i])) known.push(s[i]);
   // Hints between known points follow the arc length; past the last known one they hold.
   let last = -1;
   for (let i = 0; i < m; i++) {
@@ -201,15 +207,15 @@ function pathOf(road: Road, ends: ReturnType<typeof continuations>): Path {
     last = i;
   }
   if (last >= 0) for (let k = last + 1; k < m; k++) h[k] = h[last];
-  return { x, z, h, s, s0: s[before.length], s1: s[before.length + n - 1] };
+  return { x, z, h, s, known, s0: s[before.length], s1: s[before.length + n - 1] };
 }
 
-/** The path resampled every STEP m: centre, unit tangent, height hint. */
+/** The path resampled every STEP m: centre, unit tangent, height hint and how far it may be off (m). */
 function resample(p: Path) {
   const total = p.s[p.s.length - 1];
   const count = Math.floor(total / STEP) + 1;
   const cx = new Float64Array(count), cz = new Float64Array(count), hint = new Float64Array(count);
-  const tx = new Float64Array(count), tz = new Float64Array(count), along = new Float64Array(count);
+  const tx = new Float64Array(count), tz = new Float64Array(count), along = new Float64Array(count), slack = new Float64Array(count);
   const at = (d: number, out: Float64Array, k: number, field: 'x' | 'z' | 'h') => {
     // Binary search the segment holding arc length d.
     let lo = 0, hi = p.s.length - 1;
@@ -228,6 +234,15 @@ function resample(p: Path) {
     at(d, cx, k, 'x');
     at(d, cz, k, 'z');
     at(d, hint, k, 'h');
+    // A hint carried from a point far away may be off by the grade over that distance.
+    let lo = 0, hi = p.known.length - 1, near = Infinity;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      near = Math.min(near, Math.abs(p.known[mid] - d));
+      if (p.known[mid] < d) lo = mid + 1;
+      else hi = mid - 1;
+    }
+    slack[k] = HINT_GRADE * near;
     // Tangent over ±1.5 m: offset tracks round a corner instead of jumping across its vertex.
     at(Math.max(0, d - 1.5), ax, 0, 'x');
     at(Math.max(0, d - 1.5), az, 0, 'z');
@@ -237,7 +252,7 @@ function resample(p: Path) {
     tx[k] = (bx[0] - ax[0]) / l;
     tz[k] = (bz[0] - az[0]) / l;
   }
-  return { count, cx, cz, tx, tz, hint, along };
+  return { count, cx, cz, tx, tz, hint, slack, along };
 }
 type Samples = ReturnType<typeof resample>;
 
@@ -278,13 +293,21 @@ class Prober {
 
   /**
    * The road surface: the first face going down from RAY_UP above the higher of the track's own
-   * continuation and the build's height there, to RAY_DOWN below the lower. Starting above the
-   * build's height keeps the ray out of a deck slab the track might otherwise follow the underside
-   * of (I-5's decks are 1.3 m thick); NaN where nothing is in reach.
+   * continuation (`expect`, NaN when it has none) and the build's height there (`hint`, off by up
+   * to `slack`), to RAY_DOWN below the lower. Starting above the build's height keeps the ray out
+   * of a deck slab the track might otherwise follow the underside of (I-5's decks are 1.3 m
+   * thick); a hint carried from far away only widens the search downward while the track has a
+   * continuation, so it cannot lift the ray onto a deck overhead. NaN where nothing is in reach.
    */
-  surface(x: number, z: number, expect: number, hint: number): number {
-    const top = (Number.isNaN(hint) ? expect : Math.max(expect, hint)) + RAY_UP;
-    const bottom = (Number.isNaN(hint) ? expect : Math.min(expect, hint)) - RAY_DOWN;
+  surface(x: number, z: number, expect: number, hint: number, slack: number): number {
+    let top: number, bottom: number;
+    if (Number.isNaN(expect)) {
+      top = hint + RAY_UP + slack;
+      bottom = hint - RAY_DOWN - slack;
+    } else {
+      top = (slack < 1 ? Math.max(expect, hint) : expect) + RAY_UP;
+      bottom = Math.min(expect, hint - slack) - RAY_DOWN;
+    }
     this.rays++;
     this.ray.origin = { x, y: top, z };
     const hit = this.world.castRay(this.ray, top - bottom, true);
@@ -301,17 +324,18 @@ class Prober {
       x[k] = sm.cx[k] - sm.tz[k] * lat;
       z[k] = sm.cz[k] + sm.tx[k] * lat;
       if (k) u[k] = u[k - 1] + Math.hypot(x[k] - x[k - 1], z[k] - z[k - 1]);
-      let expect = sm.hint[k];
+      // The track's own continuation: its last two samples' grade, or after a short gap its last height.
+      let expect = NaN;
       if (k >= 2 && misses === 0 && !Number.isNaN(y[k - 1]) && !Number.isNaN(y[k - 2])) {
         expect = y[k - 1] + Math.max(-0.25, Math.min(0.25, y[k - 1] - y[k - 2]));
       } else if (k >= 1 && misses < 4 && !Number.isNaN(y[k - 1 - misses])) {
         expect = y[k - 1 - misses];
       }
-      if (Number.isNaN(expect)) {
+      if (Number.isNaN(expect) && Number.isNaN(sm.hint[k])) {
         y[k] = NaN;
         continue;
       }
-      y[k] = this.surface(x[k], z[k], expect, sm.hint[k]);
+      y[k] = this.surface(x[k], z[k], expect, sm.hint[k], sm.slack[k]);
       misses = Number.isNaN(y[k]) ? misses + 1 : 0;
     }
     return { y, x, z, u };
@@ -668,8 +692,14 @@ async function scan(dir: string, part: number, parts: number, near?: number[], t
   roads.forEach((road, r) => {
     if (r % parts !== part) return;
     if (near) {
+      // Within reach of any segment (plus the extension onto its neighbours).
       let close = false;
-      for (let i = 0; i < road.pts.length && !close; i += 2) close = Math.hypot(road.pts[i] - near[0], road.pts[i + 1] - near[1]) <= near[2] + 50;
+      const p = road.pts;
+      for (let i = 0; i + 3 < p.length && !close; i += 2) {
+        const dx = p[i + 2] - p[i], dz = p[i + 3] - p[i + 1];
+        const f = Math.max(0, Math.min(1, ((near[0] - p[i]) * dx + (near[1] - p[i + 1]) * dz) / (dx * dx + dz * dz || 1)));
+        close = Math.hypot(p[i] + dx * f - near[0], p[i + 1] + dz * f - near[1]) <= near[2] + EXTEND;
+      }
       if (!close) return;
     }
     const path = pathOf(road, ends);
