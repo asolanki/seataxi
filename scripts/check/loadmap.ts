@@ -233,3 +233,85 @@ export function drivableRoads(map: ShippedMap): MapRoad[] {
   }
   return roads;
 }
+
+/** The core's 2 m terrain (map.json `terrain`), filled from every tile's height crop; NaN off the tiles. */
+export interface TerrainGrid {
+  cols: number;
+  rows: number;
+  cell: number;
+  x0: number;
+  z0: number;
+  /** Heights (m), row-major. */
+  h: Float32Array;
+  /** Bilinear height at (x, z), NaN off the grid or the tiles. */
+  at(x: number, z: number): number;
+}
+
+export function terrainGrid(map: ShippedMap): TerrainGrid {
+  const { cols, rows, cell, x0, z0, y0, yScale } = map.meta.terrain;
+  const h = new Float32Array(cols * rows).fill(NaN);
+  for (const meta of map.meta.tiles.list) {
+    const tile = map.tile(meta);
+    const view = tile.header.heights;
+    if (!view) continue;
+    const q = map.section<Uint16Array>(tile, view);
+    // The crop carries a one-cell halo: its inner cells are the tile's own.
+    const c0 = Math.round((view.x0 - x0) / cell);
+    const r0 = Math.round((view.z0 - z0) / cell);
+    for (let r = 1; r < view.rows - 1; r++) {
+      const gr = r0 + r;
+      if (gr < 0 || gr >= rows) continue;
+      for (let c = 1; c < view.cols - 1; c++) {
+        const gc = c0 + c;
+        if (gc >= 0 && gc < cols) h[gr * cols + gc] = y0 + q[r * view.cols + c] * yScale;
+      }
+    }
+  }
+  return {
+    cols, rows, cell, x0, z0, h,
+    at(x, z) {
+      const fx = (x - x0) / cell;
+      const fz = (z - z0) / cell;
+      const c = Math.floor(fx);
+      const r = Math.floor(fz);
+      if (c < 0 || r < 0 || c >= cols - 1 || r >= rows - 1) return NaN;
+      const tx = fx - c;
+      const tz = fz - r;
+      const i = r * cols + c;
+      return (h[i] * (1 - tx) + h[i + 1] * tx) * (1 - tz) + (h[i + cols] * (1 - tx) + h[i + cols + 1] * tx) * tz;
+    },
+  };
+}
+
+/** One layer of a stream tile (src/streamtiles.ts decodeLayer): world positions, colours, facade attributes, triangles. */
+export interface TileMesh {
+  pos: Float32Array;
+  col: Uint8Array;
+  attr?: Uint16Array;
+  idx: Uint16Array | Uint32Array;
+  /** The simplified triangles a tier draws far away, when the build made them. */
+  lod?: Uint16Array | Uint32Array;
+}
+
+export function tileMesh(map: ShippedMap, tile: MapTile, layer: 'buildings' | 'marks' | 'decks' | 'landmarks'): TileMesh | undefined {
+  type View = { pos: BufferView; col: BufferView; attr?: BufferView; idx: BufferView; lod?: BufferView; min: number[]; scale: number[] };
+  const v = (tile.header.layers as Record<string, View> | undefined)?.[layer];
+  if (!v) return undefined;
+  const q = map.section<Int16Array>(tile, v.pos);
+  const n = q.length / 3;
+  const pos = new Float32Array(n * 3);
+  const [mx, my, mz] = v.min;
+  const [sx, sy, sz] = v.scale;
+  for (let i = 0; i < n; i++) {
+    pos[i * 3] = (q[i] + 32768) * sx + mx;
+    pos[i * 3 + 1] = (q[n + i] + 32768) * sy + my;
+    pos[i * 3 + 2] = (q[2 * n + i] + 32768) * sz + mz;
+  }
+  return {
+    pos,
+    col: viewOf<Uint8Array>(tile.buffer, tile.base, v.col),
+    attr: v.attr ? viewOf<Uint16Array>(tile.buffer, tile.base, v.attr) : undefined,
+    idx: map.section<Uint16Array | Uint32Array>(tile, v.idx),
+    lod: v.lod ? map.section<Uint16Array | Uint32Array>(tile, v.lod) : undefined,
+  };
+}

@@ -1,0 +1,122 @@
+// world:check places: every fare stop reachable on the route graph from every daily-shift start,
+// standing on a drivable road (not a freeway), with a stop of its own, and with something near it
+// that names it where the game's data says there should be: a venue's hand-built look, a curated
+// shop sign, a storefront record's sign.
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { GlyphAtlasMeta } from '../../src/lettering.ts';
+import { DAILY_STARTS } from '../../src/lore.ts';
+import type { Place } from '../../src/routing.ts';
+import { decodeLetterLines, lineText } from './world-buildings.ts';
+import { severityOf, type Finding, type World } from './worldgeo.ts';
+
+export const PLACE_KINDS = ['place-unreachable', 'place-off-road', 'place-on-freeway', 'place-shared', 'place-unmarked'] as const;
+
+/** A stop's node this far outside the nearest drivable roadway (m), or off its surface vertically. */
+const OFF_ROAD_LIMITS = [1, 4, 12];
+/** Freeway classes a rider cannot be waiting on. */
+const FREEWAY = /^motorway(_link)?$/;
+/** What names a place must stand within this of its stop (m): stops snap to a street up to 200 m off. */
+const MARK_REACH = 150;
+const STOREFRONTS = 'scripts/data/storefronts';
+
+/** A recall case's edit to the route graph's hops and the places (both copies the section owns). */
+export interface PlaceEdit {
+  places?(places: Place[]): void;
+  /** Hop targets per node (graph.first/next); return the edited `next`. */
+  hops?(first: Uint32Array, next: Uint32Array): Uint32Array;
+}
+
+/** Alphanumerics only, upper case: how a sign and a name are compared. */
+const fold = (s: string) => s.normalize('NFKD').toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim();
+
+export function checkPlaces(world: World, edit?: PlaceEdit): Finding[] {
+  const { map } = world;
+  const t = map.tables();
+  const g = t.graph;
+  const places = (map.meta.places as Place[]).map((p) => ({ ...p }));
+  edit?.places?.(places);
+  const next = edit?.hops ? edit.hops(g.first, Uint32Array.from(g.next)) : g.next;
+  const found: Finding[] = [];
+  const at = (p: Place) => ({ x: g.pos[p.node * 3], y: g.pos[p.node * 3 + 1], z: g.pos[p.node * 3 + 2] });
+  const focus = world.focus;
+  const inFocus = (p: Place) => !focus || Math.hypot(at(p).x - focus.x, at(p).z - focus.z) <= focus.r;
+
+  // ---- reachable from every daily start, on the graph the router searches
+  const byName = new Map(places.map((p) => [p.name, p]));
+  const starts = DAILY_STARTS.map((s) => byName.get(s.place)).filter((p): p is Place => !!p);
+  const missed = new Map<Place, string[]>();
+  for (const s of starts) {
+    const seen = new Uint8Array(g.count);
+    const queue = [s.node];
+    seen[s.node] = 1;
+    for (let i = 0; i < queue.length; i++) {
+      const a = queue[i];
+      for (let e = g.first[a]; e < g.first[a + 1]; e++) if (!seen[next[e]]) { seen[next[e]] = 1; queue.push(next[e]); }
+    }
+    for (const p of places) if (!seen[p.node]) missed.set(p, [...(missed.get(p) ?? []), s.name]);
+  }
+  for (const [p, from] of missed) {
+    if (!inFocus(p)) continue;
+    const { x, y, z } = at(p);
+    const share = from.length / starts.length;
+    found.push({ section: 'places', kind: 'place-unreachable', severity: share >= 1 ? 'severe' : share >= 0.5 ? 'major' : 'minor', name: p.name, x, y, z, value: from.length, unit: 'starts', detail: `no route from ${from.length} of ${starts.length} daily starts (${from.slice(0, 3).join(', ')}${from.length > 3 ? ', …' : ''})` });
+  }
+
+  // ---- on a drivable road at its level; not on a freeway
+  for (const p of places) {
+    if (!inFocus(p)) continue;
+    const { x, y, z } = at(p);
+    let off = Infinity, road = '', freeway = '';
+    for (const hit of world.roads.near(x, z, (l) => l.half + 8)) {
+      const dy = Number.isNaN(hit.y) ? 0 : Math.abs(hit.y - y);
+      const d = Math.max(0, hit.d - hit.line.half) + dy;
+      if (d < off) { off = d; road = hit.line.name || hit.line.kind; }
+      if (d < 0.5 && FREEWAY.test(hit.line.kind) && hit.d < hit.line.half) freeway = hit.line.name || hit.line.kind;
+    }
+    const sev = severityOf(off, OFF_ROAD_LIMITS);
+    if (sev) found.push({ section: 'places', kind: 'place-off-road', severity: sev, name: p.name, x, y, z, value: Number.isFinite(off) ? off : 99, unit: 'm', detail: Number.isFinite(off) ? `stop is ${off.toFixed(1)} m off the roadway of ${road}` : 'no drivable road within 8 m of its stop' });
+    if (freeway) found.push({ section: 'places', kind: 'place-on-freeway', severity: 'major', name: p.name, x, y, z, value: 1, unit: '', detail: `the rider waits on ${freeway}` });
+  }
+
+  // ---- one stop per place
+  const byNode = new Map<number, Place[]>();
+  for (const p of places) byNode.set(p.node, [...(byNode.get(p.node) ?? []), p]);
+  for (const list of byNode.values()) {
+    if (list.length < 2 || !inFocus(list[0])) continue;
+    const { x, y, z } = at(list[0]);
+    found.push({ section: 'places', kind: 'place-shared', severity: 'major', name: list.map((p) => p.name).join(' / '), x, y, z, value: list.length, unit: 'places', detail: `${list.length} places share one stop` });
+  }
+
+  // ---- named where the data says it is named: a storefront record's sign lines, read off the tiles' lettering
+  const claims = new Map<string, string[]>();
+  for (const file of readdirSync(STOREFRONTS).filter((f) => f.endsWith('.json'))) {
+    const zone = JSON.parse(readFileSync(join(STOREFRONTS, file), 'utf8')) as { records: Record<string, { name?: string; signs?: { lines?: { text: string }[]; art?: unknown; artFrom?: unknown }[] }> };
+    for (const r of Object.values(zone.records)) {
+      if (!r.name || !r.signs?.length) continue;
+      const texts = r.signs.flatMap((s) => (s.lines ?? []).map((l) => fold(l.text))).filter((s) => s.length >= 3);
+      // A traced-art board names it by its picture: any lettering or art quad nearby will do.
+      if (r.signs.some((s) => s.art || s.artFrom)) texts.push('');
+      if (texts.length) claims.set(fold(r.name), texts);
+    }
+  }
+  const glyphs = map.meta.glyphs as GlyphAtlasMeta;
+  const lettering: { x: number; z: number; text: string }[] = [];
+  for (const meta of map.meta.tiles.list) {
+    const tile = map.tile(meta);
+    for (const l of decodeLetterLines(tile)) lettering.push({ x: l.x, z: l.z, text: fold(lineText(glyphs, l)) });
+    const mesh = world.mesh(tile, 'buildings');
+    if (!mesh?.attr) continue;
+    // Traced-art and board quads: Facade.Lettering in the building mesh.
+    for (let v = 0; v < mesh.pos.length / 3; v += 4) if ((mesh.attr[v * 4 + 3] & 15) === 13) lettering.push({ x: mesh.pos[v * 3], z: mesh.pos[v * 3 + 2], text: '' });
+  }
+  for (const p of places) {
+    const texts = claims.get(fold(p.name));
+    if (!texts || !inFocus(p)) continue;
+    const { x, y, z } = at(p);
+    const near = lettering.filter((l) => Math.hypot(l.x - x, l.z - z) <= MARK_REACH);
+    const named = near.some((l) => texts.some((s) => (s === '' ? true : l.text.includes(s) || (l.text.length >= 3 && s.includes(l.text)))));
+    if (!named) found.push({ section: 'places', kind: 'place-unmarked', severity: near.length ? 'minor' : 'major', name: p.name, x, y, z, value: near.length, unit: 'signs', detail: `its storefront record's sign (${texts.filter(Boolean).slice(0, 2).join(' / ') || 'traced art'}) is not lettered within ${MARK_REACH} m of the stop` });
+  }
+  return found;
+}

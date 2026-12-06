@@ -32,6 +32,7 @@ import type { Sitters } from '../../src/sitters';
 import type { StreetLife } from '../../src/streetlife';
 import type { Traffic } from '../../src/traffic';
 import { FREE_DRIVE_WEATHER, type Weather } from '../../src/weather';
+import { SPOTS, spotStart } from './spots';
 
 /** What the benchmark reads from `window.__game` (main.ts, dev builds only). */
 interface Game {
@@ -52,25 +53,6 @@ interface Game {
   setTimeOfDay(n: number): void;
   restartClock(t: number): void;
 }
-
-/** A scripted drive: the street route between two places, entered `skip` metres in. */
-export interface Spot {
-  from: string;
-  to: string;
-  /** Metres along the route where the taxi starts, or 'freeway' for the first freeway node. */
-  skip: number | 'freeway';
-  /** Cruising speed (m/s); corners slow it further. */
-  vmax: number;
-}
-
-export const SPOTS: Record<string, Spot> = {
-  // Pike and Pine from 1st Ave to 9th: Westlake, the shopping core, the densest crowds.
-  downtown: { from: 'The Showbox', to: 'Paramount Theatre', skip: 0, vmax: 13 },
-  // I-5 north from the Mercer exit area: freeway traffic at speed.
-  freeway: { from: 'Pioneer Square Station', to: 'Gas Works Park', skip: 'freeway', vmax: 27 },
-  // Broadway to Volunteer Park: residential streets, tiles streaming in ahead.
-  capitol: { from: 'Capitol Hill Station', to: 'Volunteer Park', skip: 0, vmax: 14 },
-};
 
 const STEP = 1 / 60;
 /** Free-drive crowd and traffic (main.ts: the boot crowd and FREE_TRAFFIC_MIX), at noon. */
@@ -370,15 +352,7 @@ function place(name: string) {
   const node = (place: string) => game.map.meta.places.find((p) => p.name === place)!.node;
   const graph = game.router.graph;
   const ids = game.router.route(node(spot.from), node(spot.to));
-  let first = 0;
-  if (spot.skip === 'freeway') first = Math.max(0, ids.findIndex((id) => graph.speed[id] > 22));
-  else {
-    let s = 0;
-    while (first < ids.length - 2 && s < spot.skip) {
-      s += Math.hypot(graph.pos[ids[first + 1] * 3] - graph.pos[ids[first] * 3], graph.pos[ids[first + 1] * 3 + 2] - graph.pos[ids[first] * 3 + 2]);
-      first++;
-    }
-  }
+  const first = spotStart(graph, ids, spot);
   path = ids.slice(first).map((id) => [graph.pos[id * 3], graph.pos[id * 3 + 2]]);
   spotName = name;
   pose(ids[first]);
