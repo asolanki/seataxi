@@ -1,10 +1,13 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
-import { NIGHT } from './materials';
+import { NIGHT, bindGlyphAtlas } from './materials';
+import type { GlyphAtlasMeta } from './lettering';
+import type { CampMap } from './encampments';
+import { Scenery } from './scenery';
 import type { Neighborhood } from './streets';
 import { createWater, type Water } from './water';
-import { createFarField } from './farfield';
-import { createRegion, type RegionMeta } from './highways';
+import { createFarField, farStandIns } from './farfield';
+import { createRegion, regionStandIns, type RegionMeta } from './highways';
 import { meshDecoderReady, type PackedLayerMeta } from './meshpack';
 import {
   decodeStreamTile, RESIDENT_RADIUS, StreamWorld, tileDistance,
@@ -18,10 +21,11 @@ import type { VectorChunksMeta } from './minimap';
 
 /**
  * The packed map index. Everything that grows with the map's area streams: the core city's
- * geometry, its 2 m terrain and rasters and its props as 500 m tiles (streamtiles.ts), the
- * streets and the local route graph as 2 km districts (districts.ts). The first drive carries
- * only the whole-map overview rasters, the route backbone and this index; the maps' vector data
- * (vector/<id>.bin) and the street-sign atlases (signs/<id>.bin) stream per district as well.
+ * geometry, its 2 m terrain and rasters, its props and the scenery placed in it as 500 m tiles
+ * (streamtiles.ts), the streets and the local route graph as 2 km districts (districts.ts). The
+ * first drive carries only the whole-map overview rasters, the route backbone and this index; the
+ * maps' vector data (vector/<id>.bin) and the street-sign atlases (signs/<id>.bin) stream per
+ * district as well.
  */
 export interface MapMeta {
   /** The full 2 m grid the core was built on; heights are `y0 + u16 * yScale`. */
@@ -66,11 +70,29 @@ export interface MapMeta {
    * `assemble`). Absent on a whole-map build.
    */
   farHoles?: { x0: number; z0: number; x1: number; z1: number }[];
+  /** Where each character sits in the storefront glyph atlas, public/map/glyphs.bin (scripts/lib/glyphatlas.ts). */
+  glyphs: GlyphAtlasMeta;
+  /** Sidewalk spots where someone may be sitting or lying: 8 floats each (scripts/lib/sitters.ts, src/sitters.ts). */
+  sitters: number[];
+  /** The encampment sites in each sweep state (scripts/lib/encampments.ts). */
+  encampments: CampMap;
+  /** Fare stops: a route node, and the node a waiting rider faces. */
   places: Place[];
   neighborhoods: Neighborhood[];
   /** Monorail beam tops (x, y, z per point), one polyline per track. */
   monorail: number[][];
+  /** The Dick's Drive-Ins (scripts/lib/dicks.ts): absent from maps built before them. */
+  dicks?: DicksSite[];
   attribution: string;
+}
+
+/** A Dick's place: its parking lots and the lines at its order windows, world metres. */
+export interface DicksSite {
+  place: string;
+  /** Lot outlines as flat [x, z, x, z, ...] rings. */
+  lots: number[][];
+  /** One line per window: [headX, headZ, tailX, tailZ], head at the glass. */
+  queues: number[][];
 }
 
 /** The decoded overview rasters. Geometry, 2 m rasters and props arrive with the stream tiles. */
@@ -111,18 +133,24 @@ export interface WorldBudget {
   /** Far-field reach (m) of the house tier and the block tier. */
   houseRange: number;
   blockRange: number;
+  /** The angle (rad, about a pixel) the far field's and the stream tiles' simplified meshes may stray by; 0 draws them in full everywhere. */
+  farLodAngle: number;
+  /** Terrain chunks switch to their two coarsest levels at the build's distances times this. */
+  terrainLodScale: number;
   /** How far from the taxi (m) trees and street furniture still cast shadows. */
   propShadowRange: number;
 }
 
 export interface MapRuntime {
   water: Water;
-  /** Hide small props far from the camera and stream the core tiles; call once per frame. */
-  updateProps(camera: THREE.Vector3): void;
+  /** Hide small props far from or out of view of the camera and stream the core tiles; call once per frame, after the camera's last change. */
+  updateProps(camera: THREE.Camera): void;
   /** 0 = day, 1 = night: lit windows and street lamps. */
   setNight(n: number): void;
   /** Whole-map coarse heights (see MapData); the 2 m building footprints ride in the tiles (`terrain.footprintAt`). */
   heights: Float32Array;
+  /** Stand-ins for the deferred region's and far field's materials, for the loading screen's shader warm-up. */
+  standIns(): THREE.Object3D[];
   /**
    * Terrain heights for traffic, people and camps: 2 m detail where a tile is resident, else the
    * 8 m coarse grid. `grid` carries the full-resolution bounds.
@@ -144,7 +172,7 @@ export interface MapRuntime {
   streamStats(): StreamStats;
   /** True when every tile overlapping (x, z) is in the world, colliders included. */
   readyAt(x: number, z: number): boolean;
-  /** Resolve when every tile within `radius` of (x, z) is resident. */
+  /** Resolve when every tile within `radius` of (x, z) is resident; it waits, it does not move the stream there. */
   waitForArea(x: number, z: number, radius?: number): Promise<void>;
   /** Smaller rings, shorter far-field reach and fewer prop shadows for a phone; call before the first frame, or any time. */
   setBudget(budget: WorldBudget): void;
@@ -235,7 +263,7 @@ export async function loadMap(report?: LoadReport): Promise<MapPayload> {
     const buffer = await fetchStreamTile(tile);
     tileLoaded += tile.bytes;
     report?.(Math.min(tileLoaded, tileTotal), tileTotal, 'Bringing in the city');
-    return decodeStreamTile(buffer, tile);
+    return decodeStreamTile(buffer, tile, meta.glyphs);
   }));
   const districtsPromise = Promise.all(spawnDistricts.map(async ({ d, index }) => {
     const buffer = await fetchDistrict(d);
@@ -349,6 +377,7 @@ function decodeHeights(meta: MapMeta, bin: ArrayBuffer): Float32Array {
 /** Expand the packed rasters into the shapes the game code uses. */
 function decodeMap(meta: MapMeta, bin: ArrayBuffer): MapData {
   const ground = unpack2(viewOf<Uint8Array>(bin, meta.buffers.ground), meta.ground.cols * meta.ground.rows);
+  // A copy, so the map.bin buffer is not kept alive by a view into it.
   const shore = viewOf<Uint8Array>(bin, meta.buffers.shore).slice();
   {
     const xs = decodeInt32(bin, meta.lakeRings.x);
@@ -374,9 +403,11 @@ export function buildMap(
 ): MapRuntime {
   // The streamed city owns the terrain chunks (coarse until each tile arrives), the per-tile
   // heightfield colliders, the resident building/deck/landmark tiles and their colliders, and the
-  // street-surface rasters. The spawn ring is already decoded, so the taxi lands on a finished
-  // street before the first frame is drawn.
-  const stream = new StreamWorld(scene, physics, gradient, meta, data.heights, data.ground, fetchStreamTile, meta.spawn, renderer.capabilities.getMaxAnisotropy());
+  // street-surface rasters, and hands each tile's scenery cells to the props. The spawn ring is
+  // already decoded, so the taxi lands on a finished street before the first frame is drawn.
+  const props = new Scenery(gradient);
+  scene.add(props.group);
+  const stream = new StreamWorld(scene, physics, gradient, meta, data.heights, data.ground, fetchStreamTile, meta.spawn, renderer.capabilities.getMaxAnisotropy(), props);
   stream.addInitial(tiles);
   // The caller keeps the payload alive; let the spawn ring's decoded arrays go.
   tiles.length = 0;
@@ -393,11 +424,13 @@ export function buildMap(
   if (water.lake) scene.add(water.lake);
   // Street signs are built per stream tile; their blades sample their district's atlas, fetched
   // with the first tile of the district that builds signs and freed with the last.
-  stream.props.setSignSource((id) => fetchPacked(`/map/signs/${id}.bin.gz`, `/map/signs/${id}.bin`));
+  stream.signs.setSource((id) => fetchPacked(`/map/signs/${id}.bin.gz`, `/map/signs/${id}.bin`));
+  // Shop sign lettering: cut away until the glyph atlas (about 110 KB gzip) arrives.
+  bindGlyphAtlas(meta.glyphs, fetchPacked('/map/glyphs.bin.gz', '/map/glyphs.bin'), renderer.capabilities.getMaxAnisotropy());
   performance.mark('seataxi-scene-ready');
 
   // Low-detail land and building masses around the playable map arrive after the first frame.
-  const far: { group: THREE.Group; update(camera: THREE.Vector3): void; setRanges?(house: number, block: number): void }[] = [];
+  const far: { group: THREE.Group; update(camera: THREE.Vector3): void; setRanges?(house: number, block: number, lodAngle: number): void }[] = [];
   let budget: WorldBudget | null = null;
   let farLoad: Promise<void> | null = null;
   const deferMs = () => budget?.deferMs ?? 10;
@@ -405,9 +438,10 @@ export function buildMap(
     if (!meta.far && !meta.region) return Promise.resolve();
     farLoad ??= (async () => {
       // The far field is 10 MB of wire and would starve the core tiles, whose colliders the taxi
-      // needs. Let the near ring settle first, then fetch the deferred worlds.
+      // needs. Let the near ring settle first, wherever the taxi is by then (it may have been moved
+      // off the spawn), then fetch the deferred worlds.
       try {
-        await stream.waitForArea(meta.spawn.x, meta.spawn.z);
+        await stream.settled();
       } catch {
         // A failed wait only delays the far field; it must never block the core city.
       }
@@ -440,7 +474,7 @@ export function buildMap(
           for (const layer of meta.far) {
             const part = createFarField(layer, bin, gradient, meta.farHoles ?? []);
             scene.add(part.group);
-            if (budget) part.setRanges(budget.houseRange, budget.blockRange);
+            if (budget) part.setRanges(budget.houseRange, budget.blockRange, budget.farLodAngle);
             far.push(part);
             await runSliced(part.steps, deferMs);
           }
@@ -453,28 +487,34 @@ export function buildMap(
     })();
     return farLoad;
   };
-  const updateProps = (camera: THREE.Vector3) => {
-    for (const part of far) part.update(camera);
-    stream.update(camera);
+  const updateProps = (camera: THREE.Camera) => {
+    props.update(camera);
+    for (const part of far) part.update(camera.position);
+    stream.update(camera.position);
   };
   const setNight = (n: number) => {
     NIGHT.value = n;
-    stream.props.setNight(n);
+    props.setNight(n);
   };
   const setBudget = (next: WorldBudget) => {
     budget = next;
-    stream.setBudget(next.loadRadius, next.unloadRadius, next.decodeMs, next.blockRange);
+    stream.setBudget(next.loadRadius, next.unloadRadius, next.decodeMs, next.blockRange, next.terrainLodScale, next.farLodAngle);
     // Districts carry streets for traffic (freeway cars reach ~820 m) and the local route graph;
     // they scale with the tile rings (desktop 1200 / 2000 m).
     districtStore.setBudget(next.loadRadius / 2, next.unloadRadius * 0.625);
-    stream.props.setShadowRange(next.propShadowRange);
-    for (const part of far) part.setRanges?.(next.houseRange, next.blockRange);
+    props.setShadowRange(next.propShadowRange);
+    stream.signs.setShadowRange(next.propShadowRange);
+    for (const part of far) part.setRanges?.(next.houseRange, next.blockRange, next.farLodAngle);
   };
   return {
     water,
     updateProps,
     setNight,
     heights: data.heights,
+    standIns: () => [
+      ...(meta.region ? regionStandIns(meta.region, gradient, meta.farHoles ?? []) : []),
+      ...(meta.far ? farStandIns(meta.far, gradient, meta.farHoles ?? []) : []),
+    ],
     terrain: stream,
     loadFarField,
     streamHold: (x, z) => stream.streamHold(x, z),

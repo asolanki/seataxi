@@ -27,6 +27,8 @@ export interface MoneyEvent {
   streak?: number;
   /** Share the rider adds to the meter, paid at drop-off. */
   tip?: number;
+  /** What SeaTaxi sold the footage for (never yours): totalled on the detail line. */
+  sold?: number;
   /** Default: in for positive amounts, out for negative. */
   tone?: Tone;
 }
@@ -44,6 +46,7 @@ export interface LedgerRow {
   streakMin: number;
   streakMax: number;
   tip: number;
+  sold: number;
   /** Seconds since the line last changed, and how long it stays after that. */
   age: number;
   hold: number;
@@ -81,6 +84,8 @@ export interface RowView {
 export function rowView(row: LedgerRow): RowView {
   const listed = row.details.length > MAX_DETAILS ? [...row.details.slice(-MAX_DETAILS), '…'] : row.details;
   const detail = [
+    // The satire first: the line is cut to fit, and this part must survive.
+    row.sold >= 0.01 ? `SeaTaxi sold the footage: $${row.sold.toFixed(2)}` : '',
     listed.join(', '),
     ...row.notes,
     row.tip >= 0.01 ? `rider tip +$${row.tip.toFixed(2)} at drop-off` : '',
@@ -110,6 +115,7 @@ export class Ledger {
       row.amount = Math.round((row.amount + e.amount) * 100) / 100;
       row.count++;
       row.tip += e.tip ?? 0;
+      row.sold = Math.round((row.sold + (e.sold ?? 0)) * 100) / 100;
       row.reason = e.reason;
       if (e.detail && !row.details.includes(e.detail)) row.details.push(e.detail);
       for (const n of e.notes ?? []) if (!row.notes.includes(n)) row.notes.push(n);
@@ -127,7 +133,7 @@ export class Ledger {
     const added: LedgerRow = {
       id: this.nextId++, key: e.key, tone, unit, amount: Math.round(e.amount * 100) / 100, count: 1,
       reason: e.reason, details: e.detail ? [e.detail] : [], notes: [...(e.notes ?? [])],
-      streakMin: e.streak ?? 1, streakMax: e.streak ?? 1, tip: e.tip ?? 0, age: 0, hold: HOLD[tone], dirty: true,
+      streakMin: e.streak ?? 1, streakMax: e.streak ?? 1, tip: e.tip ?? 0, sold: e.sold ?? 0, age: 0, hold: HOLD[tone], dirty: true,
     };
     this.rows.unshift(added);
     if (this.rows.length > MAX_ROWS) this.rows.length = MAX_ROWS;

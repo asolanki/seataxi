@@ -364,6 +364,34 @@ export class PostFX {
     }
   }
 
+  /**
+   * Compile the programs a frame draws with before the first one, in parallel where the driver can
+   * (KHR_parallel_shader_compile), so no frame stalls on a link: the scene as it renders into the
+   * post target (hidden things like the rain included), each screen pass into its own target, and
+   * `later`, stand-ins for draws that arrive after the first frame. Resolves when the scene and the
+   * passes are ready; `later` keeps compiling behind the first frames.
+   */
+  warm(scene: THREE.Scene, camera: THREE.Camera, later: THREE.Object3D[]): Promise<unknown> {
+    const r = this.renderer;
+    const ready: Promise<unknown>[] = [];
+    r.setRenderTarget(this.target);
+    ready.push(r.compileAsync(scene, camera));
+    const passes: [THREE.ShaderMaterial, THREE.WebGLRenderTarget | null][] = [
+      [this.aoMat, this.aoRaw], [this.aoBlurMat, this.aoBlur], [this.brightMat, this.bloomA], [this.blurMat, this.bloomB], [this.finalMat, null],
+    ];
+    for (const [material, target] of passes) {
+      this.quad.material = material;
+      r.setRenderTarget(target);
+      ready.push(r.compileAsync(this.screen, this.ortho));
+    }
+    if (later.length) {
+      r.setRenderTarget(this.target);
+      void r.compileAsync(new THREE.Group().add(...later), camera, scene);
+    }
+    r.setRenderTarget(null);
+    return Promise.all(ready);
+  }
+
   setSize(width: number, height: number) {
     const dpr = this.renderer.getPixelRatio();
     this.resize(width * dpr, height * dpr);

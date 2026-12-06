@@ -4,6 +4,22 @@ import { FLAG, InstanceSet, POSE, STREETLIFE_UNIFORMS, blobMesh, humanFarGeometr
 import type { HeightSampler } from './streamtiles';
 import { LIFE_CELL } from './tables';
 
+/**
+ * Someone the taxi met this frame. `pass`: it went by within PASS_GAP of their own path and would
+ * have missed. `jump`: they leapt clear and the taxi would have missed them anyway. `hit`: they
+ * leapt clear of a taxi that would have hit them (the swept body crossed where they were going).
+ */
+export type Encounter = 'pass' | 'jump' | 'hit';
+/**
+ * Where they were when it happened, from the street they walk: a crossing that started at a
+ * corner (`crosswalk`) or mid-block (`jaywalk`), stepping off the kerb into the roadway as the
+ * taxi came (`kerb`: on the sidewalk or plaza when they saw it, in the roadway where it would
+ * have hit them), their sidewalk, a pedestrian or living street (`plaza`), or riding in the
+ * roadway (`road`: scooters and bikes at the road edge).
+ */
+export type Footing = 'crosswalk' | 'jaywalk' | 'kerb' | 'sidewalk' | 'plaza' | 'road';
+export interface PersonEvent { id: number; label: string; event: Encounter; where: Footing }
+
 export interface StreetLifeMix {
   /** Target counts kept alive around the taxi (within ~220 m). */
   pedestrians: number;
@@ -55,6 +71,17 @@ const SPAWN_AHEAD_SHARE = 0.7;
 /** The taxi moving this far in one frame (reset, teleport) refills the city from scratch. */
 const TELEPORT_DISTANCE = 80;
 
+// ---- lines at the Dick's windows ----
+/** People stand this far apart in a line, the first this far from the glass. */
+const QUEUE_SPACING = 0.8;
+const QUEUE_FIRST = 0.45;
+/** Slots per line (one bit each in a 32-bit mask). */
+const QUEUE_MAX = 16;
+/** Share of each line filled at noon; the rest fills in with the night (Dick's is open to 2 AM). */
+const QUEUE_DAY = 0.45;
+/** Line spots filled per frame once the city is populated. */
+const QUEUE_PER_FRAME = 2;
+
 // ---- movement ----
 const SPEED: [number, number][] = [[1.1, 1.55], [5.5, 6.6], [4.5, 5.5], [1.5, 1.7]];
 const JOG_SPEED: [number, number] = [2.7, 3.4];
@@ -78,12 +105,28 @@ const CROSS_FORWARD = 0.25;
 /** Below this |sin| between two segments, a turn is treated as straight on. */
 const PARALLEL = 0.3;
 const MAX_TRIM = 15;
+/**
+ * Jaywalking: on entering a sidewalk segment longer than twice JAYWALK_END, a pedestrian may
+ * cross it mid-block, at least JAYWALK_END from either end.
+ */
+const JAYWALK_CHANCE = 0.04;
+const JAYWALK_END = 12;
 
 // ---- the taxi ----
 const CAR_HALF_WIDTH = 0.95;
 const CAR_HALF_LENGTH = 2.15;
-const CAR_REACH_Y = 2.5;
+/** The taxi's body centre rides this high (m) over the road under its wheels (car.ts: mounts 0.15 m under it, 0.83 m rays, ~0.09 m sag). */
+const CAR_RIDE = 0.9;
+/**
+ * Feet within this (m) of the road under the taxi are on its surface: only there can it reach
+ * them. A street under or over the freeway it drives, or beside it on a bank or down in its cut,
+ * is not; a taxi in the air this high clears their heads.
+ */
+const SAME_SURFACE = 1.2;
 const AGENT_RADIUS = [0.3, 0.45, 0.5, 0.45];
+
+/** Someone whose feet are at height `feet` stands on the surface the taxi (body centre at `carY`) drives on. */
+export const sameSurface = (feet: number, carY: number) => Math.abs(feet + CAR_RIDE - carY) < SAME_SURFACE;
 
 // ---- dodging ----
 const DODGE_MIN_SPEED = 6;
@@ -104,10 +147,16 @@ const DODGE_SNAP = 14;
 const DODGE_RETURN_RATE = 1.8;
 const DODGE_ROLL = 0.45;
 
-// ---- near misses ----
-const NEAR_MISS_SPEED = 8;
-const NEAR_MISS_GAP = 1.5;
-const NEAR_MISS_COOLDOWN = 5;
+// ---- encounters ----
+/** Close passes count from this taxi speed (18 mph, where bounties start). */
+const PASS_SPEED = 8;
+/** A close pass: the gap between the body's side and the person, along their own path (m). */
+const PASS_GAP = 1;
+const PASS_COOLDOWN = 5;
+/** "Would have hit": the body plus the person's radius plus this (m) reaches their path. */
+const HIT_MARGIN = 0.1;
+/** How long after a leap their undodged path is watched for the taxi's body (s). */
+const GHOST_TIME = DODGE_LOOKAHEAD + 0.5;
 
 // ---- palettes (sRGB hex; -1 hides an optional part) ----
 const SKIN = [0xf1c7a5, 0xe0ac86, 0xc68a64, 0x9a6a4a, 0x6e4a33, 0x4a3122];
@@ -166,6 +215,10 @@ class Agent {
   edge = 0;
   onWalk = true;
   crossing = false;
+  /** This crossing started mid-block (jaywalking), not at a corner. */
+  jay = false;
+  /** Distance along the segment where a planned jaywalk starts; -1 for none. */
+  jayAt = -1;
   speed = 0;
   /** Forward speed actually moved this frame. */
   moving = 0;
@@ -197,11 +250,25 @@ class Agent {
   // Path position (no dodge) and drawn position.
   x = 0;
   z = 0;
+  /** Path velocity over the last frame (m/s). */
+  vx = 0;
+  vz = 0;
   px = 0;
   pz = 0;
   py = 0;
   yaw = 0;
   lastMiss = -1e9;
+  // Ghost: where they would have gone had they not leapt, watched for GHOST_TIME after a leap.
+  gx = 0;
+  gz = 0;
+  gvx = 0;
+  gvz = 0;
+  /** Seconds left to watch the ghost; 0 when there is none. */
+  gT = 0;
+  /** The taxi went by within PASS_GAP while the ghost was still being watched. */
+  gPass = false;
+  /** They were off the roadway (sidewalk or plaza) when the leap started. */
+  gKerb = false;
   // Looks: colours are sRGB 0xRRGGBB, the outfit word is packLook (see streetlife-rig.ts).
   phase = 0;
   legAmp = 0;
@@ -214,7 +281,11 @@ class Agent {
   accent = 0;
   outfit = 0;
   frame = 0;
-  readonly miss = { id: 0, label: '' };
+  readonly passEvent: PersonEvent = { id: 0, label: '', event: 'pass', where: 'road' };
+  readonly leapEvent: PersonEvent = { id: 0, label: '', event: 'jump', where: 'road' };
+  /** The window line this agent stands in (-1: none), and its place in it. */
+  queue = -1;
+  slot = 0;
 }
 
 const pick = <T>(list: readonly T[]) => list[Math.floor(Math.random() * list.length)];
@@ -225,16 +296,26 @@ const chance = (p: number) => Math.random() < p;
  * Street life: pedestrians on the sidewalks (daytime lanyards and tourists, or the Capitol Hill
  * night crowd), Lime scooters and cyclists at the road edge, and six-wheeled delivery robots,
  * kept alive in a ring around the taxi. Agents walk the real street polylines at sidewalk or
+<<<<<<< HEAD
  * bike-lane offsets, turn corners onto connected roads, wait at crossings, and comedically leap
  * out of the taxi's way — they can't be hit and have no colliders. Four instanced draws (people,
  * distant people, vehicles, blob shadows); limbs, glances and rain gear are posed in the vertex
  * shader, so the per-agent CPU work is the simulation plus a few float writes. The walking graph
  * and spawn grid are the loaded districts' tables (src/tables.ts, built with the map): an agent
  * keeps its road by global id and leaves with it.
+=======
+ * bike-lane offsets, turn corners onto connected roads, wait at crossings (now and then cross
+ * mid-block), and comedically leap out of the taxi's way — they can't be hit and have no
+ * colliders. Each leap is judged against where they would have gone had they not leapt: see
+ * `encounters`. Near a Dick's, some of the pedestrians stand in line at its windows instead, the
+ * line growing toward 2 AM. Four instanced draws (people, distant people, vehicles, blob
+ * shadows); limbs, glances and rain gear are posed in the vertex shader, so the per-agent CPU
+ * work is the simulation plus a few float writes.
+>>>>>>> origin/main
  */
 export class StreetLife {
-  /** Things the taxi slipped past this frame within the near-miss gap. Reset each update. */
-  readonly nearMisses: { id: number; label: string }[] = [];
+  /** Close passes and resolved leaps this frame (see PersonEvent). Reset each update. */
+  readonly encounters: PersonEvent[] = [];
 
   /** A district left, maybe with roads agents are on: drop those before the next step. */
   private reap = false;
@@ -252,12 +333,40 @@ export class StreetLife {
   private readonly vehicles: InstanceSet;
   private readonly blobs: InstanceSet;
 
+<<<<<<< HEAD
+=======
+  /** Per road: bit `1 << Kind` set when that kind may use it (scripts/lib/tables.ts lifeTables). */
+  private readonly mask: Uint8Array;
+  /** Per road: sidewalk width per side (m). */
+  private readonly sidewalk: Float32Array;
+  /** Per point: the closed sidewalks of the segment it starts, bit 1 its +n side, bit 2 its -n side (LifeTables.walkClosed). */
+  private readonly walkClosed: Uint8Array;
+  /** The window lines: head at the glass, unit direction back along the line, slot count. */
+  private readonly queues: { hx: number; hz: number; dx: number; dz: number; slots: number }[];
+  /** Per line, a bit per occupied slot. */
+  private readonly queueTaken: Uint32Array;
+
+>>>>>>> origin/main
   constructor(
     scene: THREE.Scene,
     private readonly districts: Districts,
     private readonly terrain: HeightSampler,
     gradient: THREE.Texture,
+    /** Lines at order windows, [headX, headZ, tailX, tailZ] each (the map's Dick's sites). */
+    queues: readonly number[][] = [],
   ) {
+<<<<<<< HEAD
+=======
+    this.mask = tables.mask;
+    this.sidewalk = tables.sidewalk;
+    this.walkClosed = tables.walkClosed;
+    this.queues = queues.map(([hx, hz, tx, tz]) => {
+      const len = Math.hypot(tx - hx, tz - hz) || 1;
+      return { hx, hz, dx: (tx - hx) / len, dz: (tz - hz) / len, slots: Math.min(QUEUE_MAX, Math.floor((len - QUEUE_FIRST) / QUEUE_SPACING) + 1) };
+    });
+    this.queueTaken = new Uint32Array(this.queues.length);
+
+>>>>>>> origin/main
     this.pools = CAPACITY.map((cap) => Array.from({ length: cap }, () => new Agent()));
     districts.onChange((_, attached) => {
       if (!attached) this.reap = true;
@@ -280,13 +389,20 @@ export class StreetLife {
 
   update(dt: number, car: CarState, time: number) {
     dt = Math.min(dt, 0.1);
+<<<<<<< HEAD
     if (this.reap) this.reapDead();
     this.nearMisses.length = 0;
+=======
+    this.encounters.length = 0;
+>>>>>>> origin/main
     const cp = car.position;
     const fresh = !this.hasCar || Math.hypot(cp.x - this.lastCar.x, cp.z - this.lastCar.z) > TELEPORT_DISTANCE;
     this.hasCar = true;
     this.lastCar.copy(cp);
-    if (fresh) this.live.fill(0);
+    if (fresh) {
+      this.live.fill(0);
+      this.queueTaken.fill(0);
+    }
 
     for (let k = 0; k < 4; k++) {
       const pool = this.pools[k];
@@ -296,6 +412,7 @@ export class StreetLife {
         if ((a.x - cp.x) ** 2 + (a.z - cp.z) ** 2 > DESPAWN_RADIUS * DESPAWN_RADIUS) this.despawn(k, i);
       }
       if (this.live[k] > this.target[k]) this.despawn(k, this.farthest(k, cp));
+      if (k === Kind.Ped) this.fillQueues(cp, fresh);
       const budget = fresh ? this.target[k] : SPAWN_PER_FRAME;
       for (let s = 0; s < budget && this.live[k] < this.target[k]; s++) {
         if (!this.spawn(k as Kind, car, fresh ? INITIAL_MIN_RADIUS : SPAWN_MIN_RADIUS)) break;
@@ -312,7 +429,7 @@ export class StreetLife {
       const pool = this.pools[k];
       for (let i = 0; i < this.live[k]; i++) {
         const a = pool[i];
-        this.step(a, dt);
+        if (a.queue < 0) this.step(a, dt);
         this.react(a, dt, car, speed, time);
         this.animate(a, dt);
         const hop = a.hopT < 1 ? 4 * DODGE_HOP * a.hopT * (1 - a.hopT) : 0;
@@ -363,8 +480,47 @@ export class StreetLife {
     const pool = this.pools[kind];
     const last = --this.live[kind];
     const a = pool[i];
+    if (a.queue >= 0) this.queueTaken[a.queue] &= ~(1 << a.slot);
+    a.queue = -1;
     pool[i] = pool[last];
     pool[last] = a;
+  }
+
+  /**
+   * Keep the lines at the Dick's windows near the taxi stood up: longer the later it gets, at
+   * night in the late crowd's clothes. They count against the pedestrian target like anyone else.
+   */
+  private fillQueues(cp: THREE.Vector3, fresh: boolean) {
+    const pool = this.pools[Kind.Ped];
+    const share = QUEUE_DAY + (1 - QUEUE_DAY) * this.night;
+    let budget = fresh ? Infinity : QUEUE_PER_FRAME;
+    for (let q = 0; q < this.queues.length && budget > 0; q++) {
+      const line = this.queues[q];
+      if ((line.hx - cp.x) ** 2 + (line.hz - cp.z) ** 2 > KEEP_RADIUS * KEEP_RADIUS) continue;
+      const want = Math.round(line.slots * share);
+      for (let s = 0; s < want && budget > 0 && this.live[Kind.Ped] < this.target[Kind.Ped]; s++) {
+        if (this.queueTaken[q] & (1 << s)) continue;
+        const a = pool[this.live[Kind.Ped]++];
+        const along = QUEUE_FIRST + s * QUEUE_SPACING;
+        const sway = (Math.random() - 0.5) * 0.3;
+        a.kind = Kind.Ped;
+        a.onWalk = true;
+        // Facing the window; the walking fields stay idle (step() skips people in line).
+        a.dx = -line.dx;
+        a.dz = -line.dz;
+        a.road = 0;
+        a.lat = 0;
+        a.side = 1;
+        a.moving = 0;
+        this.resetAgent(a, Kind.Ped, line.hx + line.dx * along - line.dz * sway, line.hz + line.dz * along + line.dx * sway);
+        a.speed = 0;
+        a.queue = q;
+        a.slot = s;
+        this.queueTaken[q] |= 1 << s;
+        this.dressPed(a, Math.random() < this.night ? Look.Night : Math.random() < 0.55 ? Look.Tech : Look.Tourist);
+        budget--;
+      }
+    }
   }
 
   private farthest(kind: number, cp: THREE.Vector3) {
@@ -403,13 +559,18 @@ export class StreetLife {
       const road = d!.roadId[local];
       const a = this.pools[kind][this.live[kind]];
       a.kind = kind;
+<<<<<<< HEAD
       a.onWalk = kind === Kind.Ped || kind === Kind.Robot || (kind === Kind.Scooter && Math.random() < SCOOTER_SIDEWALK_SHARE && d!.life.sidewalk[local] > 0);
+=======
+      a.onWalk = kind === Kind.Ped || kind === Kind.Robot || (kind === Kind.Scooter && Math.random() < SCOOTER_SIDEWALK_SHARE && this.sidewalk[road] > 0 && (this.mask[road] & (1 << Kind.Ped)) !== 0);
+>>>>>>> origin/main
       const rider = !a.onWalk;
       const dir = rider && d!.oneway[local] === 1 ? 1 : Math.random() < 0.5 ? 1 : -1;
       const j = seg - d!.start[local];
       this.setSegment(a, road, dir > 0 ? j : j + 1, dir);
       a.s = Math.random() * a.len;
       a.side = rider ? 1 : Math.random() < 0.5 ? 1 : -1;
+      if (!rider && this.closedSide(road, a.i0, dir, a.side)) a.side = -a.side;
       a.edge = kind === Kind.Robot ? ROBOT_EDGE : Math.random();
       a.lat = a.side * this.latMagnitude(a, road);
       const x = a.ax + a.dx * a.s - a.dz * a.lat;
@@ -424,21 +585,25 @@ export class StreetLife {
     return false;
   }
 
-  private initAgent(a: Agent, kind: Kind, x: number, z: number) {
+  /** The state every fresh agent starts from, standing at (x, z) along its heading (dx, dz). */
+  private resetAgent(a: Agent, kind: Kind, x: number, z: number) {
     a.id = this.nextId++;
     a.rng = (Math.random() * 0x7fffffff) | 0;
     a.speed = range(SPEED[kind]);
     a.wait = 0;
-    a.crossing = false;
+    this.resetEncounters(a, kind);
     a.corrX = a.corrZ = a.offX = a.offZ = a.tgtX = a.tgtZ = 0;
     a.leap = a.hold = a.up = a.roll = 0;
     a.hopT = 1;
     a.x = a.px = x;
     a.z = a.pz = z;
     a.yaw = Math.atan2(a.dx, a.dz);
-    a.lastMiss = -1e9;
     a.phase = Math.random() * Math.PI * 2;
-    a.miss.label = LABELS[kind];
+    a.queue = -1;
+  }
+
+  private initAgent(a: Agent, kind: Kind, x: number, z: number) {
+    this.resetAgent(a, kind, x, z);
     this.dress(a, kind);
     this.planNext(a);
     if (kind === Kind.Ped && Math.random() < STANDER_SHARE) {
@@ -464,16 +629,15 @@ export class StreetLife {
       a.id = this.nextId++;
       a.speed = leader.speed;
       a.wait = leader.wait;
-      a.crossing = false;
+      this.resetEncounters(a, Kind.Ped);
       a.corrX = a.corrZ = a.offX = a.offZ = a.tgtX = a.tgtZ = 0;
       a.leap = a.hold = a.up = a.roll = 0;
       a.hopT = 1;
       a.x = a.px = x;
       a.z = a.pz = z;
       a.yaw = leader.yaw;
-      a.lastMiss = -1e9;
+      a.queue = -1;
       a.phase = Math.random() * Math.PI * 2;
-      a.miss.label = LABELS[Kind.Ped];
       this.dressPed(a, leader.look);
       a.speed = leader.speed;
       // Same seed as the leader had before planning: identical choices at every corner.
@@ -489,6 +653,15 @@ export class StreetLife {
       a.nLat = a.nSide * this.latMagnitude(a, a.nRoad);
       this.live[Kind.Ped]++;
     }
+  }
+
+  /** A fresh spawn: not crossing, no ghost, no recent pass. */
+  private resetEncounters(a: Agent, kind: Kind) {
+    a.crossing = a.jay = a.gPass = false;
+    a.jayAt = -1;
+    a.vx = a.vz = a.gT = 0;
+    a.lastMiss = -1e9;
+    a.passEvent.label = a.leapEvent.label = LABELS[kind];
   }
 
   // ---------------------------------------------------------------- looks
@@ -651,6 +824,14 @@ export class StreetLife {
     a.dz = ez / a.len;
   }
 
+  /**
+   * The sidewalk on `side` of travel is closed (freeway shoulder, jersey wall, deck edge, water)
+   * along the segment of `road` from point i0 toward i0 + dir.
+   */
+  private closedSide(road: number, i0: number, dir: number, side: number) {
+    return (this.walkClosed[this.net.start[road] + (dir > 0 ? i0 : i0 - 1)] & (side * dir > 0 ? 1 : 2)) !== 0;
+  }
+
   /** Distance from the centerline for this agent on this road. */
   private latMagnitude(a: Agent, road: number) {
     const half = this.districts.width(road) / 2;
@@ -674,6 +855,7 @@ export class StreetLife {
     let nDir = a.dir;
     let corner = false;
     if (i1 <= 0 || i1 >= n - 1) {
+<<<<<<< HEAD
       // The node at this road end, in the district holding it (none past the loaded districts).
       const selfEnd = i1 <= 0 ? 0 : 1;
       let node = this.walkingNode(a.road, selfEnd);
@@ -686,6 +868,15 @@ export class StreetLife {
           t = there;
         }
       }
+=======
+      const self = a.road * 2 + (i1 <= 0 ? 0 : 1);
+      let node = endNode[self];
+      if (endsFirst[node + 1] - endsFirst[node] < 2 && hop[node] >= 0) node = hop[node];
+      corner = endsFirst[node + 1] - endsFirst[node] >= 3;
+      // Scooters on the sidewalk keep to the streets people walk.
+      const bit = 1 << (a.onWalk && a.kind === Kind.Scooter ? Kind.Ped : a.kind);
+      let total = 0;
+>>>>>>> origin/main
       let chosen = -1;
       let chosenEnd = 0;
       if (t) {
@@ -748,6 +939,7 @@ export class StreetLife {
     };
     const ab = this.scratchA;
     let side2 = 1;
+    let lat2 = mag2;
     let cross = false;
     if (rider) solve(mag2, ab);
     else {
@@ -758,7 +950,14 @@ export class StreetLife {
         ab[0] = this.scratchB[0];
         ab[1] = this.scratchB[1];
       }
+      lat2 = side2 * mag2;
       cross = a.kind === Kind.Ped && corner && this.rand(a) < CROSS_CHANCE;
+      if (this.closedSide(nRoad, nI0, nDir, side2)) {
+        // Nobody walks a closed sidewalk: enter the segment at its kerb and cross to the open side.
+        lat2 = side2 * (this.net.width[nRoad] / 2);
+        solve(lat2, ab);
+        cross = true;
+      } else if (cross && this.closedSide(nRoad, nI0, nDir, -side2)) cross = false;
     }
     let trimA = ab[0];
     let trimB = ab[1];
@@ -766,7 +965,7 @@ export class StreetLife {
     a.nRoad = nRoad;
     a.nI0 = nI0;
     a.nDir = nDir;
-    a.nLat = side2 * mag2;
+    a.nLat = lat2;
     a.nSide = cross ? -side2 : side2;
     a.nCross = cross;
     a.nWait = a.kind === Kind.Ped && corner && this.rand(a) < CORNER_WAIT_CHANCE;
@@ -812,6 +1011,10 @@ export class StreetLife {
       a.corrX += oldX - (a.ax + a.dx * a.s - a.dz * a.lat);
       a.corrZ += oldZ - (a.az + a.dz * a.s + a.dx * a.lat);
       this.planNext(a);
+      a.jay = false;
+      const room = a.switchAt - a.s - 2 * JAYWALK_END;
+      a.jayAt = a.kind === Kind.Ped && !a.crossing && this.sidewalk[a.road] > 0 && !this.closedSide(a.road, a.i0, a.dir, -a.side) && room > 0 && this.rand(a) < JAYWALK_CHANCE
+        ? a.s + JAYWALK_END + this.rand(a) * room : -1;
       if (wait) {
         a.wait = WAIT_TIME[0] + this.rand(a) * (WAIT_TIME[1] - WAIT_TIME[0]);
         break;
@@ -819,14 +1022,25 @@ export class StreetLife {
       a.s += carry;
     }
     if (a.s > a.switchAt) a.s = a.switchAt;
+    if (a.jayAt >= 0 && a.s >= a.jayAt && !dodging && a.wait <= 0) {
+      // Mid-block, straight across to the other sidewalk; the next corner is planned from there.
+      a.jayAt = -1;
+      a.side = -a.side;
+      a.crossing = a.jay = true;
+      this.planNext(a);
+    }
     const decay = Math.exp(-dt * CORR_RATE);
     a.corrX *= decay;
     a.corrZ *= decay;
-    a.x = a.ax + a.dx * a.s - a.dz * a.lat + a.corrX;
-    a.z = a.az + a.dz * a.s + a.dx * a.lat + a.corrZ;
+    const x = a.ax + a.dx * a.s - a.dz * a.lat + a.corrX;
+    const z = a.az + a.dz * a.s + a.dx * a.lat + a.corrZ;
+    a.vx = (x - a.x) / dt;
+    a.vz = (z - a.z) / dt;
+    a.x = x;
+    a.z = z;
   }
 
-  /** Dodge leaps, push-out from the taxi body, and near-miss reports. */
+  /** Dodge leaps, push-out from the taxi body, and the encounters they make (see PersonEvent). */
   private react(a: Agent, dt: number, car: CarState, speed: number, time: number) {
     const cp = car.position;
     const hx = car.heading.x;
@@ -834,7 +1048,7 @@ export class StreetLife {
     const radius = AGENT_RADIUS[a.kind];
     const rx = a.px - cp.x;
     const rz = a.pz - cp.z;
-    const near = rx * rx + rz * rz < DODGE_CHECK_RADIUS * DODGE_CHECK_RADIUS && Math.abs(a.py - cp.y) < CAR_REACH_Y + 1;
+    const near = rx * rx + rz * rz < DODGE_CHECK_RADIUS * DODGE_CHECK_RADIUS && sameSurface(a.py, cp.y);
 
     if (near && speed > DODGE_MIN_SPEED && a.leap <= 0) {
       const vrx = car.velocity.x - a.dx * a.moving;
@@ -853,9 +1067,14 @@ export class StreetLife {
           let sign = Math.abs(lateral) < 0.2 ? Math.sign(-a.dz * a.lat * qx + a.dx * a.lat * qz) || 1 : Math.sign(lateral);
           let leapDist = THREE.MathUtils.clamp(CAR_HALF_WIDTH + DODGE_CLEARANCE + radius - Math.abs(lateral), DODGE_MIN_LEAP, DODGE_MAX_LEAP);
           // Frontage walls stand at the back of the sidewalk: with no room there, dive across the taxi's bow instead.
+          // People in a window line stand in a lot, off any street: they always leap aside.
           const out = Math.sign(a.lat) || 1;
           const outward = (-a.dz * qx + a.dx * qz) * out * sign * leapDist + (-a.dz * a.offX + a.dx * a.offZ) * out;
+<<<<<<< HEAD
           const room = this.districts.width(a.road) / 2 + this.sidewalk(a.road) + DODGE_WALL_SLACK - Math.abs(a.lat);
+=======
+          const room = a.queue >= 0 ? Infinity : this.net.width[a.road] / 2 + this.sidewalk[a.road] + DODGE_WALL_SLACK - Math.abs(a.lat);
+>>>>>>> origin/main
           if (outward > room) {
             sign = -sign;
             leapDist = Math.min(CAR_HALF_WIDTH + DODGE_CLEARANCE + radius + Math.abs(lateral), DODGE_MAX_DIVE);
@@ -869,6 +1088,17 @@ export class StreetLife {
           const localX = Math.cos(a.yaw) * qx * sign - Math.sin(a.yaw) * qz * sign;
           a.roll = -Math.sign(localX || 1) * DODGE_ROLL;
           a.wait = 0;
+          // Watch where they were going from here on: that, not the leap, decides a hit.
+          if (a.gT <= 0) {
+            a.gx = a.x;
+            a.gz = a.z;
+            a.gvx = a.vx;
+            a.gvz = a.vz;
+            a.gPass = false;
+            const from = this.footing(a, a.x, a.z);
+            a.gKerb = from === 'sidewalk' || from === 'plaza';
+          }
+          a.gT = GHOST_TIME;
         }
       }
     }
@@ -892,6 +1122,7 @@ export class StreetLife {
     a.px = a.x + a.offX;
     a.pz = a.z + a.offZ;
     a.py = this.terrain.heightAt(a.px, a.pz);
+    if (a.gT > 0) this.watchGhost(a, dt, car, time);
     if (!near) return;
 
     // Never inside the taxi: push out along the shallower axis, and keep the offset.
@@ -901,7 +1132,7 @@ export class StreetLife {
     const lat = -ox * hz + oz * hx;
     const limX = CAR_HALF_WIDTH + radius;
     const limZ = CAR_HALF_LENGTH + radius;
-    if (Math.abs(lat) < limX && Math.abs(lon) < limZ && Math.abs(a.py - cp.y) < CAR_REACH_Y) {
+    if (Math.abs(lat) < limX && Math.abs(lon) < limZ && sameSurface(a.py, cp.y)) {
       const penX = limX - Math.abs(lat);
       const penZ = limZ - Math.abs(lon);
       let sx: number;
@@ -925,18 +1156,98 @@ export class StreetLife {
       a.py = this.terrain.heightAt(a.px, a.pz);
     }
 
-    // Near miss: measured against where the agent was walking, so the leap is the reward.
-    if (speed > NEAR_MISS_SPEED && time - a.lastMiss > NEAR_MISS_COOLDOWN) {
+    // Close pass: measured against where they were walking, so the leap is the reward. Only on
+    // the roadway (riders, people crossing): a sidewalk or plaza pass is no stunt. `near` holds
+    // them to the taxi's own surface: not a street under or over the freeway it drives.
+    if (speed > PASS_SPEED && time - a.lastMiss > PASS_COOLDOWN) {
       const bx = a.x - cp.x;
       const bz = a.z - cp.z;
       const blon = bx * hx + bz * hz;
-      const blat = -bx * hz + bz * hx;
-      if (Math.abs(blon) < CAR_HALF_LENGTH + radius && Math.abs(blat) - CAR_HALF_WIDTH < NEAR_MISS_GAP) {
+      const gap = Math.abs(-bx * hz + bz * hx) - CAR_HALF_WIDTH - radius;
+      if (Math.abs(blon) < CAR_HALF_LENGTH + radius && gap > HIT_MARGIN && gap < PASS_GAP) {
         a.lastMiss = time;
-        a.miss.id = a.id;
-        this.nearMisses.push(a.miss);
+        const where = this.footing(a, a.x, a.z);
+        if (where !== 'road' && where !== 'crosswalk' && where !== 'jaywalk') return;
+        // While a leap is being judged, the pass waits for the verdict: a hit pays nothing.
+        if (a.gT > 0) a.gPass = true;
+        else this.pushPass(a, where);
       }
     }
+  }
+
+  /**
+   * After a leap: move the ghost (where they would have walked had they not leapt) and test it
+   * against the taxi's body, grown by their radius and HIT_MARGIN. Touching it is a `hit`; the
+   * body getting past it, or GHOST_TIME running out, is a `jump`.
+   */
+  private watchGhost(a: Agent, dt: number, car: CarState, time: number) {
+    const hx = car.heading.x;
+    const hz = car.heading.z;
+    const gx = a.gx - car.position.x;
+    const gz = a.gz - car.position.z;
+    const lon = gx * hx + gz * hz;
+    const lat = -gx * hz + gz * hx;
+    const reach = AGENT_RADIUS[a.kind] + HIT_MARGIN;
+    const hit = Math.abs(lat) < CAR_HALF_WIDTH + reach && Math.abs(lon) < CAR_HALF_LENGTH + reach && sameSurface(a.py, car.position.y);
+    const past = lon < -(CAR_HALF_LENGTH + reach) && car.velocity.x * hx + car.velocity.z * hz > 0;
+    a.gx += a.gvx * dt;
+    a.gz += a.gvz * dt;
+    if (!hit && !past && (a.gT -= dt) > 0) return;
+    const e = a.leapEvent;
+    e.id = a.id;
+    e.event = hit ? 'hit' : 'jump';
+    const where = this.footing(a, a.gx, a.gz);
+    e.where = a.gKerb && (where === 'crosswalk' || where === 'jaywalk') ? 'kerb' : where;
+    this.encounters.push(e);
+    if (hit) a.lastMiss = time;
+    else if (a.gPass) this.pushPass(a, this.footing(a, a.x, a.z));
+    a.gT = 0;
+    a.gPass = false;
+  }
+
+  private pushPass(a: Agent, where: Footing) {
+    const e = a.passEvent;
+    e.id = a.id;
+    e.where = where;
+    this.encounters.push(e);
+  }
+
+  /**
+   * Where (x, z) on this agent's street is. Pedestrian and living streets (no sidewalks) are a
+   * plaza for everyone on them. Otherwise riders are in the roadway. A walker inside their own
+   * street's carriageway is crossing it, at a crosswalk if the crossing began at a corner and
+   * jaywalking if mid-block; beyond it they are on their sidewalk, unless that line has carried
+   * them into another street's carriageway (walking on across a junction: a crosswalk).
+   */
+  private footing(a: Agent, x: number, z: number): Footing {
+    if (this.sidewalk[a.road] <= 0 && this.mask[a.road] & (1 << Kind.Ped)) return a.onWalk && this.inCarriageway(x, z) ? 'crosswalk' : 'plaza';
+    if (!a.onWalk) return 'road';
+    const lat = -(x - a.ax) * a.dz + (z - a.az) * a.dx;
+    if (Math.abs(lat) < this.net.width[a.road] / 2) return a.jay ? 'jaywalk' : 'crosswalk';
+    return this.inCarriageway(x, z) ? 'crosswalk' : 'sidewalk';
+  }
+
+  /** (x, z) is on the carriageway of a street with sidewalks. Only asked when an encounter resolves. */
+  private inCarriageway(x: number, z: number): boolean {
+    const { start, items } = this.tables.grid;
+    const p = this.net.pts;
+    const gx = Math.floor(x / LIFE_CELL), gz = Math.floor(z / LIFE_CELL);
+    for (let cz = -1; cz <= 1; cz++) {
+      for (let cx = -1; cx <= 1; cx++) {
+        const c = this.tables.grid.find(cellKey(gx + cx, gz + cz));
+        if (c < 0) continue;
+        for (let i = start[c]; i < start[c + 1]; i++) {
+          const seg = items[i];
+          const road = this.net.point[seg];
+          if (this.sidewalk[road] <= 0) continue;
+          const j = seg * 2;
+          const vx = p[j + 2] - p[j], vz = p[j + 3] - p[j + 1];
+          const t = THREE.MathUtils.clamp(((x - p[j]) * vx + (z - p[j + 1]) * vz) / (vx * vx + vz * vz || 1), 0, 1);
+          if (Math.hypot(x - p[j] - vx * t, z - p[j + 1] - vz * t) < this.net.width[road] / 2) return true;
+        }
+      }
+    }
+    return false;
   }
 
   private animate(a: Agent, dt: number) {

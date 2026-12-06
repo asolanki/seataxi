@@ -158,6 +158,21 @@
       #app-nav { margin: 8px; padding: 8px 10px 7px; border-radius: 12px; background: #15151a; color: #fff; border-left: 6px solid var(--nav, var(--arcade)); }
       #fare-title { margin: 0; font: 900 17px/1.1 var(--sign-font); }
       #fare-objective { margin: 3px 0 0; font-size: 12px; opacity: 0.85; }
+      /* Licence strikes this shift; the retraining module's countdown while dispatch is paused. */
+      #licence { flex: none; margin: 0 8px 8px; padding: 6px 9px; border-radius: 12px; background: #15151a; color: #fff; }
+      #licence.fresh { animation: buzz 0.28s linear; }
+      .lic-row { display: flex; align-items: center; gap: 6px; font: 900 10px/1 var(--sign-font); letter-spacing: 0.06em; white-space: nowrap; }
+      .lic-row > span { flex: 1; opacity: 0.75; }
+      #licence-strikes { display: flex; gap: 3px; }
+      #licence-strikes i { width: 9px; height: 9px; border-radius: 50%; box-shadow: inset 0 0 0 2px #ff3b3b66; }
+      #licence-strikes i.on { background: #ff3b3b; box-shadow: 0 0 6px #ff3b3b; }
+      #licence-strikes i.warn { box-shadow: inset 0 0 0 2px #ffb02066; }
+      #licence-strikes i.warn.on { background: #ffb020; box-shadow: 0 0 6px #ffb020; }
+      #licence-next { font-style: normal; color: #ff9a8a; }
+      #retraining { position: relative; display: flex; align-items: baseline; gap: 6px; margin-top: 6px; padding: 4px 7px 6px; border-radius: 8px; background: #3a0d12; color: #ffb3a8; overflow: hidden; white-space: nowrap; }
+      #retraining b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; font: 900 10px/1.2 var(--sign-font); letter-spacing: 0.06em; color: #ff5a4a; }
+      #retraining span { flex: none; font: 900 14px/1 var(--led-font); }
+      #retraining i { position: absolute; left: 0; bottom: 0; height: 3px; width: var(--left, 100%); background: #ff3b3b; }
       #app-intro { margin: 0 10px 8px; font-size: 12px; line-height: 1.4; }
       #start-shift { display: block; width: calc(100% - 16px); margin: 0 8px 10px; padding: 11px 8px 9px; font: italic 900 17px/1 var(--arcade-font); color: #08200f; background: #3ddc6b; border: 3px solid #000; border-radius: 12px; box-shadow: 0 4px 0 #000; text-transform: uppercase; }
       #rider-card { margin: 0 8px 8px; display: grid; grid-template-columns: 54px 1fr; gap: 9px; align-items: start; }
@@ -172,10 +187,10 @@
       #heart.stressed { color: #ff2d2d; background: #2a0d12; }
       @keyframes ecg { from { transform: translateX(0); } to { transform: translateX(-40px); } }
       #offers { list-style: none; margin: 0 8px 8px; padding: 0; display: grid; gap: 5px; flex: 0 1 auto; min-height: 0; overflow: auto; }
-      #offers li { position: relative; display: grid; grid-template-columns: 30px 1fr auto; gap: 8px; align-items: center; padding: 6px 8px 8px; border-radius: 10px; background: #fff; box-shadow: inset 4px 0 0 var(--tier); opacity: 0.75; }
+      #offers li { position: relative; display: grid; grid-template-columns: 30px 1fr auto; gap: 8px; align-items: center; padding: 6px 8px 8px; border-radius: 10px; background: #fff; box-shadow: inset 4px 0 0 var(--tier); opacity: 0.62; }
       #offers li > div { min-width: 0; }
       #offers li > div > div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-      #offers li.focus { opacity: 1; box-shadow: inset 4px 0 0 var(--tier), 0 0 0 2px var(--tier); }
+      #offers li.focus { opacity: 1; background: #fffdf3; box-shadow: inset 8px 0 0 var(--tier), 0 0 0 2px var(--tier); }
       #offers li.fresh { animation: notice-in 0.3s ease-out; }
       #offers canvas { width: 30px; height: 30px; border-radius: 50%; }
       #offers b { font-weight: 900; font-size: 13px; }
@@ -185,6 +200,13 @@
       #offers li.focus .bio { display: block; }
       #offers i { position: absolute; left: 8px; right: 8px; bottom: 3px; height: 2px; border-radius: 1px; background: var(--tier); transform-origin: left; }
       #offers li.late i { animation: flicker 0.5s steps(1) infinite; }
+      /* Two or more riders waiting: a header that says Tab (or a tap) picks who the route leads to. */
+      #offers-hint { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin: 0 10px 4px; font: 900 11px/1.2 var(--sign-font); letter-spacing: 0.08em; }
+      #offers-hint[hidden] { display: none; }
+      #offers-hint span { display: none; letter-spacing: 0; font-weight: 800; color: #66666c; }
+      body.touch #offers-hint span { display: inline; }
+      #offers-hint kbd.flash { animation: kbd-flash 0.45s ease-out; }
+      @keyframes kbd-flash { 0% { background: #ffd23f; transform: scale(1.35); } 100% { transform: none; } }
 
       /* Rider speech: a comic bubble pointing at the phone. */
       #bubble { position: absolute; right: calc(16px + 252px + 22px); top: calc(var(--map) - 10px); max-width: 290px; padding: 10px 15px 9px; background: #fff; color: #000; border: 4px solid #000; border-radius: 22px; box-shadow: 0 5px 0 #000; font: italic 800 19px/1.15 var(--arcade-font); transform: rotate(-2deg); }
@@ -556,11 +578,16 @@
         <div class="screen">
           <div class="app-bar"><span class="app">SeaTaxi Driver</span><span id="app-rating"></span><button id="mute" aria-pressed="false" title="Sound">♪</button></div>
           <div id="app-nav"><h2 id="fare-title">Offline</h2><p id="fare-objective"></p></div>
+          <div id="licence" hidden aria-label="Licence strikes this shift">
+            <div class="lic-row"><span>STRIKES</span><b id="licence-strikes"></b><em id="licence-next"></em></div>
+            <div id="retraining" role="status" hidden><b>RETRAINING · DISPATCH PAUSED</b><span id="retraining-text"></span><i></i></div>
+          </div>
           <div id="rider-card" hidden>
             <canvas id="rider-portrait" width="128" height="128"></canvas>
             <div><b id="rider-name"></b><span id="rider-role"></span><p id="rider-bio"></p></div>
             <div id="heart" aria-label="Rider heart rate"><span id="heart-bpm">72 BPM</span><svg viewBox="0 0 120 20" preserveAspectRatio="none"><polyline points="0,11 12,11 16,3 20,18 24,11 40,11 52,11 56,3 60,18 64,11 80,11 92,11 96,3 100,18 104,11 120,11 132,11 136,3 140,18 144,11 160,11" fill="none" stroke="currentColor" stroke-width="2.2" /></svg></div>
           </div>
+          <div id="offers-hint" hidden>NEXT RIDER<kbd>Tab</kbd><span>tap a rider</span></div>
           <ol id="offers" hidden aria-label="Riders waiting (Tab picks the route)"></ol>
           <p id="app-intro">SeaTaxi tells riders this car drives itself. It doesn't: you do, and SeaTaxi buys the footage as training data. Drifts, airtime, close shaves, near misses, the oncoming lane: every risky clip pays a bounty, and faster pays more. Chain them for a streak; a crash ends it. Esc for the price list.</p>
           <button id="start-shift">Go online · Enter</button>
@@ -687,6 +714,7 @@
       <section class="menu-panel" data-panel="credits" data-title="Credits" hidden>
         <p><a href="https://adarshsolanki.com" target="_blank" rel="noopener">built by adarsh solanki</a></p>
         <p>Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a> (ODbL). Elevation: USGS 3D Elevation Program (public domain).</p>
+        <p>Sound: synthesized in your browser with the Web Audio API; no samples.</p>
         <p>SeaTaxi is a parody. Companies mentioned are not involved, and would not approve. No pedestrians were harmed; several were inconvenienced.</p>
       </section>
       <p class="menu-hint">↑ ↓ choose · Enter select · Esc back</p>

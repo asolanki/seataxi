@@ -193,6 +193,15 @@ export interface RenderTier {
   /** How far the far field draws its house tier and its block tier (m); taller buildings and the land keep their reach. */
   houseRange: number;
   blockRange: number;
+  /**
+   * The angle (rad) the far field's simplified ground and horizon, and the stream tiles' simplified
+   * buildings, decks and lane paint, may stray by: about one pixel of this tier's canvas. Past the
+   * distance where their build error subtends it, they replace the full meshes. 0 keeps the full
+   * meshes everywhere.
+   */
+  farLodAngle: number;
+  /** Terrain chunks drop to their 8 m and 16 m grids (coarse chunks: 32 m) at the build's distances times this. */
+  terrainLodScale: number;
   /** How far from the taxi (m) trees and street furniture still cast shadows. */
   propShadowRange: number;
   /** How the resolution governor reads the frame. */
@@ -220,13 +229,14 @@ const PHONE_GOVERNOR: Governor = { gpuBudget: 11, gpuComfort: 7.5, frameBudget: 
 
 export const DESKTOP_TIER: RenderTier = {
   maxPixelRatio: 1.5, msaa: 4, shadowMap: 2048, shadowHalf: 120, shadowMinPart: 0, aoTaps: 12, bloomRounds: 2,
-  loadRadius: 2400, unloadRadius: 3200, decodeMs: 5, deferMs: 10, houseRange: 4500, blockRange: 8000, propShadowRange: 240,
+  loadRadius: 2400, unloadRadius: 3200, decodeMs: 5, deferMs: 10, houseRange: 4500, blockRange: 8000, farLodAngle: 0, terrainLodScale: 1, propShadowRange: 240,
   governor: DESKTOP_GOVERNOR,
 };
 
 export const PHONE_TIER: RenderTier = {
   maxPixelRatio: 1.25, msaa: 2, shadowMap: 1024, shadowHalf: 90, shadowMinPart: 1, aoTaps: 8, bloomRounds: 1,
-  loadRadius: 1700, unloadRadius: 2300, decodeMs: 3, deferMs: 24, houseRange: 2500, blockRange: 5000, propShadowRange: 110,
+  // farLodAngle: one pixel of the 62° view at the tier's 390 × 1.25 = 488 rows.
+  loadRadius: 1700, unloadRadius: 2300, decodeMs: 3, deferMs: 24, houseRange: 2500, blockRange: 5000, farLodAngle: 0.0022, terrainLodScale: 0.75, propShadowRange: 110,
   governor: PHONE_GOVERNOR,
 };
 

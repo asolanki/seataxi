@@ -24,7 +24,7 @@ import {
 const ASPHALT_COLOR = new THREE.Color('#5a6065');
 const FASCIA_COLOR = new THREE.Color('#b9b4aa');
 /** Deck edge depth (m): the fascia band under the asphalt; a published vessel clearance plus this is the deck top. */
-const DECK_FASCIA = 1.3;
+export const DECK_FASCIA = 1.3;
 const PARAPET_COLOR = new THREE.Color('#c8c3b7');
 const PARAPET_TOP = new THREE.Color('#a8a49a');
 /** Low concrete parapet along every deck edge: a bridge is not a ledge to slide off. */
@@ -130,6 +130,11 @@ export interface Road {
   overCover?: boolean;
   /** A deck end (start, end) that cannot land where OSM ends it and is closed by a barricade (layDecks). */
   closed?: [boolean, boolean];
+  /**
+   * Per station, its closed sidewalks (closeSidewalks): bit 1 the +n side, bit 2 the -n side, where
+   * the walk lies on a freeway's shoulder, at a jersey wall or deck edge, or on water. Absent when none.
+   */
+  walkClosed?: Uint8Array;
 }
 
 /** A road's width from its tags; `shoulders: false` leaves out a ramp's shoulders (its carriageway). */
@@ -6101,10 +6106,184 @@ export function buildCoreFreewayBarriers(roads: Road[], freeways: Set<Road>, dec
   };
 }
 
+// ---------- closed sidewalks ----------
+/** Streets people walk (scripts/lib/tables.ts SIDEWALK): the classes whose sides closeSidewalks judges. */
+const FOOT_STREET = /^(primary|secondary|tertiary|unclassified|residential)$/;
+/** The motorway network, besides the I-5/I-90 set (freewayRoads): SR 520, the SR 99 approaches. */
+const MOTORWAY = /^motorway(_link)?$/;
+/** A walker this close (m) past a freeway's or deck's roadway edge is on its shoulder, at its jersey wall or parapet. */
+const WALK_REACH = 1.5;
+/** Ground within this (m) of the freeway surface beside the walk is that freeway's shoulder or pad. */
+const WALK_LEVEL = 1.5;
+/** Ground beside a freeway this far (m) below the walker's own street: the trench or cut it drops into. */
+const WALK_DROP = 1;
+/** A deck this high (m) over the walk is overhead: people walk under it (I-5's colonnade, the viaduct's streets). */
+const WALK_HEADROOM = 4;
+/** The lines a walker keeps (src/streetlife.ts WALK_EDGE_MIN past the curb; the back of the walk less this). */
+const WALK_INNER = 1.7;
+const WALK_BACK = 0.3;
+/** Unwalkable runs shorter than this (m) stay open, unless they reach the road's end (its corner): a sample grazing a ramp's flare. */
+const CLOSED_RUN = 6;
+/** A road shorter than this (m) is a stub (a junction to a bridge's abutment): one blocked station closes its side. */
+const CLOSED_STUB = 12;
+const BLOCKER_CELL = 16;
+/** Ends of two freeways or decks this close (m) join; an end joining none lands on a street (a terminal). */
+const TERMINAL_JOIN = 3;
+/** A walk within the street's own half width and sidewalk plus this (m) of a terminal is its mouth, crossed at grade. */
+const TERMINAL_CLEAR = 4;
+
+type WalkBlock = 'freeway' | 'deck' | 'water';
+
+export interface ClosedSidewalks {
+  /** Sides judged (two per walked street with heights), sides with a closed stretch, by what closed most of it, and their closed length (m). */
+  sides: number;
+  closed: number;
+  by: Record<WalkBlock, number>;
+  length: number;
+  /** Closed stretches, longest first: "name (x, z) +n freeway 62 m". */
+  where: string[];
+}
+
+/**
+ * Where each walked street really has a sidewalk. A walk that runs on a freeway's shoulder or
+ * pad, against its jersey wall or over the cut it drops into, at the edge of (or under a low)
+ * deck, or on water is not one: that stretch of that side is closed (Road.walkClosed) and nobody
+ * walks it (src/streetlife.ts). OSM draws the frontage streets along I-5 a few metres off its
+ * ribbon, so the walk on their freeway side lay on the freeway. Needs the final terrain (where a
+ * walker stands is its height) and every road's final heights. `water(x, z, h)`: ground of
+ * height h at (x, z) is under water.
+ */
+export function closeSidewalks(roads: Road[], terrain: Float32Array, freeways: Set<Road>, water: (x: number, z: number, h: number) => boolean): ClosedSidewalks {
+  interface Seg { x1: number; z1: number; x2: number; z2: number; h1: number; h2: number; half: number; deck: boolean; freeway: boolean; road: Road }
+  const segs: Seg[] = [];
+  const cells = new Map<number, number[]>();
+  const key = (cx: number, cz: number) => (cx + 32768) * 65536 + cz + 32768;
+  const blockers = roads.filter((road) => (road.bridge || freeways.has(road) || MOTORWAY.test(road.way.tags.highway ?? '')) && road.heights.length === road.pts.length);
+  // A blocker's terminals: ends that land on a street rather than on another freeway or deck (a
+  // ramp's foot, a bridge's abutment at a junction). Their mouths are crossed at grade.
+  const ends = blockers.flatMap((road) => [road.pts[0], road.pts[road.pts.length - 1]].map((p) => ({ p, road })));
+  const terminals = new Map<Road, [number, number][]>();
+  for (const e of ends) {
+    if (ends.some((o) => o.road !== e.road && Math.hypot(o.p[0] - e.p[0], o.p[1] - e.p[1]) < TERMINAL_JOIN)) continue;
+    const list = terminals.get(e.road);
+    if (list) list.push(e.p);
+    else terminals.set(e.road, [e.p]);
+  }
+  for (const road of blockers) {
+    const freeway = freeways.has(road) || MOTORWAY.test(road.way.tags.highway ?? '');
+    const half = road.width / 2;
+    const reach = half + WALK_REACH;
+    for (let i = 1; i < road.pts.length; i++) {
+      const [x1, z1] = road.pts[i - 1];
+      const [x2, z2] = road.pts[i];
+      const id = segs.push({ x1, z1, x2, z2, h1: road.heights[i - 1], h2: road.heights[i], half, deck: road.bridge, freeway, road }) - 1;
+      for (let cz = Math.floor((Math.min(z1, z2) - reach) / BLOCKER_CELL); cz <= Math.floor((Math.max(z1, z2) + reach) / BLOCKER_CELL); cz++) {
+        for (let cx = Math.floor((Math.min(x1, x2) - reach) / BLOCKER_CELL); cx <= Math.floor((Math.max(x1, x2) + reach) / BLOCKER_CELL); cx++) {
+          const list = cells.get(key(cx, cz));
+          if (list) list.push(id);
+          else cells.set(key(cx, cz), [id]);
+        }
+      }
+    }
+  }
+
+  /**
+   * What makes the walk at (x, z), ground height hp, on street `self` (height hs, heading dx, dz)
+   * unwalkable. Alongside a freeway: its level, or the cut beside it; alongside a deck: its edge or
+   * a deck low over the walk. Across one, away from its mouth: standing on it.
+   */
+  const blocked = (self: Road, x: number, z: number, hp: number, hs: number, dx: number, dz: number): WalkBlock | null => {
+    if (water(x, z, hp)) return 'water';
+    const mouth = self.width / 2 + self.sidewalk + TERMINAL_CLEAR;
+    for (const id of cells.get(key(Math.floor(x / BLOCKER_CELL), Math.floor(z / BLOCKER_CELL))) ?? []) {
+      const s = segs[id];
+      // The street's own deck where it becomes a bridge is not beside it.
+      if (s.road === self || (self.name && s.road.name === self.name)) continue;
+      const vx = s.x2 - s.x1;
+      const vz = s.z2 - s.z1;
+      const len2 = vx * vx + vz * vz || 1;
+      const t = THREE.MathUtils.clamp(((x - s.x1) * vx + (z - s.z1) * vz) / len2, 0, 1);
+      if (Math.hypot(x - s.x1 - vx * t, z - s.z1 - vz * t) - s.half > WALK_REACH) continue;
+      const h = s.h1 + (s.h2 - s.h1) * t;
+      const alongside = Math.abs(vx * dx + vz * dz) >= ALONGSIDE * Math.sqrt(len2);
+      let shut: boolean;
+      if (alongside) shut = s.deck ? h - hp < WALK_HEADROOM && h - hp > -WALK_LEVEL : Math.abs(hp - h) < WALK_LEVEL || hp < hs - WALK_DROP;
+      // A ramp meeting the street at a junction crosses its walk, as real ones do.
+      else shut = Math.abs(hp - h) < WALK_LEVEL && !(terminals.get(s.road) ?? []).some(([ex, ez]) => Math.hypot(ex - x, ez - z) < mouth);
+      if (shut) return s.freeway ? 'freeway' : 'deck';
+    }
+    return null;
+  };
+
+  const out: ClosedSidewalks = { sides: 0, closed: 0, by: { freeway: 0, deck: 0, water: 0 }, length: 0, where: [] };
+  const found: { run: number; line: string }[] = [];
+  for (const road of roads) {
+    if (road.bridge || road.sidewalk <= 0 || !FOOT_STREET.test(road.way.tags.highway ?? '') || road.heights.length !== road.pts.length || road.pts.length < 2) continue;
+    const half = road.width / 2;
+    const offsets = [half + Math.min(WALK_INNER, road.sidewalk), half + road.sidewalk - WALK_BACK];
+    const n = road.pts.length;
+    // Each station stands for half of each segment beside it.
+    const weight = road.pts.map(([x, z], i) => ((i > 0 ? Math.hypot(x - road.pts[i - 1][0], z - road.pts[i - 1][1]) : 0) + (i < n - 1 ? Math.hypot(road.pts[i + 1][0] - x, road.pts[i + 1][1] - z) : 0)) / 2);
+    const closed = new Uint8Array(n);
+    for (const [bit, side] of [[1, 1], [2, -1]] as const) {
+      out.sides++;
+      const why: (WalkBlock | null)[] = road.pts.map(([x, z], i) => {
+        const [nx, nz] = stationNormal(road, i);
+        for (const off of offsets) {
+          const px = x + nx * side * off;
+          const pz = z + nz * side * off;
+          const block = blocked(road, px, pz, sampleGrid(terrain, px, pz), road.heights[i], nz, -nx);
+          if (block) return block;
+        }
+        return null;
+      });
+      const by: Record<WalkBlock, number> = { freeway: 0, deck: 0, water: 0 };
+      let shut = 0;
+      let best = 0;
+      let bestAt = 0;
+      // A stub (a junction to a bridge's abutment) closes whole where any of it is blocked.
+      const stub = weight.reduce((a, b) => a + b, 0) < CLOSED_STUB;
+      for (let i = 0; i < n; ) {
+        if (!why[i] && !(stub && why.some((w) => w))) { i++; continue; }
+        let j = i;
+        while (j < n && (why[j] || stub)) j++;
+        // A run at the road's end is its corner, however short: it closes the end segment.
+        const from = i === 0 || j < n ? i : Math.max(0, i - 1);
+        const to = j === n || i > 0 ? j : Math.min(n, j + 1);
+        let run = 0;
+        for (let k = from; k < to; k++) run += weight[k];
+        if (run >= CLOSED_RUN || from === 0 || to === n) {
+          for (let k = from; k < to; k++) {
+            closed[k] |= bit;
+            const w = why[k] ?? why.find((v) => v)!;
+            by[w] += weight[k];
+          }
+          shut += run;
+          if (run > best) {
+            best = run;
+            bestAt = (from + to) >> 1;
+          }
+        }
+        i = j;
+      }
+      if (!shut) continue;
+      out.closed++;
+      out.length += shut;
+      const reason = (Object.keys(by) as WalkBlock[]).reduce((a, b) => (by[b] > by[a] ? b : a));
+      out.by[reason]++;
+      const [x, z] = road.pts[bestAt];
+      found.push({ run: best, line: `${road.name || `way ${road.way.id}`} (${Math.round(x)}, ${Math.round(z)}) ${side > 0 ? '+n' : '-n'} ${reason} ${Math.round(best)} m` });
+    }
+    if (closed.some((c) => c)) road.walkClosed = closed;
+  }
+  out.where = found.sort((a, b) => b.run - a.run).map((f) => f.line);
+  return out;
+}
+
 // ---------- street network export (HUD street names, minimap, routing) ----------
-/** Douglas-Peucker: drop points within `tol` meters of the simplified line. */
-function simplify(pts: [number, number][], tol: number): [number, number][] {
-  if (pts.length < 3) return pts;
+/** Douglas-Peucker: the indices of the points that stay more than `tol` meters off the simplified line. */
+function simplify(pts: [number, number][], tol: number): number[] {
+  if (pts.length < 3) return pts.map((_, i) => i);
   const keep = new Uint8Array(pts.length);
   keep[0] = keep[pts.length - 1] = 1;
   const stack: [number, number][] = [[0, pts.length - 1]];
@@ -6127,13 +6306,17 @@ function simplify(pts: [number, number][], tol: number): [number, number][] {
       stack.push([a, at], [at, b]);
     }
   }
-  return pts.filter((_, i) => keep[i]);
+  return pts.flatMap((_, i) => (keep[i] ? [i] : []));
 }
 
 export interface StreetNetwork {
   names: string[];
-  /** n: name index (-1 unnamed), k: rank, w: roadway width, b: bridge, o: one-way, h: highway class, p: flat x,z list (0.1 m). */
-  roads: { n: number; k: number; w: number; b: number; o: number; h: string; p: number[] }[];
+  /**
+   * n: name index (-1 unnamed), k: rank, w: roadway width, b: bridge, o: one-way, h: highway class, p: flat x,z list (0.1 m),
+   * c: closed sidewalks per segment of p (Road.walkClosed; bit 1 its +n side, (-dz, dx) from p's direction, bit 2 its -n side),
+   * absent when none.
+   */
+  roads: { n: number; k: number; w: number; b: number; o: number; h: string; p: number[]; c?: number[] }[];
 }
 
 export function exportStreets(roads: Road[]): StreetNetwork {
@@ -6150,8 +6333,16 @@ export function exportStreets(roads: Road[]): StreetNetwork {
       }
       n = index.get(label)!;
     }
-    const p = simplify(r.pts, 0.75).flatMap(([x, z]) => [Math.round(x * 10) / 10, Math.round(z * 10) / 10]);
-    out.push({ n, k: r.rank, w: Math.round(r.width * 10) / 10, b: r.bridge ? 1 : 0, o: r.oneway ? 1 : 0, h: r.way.tags.highway, p });
+    const keep = simplify(r.pts, 0.75);
+    const p = keep.flatMap((i) => [Math.round(r.pts[i][0] * 10) / 10, Math.round(r.pts[i][1] * 10) / 10]);
+    // A kept segment's side is closed where any station-to-station stretch of it is closed at both ends.
+    const wc = r.walkClosed;
+    const c = wc && keep.slice(1).map((b, j) => {
+      let bits = 0;
+      for (let i = keep[j]; i < b; i++) bits |= wc[i] & wc[i + 1];
+      return bits;
+    });
+    out.push({ n, k: r.rank, w: Math.round(r.width * 10) / 10, b: r.bridge ? 1 : 0, o: r.oneway ? 1 : 0, h: r.way.tags.highway, p, ...(c?.some((v) => v) ? { c } : {}) });
   }
   return { names, roads: out };
 }

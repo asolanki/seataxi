@@ -1,6 +1,7 @@
 import type { CarTelemetry, Jolts } from './car';
-import { bountyRate, COMFORT_ROUTING_FEE, DRIVER_COSTS, DRIVER_CUT, HOME, HOME_SHARE, isHome, loadAutonomy, saveAutonomy, SCENARIOS, SLOTS, type Scenario, type Slot } from './lore';
+import { bountyRate, COMFORT_ROUTING_FEE, DELUXE_THANKS, DELUXE_TIP, DRIVER_COSTS, DRIVER_CUT, HOME, HOME_SHARE, isHome, loadAutonomy, saveAutonomy, SCENARIOS, SLOTS, type Scenario, type Slot } from './lore';
 import { Router, type Place } from './routing';
+import type { Footing } from './streetlife';
 import type { Stunt } from './stunts';
 import { track } from './telemetry';
 
@@ -53,6 +54,13 @@ const PICKUP_REACH = 1300;
 const FALLBACK_PICKUPS = 6;
 /** Riders waiting at once (Crazy Taxi: pick the fare you want). */
 const OFFER_COUNT = 3;
+/**
+ * The route look-ahead starts this long (s) before each route check, once the guess of where the
+ * taxi will be is close, and may settle this many nodes a frame (about 0.15 ms on a desktop):
+ * enough for three cross-town searches by the check.
+ */
+const LOOKAHEAD_WINDOW = 0.4;
+const LOOKAHEAD_BUDGET = 1500;
 /** Seconds a rider waits before giving up, [min, max]. */
 const OFFER_PATIENCE: [number, number] = [55, 90];
 /** Ride length tiers (m): the stop ring's color tells you which before you commit. */
@@ -75,15 +83,27 @@ const RECENT_PLACES = 8;
 const RECENT_WEIGHT = 0.12;
 /** Clips on one ride that make a thrill-seeking rider's day; a clean ride gets them to 3 stars. */
 const STUNTS_FOR_FIVE_STARS = 4;
-/** Comfort a rider loses when someone has to leap out of the way. */
+/** Comfort a rider loses when someone has to leap clear of a taxi that would have hit them. */
 const INCIDENT_COMFORT = 25;
-const INCIDENT_LINES = [
-  'Did we just... is that a bounty?',
-  'That man was holding a latte.',
-  "I'm leaving a review. A long one.",
-  'Do they get a cut of the training data?',
-  'Is that a Seattle thing or a you thing?',
-];
+/** What a rider says after one; only at-fault leaps get a reaction. */
+const INCIDENT_LINES: Record<'crosswalk' | 'walk', string[]> = {
+  crosswalk: [
+    'They had the little walking man. I saw the little walking man.',
+    'That man was holding a latte.',
+    "I'm leaving a review. A long one.",
+    'Do they get a cut of the training data?',
+  ],
+  walk: [
+    'Sidewalks are for people. That was a person.',
+    'That woman was holding a latte. She is still holding the latte. Respect.',
+    "I'm leaving a review. A long one.",
+    'Is that a Seattle thing or a you thing?',
+  ],
+};
+/** How the notices and the money feed say where it happened. */
+export const FOOTING_TEXT: Record<Footing, string> = {
+  crosswalk: 'in a crosswalk', jaywalk: 'mid-block', kerb: 'stepping off the kerb', sidewalk: 'on the sidewalk', plaza: 'on a pedestrian street', road: 'in the roadway',
+};
 const THRILL_COMFORT_SHARE = 0.55;
 
 /** What driving the shift cost you, in dollars (billed on the shift statement). */
@@ -94,7 +114,7 @@ export interface ShiftCosts {
   charging: number;
   /** Commercial rideshare insurance, per hour. */
   insurance: number;
-  /** Fines for near misses with people (already taken from your cut when they happened). */
+  /** Licence-strike fines (already taken from your cut when they happened). */
   fines: number;
   /** Cleaning fees for rides that ended with a rattled rider. */
   cleaning: number;
@@ -128,6 +148,8 @@ export interface RideReceipt {
   timeBonus: number;
   /** Cleaning fee this ride added to the shift's costs (0 if the rider was fine). */
   cleaning: number;
+  /** A Deluxe the rider bought the driver for pulling into a Dick's lot (0 elsewhere); counted in `tips`. */
+  deluxe: number;
 }
 
 /** How a seeded shift (the daily) is dealt; see `FareGame.start`. */
@@ -170,7 +192,7 @@ export class FareGame {
   /** The last drop-off's receipt (null until one); `rideSeq` increments on every drop-off. */
   lastRide: RideReceipt | null = null;
   rideSeq = 0;
-  route: number[] = [];
+  route: readonly number[] = [];
   /** Riders waiting right now. During pickup, `target` and the rider card follow the focused one. */
   offers: Offer[] = [];
   /** The offer the route and arrow lead to (null aboard or idle). */
@@ -184,9 +206,18 @@ export class FareGame {
   kept = 0;
   /** Clips sold as training data. */
   clips = 0;
-  /** Incident reports filed against you, and what SeaTaxi sold those clips for. */
+  /** Incident reports filed against you (leaps you were at fault for), and what SeaTaxi sold those clips for. */
   incidents = 0;
   incidentData = 0;
+  /** Each licence strike's fine this shift, in order (one per incident). */
+  strikeFines: number[] = [];
+  /** Seconds left of the retraining module: dispatch deals no new riders until it ends. */
+  retraining = 0;
+  /** Retraining modules taken this shift. */
+  retrainings = 0;
+  /** People who leapt clear when you weren't at fault, and what SeaTaxi sold that footage for. */
+  scares = 0;
+  scareData = 0;
   crashes = 0;
   bestStreak = 1;
   ratings: number[] = [];
@@ -214,6 +245,9 @@ export class FareGame {
   private nextOfferId = 1;
   /** The player chose the focus (Tab); otherwise it follows the nearest offer. */
   private manualFocus = false;
+  /** The look-ahead's last finished guess: its node and the riders it ranked. */
+  private aheadFrom = -1;
+  private aheadPlaces: Place[] = [];
   /** Meters driven and seconds boosted this shift (charging), and the per-event bills. */
   private odometer = 0;
   private boostSeconds = 0;
@@ -223,6 +257,10 @@ export class FareGame {
   private cleaning = 0;
   private damage = 0;
   private readonly byName: Map<string, Place>;
+  /** Parking lots (flat [x, z, ...] rings) by place name: the Dick's lots, where a drop-off buys the driver a Deluxe. */
+  private readonly lots: Map<string, number[][]>;
+  /** The taxi is in the target's lot rather than at its curb. */
+  private inLot = false;
   /** The map's home addresses: what a HOME entry in a from/to list stands for. */
   private readonly homes: Place[];
   /** Each scenario list resolved to weighted places, once per list. */
@@ -235,8 +273,14 @@ export class FareGame {
   /** Rider weight multiplier for this shift (the daily theme); 1 for everyone otherwise. */
   private boost: ((scenario: Scenario) => number) | null = null;
 
-  /** `random` drives shifts started without their own streams (free shifts). */
-  constructor(private readonly router: Router, private readonly places: Place[], private readonly random = Math.random) {
+  /** `random` drives shifts started without their own streams (free shifts); `lots` are the Dick's lots. */
+  constructor(
+    private readonly router: Router,
+    private readonly places: Place[],
+    private readonly random = Math.random,
+    lots: readonly { place: string; lots: number[][] }[] = [],
+  ) {
+    this.lots = new Map(lots.map((l) => [l.place, l.lots]));
     this.byName = new Map(places.map((p) => [p.name, p]));
     this.homes = places.filter((p) => isHome(p.name));
     this.rng = this.chatter = random;
@@ -321,6 +365,7 @@ export class FareGame {
     this.slot = options.slot ?? this.pick(SLOTS.filter((s) => s !== this.slot));
     this.timeLeft = SHIFT_SECONDS; this.elapsed = 0; this.earnings = this.completed = 0; this.comfort = 100;
     this.fares = this.tips = this.trainingData = this.kept = this.clips = this.incidents = this.incidentData = this.crashes = 0; this.bestStreak = 1; this.ratings = [];
+    this.strikeFines = []; this.retraining = this.retrainings = this.scares = this.scareData = 0;
     this.odometer = this.boostSeconds = this.fines = this.cleaning = this.damage = 0; this.lastX = this.lastZ = NaN;
     this.autonomy = null; this.lastRide = null; this.lastPlace = null; this.warned = false; this.chatCooldown = 0;
     this.offers = []; this.focused = null; this.manualFocus = false; this.recent = []; this.rider = '';
@@ -392,25 +437,45 @@ export class FareGame {
   }
 
   /**
-   * A near miss with a person: they had to jump out of the taxi's way. It generates training data
-   * (for SeaTaxi, not you), you're fined for the incident on the spot, the rider gets a story and
-   * the ride loses a star. Returns the fine.
+   * Someone had to leap clear of a taxi that would have hit them in a crosswalk or on a sidewalk
+   * or plaza. It generates training data (for SeaTaxi, not you), you get a licence strike (the
+   * first each shift a warning, then an escalating fine on the spot), the rider gets a story and
+   * the ride loses a star; from the RETRAINING_STRIKE-th strike on, dispatch pauses for a
+   * retraining module. Returns the fine.
    */
-  incident(label: string, dataValue: number): number {
+  incident(label: string, where: Footing, dataValue: number): number {
     if (this.phase !== 'pickup' && this.phase !== 'dropoff') return 0;
-    const fine = DRIVER_COSTS.INCIDENT_FINE;
+    const fines = DRIVER_COSTS.STRIKE_FINES;
+    const fine = fines[Math.min(this.strikeFines.length, fines.length - 1)];
+    this.strikeFines.push(fine);
     this.incidents++;
     this.incidentData = Math.round((this.incidentData + dataValue) * 100) / 100;
     this.earnings = Math.round((this.earnings - fine) * 100) / 100;
     this.fines += fine;
-    this.notify(`Near miss with a ${label}: it generated $${dataValue.toFixed(2)} of training data for SeaTaxi. However, you're fined $${fine} for the incident.`, 'alert');
+    const strike = this.strikeFines.length;
+    const retrain = strike >= DRIVER_COSTS.RETRAINING_STRIKE;
+    if (retrain) {
+      this.retraining = DRIVER_COSTS.RETRAINING_SECONDS;
+      this.retrainings++;
+    }
+    const next = fines[Math.min(strike, fines.length - 1)];
+    this.notify(`Incident report: a ${label} had to jump clear ${FOOTING_TEXT[where]}. SeaTaxi sold the footage for $${dataValue.toFixed(2)}. ` +
+      (fine ? `Licence strike ${strike}: you're fined $${fine}.` : `Warning: licence strike ${strike}. No fine this time; the next one is $${next}.`) +
+      (retrain ? ` Dispatch paused for a mandatory retraining module (${DRIVER_COSTS.RETRAINING_SECONDS} s).` : ''), 'alert');
     if (this.phase === 'dropoff') {
       this.rideIncidents++;
       this.comfort = Math.max(0, this.comfort - INCIDENT_COMFORT);
-      this.say(INCIDENT_LINES);
+      this.say(INCIDENT_LINES[where === 'crosswalk' ? 'crosswalk' : 'walk']);
     }
     this.chatCooldown = 5;
     return fine;
+  }
+
+  /** Someone leapt clear and you weren't at fault: SeaTaxi sells the footage, you get nothing. */
+  scare(dataValue: number) {
+    if (this.phase !== 'pickup' && this.phase !== 'dropoff') return;
+    this.scares++;
+    this.scareData = Math.round((this.scareData + dataValue) * 100) / 100;
   }
 
   /**
@@ -429,12 +494,49 @@ export class FareGame {
     return damage;
   }
 
-  /** Routes from `from` to each candidate place, nearest first. */
-  private ranked(from: number, candidates: Place[]) {
-    return candidates.map((place) => {
-      const path = this.router.route(from, place.node);
-      return { place, path, distance: path.length ? this.router.distance(path) : Infinity };
-    }).filter((c) => Number.isFinite(c.distance)).sort((a, b) => a.distance - b.distance);
+  /**
+   * The candidate nearest `from` by road, the first listed on a tie; null if none routes. A road
+   * is never shorter than the straight line, so candidates are routed nearest-first in a straight
+   * line and the ones farther away than the best road so far are never routed. With a `budget`,
+   * the same searches are only prefetched, and undefined means it ran out before the answer.
+   */
+  private closest(from: number, candidates: Place[], budget?: number): Place | null | undefined {
+    const pos = this.router.graph.pos, f = from * 3;
+    const crow = candidates.map((p) => Math.hypot(pos[p.node * 3] - pos[f], pos[p.node * 3 + 1] - pos[f + 1], pos[p.node * 3 + 2] - pos[f + 2]));
+    let best = -1, distance = Infinity;
+    for (const i of candidates.map((_, i) => i).sort((a, b) => crow[a] - crow[b] || a - b)) {
+      // The margin covers rounding in both sums, so a road that could tie is still routed.
+      if (crow[i] > distance * (1 + 1e-9)) break;
+      const to = candidates[i].node;
+      if (budget !== undefined && (budget = this.router.prefetch(from, to, budget)) < 0) return undefined;
+      const path = this.router.route(from, to);
+      if (!path.length) continue;
+      const d = this.router.distance(path);
+      if (d < distance || (d === distance && i < best)) { best = i; distance = d; }
+    }
+    return best < 0 ? null : candidates[best];
+  }
+
+  /**
+   * Between route checks, a slice of the next check's searches each frame: from the node the taxi
+   * will be nearest at the check if it holds its pace, to the riders refocus will rank (or to the
+   * drop-off). When the guess holds, the check finds its routes cached instead of costing one frame
+   * all of them; the routes are the same either way.
+   */
+  private lookAhead(x: number, z: number) {
+    const from = this.router.nearest(x, z);
+    if (this.phase === 'dropoff') {
+      if (this.target && from !== this.from) this.router.prefetch(from, this.target.node, LOOKAHEAD_BUDGET);
+      return;
+    }
+    if (this.manualFocus && this.focused && this.offers.includes(this.focused)) {
+      this.router.prefetch(from, this.focused.place.node, LOOKAHEAD_BUDGET);
+      return;
+    }
+    const places = this.aheadPlaces;
+    if (from === this.aheadFrom && places.length === this.offers.length && this.offers.every((o, i) => o.place === places[i])) return;
+    const candidates = this.offers.map((o) => o.place);
+    if (this.closest(from, candidates, LOOKAHEAD_BUDGET) !== undefined) { this.aheadFrom = from; this.aheadPlaces = candidates; }
   }
 
   /** A ride length to aim for, drawn by TIER_MIX, then the other tiers nearest in length first. */
@@ -496,10 +598,16 @@ export class FareGame {
    * waiting come up less.
    */
   private fillOffers(from: number) {
+<<<<<<< HEAD
     if (this.offers.length >= OFFER_COUNT) return;
     const home = this.router.node(from);
     if (!home) return;
     const [hx, , hz] = home;
+=======
+    // A retraining module holds new riders back; the dispatch stream is only drawn later, not differently.
+    if (this.offers.length >= OFFER_COUNT || this.retraining > 0) return;
+    const hx = this.router.graph.pos[from * 3], hz = this.router.graph.pos[from * 3 + 2];
+>>>>>>> origin/main
     const recent = new Set(this.recent);
     const candidates: { scenario: Scenario; place: Place; crow: number; weight: number }[] = [];
     for (const scenario of SCENARIOS) {
@@ -579,8 +687,8 @@ export class FareGame {
   private refocus() {
     if (this.manualFocus && this.focused && this.offers.includes(this.focused)) { this.setFocus(this.focused); return; }
     this.manualFocus = false;
-    const nearest = this.ranked(this.from, this.offers.map((o) => o.place))[0];
-    const offer = nearest ? this.offers.find((o) => o.place === nearest.place) : this.offers[0];
+    const nearest = this.closest(this.from, this.offers.map((o) => o.place));
+    const offer = nearest ? this.offers.find((o) => o.place === nearest) : this.offers[0];
     if (offer) this.setFocus(offer);
   }
 
@@ -597,12 +705,25 @@ export class FareGame {
       this.route = [];
       this.focused = null;
       this.routeTimer = 0.8;
-      this.notify('No riders reachable from here. Drive back onto the map and dispatch will find you.');
+      this.notify(this.retraining > 0
+        ? 'Dispatch paused: finish your mandatory retraining module. Riders will be offered again shortly.'
+        : 'No riders reachable from here. Drive back onto the map and dispatch will find you.');
       return;
     }
     this.routeTimer = 0;
     this.refocus();
     if (!this.completed) this.notify(`Dispatch: ${this.offers.length} riders waiting. Stop in any ring. Tab picks which one the route leads to.`);
+  }
+
+  /** The retraining module is done: top the waiting riders back up from where dispatch last placed the taxi. */
+  private resumeDispatch(x: number, z: number) {
+    if (this.from < 0) this.from = this.router.nearest(x, z);
+    this.fillOffers(this.from);
+    if (this.phase === 'pickup') {
+      this.routeTimer = 0;
+      this.refocus();
+    }
+    this.notify(`Retraining module complete: ${this.strikeFines.length} licence strikes this shift. Dispatch is back online.`);
   }
 
   private pickup(offer: Offer) {
@@ -637,7 +758,10 @@ export class FareGame {
     this.elapsed += dt;
     // Charging: distance driven (teleports and resets don't count) and seconds of boost.
     const step = Math.hypot(x - this.lastX, z - this.lastZ);
-    if (step < MAX_ODOMETER_STEP) this.odometer += step;
+    const paced = step < MAX_ODOMETER_STEP;
+    if (paced) this.odometer += step;
+    // The taxi's pace for the route look-ahead (none across a teleport or a reset).
+    const vx = paced ? (x - this.lastX) / dt : 0, vz = paced ? (z - this.lastZ) / dt : 0;
     this.lastX = x; this.lastZ = z;
     if (t.boosting) this.boostSeconds += dt;
     // Expiry wins over arrival: a late delivery never earns money or rescues an expired run.
@@ -658,8 +782,11 @@ export class FareGame {
         this.chatCooldown = 5;
       }
     }
-    // Waiting riders give up; someone else takes their place.
-    for (let i = this.offers.length - 1; i >= 0; i--) {
+    // The retraining module: when it ends, dispatch deals the riders it held back.
+    const held = this.retraining > 0;
+    if (held && (this.retraining = Math.max(0, this.retraining - dt)) === 0) this.resumeDispatch(x, z);
+    // Waiting riders give up; someone else takes their place. They hold while dispatch is paused.
+    for (let i = this.offers.length - 1; i >= 0 && !held; i--) {
       const o = this.offers[i];
       if ((o.patience -= dt) > 0) continue;
       this.offers.splice(i, 1);
@@ -682,8 +809,16 @@ export class FareGame {
           if (this.offers.length) this.notify(`Dispatch: ${this.offers.length} riders waiting. Stop in any ring. Tab picks which one the route leads to.`);
         }
         this.refocus();
+<<<<<<< HEAD
       } else if ((moved || this.router.version !== this.routeVersion) && this.target) this.route = this.router.route(from, this.target.node);
       this.routeVersion = this.router.version;
+=======
+      } else if (moved && this.target) this.route = this.router.route(from, this.target.node);
+    } else if (this.routeTimer <= LOOKAHEAD_WINDOW) {
+      // The check runs on the first frame that takes the timer to 0: that many frames of this one.
+      const ahead = Math.ceil(this.routeTimer / dt) * dt;
+      this.lookAhead(x + vx * ahead, z + vz * ahead);
+>>>>>>> origin/main
     }
     if (this.phase === 'pickup') {
       // Any waiting rider can be picked up, not just the one the route leads to.
@@ -699,8 +834,16 @@ export class FareGame {
       return;
     }
     if (!this.target || !this.route.length) { this.dwell = 0; this.inZone = false; return; }
+<<<<<<< HEAD
     const p = this.router.node(this.target.node)!;
     this.inZone = Math.hypot(x - p[0], z - p[2]) <= STOP_RADIUS && Math.abs(y - p[1]) < 3;
+=======
+    const p = this.target.node * 3;
+    // A place with a lot also takes the drop-off anywhere in the lot.
+    const lots = this.lots.get(this.target.name);
+    this.inLot = !!lots && lots.some((ring) => inRing(x, z, ring));
+    this.inZone = this.inLot || (Math.hypot(x - pos[p], z - pos[p + 2]) <= STOP_RADIUS && Math.abs(y - pos[p + 1]) < 3);
+>>>>>>> origin/main
     const arrived = this.inZone && t.speed < STOP_SPEED && t.grounded >= 2;
     this.dwell = arrived ? this.dwell + dt : 0;
     if (this.dwell >= STOP_DWELL) this.dropoff(x, z);
@@ -709,7 +852,9 @@ export class FareGame {
   /** Rider pays the meter; SeaTaxi keeps most of the fare; tips reach the driver in full. */
   private dropoff(x: number, z: number) {
     const fare = this.rideBase + this.speedBonus();
-    const tips = this.rideTips + this.comfortTip();
+    // Pulled into a Dick's lot: the rider comes back from the window with a Deluxe for the driver.
+    const deluxe = this.inLot ? DELUXE_TIP : 0;
+    const tips = this.rideTips + this.comfortTip() + deluxe;
     // Comfort Routing™: the rider pays to see less of the city; the route is the same one.
     const comfortFee = this.scenario.comfortRouting ? COMFORT_ROUTING_FEE : 0;
     const paid = fare + tips + comfortFee;
@@ -729,10 +874,10 @@ export class FareGame {
     this.lastRide = {
       n: this.completed, rider: this.rider, place: this.target?.name ?? '', from: this.ridePickup, km: this.rideDistance / 1000, seconds: this.rideTime,
       fare, tips, comfortFee, paid,
-      kept: fare - fare * DRIVER_CUT + comfortFee, yours, stars, timeBonus, cleaning,
+      kept: fare - fare * DRIVER_CUT + comfortFee, yours, stars, timeBonus, cleaning, deluxe,
     };
     this.rideSeq++;
-    this.say(this.scenario.thanks);
+    this.say(deluxe ? DELUXE_THANKS : this.scenario.thanks);
     this.chatCooldown = 4;
     this.lastPlace = this.target;
     this.onEvent?.('dropoff');
@@ -767,4 +912,14 @@ export class FareGame {
     this.notify(message);
     this.onEvent?.('gameover');
   }
+}
+
+/** Even-odd test of (x, z) against a flat [x, z, x, z, ...] ring. */
+function inRing(x: number, z: number, ring: number[]) {
+  let inside = false;
+  for (let i = 0, j = ring.length - 2; i < ring.length; j = i, i += 2) {
+    const xi = ring[i], zi = ring[i + 1], xj = ring[j], zj = ring[j + 1];
+    if ((zi > z) !== (zj > z) && x < ((xj - xi) * (z - zi)) / (zj - zi) + xi) inside = !inside;
+  }
+  return inside;
 }

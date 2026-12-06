@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
-import type { Car } from './car';
+import { SOLID_GROUPS, type Car } from './car';
 
 const DISTANCE = 8.2;
 const HEIGHT = 3.0;
@@ -21,6 +21,21 @@ const TURN_LOOK_TAU = 0.3;
 const TURN_ROLL = 0.035;
 /** Minimum height above whatever is under the camera; a crest must not swallow it. */
 const GROUND_CLEAR = 0.55;
+/**
+ * Air: the chase pulls back and drops a little, the lens widens, and the aim slides toward where
+ * the car will land. Each scales with how long and how fast the flight is (0 on a kerb hop).
+ */
+const AIR_BACK = 2.6; // m
+const AIR_DROP = 0.5; // m
+const AIR_FOV = 9; // degrees
+const AIR_LOOK = 0.4; // share of the aim moved toward the landing point
+const AIR_IN = 0.15; // s of airtime before the air framing starts
+const AIR_TAU = 0.35; // s to ease in and out
+/** Touchdown: a short dip (m per m/s of landing speed) that springs back. */
+const DIP_PER_SPEED = 0.045;
+const DIP_MAX = 0.7;
+const DIP_SPRING = 90; // 1/s²
+const DIP_DAMP = 13; // 1/s
 
 /** Mouse look: radians of orbit per pixel dragged. */
 const ORBIT_SENSITIVITY = 0.006;
@@ -68,6 +83,12 @@ export class ChaseCamera {
   private lastY = 0;
   private sinceRelease = Infinity;
   private lastDown = { t: -Infinity, x: 0, y: 0 };
+  /** 0..1 air framing, and the touchdown dip (m) with its rate. */
+  private air = 0;
+  private dip = 0;
+  private dipRate = 0;
+  private landings = 0;
+  private readonly aim = new THREE.Vector3();
 
   constructor(readonly camera: THREE.PerspectiveCamera, private readonly physics: RAPIER.World, surface: HTMLElement) {
     surface.addEventListener('pointerdown', (e) => {
@@ -145,8 +166,18 @@ export class ChaseCamera {
       }
     }
     const speedT = THREE.MathUtils.smoothstep(speed, 8, 55);
-    const back = DISTANCE - SPEED_TIGHTEN * speedT + (car.telemetry.drifting ? DRIFT_OPEN : 0);
-    const up = HEIGHT - SPEED_LOWER * speedT + (car.telemetry.drifting ? 0.12 : 0);
+    // Big air opens the frame; the touchdown sets off a dip that springs back.
+    const tel = car.telemetry;
+    const airTarget = tel.grounded === 0 ? THREE.MathUtils.smoothstep(tel.airTime, AIR_IN, AIR_IN + 0.4) * THREE.MathUtils.smoothstep(speed, 10, 40) : 0;
+    this.air += (airTarget - this.air) * (1 - Math.exp(-dt / AIR_TAU));
+    if (tel.landings !== this.landings) {
+      this.landings = tel.landings;
+      this.dipRate -= Math.min(DIP_MAX, tel.landSpeed * DIP_PER_SPEED) * 9;
+    }
+    this.dipRate += (-DIP_SPRING * this.dip - DIP_DAMP * this.dipRate) * dt;
+    this.dip += this.dipRate * dt;
+    const back = DISTANCE - SPEED_TIGHTEN * speedT + (car.telemetry.drifting ? DRIFT_OPEN : 0) + AIR_BACK * this.air;
+    const up = HEIGHT - SPEED_LOWER * speedT + (car.telemetry.drifting ? 0.12 : 0) - AIR_DROP * this.air;
     const base = Math.atan2(up, back);
     this.orbitPitch = THREE.MathUtils.clamp(this.orbitPitch, ELEVATION_MIN - base, ELEVATION_MAX - base);
     const elevation = base + this.orbitPitch;
@@ -154,7 +185,7 @@ export class ChaseCamera {
     this.orbitDir.copy(this.heading).applyAxisAngle(UP, this.orbitYaw + this.turnLook * Math.max(0, Math.cos(this.orbitYaw)));
 
     this.desired.copy(p).addScaledVector(this.orbitDir, -radius * Math.cos(elevation));
-    this.desired.y = p.y + radius * Math.sin(elevation);
+    this.desired.y = p.y + radius * Math.sin(elevation) + this.dip;
     // Follow the hand closely while dragging; at speed, stick tighter to the car so the frame
     // does not swim behind it.
     if (snap) this.camera.position.copy(this.desired);
@@ -167,7 +198,7 @@ export class ChaseCamera {
       this.sight.divideScalar(length);
       Object.assign(this.ray.origin, this.target);
       Object.assign(this.ray.dir, this.sight);
-      const hit = this.physics.castRay(this.ray, length + 0.4, true, undefined, undefined, undefined, car.body);
+      const hit = this.physics.castRay(this.ray, length + 0.4, true, undefined, SOLID_GROUPS, undefined, car.body);
       if (hit) this.camera.position.copy(this.target).addScaledVector(this.sight, Math.max(0.5, hit.timeOfImpact - 0.45));
     }
     // A crest can drop the road away under the chase; keep the lens above the surface instead
@@ -181,10 +212,11 @@ export class ChaseCamera {
     // Look ahead of the taxi along the view direction, less so when looking back at it.
     const ahead = (4 + Math.min(speed / 15, 3)) * Math.max(0, Math.cos(this.orbitYaw));
     this.target.addScaledVector(this.orbitDir, ahead);
+    if (this.air > 0.01) this.target.lerp(this.aim.copy(tel.landAt), AIR_LOOK * this.air * Math.max(0, Math.cos(this.orbitYaw)));
     this.camera.lookAt(this.target);
     if (this.turnRoll !== 0) this.camera.rotateZ(this.turnRoll);
 
-    const fov = BASE_FOV + SPEED_FOV * THREE.MathUtils.smoothstep(speed, 8, 55);
+    const fov = BASE_FOV + SPEED_FOV * THREE.MathUtils.smoothstep(speed, 8, 55) + AIR_FOV * this.air;
     this.camera.fov += (fov - this.camera.fov) * (1 - Math.exp(-4 * dt));
     this.camera.updateProjectionMatrix();
   }

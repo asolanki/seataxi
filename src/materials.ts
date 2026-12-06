@@ -14,6 +14,20 @@ export function flatMaterial(gradient: THREE.Texture, opts: THREE.MeshToonMateri
 }
 
 /**
+ * A one-triangle mesh that is never drawn: it lets PostFX.warm compile `material` for a draw that
+ * arrives later (the region, the far field). A program depends on which vertex attributes the
+ * real geometry carries, so the stand-in carries the same ones.
+ */
+export function standIn(material: THREE.Material, attributes: { normal?: boolean; color?: boolean; uv?: boolean } = {}): THREE.Mesh {
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 1, 0, 0, 0, 0, 1], 3));
+  if (attributes.normal) geometry.setAttribute('normal', new THREE.Float32BufferAttribute([0, 1, 0, 0, 1, 0, 0, 1, 0], 3));
+  if (attributes.color) geometry.setAttribute('color', new THREE.Float32BufferAttribute([1, 1, 1, 1, 1, 1, 1, 1, 1], 3));
+  if (attributes.uv) geometry.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1], 2));
+  return new THREE.Mesh(geometry, material);
+}
+
+/**
  * Terrain ground-class colours, indexed by the class packed in map.bin: urban pavement, park
  * green, seabed, residential yard (lawn). The terrain shader classifies the ground from the
  * green cast of these colours, so the classic three keep their bytes; `Ground.Lawn` in
@@ -46,6 +60,51 @@ export const LOOK = { ao: 1, bloom: 1, grade: 1, sky: 1, water: 1, pools: 1 };
 if (import.meta.env.DEV) (window as unknown as Record<string, unknown>).__look = LOOK;
 
 /**
+ * The storefront glyph atlas (public/map/glyphs.bin, scripts/lib/glyphatlas.ts): every sign
+ * font's glyphs as one signed distance field, a byte per texel. Blank until the file arrives; the
+ * building shader samples it for Facade.Lettering glyphs, whose u/v are atlas texels. Shared by
+ * every building material.
+ */
+export const GLYPH_ATLAS: { value: THREE.Texture } = { value: blankField() };
+/** 1 / the atlas size in texels. */
+export const GLYPH_TEXEL = { value: new THREE.Vector2(1, 1) };
+
+/** A one-texel field: outside everything, so lettering is cut away until its field arrives. */
+function blankField(): THREE.DataTexture {
+  const texture = new THREE.DataTexture(new Uint8Array(1), 1, 1, THREE.RedFormat, THREE.UnsignedByteType);
+  texture.needsUpdate = true;
+  return texture;
+}
+
+/** A signed distance field (R8) with mips; the GPU keeps the only copy. */
+export function fieldTexture(data: Uint8Array, width: number, height: number, anisotropy: number): THREE.DataTexture {
+  const texture = new THREE.DataTexture(data, width, height, THREE.RedFormat, THREE.UnsignedByteType);
+  texture.internalFormat = 'R8';
+  texture.generateMipmaps = true;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  texture.anisotropy = anisotropy;
+  texture.needsUpdate = true;
+  texture.onUpdate = () => {
+    texture.image.data = null;
+  };
+  return texture;
+}
+
+/** Bind the glyph atlas once its bytes arrive. */
+export function bindGlyphAtlas(size: { width: number; height: number }, pixels: Promise<ArrayBuffer>, anisotropy: number) {
+  pixels
+    .then((buffer) => {
+      GLYPH_ATLAS.value = fieldTexture(new Uint8Array(buffer), size.width, size.height, anisotropy);
+      GLYPH_TEXEL.value.set(1 / size.width, 1 / size.height);
+    })
+    .catch((error) => console.warn('SeaTaxi: storefront glyph atlas failed to load', error));
+}
+
+/** A stream tile's traced-sign fields (its art page) for that tile's building material. */
+export interface ArtUniforms { atlas: { value: THREE.Texture }; texel: { value: THREE.Vector2 } }
+const NO_ART: ArtUniforms = { atlas: { value: blankField() }, texel: { value: new THREE.Vector2(1, 1) } };
+/**
  * Facade shader. Per-vertex aFacade = (u, v, seed, w) where u/v are meters along the wall
  * and above street level, and w packs the facade kind (low 4 bits) and the wall height.
  * Kinds mirror `Facade` in scripts/lib/city.ts.
@@ -56,13 +115,17 @@ const FACADE_GLSL = /* glsl */ `
   float u = vFacade.x;
   float v = vFacade.y;
   float seed = vFacade.z;
+  // Screen derivatives of u/v, taken here (uniform control flow) for the lettering fields' mips and edges.
+  vec4 atlasGrad = vec4(dFdx(vFacade.xy), dFdy(vFacade.xy));
   vec3 base = diffuseColor.rgb;
   vec3 skyGlass = vec3(0.50, 0.62, 0.72);
   vec3 darkGlass = vec3(0.13, 0.17, 0.21);
   float vTop = wallH;
   float glow = 0.0; // lit window share at night
   float neon = 0.0; // lit signage and lanterns: their own colour, brighter at night
-
+  vec3 lit = vec3(0.0); // a sculpture's baked light (kind 11)
+  float selfLit = 0.0; // lightbox faces: the surface itself glows, brighter at night
+  float wash = 0.0; // sign faces and lettering in their lamps' light after dark
   if (kind > 0.5 && kind < 3.5) {
     // ---- windowed walls: punched (1), curtain (2), storefront (3) ----
     bool curtain = kind > 1.5 && kind < 2.5;
@@ -80,7 +143,10 @@ const FACADE_GLSL = /* glsl */ `
     glass *= mix(0.78, 1.12, pane);
     if (pane > 0.86) glass = mix(glass, vec3(0.86, 0.82, 0.72), 0.55); // drawn blinds
 
-    float upper = step(gf, v) * step(v, vTop - (curtain ? 0.0 : 1.0));
+    // Punched walls (apartments, halls, offices off the shop streets) carry their sash windows down
+    // through the ground floor: the grid's row below gf. Storefronts and towers keep the shop glass.
+    float bottom = kind < 1.5 ? gf - floorH : gf;
+    float upper = step(bottom, v) * step(v, vTop - (curtain ? 0.0 : 1.0));
     vec3 col = base;
     if (curtain) {
       // Tower glass carries a slow sky gradient so towers read as glass from far away.
@@ -113,11 +179,11 @@ const FACADE_GLSL = /* glsl */ `
       col = mix(col, base * 0.82, smoothstep(vTop - 0.6, vTop - 0.5, v) * step(8.0, wallH));
     }
 
-    // Ground floor: shop glass with mullions and a kick plate.
+    // Ground floor: shop glass with mullions and a kick plate, on storefronts and tower lobbies.
     float shopBay = curtain ? 3.0 : 2.6;
     float gfx = fract(u / shopBay);
     float shop = box1(v, 0.55, gf - 0.75, fwidth(v) + 0.02) * box1(gfx, 0.06, 0.94, fwidth(u / shopBay) + 0.02);
-    float shopsOn = kind > 2.5 ? 1.0 : (curtain ? 0.9 : 0.55);
+    float shopsOn = kind > 2.5 ? 1.0 : (curtain ? 0.9 : 0.0);
     col = mix(col, mix(darkGlass, vec3(0.32, 0.36, 0.38), 0.35), shop * shopsOn);
     // After hours only some shops keep their lights on, a few bays each.
     float open = step(0.55, h21(vec2(floor(u / (shopBay * 3.0)), seed * 3.1)));
@@ -127,6 +193,57 @@ const FACADE_GLSL = /* glsl */ `
   } else if (kind > 3.5 && kind < 4.5) {
     // ---- parapet: plain, with a light coping on top ----
     diffuseColor.rgb = mix(base, base * 1.25, smoothstep(wallH - 0.2, wallH - 0.15, v));
+  } else if (kind > 12.5) {
+    // ---- storefront lettering, traced sign art and sign board faces (kind 13). w's high bits are flags:
+    // 1 neon ink, 2 lit from behind, 4 a board face (solid, its vertex colour), 8 traced art (the tile's
+    // art page; else the glyph atlas). Glyphs and art are cut out of their quad by the signed distance
+    // field, antialiased through alpha to coverage, so they sit on any board, wall or glass ----
+    float flags = wallH;
+    float neonInk = mod(flags, 2.0);
+    float litFace = mod(floor(flags / 2.0), 2.0);
+    if (mod(floor(flags / 4.0), 2.0) < 0.5) {
+      bool art = mod(floor(flags / 8.0), 2.0) > 0.5;
+      vec2 texel = art ? artTexel : glyphTexel;
+      vec2 st = vec2(u, v) * texel;
+      vec4 g = atlasGrad * texel.xyxy;
+      float field = art ? textureGrad(artAtlas, st, g.xy, g.zw).r : textureGrad(glyphAtlas, st, g.xy, g.zw).r;
+      // Distance to the outline in field texels (positive inside), then in screen pixels.
+      float dist = (field * 255.0 - 128.0) * SDF_SPREAD / 127.0;
+      float px = max(length(atlasGrad.xy), length(atlasGrad.zw));
+      float cov = clamp(dist / max(px, 1e-3) + 0.5, 0.0, 1.0);
+      // After dark neon glows a little past its tube.
+      diffuseColor.a = max(cov, neonInk * night * smoothstep(-SDF_SPREAD, 0.0, dist) * 0.55);
+      if (diffuseColor.a < 0.01) discard;
+      neon = neonInk;
+    }
+    selfLit = litFace * 0.6;
+    wash = (1.0 - neonInk) * SIGN_WASH;
+  } else if (kind > 11.5) {
+    // ---- storefront kit glazing (kind 12): frame in the vertex colour, mullions, a transom bar and the door;
+    // the seed packs the door's centre and the glass height (dm), w the panel width (dm) ----
+    float packedS = floor(seed * 1000.0 + 0.5);
+    float glassH = mod(packedS, 64.0) * 0.1;
+    float doorU = floor(packedS / 64.0) * 0.1;
+    float panelW = wallH * 0.1;
+    float bayW = panelW / max(1.0, floor(panelW / 1.7 + 0.5));
+    vec2 aa = fwidth(vec2(u, v)) * 1.2 + 0.004;
+    float inner = box1(u, 0.07, panelW - 0.07, aa.x) * box1(v, 0.07, glassH - 0.07, aa.y);
+    float transomY = glassH - 0.55;
+    float doorZone = box1(u, doorU - 0.55, doorU + 0.55, aa.x) * (1.0 - step(transomY, v));
+    float mull = (1.0 - box1(mod(u, bayW), 0.035, bayW - 0.035, aa.x)) * (1.0 - doorZone);
+    float transom = box1(v, transomY - 0.04, transomY + 0.04, aa.y);
+    float doorFrame = doorZone * (1.0 - box1(u, doorU - 0.45, doorU + 0.45, aa.x) * box1(v, 0.25, transomY - 0.08, aa.y));
+    float frame = clamp(max(max(1.0 - inner, mull), max(transom, doorFrame)), 0.0, 1.0);
+    vec3 glass = mix(darkGlass, skyGlass * 0.7, clamp(v / max(glassH, 0.5) * 0.5 + 0.08, 0.0, 1.0));
+    diffuseColor.rgb = mix(glass, base, frame);
+    // After dark the shop is lit from its ceiling: brightest under the transom, falling off toward
+    // the floor, and not every bay alike, so a lit front reads as a room, not a lamp.
+    float lamps = mix(0.3, 0.55, smoothstep(0.1, 0.9, v / max(glassH, 0.5))) * mix(0.7, 1.0, h21(vec2(floor(u / bayW), seed * 13.0)));
+    glow = (1.0 - frame) * lamps;
+  } else if (kind > 10.5) {
+    // ---- lit sculpture (kind 11): light baked per vertex where the toon ramp has none to give, a daylight
+    // lift in u (a statue in a bridge's shade) and warm floodlights in v at night, both x1000 ----
+    lit = mix(vec3(u), vec3(1.0, 0.88, 0.7) * v, night) * 0.001;
   } else if (kind > 9.5) {
     // ---- neon: sign letters, clock rings and lanterns glow in their own colour ----
     neon = 1.0;
@@ -243,28 +360,50 @@ const FACADE_GLSL = /* glsl */ `
   }
 
   // Grime toward the sidewalk keeps walls grounded.
-  if ((kind > 0.5 && kind < 4.5) || kind > 7.5) diffuseColor.rgb *= mix(0.84, 1.0, smoothstep(0.0, 5.0, v));
+  if ((kind > 0.5 && kind < 4.5) || (kind > 7.5 && kind < 10.5)) diffuseColor.rgb *= mix(0.84, 1.0, smoothstep(0.0, 5.0, v));
   // Night: some windows (and the shopfronts) are lit. Most are warm sodium, a few offices burn
   // cool white, so a night skyline reads as lit rooms instead of one orange texture.
-  vec3 lampTint = mix(vec3(1.0, 0.74, 0.4), vec3(0.72, 0.86, 1.0), step(0.82, h21(vec2(seed, 7.3))));
+  // Kit shopfronts (kind 12) glow warm: bars and cafes, not offices.
+  vec3 lampTint = kind > 11.5 && kind < 12.5 ? vec3(1.0, 0.76, 0.45) : mix(vec3(1.0, 0.74, 0.4), vec3(0.72, 0.86, 1.0), step(0.82, h21(vec2(seed, 7.3))));
   totalEmissiveRadiance += lampTint * glow * night * WINDOW_GLOW;
   totalEmissiveRadiance += base * neon * mix(0.35, 1.6, night);
+  totalEmissiveRadiance += diffuseColor.rgb * lit;
+  totalEmissiveRadiance += diffuseColor.rgb * selfLit * mix(0.25, 1.0, night);
+  totalEmissiveRadiance += diffuseColor.rgb * wash * night;
 `;
 
 const FACADE_HELPERS = /* glsl */ `
   varying vec4 vFacade;
   uniform float night;
+  uniform sampler2D glyphAtlas;
+  uniform vec2 glyphTexel;
+  uniform sampler2D artAtlas;
+  uniform vec2 artTexel;
   const float WINDOW_GLOW = 0.75;
+  // Sign faces and their lettering after dark, as if in their own lamps' light.
+  const float SIGN_WASH = 0.45;
+  // The fields' reach either side of an outline, texels (SDF_SPREAD in scripts/lib/glyphatlas.ts).
+  const float SDF_SPREAD = 3.0;
   float h21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
   // Anti-aliased 1D box: 1 inside [a, b].
   float box1(float x, float a, float b, float w) { return smoothstep(a - w, a + w, x) * (1.0 - smoothstep(b - w, b + w, x)); }
 `;
 
-export function buildingMaterial(gradient: THREE.Texture) {
+/**
+ * The building material. `art` is a stream tile's own traced-sign page; tiles without one share
+ * a material whose page is blank. Every instance compiles to the same program.
+ */
+export function buildingMaterial(gradient: THREE.Texture, art: ArtUniforms = NO_ART) {
   // Double-sided so parapets, awnings and rooftop units read from every angle.
   const material = new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: gradient, side: THREE.DoubleSide });
+  // Lettering and traced art are cut out by their fields; with MSAA their edges stay smooth.
+  material.alphaToCoverage = true;
   material.onBeforeCompile = (shader) => {
     shader.uniforms.night = NIGHT;
+    shader.uniforms.glyphAtlas = GLYPH_ATLAS;
+    shader.uniforms.glyphTexel = GLYPH_TEXEL;
+    shader.uniforms.artAtlas = art.atlas;
+    shader.uniforms.artTexel = art.texel;
     shader.vertexShader = `attribute vec4 aFacade;\nvarying vec4 vFacade;\n${shader.vertexShader}`.replace(
       '#include <begin_vertex>',
       `#include <begin_vertex>
@@ -273,8 +412,41 @@ export function buildingMaterial(gradient: THREE.Texture) {
     shader.fragmentShader = `${FACADE_HELPERS}\n${shader.fragmentShader}`.replace('#include <color_fragment>', `#include <color_fragment>\n${FACADE_GLSL}`);
   };
   // Cache key changes whenever FACADE_GLSL does; the shader is patched in, so three.js can't tell.
-  material.customProgramCacheKey = () => 'seataxi-facade-v7';
+  material.customProgramCacheKey = () => 'seataxi-facade-v10';
   return material;
+}
+
+/**
+ * The building meshes' shadow pass: three's depth material, except that lettering and traced-art
+ * quads (Facade.Lettering without the board-face flag) cast nothing. Their fields cut the letters
+ * out only in the colour pass, so the stock depth material would cast each quad as a full
+ * rectangle onto its board, wall or glass a few centimetres behind. The quads collapse to a point
+ * in the vertex shader, which keeps the pass free of discard.
+ */
+export const BUILDING_DEPTH = new THREE.MeshDepthMaterial();
+BUILDING_DEPTH.onBeforeCompile = (shader) => {
+  shader.vertexShader = `attribute vec4 aFacade;\n${shader.vertexShader}`.replace(
+    '#include <begin_vertex>',
+    `#include <begin_vertex>
+     float facadeFlags = floor(aFacade.w / 16.0 + 0.01);
+     if (abs(mod(aFacade.w, 16.0) - 13.0) < 0.5 && mod(floor(facadeFlags / 4.0), 2.0) < 0.5) transformed = vec3(0.0);`,
+  );
+};
+BUILDING_DEPTH.customProgramCacheKey = () => 'seataxi-facade-depth-v1';
+
+/**
+ * Shadow-pass depth materials for instanced casters, one per instancing variant. three's stock
+ * depth material is a single material shared by every caster, so the shadow pass looks its
+ * program up again each time it moves between plain, instanced and instance-coloured casters
+ * (several times a frame). Each variant keeps its program here; the GLSL is the stock one.
+ * Alpha-tested or displaced materials need three's own per-material copies and must not use these.
+ */
+const INSTANCED_DEPTH = new THREE.MeshDepthMaterial();
+const COLOURED_INSTANCED_DEPTH = new THREE.MeshDepthMaterial();
+
+/** The depth material for an instanced shadow caster; pick it once `mesh.instanceColor` is final. */
+export function instancedDepth(mesh: THREE.InstancedMesh): THREE.MeshDepthMaterial {
+  return mesh.instanceColor ? COLOURED_INSTANCED_DEPTH : INSTANCED_DEPTH;
 }
 
 /**
@@ -417,19 +589,23 @@ const STREET_GLSL = /* glsl */ `
     // Puddles: low-frequency patches stretched along the street, pooling in the gutter pan.
     // Contrast fades with distance (detail) so the noise cannot alias into sparkle.
     if (wetAmt > 0.001) {
-      float pool = sn(vec2(a * 0.37, b * 0.9)) * 0.62 + sn(vec2(a * 0.12 + 5.3, b * 0.26 - 2.7)) * 0.38;
-      pool += 0.22 * (1.0 - smoothstep(0.0, 1.4, -dRoad));
-      float puddle = smoothstep(0.58, 0.76, pool) * wetRoad * smoothstep(0.15, 0.6, wet) * mix(0.4, 1.0, detail);
       vec3 WET_V = normalize(cameraPosition - vWorld);
-      vec3 WET_N = normalize(vNormal);
       // Fake reflection: no env map or extra pass, just more sky light the more grazing the view.
-      float fres = pow(1.0 - clamp(dot(WET_N, WET_V), 0.0, 1.0), 4.0);
+      float fres = 1.0 - clamp(dot(normalize(vNormal), WET_V), 0.0, 1.0);
+      fres *= fres;
+      fres *= fres;
       float day = mix(1.0, 0.5, night);
       diffuseColor.rgb *= 1.0 - wetAmt * 0.42;
       diffuseColor.rgb += wetSky * day * fres * wetAmt * 0.7;
-      // Standing water mirrors the sky; steep views keep the asphalt showing through the water.
-      vec3 mirror = wetSky * day * (0.22 + 0.78 * fres) * 0.9;
-      diffuseColor.rgb = mix(diffuseColor.rgb, mirror, puddle * 0.75);
+      // Puddles only form on the roadway, so sidewalks and plazas skip the noise.
+      if (wetRoad > 0.01) {
+        float pool = sn(vec2(a * 0.37, b * 0.9)) * 0.62 + sn(vec2(a * 0.12 + 5.3, b * 0.26 - 2.7)) * 0.38;
+        pool += 0.22 * (1.0 - smoothstep(0.0, 1.4, -dRoad));
+        float puddle = smoothstep(0.58, 0.76, pool) * wetRoad * smoothstep(0.15, 0.6, wet) * mix(0.4, 1.0, detail);
+        // Standing water mirrors the sky; steep views keep the asphalt showing through the water.
+        vec3 mirror = wetSky * day * (0.22 + 0.78 * fres) * 0.9;
+        diffuseColor.rgb = mix(diffuseColor.rgb, mirror, puddle * 0.75);
+      }
     }
   }
 `;
@@ -459,6 +635,6 @@ export function terrainMaterial(gradient: THREE.Texture, street: StreetTextures)
     );
     shader.fragmentShader = `${STREET_HELPERS}\n${shader.fragmentShader}`.replace('#include <color_fragment>', `#include <color_fragment>\n${STREET_GLSL}`);
   };
-  material.customProgramCacheKey = () => 'seataxi-street-v4';
+  material.customProgramCacheKey = () => 'seataxi-street-v5';
   return material;
 }

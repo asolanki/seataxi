@@ -74,6 +74,21 @@ const NEAR_MISS_SPEED = 8;
 const NEAR_MISS_COOLDOWN = 4;
 const TAXI_HALF_W = 0.95;
 const TAXI_HALF_L = 2.15;
+/** A pass only counts as a near miss once the taxi has not hit the car for this long (s). */
+const MISS_CONFIRM = 0.25;
+/**
+ * Knocked cars: the taxi (1200 kg) shoves cars lighter than itself and bounces off vans,
+ * shuttles and buses. A wreck slides and spins (no pitch or roll: it never flips), then is
+ * removed once it has sat a while out of sight.
+ */
+const WRECK_MASS = [750, 2600, 1000, 950, 6500, 11000, 800];
+/** Collider friction while a car drives; a knocked car skids on locked-up tyres instead. */
+const DRIVING_FRICTION = 0.4;
+const WRECK_FRICTION = 0.15;
+const WRECK_DAMPING = 0.45; // 1/s linear
+const WRECK_SPIN_DAMPING = 1.2; // 1/s angular
+const WRECK_MIN_TIME = 5; // s before a wreck may be cleared
+const WRECK_HIDE = 45; // m from the taxi: out of sight enough to clear it
 
 const SIGNAL_SEARCH = 0.55;
 const GREEN_TIME = 10;
@@ -261,6 +276,10 @@ class Vehicle {
   brakeGlow = 0;
   lastMiss = -1e9;
   physSlot = -1;
+  /** Seconds since the taxi knocked this car into a dynamic body (-1: driving). */
+  wreck = -1;
+  /** Time a near miss started (confirmed MISS_CONFIRM later unless the taxi hit it), -1: none. */
+  pendingMiss = -1;
   readonly miss = { id: 0, label: '' };
 }
 
@@ -683,7 +702,7 @@ export class Traffic {
         RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(0, -1000, 0),
       );
       const collider = physics.createCollider(
-        RAPIER.ColliderDesc.cuboid(0.9, 0.8, 2.3).setFriction(0.4).setRestitution(0.05),
+        RAPIER.ColliderDesc.cuboid(0.9, 0.8, 2.3).setFriction(DRIVING_FRICTION).setRestitution(0.05),
         body,
       );
       body.setEnabled(false);
@@ -956,9 +975,58 @@ export class Traffic {
   private releaseBody(a: Vehicle) {
     const slot = a.physSlot;
     if (slot < 0) return;
-    this.bodies[slot].setEnabled(false);
+    const body = this.bodies[slot];
+    if (a.wreck >= 0) {
+      body.setBodyType(RAPIER.RigidBodyType.KinematicPositionBased, false);
+      body.setEnabledRotations(true, true, true, false);
+      this.colliders[slot].setFriction(DRIVING_FRICTION);
+      this.colliders[slot].setFrictionCombineRule(RAPIER.CoefficientCombineRule.Average);
+      a.wreck = -1;
+    }
+    body.setEnabled(false);
     this.slotOwner[slot] = null;
     a.physSlot = -1;
+  }
+
+  /**
+   * The taxi touched this kinematic collider: if it is one of ours, the car becomes a dynamic
+   * body carrying its own driving velocity, so the crash is settled between two real masses.
+   */
+  knock(collider: RAPIER.Collider): boolean {
+    for (let s = 0; s < PHYS_CARS; s++) {
+      const v = this.slotOwner[s];
+      if (!v || this.colliders[s].handle !== collider.handle) continue;
+      const body = this.bodies[s];
+      body.setBodyType(RAPIER.RigidBodyType.Dynamic, true);
+      this.colliders[s].setMass(WRECK_MASS[v.arch]);
+      this.colliders[s].setFriction(WRECK_FRICTION);
+      this.colliders[s].setFrictionCombineRule(RAPIER.CoefficientCombineRule.Min);
+      body.setEnabledRotations(false, true, false, true);
+      body.setLinearDamping(WRECK_DAMPING);
+      body.setAngularDamping(WRECK_SPIN_DAMPING);
+      body.setLinvel({ x: Math.sin(v.yaw) * v.speed, y: 0, z: Math.cos(v.yaw) * v.speed }, true);
+      body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+      v.wreck = 0;
+      v.speed = 0;
+      v.hazards = true;
+      v.braking = false;
+      v.brakeGlow = 0;
+      v.pendingMiss = -1;
+      return true;
+    }
+    return false;
+  }
+
+  /** A wreck goes where its body goes: position and heading from physics, wheels on the ground. */
+  private wreckPose(v: Vehicle, dt: number) {
+    v.wreck += dt;
+    const body = this.bodies[v.physSlot];
+    const t = body.translation();
+    const r = body.rotation();
+    v.px = v.x = t.x;
+    v.pz = v.z = t.z;
+    v.py = t.y - HEIGHT[v.arch] / 2;
+    v.yaw = Math.atan2(2 * (r.x * r.z + r.w * r.y), 1 - 2 * (r.x * r.x + r.y * r.y));
   }
 
   // ---------------------------------------------------------------- update
@@ -1026,6 +1094,16 @@ export class Traffic {
       const mesh = this.meshes[a];
       for (let i = 0; i < this.live[a]; i++) {
         const v = pool[i];
+        if (v.wreck >= 0 && v.physSlot >= 0) {
+          this.wreckPose(v, dt);
+          if ((v.wreck > WRECK_MIN_TIME && Math.hypot(v.px - cp.x, v.pz - cp.z) > WRECK_HIDE) || v.py < -100) {
+            this.despawn(a, i);
+            i--;
+            continue;
+          }
+          this.write(v, a, i, time);
+          continue;
+        }
         this.step(v, dt, car, time);
         // A freeway car out of motorway has reached a barricade at a closed end: drop it there
         // instead of turning it around into oncoming traffic.
@@ -1037,6 +1115,10 @@ export class Traffic {
         this.pose(v, dt);
         this.write(v, a, i, time);
         if (carSpeed > NEAR_MISS_SPEED) this.checkMiss(v, car, time);
+        if (v.pendingMiss >= 0 && time - v.pendingMiss > MISS_CONFIRM) {
+          v.pendingMiss = -1;
+          this.nearMisses.push(v.miss);
+        }
       }
       mesh.count = this.live[a];
       mesh.visible = this.live[a] > 0;
@@ -1429,7 +1511,7 @@ export class Traffic {
     }
     for (let s = 0; s < PHYS_CARS; s++) {
       const owner = this.slotOwner[s];
-      if (!owner) continue;
+      if (!owner || owner.wreck >= 0) continue;
       let keep = false;
       for (let i = 0; i < count; i++) {
         if (nearest[i] === owner) {
@@ -1441,6 +1523,7 @@ export class Traffic {
     }
     for (let i = 0; i < count; i++) {
       const v = nearest[i]!;
+      if (v.wreck >= 0) continue;
       let slot = v.physSlot;
       if (slot < 0) {
         slot = -1;
@@ -1674,9 +1757,9 @@ export class Traffic {
     const gx = Math.max(Math.abs(lx) - (spec.halfW + TAXI_HALF_W), 0);
     const gz = Math.max(Math.abs(lz) - (spec.halfL + TAXI_HALF_L), 0);
     const gap = Math.hypot(gx, gz);
-    if (gap > 0.05 && gap < NEAR_MISS_GAP && time - v.lastMiss > NEAR_MISS_COOLDOWN) {
+    if (v.pendingMiss < 0 && gap > 0.05 && gap < NEAR_MISS_GAP && time - v.lastMiss > NEAR_MISS_COOLDOWN) {
       v.lastMiss = time;
-      this.nearMisses.push(v.miss);
+      v.pendingMiss = time;
     }
   }
 
@@ -1899,6 +1982,8 @@ export class Traffic {
     v.phantomHold = 0;
     v.timer = 0;
     v.physSlot = -1;
+    v.wreck = -1;
+    v.pendingMiss = -1;
     v.lastMiss = -1e9;
     v.corrX = v.corrZ = 0;
     v.phase = Math.random();

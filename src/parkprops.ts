@@ -3,9 +3,10 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 /**
  * Park furniture and play equipment, as small low-poly kits. The build (scripts/lib/parks.ts) places
- * them as `[kind, x, y, z, yaw, size]` tuples in map.json; the scenery bakes each into its 300 m prop
- * tile. A prop's front is +z and its origin sits on the ground. Keep the ids in step with `Prop` in
- * scripts/lib/parktypes.ts.
+ * them as `[kind, x, y, z, yaw, size]` tuples; the map build (scripts/lib/scenery.ts) turns each into
+ * an instance of its kit's template (`parkPropKey`) in its 300 m prop cell, which the scenery draws
+ * instanced. A prop's front is +z and its origin sits on the ground. Keep the ids in step with
+ * `Prop` in scripts/lib/parktypes.ts.
  */
 export const enum ParkProp {
   Bench = 0, Table = 1, Grill = 2, Bubbler = 3, Globe = 4,
@@ -233,34 +234,35 @@ function boulder(): PropPart[] {
   return [{ geo: g, color: c('#8f8b80'), glow: false }];
 }
 
-const cache = new Map<number, PropPart[]>();
-
-/** The merged parts (one per colour) of a prop kind; `size` picks the scheme for play equipment. */
-export function parkPropParts(kind: number, size: number): PropPart[] | null {
+/**
+ * The kit a placed prop draws as: `kind * 8` plus, for play equipment, its colour scheme (picked
+ * by `size`). Null for a kind this client has no kit for.
+ */
+export function parkPropKey(kind: number, size: number): number | null {
+  if (!Number.isInteger(kind) || kind < ParkProp.Bench || kind > ParkProp.Boulder) return null;
   const scheme = Math.abs(Math.round(size)) % 4;
-  const key = kind * 8 + (kind === ParkProp.Tower || kind === ParkProp.Rider || kind === ParkProp.Swings ? scheme : 0);
-  let parts = cache.get(key);
-  if (!parts) {
-    switch (kind) {
-      case ParkProp.Bench: parts = bench(); break;
-      case ParkProp.Table: parts = table(); break;
-      case ParkProp.Grill: parts = grill(); break;
-      case ParkProp.Bubbler: parts = bubbler(); break;
-      case ParkProp.Globe: parts = globe(); break;
-      case ParkProp.Swings: parts = swings(scheme); break;
-      case ParkProp.Tower: parts = tower(scheme); break;
-      case ParkProp.Rider: parts = rider(scheme); break;
-      case ParkProp.Hoop: parts = hoop(); break;
-      case ParkProp.Goal: parts = goal(); break;
-      case ParkProp.Net: parts = net(); break;
-      case ParkProp.Backstop: parts = backstop(); break;
-      case ParkProp.Chess: parts = chess(); break;
-      case ParkProp.Boulder: parts = boulder(); break;
-      default: return null;
-    }
-    cache.set(key, parts);
+  return kind * 8 + (kind === ParkProp.Tower || kind === ParkProp.Rider || kind === ParkProp.Swings ? scheme : 0);
+}
+
+/** The merged parts (one per colour) of a kit (`parkPropKey`); build each key once. */
+export function parkPropParts(key: number): PropPart[] {
+  const scheme = key & 7;
+  switch (key >> 3) {
+    case ParkProp.Bench: return bench();
+    case ParkProp.Table: return table();
+    case ParkProp.Grill: return grill();
+    case ParkProp.Bubbler: return bubbler();
+    case ParkProp.Globe: return globe();
+    case ParkProp.Swings: return swings(scheme);
+    case ParkProp.Tower: return tower(scheme);
+    case ParkProp.Rider: return rider(scheme);
+    case ParkProp.Hoop: return hoop();
+    case ParkProp.Goal: return goal();
+    case ParkProp.Net: return net();
+    case ParkProp.Backstop: return backstop();
+    case ParkProp.Chess: return chess();
+    default: return boulder();
   }
-  return parts;
 }
 
 /** How a placed prop's `size` stretches its kit: lengths for benches, tables, goals and nets, bays for swings. */

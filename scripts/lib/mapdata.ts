@@ -539,6 +539,14 @@ export class MeshData {
     }
   }
 
+  /** A copy of vertex `v` (position, colour, facade data), for a triangle that must not share it. */
+  copyVert(v: number): number {
+    this.pos.push(this.pos[v * 3], this.pos[v * 3 + 1], this.pos[v * 3 + 2]);
+    this.col.push(this.col[v * 3], this.col[v * 3 + 1], this.col[v * 3 + 2]);
+    this.attr.push(this.attr[v * 4], this.attr[v * 4 + 1], this.attr[v * 4 + 2], this.attr[v * 4 + 3]);
+    return this.pos.length / 3 - 1;
+  }
+
   get empty() {
     return this.idx.length === 0;
   }

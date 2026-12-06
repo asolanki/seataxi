@@ -24,10 +24,17 @@ export interface ShiftStats {
   bestStreak: number;
   /** SeaTaxi's share of fares plus its fees. */
   kept: number;
-  /** Near misses with people (they had to jump out of your way); each one is fined. */
+  /** Incidents: people who had to jump clear of a taxi that would have hit them (each a licence strike). */
   incidents: number;
-  /** Training data those near misses generated for SeaTaxi. */
+  /** Training data those incidents generated for SeaTaxi. */
   incidentData: number;
+  /** Each licence strike's fine, in order. */
+  strikes: number[];
+  /** Retraining modules (dispatch pauses) the strikes cost. */
+  retrainings: number;
+  /** People who jumped clear when the driver wasn't at fault, and what SeaTaxi sold that footage for. */
+  scares: number;
+  scareData: number;
   crashes: number;
   costs: ShiftCosts;
   /** Shift length on the game clock, in hours. */
@@ -893,7 +900,7 @@ export class ResultsScreen {
                 </div>
                 <div class="st-line" data-row="deductibles" data-cost="1" hidden>
                   <div class="st-row">
-                    <span class="st-key">Incident fines</span>
+                    <span class="st-key">Licence strikes</span>
                     <span class="st-lead"></span>
                     <span class="st-val"><b class="st-num">−$0.00</b></span>
                   </div>
@@ -1077,6 +1084,10 @@ export class ResultsScreen {
     const kept = positive(stats.kept);
     const incidents = Math.round(positive(stats.incidents));
     const incidentData = positive(stats.incidentData);
+    const strikes = (stats.strikes ?? []).map(positive);
+    const retrainings = Math.round(positive(stats.retrainings));
+    const scares = Math.round(positive(stats.scares));
+    const scareData = positive(stats.scareData);
     const crashes = Math.round(positive(stats.crashes));
     const hours = positive(stats.hours);
     const minimumWage = positive(stats.minimumWage);
@@ -1128,7 +1139,7 @@ export class ResultsScreen {
     this.renderRating(stats.rating);
     this.renderAutonomy(stats.autonomy);
     this.renderTier(tierFor(takeHome, stats.rating));
-    this.renderFinePrint(kept, takeHome, incidents, incidentData, crashes);
+    this.renderFinePrint(kept, takeHome, incidents, scares, incidentData + scareData, crashes);
     this.bestLine.textContent = this.takeBest || this.bestBar <= 0
       ? ''
       : `Best take-home in this slot ${money(this.bestBar)}`;
@@ -1161,15 +1172,18 @@ export class ResultsScreen {
       training: clips > 0
         ? `${plural(clips, 'clip', 'clips')}${shortcuts > 0 ? ` incl. ${plural(shortcuts, 'route optimization', 'route optimizations')}` : ''}${bestStreak > 1 ? ` · best streak ×${bestStreak}` : ''}`
         : 'no clips sold',
-      deductibles: incidents > 0 ? plural(incidents, 'near miss with a person', 'near misses with people') : '',
+      deductibles: strikes.length > 0
+        ? `${plural(strikes.length, 'strike', 'strikes')}: ${strikes.map((f) => (f > 0 ? money(f) : 'warning')).join(' + ')}${retrainings > 0 ? ` · ${plural(retrainings, 'retraining module', 'retraining modules')}` : ''}`
+        : '',
       damage: crashes > 0 ? plural(crashes, 'crash', 'crashes') : '',
     };
 
     for (const line of this.lines) {
       const key = line.el.dataset.row ?? '';
       const value = values[key] ?? 0;
-      // Zero lines are noise on a printed statement; the fixed three always print.
-      const fixed = key === 'lease' || key === 'insurance' || key === 'charging';
+      // Zero lines are noise on a printed statement; the fixed three always print, and so do
+      // licence strikes once there is one (a lone warning prints at $0.00).
+      const fixed = key === 'lease' || key === 'insurance' || key === 'charging' || (key === 'deductibles' && strikes.length > 0);
       line.value = value;
       line.big = value >= SHAKE_MIN;
       line.start = 0;
@@ -1500,13 +1514,14 @@ export class ResultsScreen {
     this.stampSub.textContent = sub;
   }
 
-  private renderFinePrint(kept: number, takeHome: number, incidents: number, incidentData: number, crashes: number) {
+  private renderFinePrint(kept: number, takeHome: number, incidents: number, scares: number, footage: number, crashes: number) {
     const more = kept > takeHome + COST_EPS && takeHome >= 0;
     this.keptEl.innerHTML = `SeaTaxi kept <b>${money(kept)}</b>${more ? ' · more than you took home' : ''}`;
-    this.incidentsEl.hidden = incidents <= 0 && crashes <= 0;
+    const jumped = incidents + scares;
+    this.incidentsEl.hidden = jumped <= 0 && crashes <= 0;
     const parts: string[] = [];
-    if (incidents > 0) {
-      parts.push(`Your ${plural(incidents, 'near miss with a person', 'near misses with people')} generated <b>${money(incidentData)}</b> of training data for SeaTaxi`);
+    if (jumped > 0) {
+      parts.push(`${plural(jumped, 'person', 'people')} jumped clear (${incidents} on you) and generated <b>${money(footage)}</b> of training data for SeaTaxi`);
     }
     if (crashes > 0) parts.push(`${plural(crashes, 'crash', 'crashes')} on the record`);
     this.incidentsEl.innerHTML = parts.join(' · ');

@@ -59,10 +59,6 @@ export function json(body: unknown, status = 200, headers: Record<string, string
   });
 }
 
-/** The one object guard for request bodies: the fields stay `unknown` until each is checked. */
-export const isRecord = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x);
-export const finite = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
-
 export const error = (status: number, message: string) => json({ error: message }, status);
 
 /** The client's IP (Cloudflare sets this header; wrangler dev sets it to the loopback address). */
