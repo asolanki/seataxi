@@ -54,7 +54,7 @@ import { buildVectorMap, type VectorField, type VectorMapInput } from './lib/map
 import { buildSignAtlas } from './lib/signatlas.ts';
 import { buildGlyphAtlas } from './lib/glyphatlas.ts';
 import { drawStorefronts, loadZones, lookCredit, matchOverrides, packRuns, pageArt, wallColoursOf, type ArtPage, type LetterRun } from './lib/storefrontkit.ts';
-import { collectBusinesses, frontageHosts, matchFrontages, namedStreets } from './lib/storefronts.ts';
+import { collectBusinesses, frontageHosts, matchFrontages, namedStreets, packNamedStreets } from './lib/storefronts.ts';
 import { placeSitters } from './lib/sitters.ts';
 import { buildStadiums, onStadiumSite, type StadiumBuild } from './lib/stadiums.ts';
 import { meshEncoderReady, packMeshLayer, type SectionSink } from './lib/meshpack.ts';
@@ -912,7 +912,8 @@ async function main() {
   const looks = loadZones();
   if (looks.problems.length) throw new Error(`scripts/data/storefronts/:\n  ${looks.problems.join('\n  ')}`);
   const businesses = collectBusinesses(osm, looks.zones);
-  const fronts = matchFrontages(businesses, frontageHosts(outlines, parts), namedStreets(osm), matchOverrides(looks.records));
+  const shopStreets = namedStreets(osm);
+  const fronts = matchFrontages(businesses, frontageHosts(outlines, parts), shopStreets, matchOverrides(looks.records));
   // Named shops from the POI passes: their buildings get shopfronts and painted signs, unless the
   // business now has its own frontage.
   const shopSigns = poiSigns(osm).filter((s) => !fronts.frontages.some((f) => Math.hypot(f.business.x - s.x, f.business.z - s.z) < 3));
@@ -1369,6 +1370,10 @@ async function main() {
   console.log(signAtlas.summary);
   await writeFile(new URL('glyphs.bin', OUT_DIR), glyphAtlas.bytes);
   await writeFile(new URL('glyphs.bin.gz', OUT_DIR), glyphAtlas.gzip);
+  // The streets the storefront matcher fronts buildings on, for world:check's letters-off-street; the game never loads it.
+  const namedBytes = packNamedStreets(shopStreets);
+  await writeFile(new URL('named-streets.bin', OUT_DIR), namedBytes);
+  await writeFile(new URL('named-streets.bin.gz', OUT_DIR), gzipSync(namedBytes, { level: 9 }));
 
   const mb = (n: number) => (n / 1e6).toFixed(2);
   const sectionMb = (section: Section) => {
