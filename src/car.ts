@@ -11,7 +11,7 @@ import type { DriveInput } from './input';
 
 /** World gravity (m/s²): stronger than Earth's so jumps land snappily. */
 export const GRAVITY = 20;
-const MASS = 1200;
+export const MASS = 1200;
 /** Collision box half extents (m): x across, y up, z along. */
 export const HALF = new THREE.Vector3(0.95, 0.5, 2.15);
 const COM_DROP = 0.35;
@@ -22,10 +22,10 @@ const INERTIA = new THREE.Vector3(
   (MASS / 3) * (HALF.x ** 2 + HALF.y ** 2),
 );
 const WHEEL_RADIUS = 0.38;
-const SUSPENSION_REST = 0.45;
-const RAY_LENGTH = SUSPENSION_REST + WHEEL_RADIUS;
-const SPRING = 32000;
-const DAMPER = 3200;
+export const SUSPENSION_REST = 0.45;
+export const RAY_LENGTH = SUSPENSION_REST + WHEEL_RADIUS;
+export const SPRING = 32000;
+export const DAMPER = 3200;
 
 /**
  * Single-speed EV drivetrain. Full motor torque from a standstill up to BASE_SPEED (an instant,
@@ -60,7 +60,7 @@ const GRIP_DRIFT = 0.3;
 /** How far contact forces are lifted from the tire toward the COM (1 = no roll torque). */
 const ANTI_ROLL = 0.75;
 
-const WHEELBASE = 2.7;
+export const WHEELBASE = 2.7;
 /** Steering is capped so a full-lock turn never asks for more sideways accel than this (m/s²). */
 const MAX_TURN_ACCEL = 32;
 const MAX_STEER = 0.6; // rad
