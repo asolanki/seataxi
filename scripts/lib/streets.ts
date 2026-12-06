@@ -4172,6 +4172,11 @@ function layDecks(roads: Road[], terrain: Float32Array, landed: Map<string, numb
     else pinsByRoad.set(road, new Set([i]));
   };
 
+  /**
+   * Joints a chain runs through that no street or water pins: plain OSM way splits and branch
+   * joints. Each is one point of one profile, relaxed with its neighbours on both runs.
+   */
+  const throughJoints = new Map<string, { a: Road; ia: number; b: Road; ib: number }>();
   const solved = new Set<Road>();
   for (const road of bridges) {
     if (!PINNED.has(road.way.id)) continue;
@@ -4305,6 +4310,7 @@ function layDecks(roads: Road[], terrain: Float32Array, landed: Map<string, numb
     const pins = new Map<number, number>();
     /** Branch joints the chain runs through (`through`): the ramps there land on its height. */
     const branches: [string, number][] = [];
+    let prevStep: DeckStep | null = null;
     for (const step of chain) {
       solved.add(step.road);
       const src = step.reverse ? step.road.pts.slice().reverse() : step.road.pts;
@@ -4319,7 +4325,12 @@ function layDecks(roads: Road[], terrain: Float32Array, landed: Map<string, numb
         // through the pinned height, not relax past it. A plain OSM way split is not — its
         // interpolated height is a guess, and pinning it bends the deck into a step.
         if (ground.has(endKey(src[0][0], src[0][1]))) pins.set(base, ends.get(step.road)![step.reverse ? 1 : 0]);
+        else if (prevStep) {
+          const a = prevStep.road;
+          throughJoints.set(endKey(src[0][0], src[0][1]), { a, ia: prevStep.reverse ? 0 : a.pts.length - 1, b: step.road, ib: step.reverse ? step.road.pts.length - 1 : 0 });
+        }
       }
+      prevStep = step;
       for (let j = first; j < src.length; j++) {
         pts.push(src[j]);
         stationRoad.push(step.road);
@@ -4399,26 +4410,66 @@ function layDecks(roads: Road[], terrain: Float32Array, landed: Map<string, numb
   // Viaducts are laid chain by chain under caps and bounds, then leveled against their other
   // carriageway where the two ride together: where one stretch was leveled and the next was not,
   // the deck kept a 1–3 m step mid-span (the Spokane Street Viaduct beside its ramps). Relax every
-  // free station toward its neighbours, keeping landings and joints, and let openUnderpasses dig
-  // any street a relaxed span now clears by less. A landing span (within UNDERPASS_END of an end)
-  // may rise but not sink: relaxed down, Hubbell Place's last span sank onto I-5 under it and
-  // openUnderpasses rode the freeway's ground up past the deck's end (a 0.27 m step).
-  for (const road of bridges) {
+  // free station toward its neighbours, keeping landings and pinned joints, and let
+  // openUnderpasses dig any street a relaxed span now clears by less.
+  // - A joint a chain runs through (`throughJoints`) relaxes with its neighbours on both runs, and
+  //   every other run meeting there (a ramp branching off) moves with it: held, it stood 0.34 m
+  //   proud of I-90 westbound where a ramp leaves it, its neighbours relaxed down around it.
+  // - A landing span (within UNDERPASS_END of the structure's end) over a road openUnderpasses
+  //   cuts may rise but not sink: relaxed down, Hubbell Place's last span sank onto I-5 under it
+  //   and the cut rode the freeway's ground up past the deck's end (a 0.27 m step). Held anywhere
+  //   else, a short deck's relaxed hump piled up at its landings into a kink (Aurora Avenue over
+  //   N 38th Street left the ground there).
+  const relaxing = bridges.filter((r) => r.heights.length === r.pts.length);
+  const jointEnds = new Map<string, { h: Float64Array; i: number }[]>();
+  const heights = new Map(relaxing.map((r) => [r, Float64Array.from(r.heights)]));
+  for (const road of relaxing) {
+    for (const i of [0, road.pts.length - 1]) {
+      const k = endKey(road.pts[i][0], road.pts[i][1]);
+      if (!throughJoints.has(k)) continue;
+      const list = jointEnds.get(k);
+      if (list) list.push({ h: heights.get(road)!, i });
+      else jointEnds.set(k, [{ h: heights.get(road)!, i }]);
+    }
+  }
+  // A joint a metro-solved run meets keeps that run's height.
+  for (const [k] of throughJoints) if (at.get(k)!.some((e) => PINNED.has(e.road.way.id))) jointEnds.delete(k);
+  const riseOnly = new Map<Road, Uint8Array>();
+  for (const road of relaxing) {
     const n = road.pts.length;
-    if (road.heights.length !== n || n < 3) continue;
-    const pins = pinsByRoad.get(road);
     const s = cumulativeLengths(road.pts);
-    const h = Float64Array.from(road.heights);
-    for (let pass = 0; pass < DECK_KINK_PASSES; pass++) {
-      const prev = h.slice();
+    const dirs = directions(road.pts);
+    const landing = [0, n - 1].map((i) => !jointEnds.has(endKey(road.pts[i][0], road.pts[i][1])));
+    const hold = new Uint8Array(n);
+    for (let i = 1; i < n - 1; i++) {
+      if (!((landing[0] && s[i] < UNDERPASS_END) || (landing[1] && s[n - 1] - s[i] < UNDERPASS_END))) continue;
+      if (index.underpasses(road.pts[i][0], road.pts[i][1], road.way.id, dirs[i], 0.5).some((c) => c.cut)) hold[i] = 1;
+    }
+    riseOnly.set(road, hold);
+  }
+  for (let pass = 0; pass < DECK_KINK_PASSES; pass++) {
+    const prev = new Map([...heights].map(([r, h]) => [r, h.slice()]));
+    for (const road of relaxing) {
+      const n = road.pts.length;
+      const pins = pinsByRoad.get(road);
+      const hold = riseOnly.get(road)!;
+      const p = prev.get(road)!;
+      const h = heights.get(road)!;
       for (let i = 1; i < n - 1; i++) {
         if (pins?.has(i)) continue;
-        const relaxed = (prev[i - 1] + 2 * prev[i] + prev[i + 1]) / 4;
-        h[i] = s[i] < UNDERPASS_END || s[n - 1] - s[i] < UNDERPASS_END ? Math.max(prev[i], relaxed) : relaxed;
+        const relaxed = (p[i - 1] + 2 * p[i] + p[i + 1]) / 4;
+        h[i] = hold[i] ? Math.max(p[i], relaxed) : relaxed;
       }
     }
-    road.heights = [...h];
+    for (const [k, list] of jointEnds) {
+      const { a, ia, b, ib } = throughJoints.get(k)!;
+      const pa = prev.get(a)!;
+      const pb = prev.get(b)!;
+      const v = (pa[ia === 0 ? 1 : ia - 1] + 2 * pa[ia] + pb[ib === 0 ? 1 : ib - 1]) / 4;
+      for (const e of list) e.h[e.i] = v;
+    }
   }
+  for (const [road, h] of heights) road.heights = [...h];
   syncJoints(bridges, pinsByRoad);
   // The final layout blends the streets that end at a deck's side into its profile.
   const found = landed ? new Map<string, number>() : findLandings(roads, ground);
@@ -4876,7 +4927,7 @@ const ALONGSIDE = 0.8;
 export class SegmentIndex {
   private readonly cellSize = 16;
   private readonly cells = new Map<string, number[]>();
-  private readonly segs: { x1: number; z1: number; x2: number; z2: number; half: number; way: number; h1: number; h2: number; layer: number }[] = [];
+  private readonly segs: { x1: number; z1: number; x2: number; z2: number; half: number; way: number; h1: number; h2: number; layer: number; cut: boolean }[] = [];
 
   add(road: Road) {
     if (road.bridge) return;
@@ -4889,6 +4940,7 @@ export class SegmentIndex {
         x1, z1, x2, z2, half: road.width / 2, way: road.way.id,
         h1: road.heights[i - 1] ?? NaN, h2: road.heights[j] ?? NaN,
         layer: Number.isFinite(layer) ? layer : 0,
+        cut: UNDERPASS_CLASS.test(road.way.tags.highway ?? ''),
       }) - 1;
       const key = `${Math.floor(x1 / this.cellSize)},${Math.floor(z1 / this.cellSize)}`;
       const list = this.cells.get(key);
@@ -4925,10 +4977,11 @@ export class SegmentIndex {
 
   /**
    * Roads crossing the point whose roadway edge is within `margin` of it, with the roadway's
-   * height there and its OSM layer. Roads running alongside are left out, as in `clearance`.
+   * height there, its OSM layer and whether openUnderpasses cuts it (UNDERPASS_CLASS). Roads
+   * running alongside are left out, as in `clearance`.
    */
-  underpasses(x: number, z: number, way: number, across: [number, number], margin: number): { h: number; layer: number }[] {
-    const out: { h: number; layer: number }[] = [];
+  underpasses(x: number, z: number, way: number, across: [number, number], margin: number): { h: number; layer: number; cut: boolean }[] {
+    const out: { h: number; layer: number; cut: boolean }[] = [];
     const cx = Math.floor(x / this.cellSize);
     const cz = Math.floor(z / this.cellSize);
     for (let dz = -2; dz <= 2; dz++) {
@@ -4943,7 +4996,7 @@ export class SegmentIndex {
           const len2 = vx * vx + vz * vz || 1;
           const t = THREE.MathUtils.clamp(((x - s.x1) * vx + (z - s.z1) * vz) / len2, 0, 1);
           if (Math.hypot(x - (s.x1 + vx * t), z - (s.z1 + vz * t)) - s.half > margin) continue;
-          out.push({ h: s.h1 + (s.h2 - s.h1) * t, layer: s.layer });
+          out.push({ h: s.h1 + (s.h2 - s.h1) * t, layer: s.layer, cut: s.cut });
         }
       }
     }
