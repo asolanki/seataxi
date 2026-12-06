@@ -102,6 +102,7 @@
   ],
   "sources": {
     "osm": {"title": "OpenStreetMap tags (data/cache/osm.json)", "url": "https://www.openstreetmap.org", "licence": "ODbL", "date": "2026-11-29"},
+    "mly-1001078044830950": {"title": "Mapillary image 1001078044830950", "url": "https://www.mapillary.com/app/?pKey=1001078044830950", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-08-14", "mapillary": "1001078044830950"},
     "mly-1004643564435823": {"title": "Mapillary image 1004643564435823", "url": "https://www.mapillary.com/app/?pKey=1004643564435823", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-05-14", "mapillary": "1004643564435823"},
     "mly-1008388830694603": {"title": "Mapillary image 1008388830694603", "url": "https://www.mapillary.com/app/?pKey=1008388830694603", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-08-22", "mapillary": "1008388830694603"},
     "mly-1013388286286375": {"title": "Mapillary image 1013388286286375", "url": "https://www.mapillary.com/app/?pKey=1013388286286375", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2021-07-23", "mapillary": "1013388286286375"},
@@ -139,6 +140,7 @@
     "mly-112464841792967": {"title": "Mapillary image 112464841792967", "url": "https://www.mapillary.com/app/?pKey=112464841792967", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2022-03-16", "mapillary": "112464841792967"},
     "mly-1128161038431744": {"title": "Mapillary image 1128161038431744", "url": "https://www.mapillary.com/app/?pKey=1128161038431744", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-04-10", "mapillary": "1128161038431744"},
     "mly-1128173718632873": {"title": "Mapillary image 1128173718632873", "url": "https://www.mapillary.com/app/?pKey=1128173718632873", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-04-05", "mapillary": "1128173718632873"},
+    "mly-1134367968164708": {"title": "Mapillary image 1134367968164708", "url": "https://www.mapillary.com/app/?pKey=1134367968164708", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-07-28", "mapillary": "1134367968164708"},
     "mly-1137566717255820": {"title": "Mapillary image 1137566717255820", "url": "https://www.mapillary.com/app/?pKey=1137566717255820", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-04-11", "mapillary": "1137566717255820"},
     "mly-1144463909963131": {"title": "Mapillary image 1144463909963131", "url": "https://www.mapillary.com/app/?pKey=1144463909963131", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-08-14", "mapillary": "1144463909963131"},
     "mly-1152954385844215": {"title": "Mapillary image 1152954385844215", "url": "https://www.mapillary.com/app/?pKey=1152954385844215", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-04-12", "mapillary": "1152954385844215"},
@@ -147,9 +149,11 @@
     "mly-1159869635013369": {"title": "Mapillary image 1159869635013369", "url": "https://www.mapillary.com/app/?pKey=1159869635013369", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-04-05", "mapillary": "1159869635013369"},
     "mly-1162174726129079": {"title": "Mapillary image 1162174726129079", "url": "https://www.mapillary.com/app/?pKey=1162174726129079", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2025-10-05", "mapillary": "1162174726129079"},
     "mly-1164443608182386": {"title": "Mapillary image 1164443608182386", "url": "https://www.mapillary.com/app/?pKey=1164443608182386", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-08-15", "mapillary": "1164443608182386"},
+    "mly-1164666304824027": {"title": "Mapillary image 1164666304824027", "url": "https://www.mapillary.com/app/?pKey=1164666304824027", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-08-14", "mapillary": "1164666304824027"},
     "mly-1166391534005283": {"title": "Mapillary image 1166391534005283", "url": "https://www.mapillary.com/app/?pKey=1166391534005283", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2021-05-21", "mapillary": "1166391534005283"},
     "mly-1174585193808102": {"title": "Mapillary image 1174585193808102", "url": "https://www.mapillary.com/app/?pKey=1174585193808102", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-05-14", "mapillary": "1174585193808102"},
     "mly-1176755126347322": {"title": "Mapillary image 1176755126347322", "url": "https://www.mapillary.com/app/?pKey=1176755126347322", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2021-07-28", "mapillary": "1176755126347322"},
+    "mly-1177060877578363": {"title": "Mapillary image 1177060877578363", "url": "https://www.mapillary.com/app/?pKey=1177060877578363", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2025-09-16", "mapillary": "1177060877578363"},
     "mly-1178530766574583": {"title": "Mapillary image 1178530766574583", "url": "https://www.mapillary.com/app/?pKey=1178530766574583", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-08-22", "mapillary": "1178530766574583"},
     "mly-1183996736050167": {"title": "Mapillary image 1183996736050167", "url": "https://www.mapillary.com/app/?pKey=1183996736050167", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-08-26", "mapillary": "1183996736050167"},
     "mly-1185406599093453": {"title": "Mapillary image 1185406599093453", "url": "https://www.mapillary.com/app/?pKey=1185406599093453", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-04-05", "mapillary": "1185406599093453"},
@@ -159,8 +163,8 @@
     "mly-1215338192470158": {"title": "Mapillary image 1215338192470158", "url": "https://www.mapillary.com/app/?pKey=1215338192470158", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2021-07-28", "mapillary": "1215338192470158"},
     "mly-1217920345999640": {"title": "Mapillary image 1217920345999640", "url": "https://www.mapillary.com/app/?pKey=1217920345999640", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-08-14", "mapillary": "1217920345999640"},
     "mly-1220989662587985": {"title": "Mapillary image 1220989662587985", "url": "https://www.mapillary.com/app/?pKey=1220989662587985", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-08-22", "mapillary": "1220989662587985"},
-    "mly-1227919531990592": {"title": "Mapillary image 1227919531990592", "url": "https://www.mapillary.com/app/?pKey=1227919531990592", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-08-14", "mapillary": "1227919531990592"},
     "mly-1230227097664113": {"title": "Mapillary image 1230227097664113", "url": "https://www.mapillary.com/app/?pKey=1230227097664113", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2021-07-28", "mapillary": "1230227097664113"},
+    "mly-1231213368304395": {"title": "Mapillary image 1231213368304395", "url": "https://www.mapillary.com/app/?pKey=1231213368304395", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-08-14", "mapillary": "1231213368304395"},
     "mly-1236910053896319": {"title": "Mapillary image 1236910053896319", "url": "https://www.mapillary.com/app/?pKey=1236910053896319", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2021-05-21", "mapillary": "1236910053896319"},
     "mly-1242200716731800": {"title": "Mapillary image 1242200716731800", "url": "https://www.mapillary.com/app/?pKey=1242200716731800", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2022-03-16", "mapillary": "1242200716731800"},
     "mly-1254545525445746": {"title": "Mapillary image 1254545525445746", "url": "https://www.mapillary.com/app/?pKey=1254545525445746", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2022-03-16", "mapillary": "1254545525445746"},
@@ -170,6 +174,7 @@
     "mly-1278577406122376": {"title": "Mapillary image 1278577406122376", "url": "https://www.mapillary.com/app/?pKey=1278577406122376", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2021-07-28", "mapillary": "1278577406122376"},
     "mly-1282126155732236": {"title": "Mapillary image 1282126155732236", "url": "https://www.mapillary.com/app/?pKey=1282126155732236", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2021-07-23", "mapillary": "1282126155732236"},
     "mly-128751526387865": {"title": "Mapillary image 128751526387865", "url": "https://www.mapillary.com/app/?pKey=128751526387865", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2021-11-02", "mapillary": "128751526387865"},
+    "mly-1290300096270332": {"title": "Mapillary image 1290300096270332", "url": "https://www.mapillary.com/app/?pKey=1290300096270332", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2026-01-26", "mapillary": "1290300096270332"},
     "mly-1296418501321781": {"title": "Mapillary image 1296418501321781", "url": "https://www.mapillary.com/app/?pKey=1296418501321781", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-08-14", "mapillary": "1296418501321781"},
     "mly-130324586648299": {"title": "Mapillary image 130324586648299", "url": "https://www.mapillary.com/app/?pKey=130324586648299", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2022-03-16", "mapillary": "130324586648299"},
     "mly-130618386692098": {"title": "Mapillary image 130618386692098", "url": "https://www.mapillary.com/app/?pKey=130618386692098", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2021-07-28", "mapillary": "130618386692098"},
@@ -197,11 +202,13 @@
     "mly-1451932268832419": {"title": "Mapillary image 1451932268832419", "url": "https://www.mapillary.com/app/?pKey=1451932268832419", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-08-14", "mapillary": "1451932268832419"},
     "mly-1455402668394736": {"title": "Mapillary image 1455402668394736", "url": "https://www.mapillary.com/app/?pKey=1455402668394736", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-04-10", "mapillary": "1455402668394736"},
     "mly-1456862925106855": {"title": "Mapillary image 1456862925106855", "url": "https://www.mapillary.com/app/?pKey=1456862925106855", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2023-09-14", "mapillary": "1456862925106855"},
+    "mly-1478229090045726": {"title": "Mapillary image 1478229090045726", "url": "https://www.mapillary.com/app/?pKey=1478229090045726", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2025-09-16", "mapillary": "1478229090045726"},
     "mly-1484638936754178": {"title": "Mapillary image 1484638936754178", "url": "https://www.mapillary.com/app/?pKey=1484638936754178", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2026-02-28", "mapillary": "1484638936754178"},
     "mly-1486195145593655": {"title": "Mapillary image 1486195145593655", "url": "https://www.mapillary.com/app/?pKey=1486195145593655", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-08-15", "mapillary": "1486195145593655"},
     "mly-1487186328875161": {"title": "Mapillary image 1487186328875161", "url": "https://www.mapillary.com/app/?pKey=1487186328875161", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-04-12", "mapillary": "1487186328875161"},
     "mly-1488755025179055": {"title": "Mapillary image 1488755025179055", "url": "https://www.mapillary.com/app/?pKey=1488755025179055", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-08-26", "mapillary": "1488755025179055"},
     "mly-1496894807616106": {"title": "Mapillary image 1496894807616106", "url": "https://www.mapillary.com/app/?pKey=1496894807616106", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-08-15", "mapillary": "1496894807616106"},
+    "mly-1501140447949812": {"title": "Mapillary image 1501140447949812", "url": "https://www.mapillary.com/app/?pKey=1501140447949812", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-08-14", "mapillary": "1501140447949812"},
     "mly-1516632585562226": {"title": "Mapillary image 1516632585562226", "url": "https://www.mapillary.com/app/?pKey=1516632585562226", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-04-10", "mapillary": "1516632585562226"},
     "mly-1519209505348632": {"title": "Mapillary image 1519209505348632", "url": "https://www.mapillary.com/app/?pKey=1519209505348632", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-08-22", "mapillary": "1519209505348632"},
     "mly-1522198415009392": {"title": "Mapillary image 1522198415009392", "url": "https://www.mapillary.com/app/?pKey=1522198415009392", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-04-10", "mapillary": "1522198415009392"},
@@ -214,6 +221,7 @@
     "mly-1562074261381951": {"title": "Mapillary image 1562074261381951", "url": "https://www.mapillary.com/app/?pKey=1562074261381951", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-08-22", "mapillary": "1562074261381951"},
     "mly-1565406334002037": {"title": "Mapillary image 1565406334002037", "url": "https://www.mapillary.com/app/?pKey=1565406334002037", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-05-14", "mapillary": "1565406334002037"},
     "mly-1566705647563730": {"title": "Mapillary image 1566705647563730", "url": "https://www.mapillary.com/app/?pKey=1566705647563730", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-08-22", "mapillary": "1566705647563730"},
+    "mly-1568003417962091": {"title": "Mapillary image 1568003417962091", "url": "https://www.mapillary.com/app/?pKey=1568003417962091", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2025-09-16", "mapillary": "1568003417962091"},
     "mly-1580492226072004": {"title": "Mapillary image 1580492226072004", "url": "https://www.mapillary.com/app/?pKey=1580492226072004", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-04-12", "mapillary": "1580492226072004"},
     "mly-158407739706614": {"title": "Mapillary image 158407739706614", "url": "https://www.mapillary.com/app/?pKey=158407739706614", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2021-08-05", "mapillary": "158407739706614"},
     "mly-1588503505087179": {"title": "Mapillary image 1588503505087179", "url": "https://www.mapillary.com/app/?pKey=1588503505087179", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-11-09", "mapillary": "1588503505087179"},
@@ -227,6 +235,7 @@
     "mly-1620815978672768": {"title": "Mapillary image 1620815978672768", "url": "https://www.mapillary.com/app/?pKey=1620815978672768", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-05-14", "mapillary": "1620815978672768"},
     "mly-1656424129248608": {"title": "Mapillary image 1656424129248608", "url": "https://www.mapillary.com/app/?pKey=1656424129248608", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2025-07-23", "mapillary": "1656424129248608"},
     "mly-1656846518103601": {"title": "Mapillary image 1656846518103601", "url": "https://www.mapillary.com/app/?pKey=1656846518103601", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2022-03-16", "mapillary": "1656846518103601"},
+    "mly-1675341476557853": {"title": "Mapillary image 1675341476557853", "url": "https://www.mapillary.com/app/?pKey=1675341476557853", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-08-14", "mapillary": "1675341476557853"},
     "mly-1678267952959441": {"title": "Mapillary image 1678267952959441", "url": "https://www.mapillary.com/app/?pKey=1678267952959441", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-08-14", "mapillary": "1678267952959441"},
     "mly-1695200837677258": {"title": "Mapillary image 1695200837677258", "url": "https://www.mapillary.com/app/?pKey=1695200837677258", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-05-14", "mapillary": "1695200837677258"},
     "mly-1700780443440699": {"title": "Mapillary image 1700780443440699", "url": "https://www.mapillary.com/app/?pKey=1700780443440699", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2021-08-09", "mapillary": "1700780443440699"},
@@ -242,6 +251,7 @@
     "mly-1807154789790619": {"title": "Mapillary image 1807154789790619", "url": "https://www.mapillary.com/app/?pKey=1807154789790619", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-04-11", "mapillary": "1807154789790619"},
     "mly-1826989184488661": {"title": "Mapillary image 1826989184488661", "url": "https://www.mapillary.com/app/?pKey=1826989184488661", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-04-12", "mapillary": "1826989184488661"},
     "mly-1838810443220890": {"title": "Mapillary image 1838810443220890", "url": "https://www.mapillary.com/app/?pKey=1838810443220890", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-04-05", "mapillary": "1838810443220890"},
+    "mly-1841888913418936": {"title": "Mapillary image 1841888913418936", "url": "https://www.mapillary.com/app/?pKey=1841888913418936", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2025-09-16", "mapillary": "1841888913418936"},
     "mly-1853490315159408": {"title": "Mapillary image 1853490315159408", "url": "https://www.mapillary.com/app/?pKey=1853490315159408", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-08-22", "mapillary": "1853490315159408"},
     "mly-186592167400374": {"title": "Mapillary image 186592167400374", "url": "https://www.mapillary.com/app/?pKey=186592167400374", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2021-07-23", "mapillary": "186592167400374"},
     "mly-1877360186981925": {"title": "Mapillary image 1877360186981925", "url": "https://www.mapillary.com/app/?pKey=1877360186981925", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2025-07-23", "mapillary": "1877360186981925"},
@@ -256,9 +266,11 @@
     "mly-2160780677621163": {"title": "Mapillary image 2160780677621163", "url": "https://www.mapillary.com/app/?pKey=2160780677621163", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-08-26", "mapillary": "2160780677621163"},
     "mly-2161337640903134": {"title": "Mapillary image 2161337640903134", "url": "https://www.mapillary.com/app/?pKey=2161337640903134", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-08-14", "mapillary": "2161337640903134"},
     "mly-2182573438751828": {"title": "Mapillary image 2182573438751828", "url": "https://www.mapillary.com/app/?pKey=2182573438751828", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-04-10", "mapillary": "2182573438751828"},
+    "mly-2244347222754401": {"title": "Mapillary image 2244347222754401", "url": "https://www.mapillary.com/app/?pKey=2244347222754401", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2025-09-16", "mapillary": "2244347222754401"},
     "mly-2318042481884150": {"title": "Mapillary image 2318042481884150", "url": "https://www.mapillary.com/app/?pKey=2318042481884150", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-08-26", "mapillary": "2318042481884150"},
     "mly-2342398906563573": {"title": "Mapillary image 2342398906563573", "url": "https://www.mapillary.com/app/?pKey=2342398906563573", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2026-02-28", "mapillary": "2342398906563573"},
     "mly-2367062020701288": {"title": "Mapillary image 2367062020701288", "url": "https://www.mapillary.com/app/?pKey=2367062020701288", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2025-07-23", "mapillary": "2367062020701288"},
+    "mly-25491249103908905": {"title": "Mapillary image 25491249103908905", "url": "https://www.mapillary.com/app/?pKey=25491249103908905", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2026-01-26", "mapillary": "25491249103908905"},
     "mly-255019146403282": {"title": "Mapillary image 255019146403282", "url": "https://www.mapillary.com/app/?pKey=255019146403282", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2018-08-28", "mapillary": "255019146403282"},
     "mly-2557118874433748": {"title": "Mapillary image 2557118874433748", "url": "https://www.mapillary.com/app/?pKey=2557118874433748", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2021-07-30", "mapillary": "2557118874433748"},
     "mly-2670253716603522": {"title": "Mapillary image 2670253716603522", "url": "https://www.mapillary.com/app/?pKey=2670253716603522", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2021-08-16", "mapillary": "2670253716603522"},
@@ -292,11 +304,11 @@
     "mly-404367735878236": {"title": "Mapillary image 404367735878236", "url": "https://www.mapillary.com/app/?pKey=404367735878236", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-04-05", "mapillary": "404367735878236"},
     "mly-404621215681972": {"title": "Mapillary image 404621215681972", "url": "https://www.mapillary.com/app/?pKey=404621215681972", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-04-10", "mapillary": "404621215681972"},
     "mly-408688095655281": {"title": "Mapillary image 408688095655281", "url": "https://www.mapillary.com/app/?pKey=408688095655281", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-08-14", "mapillary": "408688095655281"},
-    "mly-4196804610418750": {"title": "Mapillary image 4196804610418750", "url": "https://www.mapillary.com/app/?pKey=4196804610418750", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2021-09-09", "mapillary": "4196804610418750"},
     "mly-422376340375262": {"title": "Mapillary image 422376340375262", "url": "https://www.mapillary.com/app/?pKey=422376340375262", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-04-10", "mapillary": "422376340375262"},
     "mly-428087752997120": {"title": "Mapillary image 428087752997120", "url": "https://www.mapillary.com/app/?pKey=428087752997120", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-08-22", "mapillary": "428087752997120"},
     "mly-4293111354239563": {"title": "Mapillary image 4293111354239563", "url": "https://www.mapillary.com/app/?pKey=4293111354239563", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2026-02-28", "mapillary": "4293111354239563"},
     "mly-434553168957615": {"title": "Mapillary image 434553168957615", "url": "https://www.mapillary.com/app/?pKey=434553168957615", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-08-26", "mapillary": "434553168957615"},
+    "mly-4369254183288572": {"title": "Mapillary image 4369254183288572", "url": "https://www.mapillary.com/app/?pKey=4369254183288572", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2026-01-26", "mapillary": "4369254183288572"},
     "mly-437453448768667": {"title": "Mapillary image 437453448768667", "url": "https://www.mapillary.com/app/?pKey=437453448768667", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-04-11", "mapillary": "437453448768667"},
     "mly-441295968312881": {"title": "Mapillary image 441295968312881", "url": "https://www.mapillary.com/app/?pKey=441295968312881", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-04-10", "mapillary": "441295968312881"},
     "mly-455143584167475": {"title": "Mapillary image 455143584167475", "url": "https://www.mapillary.com/app/?pKey=455143584167475", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-08-14", "mapillary": "455143584167475"},
@@ -324,11 +336,13 @@
     "mly-637975377805332": {"title": "Mapillary image 637975377805332", "url": "https://www.mapillary.com/app/?pKey=637975377805332", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2021-07-28", "mapillary": "637975377805332"},
     "mly-646391207331988": {"title": "Mapillary image 646391207331988", "url": "https://www.mapillary.com/app/?pKey=646391207331988", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2021-07-28", "mapillary": "646391207331988"},
     "mly-681711061588597": {"title": "Mapillary image 681711061588597", "url": "https://www.mapillary.com/app/?pKey=681711061588597", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2025-08-01", "mapillary": "681711061588597"},
+    "mly-708679025526332": {"title": "Mapillary image 708679025526332", "url": "https://www.mapillary.com/app/?pKey=708679025526332", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2025-09-16", "mapillary": "708679025526332"},
     "mly-7089711081138349": {"title": "Mapillary image 7089711081138349", "url": "https://www.mapillary.com/app/?pKey=7089711081138349", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-04-10", "mapillary": "7089711081138349"},
     "mly-731710935804753": {"title": "Mapillary image 731710935804753", "url": "https://www.mapillary.com/app/?pKey=731710935804753", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-04-05", "mapillary": "731710935804753"},
     "mly-736486831163805": {"title": "Mapillary image 736486831163805", "url": "https://www.mapillary.com/app/?pKey=736486831163805", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2021-07-23", "mapillary": "736486831163805"},
     "mly-7444429928946160": {"title": "Mapillary image 7444429928946160", "url": "https://www.mapillary.com/app/?pKey=7444429928946160", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-04-05", "mapillary": "7444429928946160"},
     "mly-750942114465199": {"title": "Mapillary image 750942114465199", "url": "https://www.mapillary.com/app/?pKey=750942114465199", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2025-08-01", "mapillary": "750942114465199"},
+    "mly-765924506254889": {"title": "Mapillary image 765924506254889", "url": "https://www.mapillary.com/app/?pKey=765924506254889", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2025-09-16", "mapillary": "765924506254889"},
     "mly-776705241066312": {"title": "Mapillary image 776705241066312", "url": "https://www.mapillary.com/app/?pKey=776705241066312", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-04-05", "mapillary": "776705241066312"},
     "mly-783937318933379": {"title": "Mapillary image 783937318933379", "url": "https://www.mapillary.com/app/?pKey=783937318933379", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2018-08-28", "mapillary": "783937318933379"},
     "mly-785952263417247": {"title": "Mapillary image 785952263417247", "url": "https://www.mapillary.com/app/?pKey=785952263417247", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-04-10", "mapillary": "785952263417247"},
@@ -338,9 +352,11 @@
     "mly-848454247311545": {"title": "Mapillary image 848454247311545", "url": "https://www.mapillary.com/app/?pKey=848454247311545", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-08-26", "mapillary": "848454247311545"},
     "mly-849384404807454": {"title": "Mapillary image 849384404807454", "url": "https://www.mapillary.com/app/?pKey=849384404807454", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2026-02-28", "mapillary": "849384404807454"},
     "mly-855655386660773": {"title": "Mapillary image 855655386660773", "url": "https://www.mapillary.com/app/?pKey=855655386660773", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-08-22", "mapillary": "855655386660773"},
+    "mly-859958082756550": {"title": "Mapillary image 859958082756550", "url": "https://www.mapillary.com/app/?pKey=859958082756550", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-08-14", "mapillary": "859958082756550"},
     "mly-861504875996316": {"title": "Mapillary image 861504875996316", "url": "https://www.mapillary.com/app/?pKey=861504875996316", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-04-11", "mapillary": "861504875996316"},
     "mly-871355789228945": {"title": "Mapillary image 871355789228945", "url": "https://www.mapillary.com/app/?pKey=871355789228945", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2025-10-05", "mapillary": "871355789228945"},
     "mly-878828770796832": {"title": "Mapillary image 878828770796832", "url": "https://www.mapillary.com/app/?pKey=878828770796832", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-09-04", "mapillary": "878828770796832"},
+    "mly-880730510629816": {"title": "Mapillary image 880730510629816", "url": "https://www.mapillary.com/app/?pKey=880730510629816", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-08-14", "mapillary": "880730510629816"},
     "mly-881129977218637": {"title": "Mapillary image 881129977218637", "url": "https://www.mapillary.com/app/?pKey=881129977218637", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-08-15", "mapillary": "881129977218637"},
     "mly-898413422059343": {"title": "Mapillary image 898413422059343", "url": "https://www.mapillary.com/app/?pKey=898413422059343", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2024-04-05", "mapillary": "898413422059343"},
     "mly-909269546821587": {"title": "Mapillary image 909269546821587", "url": "https://www.mapillary.com/app/?pKey=909269546821587", "author": "Mapillary contributors", "licence": "CC BY-SA 4.0", "date": "2021-07-28", "mapillary": "909269546821587"},
@@ -525,8 +541,10 @@
     "n12023904436": {
       "name": "Premier Meat Pies",
       "checked": "2026-12-06",
-      "vision": ["sign kind", "lettering style", "colours", "storefront"],
-      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+      "storefront": {"glazing": 0.82, "door": 0.85, "frame": "#2f5fa8", "bulkhead": {"material": "panel", "colour": "#2f5fa8", "height": 0.45}, "src": "mly-1177060877578363", "date": "2025-09-16"},
+      "upper": {"material": "siding", "colour": "#b77d7b", "src": "mly-1177060877578363", "date": "2025-09-16"},
+      "vision": ["sign", "the sign is not legible in the image"],
+      "notes": "Read from Mapillary image 1177060877578363 (2025-09-16)."
     },
     "n12148056153": {
       "name": "Debonair Décor",
@@ -1060,8 +1078,10 @@
     "n2355135937": {
       "name": "WingDome",
       "checked": "2026-12-06",
-      "vision": ["sign kind", "lettering style", "colours", "storefront"],
-      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+      "storefront": {"glazing": 0.7, "door": 0.5, "frame": "#f2f0ea", "bulkhead": {"material": "panel", "colour": "#f2f0ea", "height": 0.85}, "src": "mly-1290300096270332", "date": "2026-01-26"},
+      "upper": {"material": "wood or fibre-cement siding", "colour": "#3a5a40", "src": "mly-1290300096270332", "date": "2026-01-26"},
+      "vision": ["sign", "confirm the tenant: the 2026 image shows Elliott's Oyster House's sign on this Pier 56 front"],
+      "notes": "Read from Mapillary image 1290300096270332 (2026-01-26)."
     },
     "n2397481307": {
       "name": "Ludi's",
@@ -1387,11 +1407,11 @@
     "n2404249299": {
       "name": "West Edge Market",
       "checked": "2026-12-06",
-      "awning": {"type": "fixed", "colour": "#212121", "src": "mly-1227919531990592", "date": "2024-08-14"},
-      "storefront": {"glazing": 0.57, "door": 0.15, "frame": "#1b1b1b", "bulkhead": {"material": "panel", "colour": "#1b1b1b", "height": 0.45}, "src": "mly-1227919531990592", "date": "2024-08-14"},
-      "upper": {"material": "glass and metal panels", "colour": "#44484a", "src": "mly-1227919531990592", "date": "2024-08-14"},
+      "awning": {"type": "fixed", "colour": "#7c6b66", "src": "mly-1164666304824027", "date": "2024-08-14"},
+      "storefront": {"glazing": 0.83, "door": 0.85, "frame": "#8a8a86", "bulkhead": {"material": "panel", "colour": "#8a8a86", "height": 0.45}, "src": "mly-1164666304824027", "date": "2024-08-14"},
+      "upper": {"material": "glass and metal panels", "colour": "#7b7a7a", "src": "mly-1164666304824027", "date": "2024-08-14"},
       "vision": ["sign", "the sign is not legible in the image"],
-      "notes": "Read from Mapillary image 1227919531990592 (2024-08-14)."
+      "notes": "Read from Mapillary image 1164666304824027 (2024-08-14)."
     },
     "n2404249301": {
       "name": "Noi Thai Cuisine",
@@ -1623,14 +1643,21 @@
     "n2441069288": {
       "name": "Ivar's Acres of Clams",
       "checked": "2026-12-06",
-      "vision": ["sign kind", "lettering style", "colours", "storefront"],
-      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+      "signs": [
+        {"kind": "channel", "lines": [{"text": "Ivar's", "style": "script", "colour": "#f4c8d0", "size": 1.3, "neon": true}], "at": 0.5, "width": 4.0, "height": 3.0, "y": 4.2, "src": "mly-1134367968164708", "date": "2024-07-28"},
+        {"kind": "fascia", "lines": [{"text": "ACRES OF CLAMS", "style": "sans", "colour": "#f2f0ea", "size": 0.3}], "board": "#1f4a8a", "at": 0.5, "width": 5.0, "height": 0.55, "src": "mly-1134367968164708", "date": "2024-07-28"}
+      ],
+      "storefront": {"glazing": 0.7, "door": 0.5, "frame": "#1f3a5a", "src": "mly-1134367968164708", "date": "2024-07-28"},
+      "upper": {"material": "wood or fibre-cement siding", "colour": "#c8bca8", "src": "mly-1134367968164708", "date": "2024-07-28"},
+      "notes": "Hand pass from Mapillary image 1134367968164708 (2024-07-28). Ivar's Acres of Clams at the head of Pier 54: the big pink script IVAR'S in neon tube standing on the parapet, over the blue band with ACRES OF CLAMS in white tube letters. The script is lettered: a trace from this panorama could not separate the pale tubes from the sky and siding."
     },
     "n2485617525": {
       "name": "Ye Olde Curiosity Shop",
       "checked": "2026-12-06",
-      "vision": ["sign kind", "lettering style", "colours", "storefront"],
-      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+      "storefront": {"glazing": 0.83, "door": 0.85, "frame": "#1b1b1b", "bulkhead": {"material": "panel", "colour": "#1b1b1b", "height": 0.45}, "src": "mly-1841888913418936", "date": "2025-09-16"},
+      "upper": {"material": "wood or fibre-cement siding", "colour": "#c8bca8", "src": "mly-1841888913418936", "date": "2025-09-16"},
+      "vision": ["sign", "the shop's own sign is not in any 2024-2026 image of Pier 54's street face"],
+      "notes": "Read from Mapillary image 1841888913418936 (2025-09-16)."
     },
     "n2561809361": {
       "name": "Avis",
@@ -1676,44 +1703,71 @@
     "n2744017208": {
       "name": "Seattle Shirt Company",
       "checked": "2026-12-06",
-      "vision": ["sign kind", "lettering style", "colours", "storefront"],
-      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+      "signs": [
+        {"kind": "box", "lines": [{"text": "SHIRT COMPANY", "style": "sans", "colour": "#f2f0ea", "size": 0.3}], "board": "#c8262b", "at": 0.35, "src": "mly-25491249103908905", "date": "2026-01-26"}
+      ],
+      "storefront": {"glazing": 0.73, "door": 0.85, "frame": "#8a8a86", "bulkhead": {"material": "panel", "colour": "#8a8a86", "height": 0.45}, "src": "mly-25491249103908905", "date": "2026-01-26"},
+      "upper": {"material": "wood or fibre-cement siding", "colour": "#8a3a2a", "src": "mly-25491249103908905", "date": "2026-01-26"},
+      "notes": "Read from Mapillary image 25491249103908905 (2026-01-26). SEATTLE arches over SHIRT COMPANY on the red board; only SHIRT COMPANY is lettered."
     },
     "n2744017219": {
       "name": "Starbucks",
       "checked": "2026-12-06",
-      "vision": ["sign kind", "lettering style", "colours", "storefront"],
-      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+      "signs": [
+        {"kind": "channel", "lines": [{"text": "STARBUCKS", "style": "sans", "colour": "#f2f0ea", "size": 0.35}], "at": 0.71, "src": "mly-859958082756550", "date": "2024-08-14"}
+      ],
+      "storefront": {"glazing": 0.72, "door": 0.15, "frame": "#5e3e2a", "src": "mly-859958082756550", "date": "2024-08-14"},
+      "upper": {"material": "wood or fibre-cement siding", "colour": "#8a3a2a", "src": "mly-859958082756550", "date": "2024-08-14"},
+      "notes": "Read from Mapillary image 859958082756550 (2024-08-14). White STARBUCKS capitals on the Pier 55 siding beside the green siren disc (not drawn)."
     },
     "n2744017270": {
       "name": "The Frankfurter",
       "checked": "2026-12-06",
-      "vision": ["sign kind", "lettering style", "colours", "storefront"],
-      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+      "awning": {"type": "fixed", "colour": "#60534a", "src": "mly-1478229090045726", "date": "2025-09-16"},
+      "storefront": {"glazing": 0.68, "door": 0.15, "frame": "#5e3e2a", "bulkhead": {"material": "panel", "colour": "#5e3e2a", "height": 0.45}, "src": "mly-1478229090045726", "date": "2025-09-16"},
+      "upper": {"material": "glass and metal panels", "colour": "#614c4b", "src": "mly-1478229090045726", "date": "2025-09-16"},
+      "vision": ["sign", "the kiosk sign is not legible in the image"],
+      "notes": "Read from Mapillary image 1478229090045726 (2025-09-16)."
     },
     "n2744017290": {
       "name": "The Seattle Shop at Pier 56",
       "checked": "2026-12-06",
-      "vision": ["sign kind", "lettering style", "colours", "storefront"],
-      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+      "awning": {"type": "fixed", "colour": "#493c25", "src": "mly-708679025526332", "date": "2025-09-16"},
+      "storefront": {"glazing": 0.79, "door": 0.85, "frame": "#8a8a86", "bulkhead": {"material": "panel", "colour": "#8a8a86", "height": 0.45}, "src": "mly-708679025526332", "date": "2025-09-16"},
+      "upper": {"material": "wood or fibre-cement siding", "colour": "#3a5a40", "src": "mly-708679025526332", "date": "2025-09-16"},
+      "vision": ["sign", "the sign is not legible in the image"],
+      "notes": "Read from Mapillary image 708679025526332 (2025-09-16)."
     },
     "n2744017383": {
       "name": "Burgundy Viscosi Gallery",
       "checked": "2026-12-06",
-      "vision": ["sign kind", "lettering style", "colours", "storefront"],
-      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+      "awning": {"type": "fixed", "colour": "#232621", "src": "mly-4369254183288572", "date": "2026-01-26"},
+      "storefront": {"glazing": 0.73, "door": 0.15, "frame": "#5e3e2a", "src": "mly-4369254183288572", "date": "2026-01-26"},
+      "upper": {"material": "red brick", "colour": "#382723", "src": "mly-4369254183288572", "date": "2026-01-26"},
+      "vision": ["sign", "the sign is not legible in the image"],
+      "notes": "Read from Mapillary image 4369254183288572 (2026-01-26)."
     },
     "n2744017392": {
       "name": "Simply Seattle",
       "checked": "2026-12-06",
-      "vision": ["sign kind", "lettering style", "colours", "storefront"],
-      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+      "signs": [
+        {"kind": "channel", "lines": [{"text": "SIMPLY SEATTLE", "style": "sans", "colour": "#1f3a6a", "size": 0.3}], "at": 0.79, "src": "mly-1231213368304395", "date": "2024-08-14"}
+      ],
+      "awning": {"type": "fixed", "colour": "#343c40", "src": "mly-1231213368304395", "date": "2024-08-14"},
+      "storefront": {"glazing": 0.81, "door": 0.5, "frame": "#2f5fa8", "bulkhead": {"material": "panel", "colour": "#2f5fa8", "height": 0.45}, "src": "mly-1231213368304395", "date": "2024-08-14"},
+      "upper": {"material": "wood or fibre-cement siding", "colour": "#c8bca8", "src": "mly-1231213368304395", "date": "2024-08-14"},
+      "notes": "Read from Mapillary image 1231213368304395 (2024-08-14)."
     },
     "n2744017412": {
       "name": "Ivar's Fish Bar",
       "checked": "2026-12-06",
-      "vision": ["sign kind", "lettering style", "colours", "storefront"],
-      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+      "signs": [
+        {"kind": "fascia", "lines": [{"text": "Ivar's", "style": "script", "colour": "#1f4a8a", "size": 0.35}, {"text": "FISH BAR", "style": "sans", "colour": "#1f4a8a", "size": 0.19}], "board": "#f2f0ea", "at": 0.61, "src": "mly-1501140447949812", "date": "2024-08-14"}
+      ],
+      "awning": {"type": "fixed", "colour": "#373736", "src": "mly-1501140447949812", "date": "2024-08-14"},
+      "storefront": {"glazing": 0.51, "door": 0.5, "frame": "#1b1b1b", "bulkhead": {"material": "panel", "colour": "#1b1b1b", "height": 0.45}, "src": "mly-1501140447949812", "date": "2024-08-14"},
+      "upper": {"material": "siding", "colour": "#434341", "src": "mly-1501140447949812", "date": "2024-08-14"},
+      "notes": "Read from Mapillary image 1501140447949812 (2024-08-14)."
     },
     "n2873793201": {
       "name": "Cannonball Arts",
@@ -2420,14 +2474,20 @@
     "n4995812710": {
       "name": "Great State Burger",
       "checked": "2026-12-06",
-      "vision": ["sign kind", "lettering style", "colours", "storefront"],
-      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+      "signs": [
+        {"kind": "channel", "lines": [{"text": "GREAT", "style": "display", "colour": "#d8352a", "size": 0.3}, {"text": "STATE", "style": "sans", "colour": "#d8352a", "size": 0.17}, {"text": "BURGER", "style": "sans", "colour": "#d8352a", "size": 0.17}], "at": 0.95, "src": "mly-1177060877578363", "date": "2025-09-16"}
+      ],
+      "storefront": {"glazing": 0.82, "door": 0.85, "frame": "#2f5fa8", "bulkhead": {"material": "panel", "colour": "#2f5fa8", "height": 0.45}, "src": "mly-1177060877578363", "date": "2025-09-16"},
+      "upper": {"material": "wood or fibre-cement siding", "colour": "#c8bca8", "src": "mly-1177060877578363", "date": "2025-09-16"},
+      "notes": "Read from Mapillary image 1177060877578363 (2025-09-16)."
     },
     "n5153045420": {
       "name": "Harley-Davidson Motorcycles",
       "checked": "2026-12-06",
-      "vision": ["sign kind", "lettering style", "colours", "storefront"],
-      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+      "storefront": {"glazing": 0.83, "door": 0.5, "frame": "#1b1b1b", "src": "mly-1001078044830950", "date": "2024-08-14"},
+      "upper": {"material": "stucco", "colour": "#48474b", "src": "mly-1001078044830950", "date": "2024-08-14"},
+      "vision": ["sign", "the sign is not legible in the image"],
+      "notes": "Read from Mapillary image 1001078044830950 (2024-08-14)."
     },
     "n5194336789": {
       "name": "Moorea Seal",
@@ -2716,11 +2776,12 @@
       "name": "Dogtopia",
       "checked": "2026-12-06",
       "signs": [
-        {"kind": "fascia", "lines": [{"text": "dogtopia", "style": "sans", "colour": "#3d8a46", "size": 0.2}], "board": "#f2f0ea", "at": 0.68, "src": "mly-4196804610418750", "date": "2021-09-09"}
+        {"kind": "fascia", "lines": [{"text": "dogtopia", "style": "sans", "colour": "#3d8a46", "size": 0.2}], "board": "#f2f0ea", "at": 0.95, "src": "mly-455143584167475", "date": "2024-08-14"}
       ],
-      "storefront": {"glazing": 0.81, "door": 0.85, "frame": "#1b1b1b", "src": "mly-4196804610418750", "date": "2021-09-09"},
-      "upper": {"material": "glass and metal panels", "colour": "#191a1b", "src": "mly-4196804610418750", "date": "2021-09-09"},
-      "notes": "Read from Mapillary image 4196804610418750 (2021-09-09)."
+      "awning": {"type": "fixed", "colour": "#3d4648", "src": "mly-455143584167475", "date": "2024-08-14"},
+      "storefront": {"glazing": 0.83, "door": 0.85, "frame": "#f2f0ea", "bulkhead": {"material": "panel", "colour": "#f2f0ea", "height": 0.45}, "src": "mly-455143584167475", "date": "2024-08-14"},
+      "upper": {"material": "glass and metal panels", "colour": "#454d48", "src": "mly-455143584167475", "date": "2024-08-14"},
+      "notes": "Read from Mapillary image 455143584167475 (2024-08-14)."
     },
     "n8544921217": {
       "name": "Retro Coffee",
@@ -2854,56 +2915,87 @@
     "w396606862": {
       "name": "Mark's Ark",
       "checked": "2026-12-06",
-      "vision": ["sign kind", "lettering style", "colours", "storefront"],
-      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+      "awning": {"type": "fixed", "colour": "#e8c33a", "src": "mly-765924506254889", "date": "2025-09-16"},
+      "storefront": {"glazing": 0.78, "door": 0.15, "frame": "#5e3e2a", "bulkhead": {"material": "panel", "colour": "#5e3e2a", "height": 0.45}, "src": "mly-765924506254889", "date": "2025-09-16"},
+      "upper": {"material": "wood or fibre-cement siding", "colour": "#8a3a2a", "src": "mly-765924506254889", "date": "2025-09-16"},
+      "vision": ["sign", "its own sign inside Miners Landing (Pier 57) is not in the image"],
+      "notes": "Read from Mapillary image 765924506254889 (2025-09-16)."
     },
     "w396606865": {
       "name": "Pirates Plunder",
       "checked": "2026-12-06",
-      "vision": ["sign kind", "lettering style", "colours", "storefront"],
-      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+      "signs": [
+        {"kind": "channel", "lines": [{"text": "Pirates Plunder", "style": "display", "colour": "#3aa8a8", "size": 0.5}], "at": 0.93, "src": "mly-1675341476557853", "date": "2024-08-14"}
+      ],
+      "awning": {"type": "fixed", "colour": "#e8c33a", "src": "mly-1675341476557853", "date": "2024-08-14"},
+      "storefront": {"glazing": 0.79, "door": 0.85, "frame": "#1b1b1b", "src": "mly-1675341476557853", "date": "2024-08-14"},
+      "upper": {"material": "wood or fibre-cement siding", "colour": "#8a3a2a", "src": "mly-1675341476557853", "date": "2024-08-14"},
+      "notes": "Read from Mapillary image 1675341476557853 (2024-08-14). Teal display letters along Miners Landing's red siding over a yellow awning; the ship medallion and IMPORTS & GIFTS beside it are not drawn."
     },
     "w396606866": {
       "name": "Hoememade Ice Cream",
       "checked": "2026-12-06",
-      "vision": ["sign kind", "lettering style", "colours", "storefront"],
-      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+      "awning": {"type": "fixed", "colour": "#e8c33a", "src": "mly-2244347222754401", "date": "2025-09-16"},
+      "storefront": {"glazing": 0.89, "door": 0.15, "frame": "#5e3e2a", "bulkhead": {"material": "panel", "colour": "#5e3e2a", "height": 0.45}, "src": "mly-2244347222754401", "date": "2025-09-16"},
+      "upper": {"material": "wood or fibre-cement siding", "colour": "#8a3a2a", "src": "mly-2244347222754401", "date": "2025-09-16"},
+      "vision": ["sign", "its own sign inside Miners Landing (Pier 57) is not in the image"],
+      "notes": "Read from Mapillary image 2244347222754401 (2025-09-16)."
     },
     "w396606867": {
       "name": "Seattle Bay Creamery",
       "checked": "2026-12-06",
-      "vision": ["sign kind", "lettering style", "colours", "storefront"],
-      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+      "awning": {"type": "fixed", "colour": "#e8c33a", "src": "mly-880730510629816", "date": "2024-08-14"},
+      "storefront": {"glazing": 0.59, "door": 0.85, "frame": "#5e3e2a", "bulkhead": {"material": "panel", "colour": "#5e3e2a", "height": 0.85}, "src": "mly-880730510629816", "date": "2024-08-14"},
+      "upper": {"material": "wood or fibre-cement siding", "colour": "#8a3a2a", "src": "mly-880730510629816", "date": "2024-08-14"},
+      "vision": ["sign", "its own sign inside Miners Landing (Pier 57) is not in the image"],
+      "notes": "Read from Mapillary image 880730510629816 (2024-08-14)."
     },
     "w396606869": {
       "name": "Sports Den",
       "checked": "2026-12-06",
-      "vision": ["sign kind", "lettering style", "colours", "storefront"],
-      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+      "awning": {"type": "fixed", "colour": "#e8c33a", "src": "mly-765924506254889", "date": "2025-09-16"},
+      "storefront": {"glazing": 0.51, "door": 0.5, "frame": "#5e3e2a", "bulkhead": {"material": "panel", "colour": "#5e3e2a", "height": 0.45}, "src": "mly-765924506254889", "date": "2025-09-16"},
+      "upper": {"material": "wood or fibre-cement siding", "colour": "#8a3a2a", "src": "mly-765924506254889", "date": "2025-09-16"},
+      "vision": ["sign", "its own sign inside Miners Landing (Pier 57) is not in the image"],
+      "notes": "Read from Mapillary image 765924506254889 (2025-09-16)."
     },
     "w396606872": {
       "name": "The Crab Pot",
       "checked": "2026-12-06",
-      "vision": ["sign kind", "lettering style", "colours", "storefront"],
-      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+      "signs": [
+        {"kind": "channel", "lines": [{"text": "RESTAURANT & BAR", "style": "sans", "colour": "#f2f0ea", "size": 0.35}], "at": 0.05, "src": "mly-765924506254889", "date": "2025-09-16"}
+      ],
+      "awning": {"type": "fixed", "colour": "#e8c33a", "src": "mly-765924506254889", "date": "2025-09-16"},
+      "storefront": {"glazing": 0.7, "door": 0.85, "frame": "#8a5e3a", "bulkhead": {"material": "panel", "colour": "#8a5e3a", "height": 0.45}, "src": "mly-765924506254889", "date": "2025-09-16"},
+      "upper": {"material": "wood or fibre-cement siding", "colour": "#8a3a2a", "src": "mly-765924506254889", "date": "2025-09-16"},
+      "notes": "Read from Mapillary image 765924506254889 (2025-09-16). The Crab Pot's oval logo is not drawn; RESTAURANT & BAR runs beside it."
     },
     "w396606873": {
       "name": "The Fisherman's Restaurant & Bar",
       "checked": "2026-12-06",
-      "vision": ["sign kind", "lettering style", "colours", "storefront"],
-      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+      "awning": {"type": "fixed", "colour": "#e8c33a", "src": "mly-765924506254889", "date": "2025-09-16"},
+      "storefront": {"glazing": 0.89, "door": 0.85, "frame": "#5e3e2a", "bulkhead": {"material": "panel", "colour": "#5e3e2a", "height": 0.45}, "src": "mly-765924506254889", "date": "2025-09-16"},
+      "upper": {"material": "wood or fibre-cement siding", "colour": "#8a3a2a", "src": "mly-765924506254889", "date": "2025-09-16"},
+      "vision": ["sign", "its own sign inside Miners Landing (Pier 57) is not in the image"],
+      "notes": "Read from Mapillary image 765924506254889 (2025-09-16)."
     },
     "w396606874": {
       "name": "The Salmon Cooker",
       "checked": "2026-12-06",
-      "vision": ["sign kind", "lettering style", "colours", "storefront"],
-      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+      "awning": {"type": "fixed", "colour": "#e8c33a", "src": "mly-1568003417962091", "date": "2025-09-16"},
+      "storefront": {"glazing": 0.41, "door": 0.15, "frame": "#8a5e3a", "bulkhead": {"material": "panel", "colour": "#8a5e3a", "height": 0.85}, "src": "mly-1568003417962091", "date": "2025-09-16"},
+      "upper": {"material": "wood or fibre-cement siding", "colour": "#8a3a2a", "src": "mly-1568003417962091", "date": "2025-09-16"},
+      "vision": ["sign", "its own sign inside Miners Landing (Pier 57) is not in the image"],
+      "notes": "Read from Mapillary image 1568003417962091 (2025-09-16)."
     },
     "w396606875": {
       "name": "The Sourdough Bakery",
       "checked": "2026-12-06",
-      "vision": ["sign kind", "lettering style", "colours", "storefront"],
-      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+      "awning": {"type": "fixed", "colour": "#e8c33a", "src": "mly-2244347222754401", "date": "2025-09-16"},
+      "storefront": {"glazing": 0.8, "door": 0.85, "frame": "#5e3e2a", "bulkhead": {"material": "panel", "colour": "#5e3e2a", "height": 0.45}, "src": "mly-2244347222754401", "date": "2025-09-16"},
+      "upper": {"material": "wood or fibre-cement siding", "colour": "#8a3a2a", "src": "mly-2244347222754401", "date": "2025-09-16"},
+      "vision": ["sign", "its own sign inside Miners Landing (Pier 57) is not in the image"],
+      "notes": "Read from Mapillary image 2244347222754401 (2025-09-16)."
     },
     "w397007183": {
       "name": "Seattle Antiques Market",
@@ -2925,32 +3017,47 @@
     "w667512434": {
       "name": "Fisherman's Bistro",
       "checked": "2026-12-06",
-      "vision": ["sign kind", "lettering style", "colours", "storefront"],
-      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+      "awning": {"type": "fixed", "colour": "#e8c33a", "src": "mly-2244347222754401", "date": "2025-09-16"},
+      "storefront": {"glazing": 0.81, "door": 0.85, "frame": "#5e3e2a", "bulkhead": {"material": "panel", "colour": "#5e3e2a", "height": 0.45}, "src": "mly-2244347222754401", "date": "2025-09-16"},
+      "upper": {"material": "wood or fibre-cement siding", "colour": "#8a3a2a", "src": "mly-2244347222754401", "date": "2025-09-16"},
+      "vision": ["sign", "its own sign inside Miners Landing (Pier 57) is not in the image"],
+      "notes": "Read from Mapillary image 2244347222754401 (2025-09-16)."
     },
     "w667512435": {
       "name": "Shucky Muckers",
       "checked": "2026-12-06",
-      "vision": ["sign kind", "lettering style", "colours", "storefront"],
-      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+      "awning": {"type": "fixed", "colour": "#e8c33a", "src": "mly-2244347222754401", "date": "2025-09-16"},
+      "storefront": {"glazing": 0.77, "door": 0.85, "frame": "#5e3e2a", "bulkhead": {"material": "panel", "colour": "#5e3e2a", "height": 0.45}, "src": "mly-2244347222754401", "date": "2025-09-16"},
+      "upper": {"material": "wood or fibre-cement siding", "colour": "#8a3a2a", "src": "mly-2244347222754401", "date": "2025-09-16"},
+      "vision": ["sign", "its own sign inside Miners Landing (Pier 57) is not in the image"],
+      "notes": "Read from Mapillary image 2244347222754401 (2025-09-16)."
     },
     "w667512436": {
       "name": "Sourdough Pizza",
       "checked": "2026-12-06",
-      "vision": ["sign kind", "lettering style", "colours", "storefront"],
-      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+      "awning": {"type": "fixed", "colour": "#e8c33a", "src": "mly-2244347222754401", "date": "2025-09-16"},
+      "storefront": {"glazing": 0.78, "door": 0.85, "frame": "#5e3e2a", "bulkhead": {"material": "panel", "colour": "#5e3e2a", "height": 0.45}, "src": "mly-2244347222754401", "date": "2025-09-16"},
+      "upper": {"material": "wood or fibre-cement siding", "colour": "#8a3a2a", "src": "mly-2244347222754401", "date": "2025-09-16"},
+      "vision": ["sign", "its own sign inside Miners Landing (Pier 57) is not in the image"],
+      "notes": "Read from Mapillary image 2244347222754401 (2025-09-16)."
     },
     "w667512437": {
       "name": "Yukon Jack's BBQ",
       "checked": "2026-12-06",
-      "vision": ["sign kind", "lettering style", "colours", "storefront"],
-      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+      "awning": {"type": "fixed", "colour": "#e8c33a", "src": "mly-2244347222754401", "date": "2025-09-16"},
+      "storefront": {"glazing": 0.8, "door": 0.85, "frame": "#5e3e2a", "bulkhead": {"material": "panel", "colour": "#5e3e2a", "height": 0.45}, "src": "mly-2244347222754401", "date": "2025-09-16"},
+      "upper": {"material": "wood or fibre-cement siding", "colour": "#8a3a2a", "src": "mly-2244347222754401", "date": "2025-09-16"},
+      "vision": ["sign", "its own sign inside Miners Landing (Pier 57) is not in the image"],
+      "notes": "Read from Mapillary image 2244347222754401 (2025-09-16)."
     },
     "w667512438": {
       "name": "Taqueria El Burro",
       "checked": "2026-12-06",
-      "vision": ["sign kind", "lettering style", "colours", "storefront"],
-      "notes": "No street-level image of this frontage was usable (none faces it, or it is blocked): drawn as the fallback board."
+      "awning": {"type": "fixed", "colour": "#e8c33a", "src": "mly-2244347222754401", "date": "2025-09-16"},
+      "storefront": {"glazing": 0.77, "door": 0.85, "frame": "#5e3e2a", "bulkhead": {"material": "panel", "colour": "#5e3e2a", "height": 0.45}, "src": "mly-2244347222754401", "date": "2025-09-16"},
+      "upper": {"material": "wood or fibre-cement siding", "colour": "#8a3a2a", "src": "mly-2244347222754401", "date": "2025-09-16"},
+      "vision": ["sign", "its own sign inside Miners Landing (Pier 57) is not in the image"],
+      "notes": "Read from Mapillary image 2244347222754401 (2025-09-16)."
     },
     "w719043234": {
       "name": "Aerlume",
