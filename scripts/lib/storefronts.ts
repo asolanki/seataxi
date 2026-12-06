@@ -228,6 +228,38 @@ export function namedStreets(osm: OsmData): NamedStreet[] {
   return out;
 }
 
+/**
+ * The named streets as the map build records them for world:check (public/map/named-streets.bin),
+ * which tests storefront lettering against the streets the matcher fronted: the street count and
+ * each street's point count (Uint32), then every point's x, z (Float32). Names are left out.
+ */
+export function packNamedStreets(streets: NamedStreet[]): Uint8Array {
+  const points = streets.reduce((n, s) => n + s.pts.length, 0);
+  const counts = new Uint32Array(1 + streets.length + points * 2);
+  const coords = new Float32Array(counts.buffer, (1 + streets.length) * 4);
+  counts[0] = streets.length;
+  let o = 0;
+  streets.forEach((s, i) => {
+    counts[1 + i] = s.pts.length;
+    for (const [x, z] of s.pts) { coords[o++] = x; coords[o++] = z; }
+  });
+  return new Uint8Array(counts.buffer);
+}
+
+/** packNamedStreets' streets back, each as its x, z pairs. */
+export function unpackNamedStreets(buffer: ArrayBuffer): Float64Array[] {
+  const n = new Uint32Array(buffer, 0, 1)[0];
+  const counts = new Uint32Array(buffer, 4, n);
+  const coords = new Float32Array(buffer, (1 + n) * 4);
+  const out: Float64Array[] = [];
+  let o = 0;
+  for (const c of counts) {
+    out.push(Float64Array.from(coords.subarray(o, o + c * 2)));
+    o += c * 2;
+  }
+  return out;
+}
+
 export function matchFrontages(
   businesses: Business[],
   outlines: HostOutline[],

@@ -3,12 +3,14 @@
 // mirrored, facing away from any street or missing glyphs. Reads the stream tiles' building,
 // landmark and deck meshes and their lettering runs (scripts/check/loadmap.ts).
 import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { decodeBuildings } from '../lib/buildingdata.ts';
 import { project } from '../lib/mapdata.ts';
+import { unpackNamedStreets } from '../lib/storefronts.ts';
 import type { GlyphAtlasMeta } from '../../src/lettering.ts';
 import { viewOf } from '../../src/tables.ts';
 import type { MapTile, TileMesh } from './loadmap.ts';
-import { mergeNear, severityOf, type Finding, type SurfaceGrid, type World } from './worldgeo.ts';
+import { mergeNear, SegmentGrid, severityOf, type Finding, type LineFeature, type SurfaceGrid, type World } from './worldgeo.ts';
 
 /** Facade kinds (scripts/lib/city.ts Facade) whose walls stand on something: the building's own walls. */
 const STRUCTURAL = new Set([1, 2, 3, 4, 6, 7, 8, 9]);
@@ -33,8 +35,12 @@ const LIDAR_SHARE = 0.25;
 const LIDAR_SMALL = 10;
 /** A lettering em past these (m) is oversized: the #51 bug wrapped -0.06 m into 65 m. */
 const EM_LIMITS = [1.6, 4, 12];
-/** A sign faces a street when a drivable or walked street's centreline lies within this far in front of it (m). */
+/** A sign faces a street when a street's centreline (shipped, or named and fronted by the storefront matcher) lies within this far in front of it (m). */
 const FACING_REACH = 45;
+/** The street probe: this far around the point FACING_REACH / 2 in front of the sign (m). */
+const PROBE_REACH = FACING_REACH / 2 + 4;
+/** The named streets the map build recorded (scripts/lib/storefronts.ts packNamedStreets). */
+const NAMED_STREETS = 'named-streets.bin';
 /** Findings of one kind this close together (m) are one building or one sign. */
 const MERGE_BUILDING = 15;
 const MERGE_SIGN = 4;
@@ -93,7 +99,8 @@ export function checkBuildings(world: World, letterEdit?: LetterEdit): Finding[]
   const found: Finding[] = [];
   const glyphs = map.meta.glyphs as GlyphAtlasMeta;
   const chars = [...glyphs.chars];
-    for (const meta of world.tiles()) {
+  const facing = signStreets(world);
+  for (const meta of world.tiles()) {
     const tile = map.tile(meta);
     const mesh = world.mesh(tile, 'buildings');
     if (mesh) {
@@ -176,7 +183,7 @@ export function checkBuildings(world: World, letterEdit?: LetterEdit): Finding[]
       const covered = (d: number) => surfaces.above(mx + l.fx * d, mz + l.fz * d, my) < my + 60;
       if (covered(1) && !covered(-1)) found.push({ section: 'buildings', kind: 'letters-mirrored', severity: 'major', name, x: mx, y: my, z: mz, value: 1, unit: '', detail: 'faces into the building it is on' });
       let street = false;
-      for (const hit of world.streets.near(mx + l.fx * FACING_REACH / 2, mz + l.fz * FACING_REACH / 2, () => FACING_REACH / 2 + 4)) {
+      for (const hit of facing.near(mx + l.fx * FACING_REACH / 2, mz + l.fz * FACING_REACH / 2, () => PROBE_REACH)) {
         const p = hit.line.pts;
         const qx = p[hit.i * 2] + (p[hit.i * 2 + 2] - p[hit.i * 2]) * hit.t, qz = p[hit.i * 2 + 1] + (p[hit.i * 2 + 3] - p[hit.i * 2 + 1]) * hit.t;
         const ahead = (qx - mx) * l.fx + (qz - mz) * l.fz;
@@ -191,6 +198,20 @@ export function checkBuildings(world: World, letterEdit?: LetterEdit): Finding[]
     ...mergeNear(found.filter((f) => !signs.has(f.kind)), MERGE_BUILDING),
     ...mergeNear(found.filter((f) => signs.has(f.kind)), MERGE_SIGN),
   ];
+}
+
+/**
+ * Every street a storefront sign may face: the shipped streets and the named streets the storefront
+ * matcher fronts buildings on (scripts/lib/storefronts.ts namedStreets, as the map build recorded
+ * them), which add named tracks, service lanes and promenades the game does not ship.
+ */
+function signStreets(world: World): SegmentGrid<LineFeature> {
+  const { map } = world;
+  if (!existsSync(join(map.dir, NAMED_STREETS)) && !existsSync(join(map.dir, `${NAMED_STREETS}.gz`))) {
+    throw new Error(`world:check: ${map.dir} has no ${NAMED_STREETS}; rebuild the map (pnpm map:build)`);
+  }
+  const named = unpackNamedStreets(map.file(NAMED_STREETS)).map((pts, i): LineFeature => ({ id: -1 - i, pts, half: 0 }));
+  return new SegmentGrid<LineFeature>([...world.streets.lines, ...named], 32, PROBE_REACH);
 }
 
 interface Foot { x: number; y: number; z: number; top: number; gap: number; onMesh: boolean; span?: boolean }
