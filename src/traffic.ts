@@ -743,6 +743,14 @@ export class Traffic {
     return n;
   }
 
+  /** Every live car's plan position, for the autopilot's look ahead (autopilot.ts). */
+  cars(visit: (x: number, z: number) => void) {
+    for (let a = 0; a < this.pools.length; a++) {
+      const pool = this.pools[a];
+      for (let i = 0; i < this.live[a]; i++) visit(pool[i].x, pool[i].z);
+    }
+  }
+
   // ---------------------------------------------------------------- street graph
   // Roads by global id (loaded ones only); a junction in the district its id names (src/tables.ts).
 

@@ -67,6 +67,7 @@ const AIR_WIND = 1.35; // wind in the air, where it is all there is
 const HONK_HZ = 392; // G4, with a B♭4 partner
 const HONK_GAIN = 0.06;
 const HONK_MIN_INTERVAL = 1.2; // s: a block of angry drivers still reads as a few horns
+const OWN_HORN_GAIN = 0.12;
 const CHIME_GAIN = 0.3;
 
 export class CarAudio {
@@ -226,12 +227,21 @@ export class CarAudio {
     const t = ctx.currentTime + 0.01;
     if (t - this.lastHonk < HONK_MIN_INTERVAL) return;
     this.lastHonk = t;
-    const dur = 0.28 + Math.random() * 0.35;
+    this.horn(t, 0.28 + Math.random() * 0.35, HONK_GAIN, 1800);
+  }
+
+  /** The taxi's own horn (the career's Horn unlock): the same two tones, close and bright. */
+  ownHorn(): void {
+    if (!this.ctx) return;
+    this.horn(this.ctx.currentTime + 0.01, 0.32, OWN_HORN_GAIN, 4200);
+  }
+
+  private horn(t: number, dur: number, gain: number, cutoff: number) {
     const env = this.gain(0, this.bus);
     env.gain.setValueAtTime(0, t);
-    env.gain.linearRampToValueAtTime(HONK_GAIN, t + 0.015);
+    env.gain.linearRampToValueAtTime(gain, t + 0.015);
     env.gain.setTargetAtTime(0, t + dur, 0.03);
-    const lp = this.filter('lowpass', 1800, 0.7, env);
+    const lp = this.filter('lowpass', cutoff, 0.7, env);
     const a = this.osc('square', HONK_HZ, lp, t);
     const b = this.osc('square', HONK_HZ * 1.19, lp, t); // a minor third: the classic two-tone horn
     dispose(a, t + dur + 0.3, []);

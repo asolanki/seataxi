@@ -16,7 +16,7 @@ import { compass, StreetLookup } from './streets';
 import { CarAudio, type DriveSound } from './audio';
 import { FareGame, FOOTING_TEXT, type RideReceipt } from './fares';
 import { Navigation, TIER_COLORS } from './navigation';
-import { CAMP_PASSED, DISPATCH, DRIVER_COSTS, DRIVER_CUT, loadAutonomy, RETRAIN_RATING, SEATTLE_MINIMUM_WAGE, SWEEP_NOTICES, type SlotId } from './lore';
+import { CAMP_PASSED, CAREER_TIERS, DISPATCH, DRIVER_COSTS, DRIVER_CUT, FULL_AUTONOMY_RADIO, LIVERIES, loadAutonomy, PARTNER_RADIO, RETRAIN_RATING, SEATTLE_MINIMUM_WAGE, SWEEP_NOTICES, type SlotId } from './lore';
 import { BOUNTIES, StuntTracker, STREAK_WINDOW } from './stunts';
 import { LedgerFeed } from './ledger';
 import type { VoidCause } from './shortcut';
@@ -41,6 +41,8 @@ import { BoostFX } from './boostfx';
 import { drawPortrait } from './portraits';
 import { Challenges } from './challenges';
 import { BoardError, checkHandle, dailyPlayed, dailyShift, dateLabel, fetchBoard, loadHandle, markDailyPlayed, postScore, saveHandle, seattleDate, stream, type DailyShift, type ScoreSubmission } from './daily';
+import { fileShift, liveryUnlocked, loadDriverFile, loadout, saveDriverFile, shiftRecord, tierAt, unlocked } from './career';
+import { Autopilot, blockLap } from './autopilot';
 
 const STEP = 1 / 60;
 const MAX_STEPS_PER_FRAME = 5;
@@ -202,6 +204,13 @@ const dailyLabel = (daily: DailyShift) => `${SLOT_LABELS[daily.slot.id].split(',
 const BUILD: string = import.meta.env.VITE_BUILD_SHA ?? 'dev';
 const SESSION = crypto.randomUUID();
 const results = new ResultsScreen();
+/** The driver file (career.ts): read at boot, and again after every shift is filed. */
+let driverFile = loadDriverFile();
+const applyLivery = () => {
+  const l = LIVERIES[driverFile.livery];
+  car.setLivery(l.body, l.stripe, l.word);
+};
+applyLivery();
 game.onEvent = (kind) => {
   audio.chime(kind);
   if (kind === 'dropoff') {
@@ -218,6 +227,10 @@ game.onEvent = (kind) => {
   if (kind !== 'gameover') return;
   const daily = dailyRun;
   track('shift_end', { slot: game.slot.id, earnings: game.earnings, rides: game.completed, clips: game.clips, crashes: game.crashes, seconds: game.elapsed, daily: daily ? 1 : 0 });
+  // The career files every finished shift, the daily included (progress is not a perk).
+  const career = fileShift(shiftRecord(game));
+  driverFile = loadDriverFile();
+  showCareerPanel();
   const takeHome = results.show({
     slotId: game.slot.id, slotLabel: daily ? `Today's shift · ${dailyLabel(daily)}` : SLOT_LABELS[game.slot.id], rides: game.completed,
     fares: game.fares, tips: game.tips, trainingData: game.trainingData, clips: game.clips, shortcuts, bestStreak: game.bestStreak,
@@ -225,6 +238,7 @@ game.onEvent = (kind) => {
     strikes: game.strikeFines, retrainings: game.retrainings, scares: game.scares, scareData: game.scareData,
     costs: game.costs, hours: game.hours, minimumWage: SEATTLE_MINIMUM_WAGE,
     rating: game.rating, autonomy: game.autonomy,
+    career,
     daily: daily ? { day: dateLabel(daily.date) } : undefined,
   });
   if (!daily) return;
@@ -394,20 +408,30 @@ function placeCar(x: number, y: number, z: number, yaw: number) {
   car.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
   car.mesh.position.set(x, y + 1.2, z);
 }
+/** The career's last promotion: the autopilot takes the car once around the block (null otherwise). */
+let lap: Autopilot | null = null;
+let lapTime = 0;
+/** Cruise speed of the lap (m/s): the brochure's 25 mph. */
+const LAP_SPEED = 11;
+/** The lap gives the car back after this long, wherever it is (s); the longest laps take about 3 minutes. */
+const LAP_TIMEOUT = 240;
 /** Start a shift: a free one where the taxi is, or `daily` from its start place with its seeded streams. */
 const startShift = (daily: DailyShift | null = null) => {
   audio.start();
   challenges.cancel();
   stunts.reset();
-  override.reset();
+  // Career perks reach free shifts only: the daily asks for the standard loadout (career.ts).
+  const kit = loadout(driverFile, daily !== null);
+  override.reset(kit.fullOverride);
+  lap = null;
   dailyRun = daily;
   unfiled = null;
   filing++;
   if (daily) {
     const { x, y, z, yaw } = daily.start;
     placeCar(x, y, z, yaw);
-    game.start(x, z, { slot: daily.slot, dispatch: daily.dispatch(), chatter: daily.chatter(), boost: daily.boost, bountyRate: 1 });
-  } else game.start(car.mesh.position.x, car.mesh.position.z);
+    game.start(x, z, { slot: daily.slot, dispatch: daily.dispatch(), chatter: daily.chatter(), boost: daily.boost, bountyRate: 1, patience: kit.patience });
+  } else game.start(car.mesh.position.x, car.mesh.position.z, { patience: kit.patience });
   shiftRandom = daily ? stream(daily.seed, 'radio') : Math.random;
   track('shift_start', {
     slot: game.slot.id,
@@ -421,6 +445,10 @@ const startShift = (daily: DailyShift | null = null) => {
   } else if (game.bountyRate < 1) {
     moneyFeed.ledger.add({ key: 'rate', amount: 0, tone: 'note', reason: `Bounty rate ${Math.round(game.bountyRate * 100)}%`, detail: "SeaTaxi's autonomy memos trimmed it" });
   }
+  if (!daily && (kit.patience > 1 || kit.fullOverride)) {
+    const perks = [kit.patience > 1 ? 'priority dispatch' : '', kit.fullOverride ? 'Override pre-charged' : ''].filter(Boolean);
+    moneyFeed.ledger.add({ key: 'perks', amount: 0, tone: 'note', reason: 'Career perks', detail: `${perks.join(' · ')} · free shifts only` });
+  }
   setTimeOfDay(game.slot.night);
   ticker.restart(daily ? `Today's shift: ${daily.theme.line}` : game.slot.headline);
   if (daily) ticker.queue.push(game.slot.headline);
@@ -433,6 +461,29 @@ const startShift = (daily: DailyShift | null = null) => {
   traffic.setMix({ ...game.slot.traffic, night: game.slot.night });
   weather.set(daily ? { rain: daily.weather.rain, overcast: daily.weather.overcast } : SHIFT_WEATHER[game.slot.id] ?? FREE_DRIVE_WEATHER);
 };
+/** Hand the car to the autopilot for one lap of the block from where it stands (off shift only). */
+function startLap() {
+  if (game.phase === 'pickup' || game.phase === 'dropoff' || challenges.racing) return;
+  const q = car.mesh.quaternion;
+  const forward = new THREE.Vector3(0, 0, 1).applyQuaternion(q);
+  const { node, points } = blockLap(router, router.nearest(car.mesh.position.x, car.mesh.position.z), forward.x, forward.z);
+  if (points.length < 2) return;
+  const [x, z] = points[0];
+  placeCar(x, router.node(node)![1], z, Math.atan2(points[1][0] - x, points[1][1] - z));
+  stunts.reset();
+  lap = new Autopilot(points, LAP_SPEED, traffic);
+  lapTime = 0;
+  ticker.restart('Autopilot engaged. Hands in your lap, please. This is what you trained.');
+  moneyFeed.ledger.add({ key: 'autopilot', amount: 0, tone: 'note', reason: 'Autopilot · one lap of the block', detail: 'your replacement, driving · hands off' });
+}
+/** The lap is over: it made it round, or it gave up (stuck in traffic, LAP_TIMEOUT). */
+function endLap(arrived: boolean) {
+  lap = null;
+  ticker.restart(arrived
+    ? 'Lap complete. Autopilot disengaged. The car is yours again; the footage is SeaTaxi\'s.'
+    : 'Autopilot disengaged: it has been waiting behind the same delivery van for some time. It will need more of your data.');
+  moneyFeed.ledger.add({ key: 'autopilot', amount: 0, tone: 'note', reason: 'Autopilot disengaged', detail: arrived ? 'lap complete · the car is yours again' : 'lap abandoned · the car is yours again' });
+}
 const playToday = () => startShift(todayShift());
 /** Whether this device finished today's shift; read on load and when going online (the date may
  * have rolled over), set when a daily ends. The start button's label reads it every HUD tick. */
@@ -447,11 +498,13 @@ const goOnline = () => {
 // One more shift: a daily retries the same day (same seed), a free shift deals a new one.
 results.onRestart = () => startShift(dailyRun);
 results.onDaily = playToday;
+results.onWatch = startLap;
 // The statement tallies like an arcade score: a blip per earning, a thud per cost, a slam at the end.
 results.onTick = (kind) => {
   if (kind === 'income') audio.bounty(2);
   else if (kind === 'cost') audio.impact(0.35, 'land');
   else if (kind === 'total') audio.chime('dropoff');
+  else if (kind === 'promotion') audio.bounty(5);
   else audio.impact(0.9, 'land');
 };
 startButton.addEventListener('click', goOnline);
@@ -467,6 +520,7 @@ addEventListener('keydown', (e) => {
   if (e.code === 'Enter' && !e.repeat && !(e.target instanceof HTMLButtonElement) && !menu.open &&
       !minimap.expanded && !challenges.racing && (game.phase === 'idle' || game.phase === 'ended')) goOnline();
   if (e.code === 'Tab' && game.phase === 'pickup' && !menu.open) { e.preventDefault(); if (!e.repeat) { game.cycleFocus(); flashRiderKey(); } }
+  if (e.code === 'KeyH' && !e.repeat && !menu.open && unlocked(driverFile.points, 'horn')) audio.ownHorn();
 });
 const placePins = map.meta.places.map((p) => {
   const [x, , z] = router.node(p.node)!;
@@ -764,9 +818,11 @@ const ticker = {
     if (this.queue.length) return this.queue.shift()!;
     const pool = [...DISPATCH];
     if (game.phase === 'pickup' || game.phase === 'dropoff') pool.push(...game.slot.ticker, ...game.slot.ticker);
+    if (unlocked(driverFile.points, 'radio')) pool.push(...PARTNER_RADIO);
     const rating = game.rating;
     if (rating && rating < RETRAIN_RATING) pool.push(`Your rating is ${rating.toFixed(2)}. Below ${RETRAIN_RATING} you will be "retrained." Retraining is a webinar.`);
-    pool.push(`SeaTaxi autonomy: ${loadAutonomy().toFixed(2)}%. Every clip you sell brings it closer to 100%. Keep up the great work.`);
+    const autonomy = loadAutonomy();
+    pool.push(autonomy >= 100 ? FULL_AUTONOMY_RADIO : `SeaTaxi autonomy: ${autonomy.toFixed(2)}%. Every clip you sell brings it closer to 100%. Keep up the great work.`);
     return pool[Math.floor(shiftRandom() * pool.length)];
   },
   update(dt: number) {
@@ -1011,8 +1067,22 @@ const menu = new Menu(() => minimap.expanded || challenges.modal);
 menu.onPanel = (panel) => {
   if (panel === 'challenges') challenges.refreshMenu();
   if (panel === 'daily') void showDailyPanel();
+  if (panel === 'career') showCareerPanel();
 };
 menu.onDailyPlay = () => { menu.close(); playToday(); };
+const showCareerPanel = () => {
+  const busy = game.phase === 'pickup' || game.phase === 'dropoff';
+  menu.renderCareer(driverFile, loadAutonomy(), tierAt(driverFile.points) === CAREER_TIERS.length - 1 && !busy && !challenges.racing);
+};
+menu.onLivery = (id) => {
+  if (!liveryUnlocked(driverFile.points, id)) return;
+  driverFile = { ...driverFile, livery: id };
+  saveDriverFile(driverFile);
+  applyLivery();
+  showCareerPanel();
+};
+menu.onLap = () => { menu.close(); startLap(); };
+showCareerPanel();
 /** The menu's daily panel: today's card, then the top 20 (or 'offline'). */
 async function showDailyPanel() {
   const day = todayShift();
@@ -1074,6 +1144,37 @@ if (fly) {
     car.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
   };
 }
+if (FLY_ENABLED) {
+  /** Career test hooks (?debug): move the file's contribution, and script a shift to the statement. */
+  const setPoints = (points: number) => {
+    saveDriverFile({ ...loadDriverFile(), points });
+    driverFile = loadDriverFile();
+    applyLivery();
+    showCareerPanel();
+  };
+  Object.assign(window, {
+    __career: {
+      file: () => loadDriverFile(),
+      setPoints,
+      /** One short of the next tier: the next shift with any take-home promotes. */
+      nearPromotion: () => {
+        const next = CAREER_TIERS[tierAt(driverFile.points) + 1];
+        if (next) setPoints(next.at - 1);
+      },
+      /** A free shift that ends at once with these totals, as if they had been driven: the statement. */
+      scriptShift: (totals = { fares: 38, tips: 9, trainingData: 24, rides: 3, minutes: 150 }) => {
+        if (game.phase !== 'pickup' && game.phase !== 'dropoff') startShift();
+        game.fares += totals.fares;
+        game.tips += totals.tips;
+        game.trainingData += totals.trainingData;
+        game.completed += totals.rides;
+        game.elapsed += totals.minutes;
+        game.clockOut();
+      },
+      lap: startLap,
+    },
+  });
+}
 // Every shader program the drive needs compiles behind the loading screen (the deferred region and
 // far field through stand-ins), so no frame of the first drive stalls on a link.
 await post.warm(scene, camera, world.standIns());
@@ -1099,6 +1200,8 @@ renderer.setAnimationLoop((now) => {
   const streamHold = world.streamHold(car.mesh.position.x, car.mesh.position.z);
   while (accumulator >= STEP) {
     const drive = input.read();
+    // The lap: the autopilot drives, whatever the controls say.
+    if (lap) Object.assign(drive, lap.read(car));
     // Challenge countdown: hold the taxi at the ring. It leaves on GO, not before.
     if (challenges.hold || streamHold || flying) {
       drive.throttle = 0; drive.brake = 0; drive.steer = 0;
@@ -1123,6 +1226,11 @@ renderer.setAnimationLoop((now) => {
     car.step(STEP, drive);
     stepPhysics();
     accumulator -= STEP;
+  }
+  if (lap) {
+    lapTime += dt;
+    if (lap.arrived && car.speed < 0.5) endLap(true);
+    else if (lapTime > LAP_TIMEOUT) endLap(false);
   }
   car.sync(accumulator / STEP);
   profiler.section('game');
