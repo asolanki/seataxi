@@ -163,6 +163,8 @@ export interface ShiftOptions {
   boost?: (scenario: Scenario) => number;
   /** Bounty dollars per logged dollar; default: what SeaTaxi's autonomy memos left you. */
   bountyRate?: number;
+  /** Rider patience multiplier (the career's priority dispatch on a free shift); default 1. */
+  patience?: number;
 }
 
 /** Pure shift state; only the caller advances time, so map/background pauses are exact. */
@@ -270,6 +272,8 @@ export class FareGame {
   private chatter: () => number;
   /** Rider weight multiplier for this shift (the daily theme); 1 for everyone otherwise. */
   private boost: ((scenario: Scenario) => number) | null = null;
+  /** Rider patience multiplier for this shift. */
+  private patience = 1;
 
   /** `random` drives shifts started without their own streams (free shifts); `lots` are the Dick's lots. */
   constructor(
@@ -360,6 +364,7 @@ export class FareGame {
     this.rng = options.dispatch ?? this.random;
     this.chatter = options.chatter ?? this.random;
     this.boost = options.boost ?? null;
+    this.patience = options.patience ?? 1;
     this.slot = options.slot ?? this.pick(SLOTS.filter((s) => s !== this.slot));
     this.timeLeft = SHIFT_SECONDS; this.elapsed = 0; this.earnings = this.completed = 0; this.comfort = 100;
     this.fares = this.tips = this.trainingData = this.kept = this.clips = this.incidents = this.incidentData = this.crashes = 0; this.bestStreak = 1; this.ratings = [];
@@ -648,7 +653,7 @@ export class FareGame {
       if (!ride) { pool = pool.filter((c) => c !== pick); continue; }
       const names = new Set([this.rider, ...this.offers.map((o) => o.rider)]);
       const [youngest, oldest] = scenario.profile.age;
-      const patience = OFFER_PATIENCE[0] + this.rng() * (OFFER_PATIENCE[1] - OFFER_PATIENCE[0]);
+      const patience = (OFFER_PATIENCE[0] + this.rng() * (OFFER_PATIENCE[1] - OFFER_PATIENCE[0])) * this.patience;
       this.offers.push({
         id: this.nextOfferId++, place: at, dest: ride.place, rideDistance: ride.distance,
         fare: FLAG_DROP + ride.distance * PER_METER,

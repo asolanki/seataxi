@@ -208,6 +208,8 @@ const SAFE_INTERVAL = 0.5;
 const STUCK_RESET_TIME = 2;
 
 export const BRAND_TEAL = '#1fb5a8';
+/** The fleet's body paint (the liveries repaint it). */
+const FLEET_WHITE = '#f7f8f8';
 const BRAKE_IDLE = new THREE.Color('#6e1d1a');
 const BRAKE_ON = new THREE.Color('#ff3b30');
 const LIDAR_SPIN = 9; // rad/s
@@ -309,6 +311,10 @@ export class Car {
   private lidar!: THREE.Group;
   private statusLight!: THREE.MeshBasicMaterial;
   private brakeLights!: THREE.MeshBasicMaterial;
+  /** Per-vertex paint of the merged parts and the colours they were built with, for setLivery. */
+  private readonly paint: { attr: THREE.BufferAttribute; base: Float32Array }[] = [];
+  /** The side wordmark's canvas, redrawn in the livery's colour. */
+  private wordmark!: { ctx: CanvasRenderingContext2D; texture: THREE.CanvasTexture };
   private status: TaxiStatus = 'available';
   private boostOn = false;
   /** Accumulated lidar spin (rad), so the boost can speed it up without a phase jump. */
@@ -1080,6 +1086,35 @@ export class Car {
     this.statusLight.color.set(on ? BOOST_LIGHT : STATUS_COLORS[this.status]);
   }
 
+  /**
+   * Repaint the taxi (the career's liveries): the white body becomes `body`, the teal stripe
+   * `stripe`, the wordmark `word`. Everything else keeps its colour.
+   */
+  setLivery(body: string, stripe: string, word: string) {
+    // The built colours as the Float32 paint holds them, so they compare exactly.
+    const from = [new THREE.Color(FLEET_WHITE), new THREE.Color(BRAND_TEAL)].map((c) => [Math.fround(c.r), Math.fround(c.g), Math.fround(c.b)]);
+    const to = [new THREE.Color(body), new THREE.Color(stripe)];
+    for (const { attr, base } of this.paint) {
+      const rgb = attr.array as Float32Array;
+      for (let i = 0; i < base.length; i += 3) {
+        const k = from.findIndex(([r, g, b]) => r === base[i] && g === base[i + 1] && b === base[i + 2]);
+        if (k >= 0) to[k].toArray(rgb, i);
+      }
+      attr.needsUpdate = true;
+    }
+    this.drawWordmark(word);
+  }
+
+  private drawWordmark(color: string) {
+    const { ctx, texture } = this.wordmark;
+    ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+    ctx.fillStyle = color;
+    ctx.font = 'bold 40px "Helvetica Neue", Arial, sans-serif';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('SeaTaxi', 8, 34);
+    texture.needsUpdate = true;
+  }
+
   private trackSafety(dt: number, grounded: number, up: THREE.Vector3) {
     const t = this.body.translation();
     if (t.y < -1.5) return this.respawn();
@@ -1181,6 +1216,8 @@ export class Car {
         if (group.length > 1) for (const p of group) p.geo.dispose();
         const mesh = new THREE.Mesh(geo, material);
         parent.add(mesh);
+        const color = geo.getAttribute('color') as THREE.BufferAttribute | undefined;
+        if (color) this.paint.push({ attr: color, base: (color.array as Float32Array).slice() });
         cast(mesh, Math.min(...group.map((p) => p.size)));
       }
     };
@@ -1207,7 +1244,7 @@ export class Car {
       s.closePath();
     };
 
-    const white = mat('#f7f8f8');
+    const white = mat(FLEET_WHITE);
     const black = mat('#1e2328');
     const glass = mat('#1b2630');
     /** The body's toon parts and its unlit trim (front light bar, brand stripes). */
@@ -1279,14 +1316,11 @@ export class Car {
     const c = document.createElement('canvas');
     c.width = 256;
     c.height = 64;
-    const ctx = c.getContext('2d')!;
-    ctx.fillStyle = '#1fb5a8';
-    ctx.font = 'bold 40px "Helvetica Neue", Arial, sans-serif';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('SeaTaxi', 8, 34);
     const word = new THREE.CanvasTexture(c);
     word.colorSpace = THREE.SRGBColorSpace;
     word.anisotropy = 4;
+    this.wordmark = { ctx: c.getContext('2d')!, texture: word };
+    this.drawWordmark(BRAND_TEAL);
     // No depth write: a decal shouldn't get its own ink outline from the post pass. The two
     // sides share a draw: each faces away from where the other can be seen.
     const wordMat = new THREE.MeshBasicMaterial({ map: word, transparent: true, depthWrite: false });

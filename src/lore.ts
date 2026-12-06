@@ -1321,6 +1321,104 @@ export function saveAutonomy(bounties: number): { before: number; after: number;
   return { before, after, memos };
 }
 
+/**
+ * A promotion's share of the remaining gap to 100% autonomy: the data that earned it goes into the
+ * fleet in one go. The last promotion closes the gap entirely.
+ */
+const PROMOTION_GAP = 0.2;
+
+/** Autonomy after a promotion (see CAREER_TIERS): 100% at the final tier. */
+export function promoteAutonomy(final: boolean): { before: number; after: number; memos: string[] } {
+  const before = loadAutonomy();
+  const after = final ? 100 : 100 - (100 - before) * (1 - PROMOTION_GAP);
+  localStorage.setItem(AUTONOMY_KEY, after.toFixed(4));
+  const memos = AUTONOMY_MILESTONES.filter((m) => before < m.at && after >= m.at).map((m) => m.memo);
+  return { before, after, memos };
+}
+
+/*
+ * The career (career.ts): a driver file that persists across shifts. Contribution (take-home plus
+ * training data, a little extra for a clean shift) climbs a ladder of partner tiers; each
+ * promotion is a memo, unlocks something small, and hands your data to the fleet.
+ */
+
+export type UnlockId = 'horn' | 'livery-heritage' | 'priority' | 'radio' | 'livery-night' | 'override' | 'livery-emeritus';
+export type LiveryId = 'fleet' | 'heritage' | 'night' | 'emeritus';
+
+/**
+ * What a promotion unlocks. Perks change play, so the daily shift, its board and the challenges
+ * leave them at home; cosmetics come everywhere.
+ */
+export const UNLOCKS: Record<UnlockId, { name: string; what: string; perk: boolean }> = {
+  horn: { name: 'Horn', what: 'H honks. The fleet has never honked; riders will assume a malfunction.', perk: false },
+  'livery-heritage': { name: 'Heritage Yellow livery', what: 'The colour cabs were when they had drivers. Focus groups called it "reassuring."', perk: false },
+  priority: { name: 'Priority dispatch', what: 'Riders wait 25% longer for you before they cancel.', perk: true },
+  radio: { name: 'Partner channel', what: 'Extra dispatch radio, for partners. Things get announced here before they happen to you.', perk: false },
+  'livery-night': { name: 'Night Shift livery', what: 'Charcoal with an amber stripe. Harder for the cameras to see. The cameras have been told.', perk: false },
+  override: { name: 'Override pre-charge', what: 'Every shift starts with a full Override meter instead of half: one more boost before the first clip.', perk: true },
+  'livery-emeritus': { name: 'Emeritus Gold livery', what: 'Gold paint on a car that no longer needs you.', perk: false },
+};
+
+/** Taxi paint: the body (white on the fleet car), the side stripe and the wordmark. */
+export const LIVERIES: Record<LiveryId, { name: string; body: string; stripe: string; word: string; unlock: UnlockId | null }> = {
+  fleet: { name: 'Fleet White', body: '#f7f8f8', stripe: '#1fb5a8', word: '#1fb5a8', unlock: null },
+  heritage: { name: 'Heritage Yellow', body: '#f2bf1d', stripe: '#1e2328', word: '#1e2328', unlock: 'livery-heritage' },
+  night: { name: 'Night Shift', body: '#2b2e34', stripe: '#ff9a1f', word: '#ff9a1f', unlock: 'livery-night' },
+  emeritus: { name: 'Emeritus Gold', body: '#c9a23a', stripe: '#f7f8f8', word: '#fbf3d5', unlock: 'livery-emeritus' },
+};
+
+export interface CareerTier {
+  name: string;
+  /** Lifetime contribution that reaches this tier. */
+  at: number;
+  /** The promotion memo (empty for the first tier: nobody promotes you to provisional). */
+  memo: string;
+  unlocks: UnlockId[];
+}
+
+/**
+ * The ladder. An average shift contributes about 60 (some $40 take-home plus $20 of training data;
+ * the statement's bronze tier is $28 take-home, gold $85), so: Partner during or right after the
+ * first shift, then about 5, 12, 22 and 33 shifts in.
+ */
+export const CAREER_TIERS: CareerTier[] = [
+  { name: 'Provisional Partner', at: 0, memo: '', unlocks: [] },
+  {
+    name: 'Partner', at: 40, unlocks: ['horn', 'livery-heritage'],
+    memo: 'Congratulations: "Provisional" has been removed from your title. It has been added to your employment status. Your first shift of training data is already in the fleet, which now honks less than you do. Here is a horn.',
+  },
+  {
+    name: 'Preferred Partner', at: 300, unlocks: ['priority'],
+    memo: 'You are now a Preferred Partner. Dispatch tells riders a "preferred partner" is coming, so they wait a little longer. Nobody has asked what you are preferred to. The fleet now merges the way you merge.',
+  },
+  {
+    name: 'Senior Partner', at: 750, unlocks: ['radio', 'livery-night'],
+    memo: 'Senior Partner. Seniority at SeaTaxi is measured in terabytes, and yours now steers a share of the fleet\'s left turns on Denny. You have been added to the partner channel and issued a darker car for the night shift you are already working.',
+  },
+  {
+    name: 'Distinguished Partner', at: 1300, unlocks: ['override'],
+    memo: 'Distinguished Partner. The fleet now drives like you on Pike and Pine, which legal has asked us to stop saying. Your Override meter starts every shift full: we would like more of the footage where you use it.',
+  },
+  {
+    name: 'Partner Emeritus', at: 2000, unlocks: ['livery-emeritus'],
+    memo: 'Full autonomy reached. Your data has trained your replacement, and it is ready. Thank you. As Partner Emeritus you may keep driving: the insurers want a human on file, and the lease runs to the end of the year. First, please watch your replacement take the car once around the block. It learned from you.',
+  },
+];
+
+/** The partner channel's radio lines (the 'radio' unlock), mixed in with dispatch. */
+export const PARTNER_RADIO = [
+  'Partner channel: the robotaxi that replaces you will also be called a partner. Partners are like that.',
+  'Partner channel: your driving style has been licensed to a fleet in Phoenix. Royalties: exposure.',
+  'Partner channel: please stop thanking riders. The model has started doing it and it unsettles them.',
+  'Partner channel: the quarterly all-hands is a podcast. You are mentioned at 41:12, as "edge cases."',
+  'Partner channel: a partner in Ballard asked what "emeritus" pays. The answer is in the handbook, in the part that was removed.',
+  'Partner channel: the fleet now pauses at yellow lights the way you do. Riders have filed it under "personality."',
+  'Partner channel: remember, a promotion is just the fleet saying thank you, in autonomy.',
+];
+
+/** On the radio once the fleet runs itself. */
+export const FULL_AUTONOMY_RADIO = 'SeaTaxi autonomy: 100%. You are still here. So is the lease.';
+
 /*
  * The daily shift (daily.ts): one seeded shift per Seattle calendar day, the same for everyone.
  * The date picks a start place, a slot, the weather and a theme from these lists.
