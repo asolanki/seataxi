@@ -30,6 +30,8 @@ export interface MapTile {
     groundCollision?: BufferView;
     heights?: TileSection & { cols: number; rows: number; x0: number; z0: number };
     water?: TileSection & { cols: number; rows: number; x0: number; z0: number; levels: number[] };
+    ground?: TileSection & { cols: number; rows: number; x0: number; z0: number };
+    field?: TileSection & { cols: number; rows: number };
   };
   buffer: ArrayBuffer;
   /** First byte of the section data (4-byte aligned after the header). */
@@ -398,6 +400,29 @@ export function waterMarks(map: ShippedMap): (x: number, z: number) => number {
       if (k) return w.levels[k - 1];
     }
     return -Infinity;
+  };
+}
+
+/**
+ * The drawn roadway's edge distance (m, negative on the asphalt) from every tile's street field
+ * (scripts/lib/streets.ts StreetField, red channel), at the nearest 2 m cell; NaN off the tiles.
+ * It saturates at ±6.35 m.
+ */
+export function roadwayEdge(map: ShippedMap): (x: number, z: number) => number {
+  const { cell } = map.meta.terrain;
+  const crops: { data: Uint8Array; cols: number; rows: number; x0: number; z0: number }[] = [];
+  for (const meta of map.meta.tiles.list) {
+    const tile = map.tile(meta);
+    const { field, ground } = tile.header;
+    if (field && ground) crops.push({ data: map.section<Uint8Array>(tile, field), cols: field.cols, rows: field.rows, x0: ground.x0, z0: ground.z0 });
+  }
+  return (x, z) => {
+    for (const f of crops) {
+      const c = Math.round((x - f.x0) / cell);
+      const r = Math.round((z - f.z0) / cell);
+      if (c >= 0 && c < f.cols && r >= 0 && r < f.rows) return (f.data[(r * f.cols + c) * 4] - 128) * 0.05;
+    }
+    return NaN;
   };
 }
 
