@@ -216,12 +216,18 @@ export function frontageHosts(outlines: HostOutline[], parts: HostOutline[]): Ho
   return [...outlines, ...standalone];
 }
 
-/** Named street centrelines from OSM (any highway with a name, pedestrian streets like Post Alley too; sidewalks and paths aside). */
+/**
+ * Named street centrelines from OSM (any highway with a name, pedestrian streets like Post Alley too),
+ * and named promenades: a footway with a name of its own that is not a sidewalk or crossing (the
+ * Waterfront Trail along the Alaskan Way piers), so a building that fronts only the promenade still
+ * finds its street face. Paths, cycleways and steps stay out.
+ */
 export function namedStreets(osm: OsmData): NamedStreet[] {
   const out: NamedStreet[] = [];
   for (const w of osm.ways) {
     const hw = w.tags.highway;
-    if (!hw || !w.tags.name || /^(footway|path|cycleway|steps|corridor|platform|bridleway|construction|proposed)$/.test(hw)) continue;
+    if (!hw || !w.tags.name || /^(path|cycleway|steps|corridor|platform|bridleway|construction|proposed)$/.test(hw)) continue;
+    if (hw === 'footway' && /^(sidewalk|crossing|traffic_island|access_aisle)$/.test(w.tags.footway ?? '')) continue;
     const pts = w.nodes.map((id) => osm.nodes.get(id)).filter((p): p is [number, number] => !!p);
     if (pts.length > 1) out.push({ name: w.tags.name, pts });
   }
