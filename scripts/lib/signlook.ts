@@ -247,7 +247,8 @@ export function deriveLook(input: LookInput, signText: string, attempt = 0): Loo
   const line = (colour: string, size: number, extra: Partial<LetterLine> = {}): LetterLine => ({ text, style, colour, size, ...(tracking ? { tracking } : {}), ...extra });
   const band = Math.max(0.8, input.band);
   const capMax = Math.min(0.7, Math.max(0.3, band * 0.6));
-  const at = Math.min(0.75, Math.max(0.25, 0.5 + (rand() - 0.5) * 0.3));
+  // About the middle of the share, as the sign band's centre: a sign far off it can leave the stretch of wall the street sees.
+  const at = 0.5 + (rand() - 0.5) * 0.12;
   const share = input.share;
   const signs: SignRecord[] = [];
   let awning: AwningRecord | undefined;
@@ -324,8 +325,9 @@ export function deriveLook(input: LookInput, signText: string, attempt = 0): Loo
       break;
     }
   }
-  // A second sign on some fronts: the name on the door glass, a small blade, or a neon OPEN.
-  const second = rand();
+  // A second sign on some independents' fronts: the name on the door glass, a small blade, or a neon
+  // OPEN (a chain's front carries its one branded sign).
+  const second = brand ? 0.5 : rand();
   if (signs[0]?.kind !== 'window' && second < 0.15) {
     signs.push({ kind: 'window', at: input.door, y: 1.55, lines: [{ text: signText, style, colour: pick(VINYLS), size: between(0.07, 0.11) }], ...sourced });
   } else if (signs[0]?.kind !== 'blade' && second < 0.25 && share > 4 && bladeAt !== undefined) {
