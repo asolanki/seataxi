@@ -1,15 +1,17 @@
-// Performance budgets of the shipped map, counted from the files and the runtime's streaming and
-// LOD rules (no browser, no timings): the first drive's download, the largest files, the largest
-// mesh, and at each benchmark spot (scripts/bench/spots.ts) for the desktop and phone tiers the
-// tiles resident, the meshes within draw distance and the triangles they draw.
+// Performance budgets of the shipped map and site, counted from the files and the runtime's
+// streaming and LOD rules (no browser, no timings): the first drive's download (the map files and
+// the page's own script), the largest files, the largest mesh, and at each benchmark spot
+// (scripts/bench/spots.ts) for the desktop and phone tiers the tiles resident, the meshes within draw
+// distance and the triangles they draw. Needs the built site too (`vite build`, in dist/).
 //
-//   pnpm budgets:check [--map public/map] [--baseline scripts/check/budgets.baseline.json] [--write-baseline]
+//   pnpm budgets:check [--map public/map] [--dist dist] [--baseline scripts/check/budgets.baseline.json] [--write-baseline]
 //
 // With --baseline it exits 1 when a number is over its hard limit or more than 5% over the
 // baseline's; --write-baseline rewrites the baseline from this map.
-import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
+import { gzipSync } from 'node:zlib';
 import type { BufferGeometry } from 'three';
 import type { GlyphAtlasMeta } from '../../src/lettering.ts';
 import { UNIT_BOUNDS, UNIT_WORDS, type PackedLayerMeta } from '../../src/meshpack.ts';
@@ -26,7 +28,7 @@ import { decodeLetterLines } from './world-buildings.ts';
 Object.assign(globalThis, { matchMedia: () => ({ matches: false }) });
 const { DESKTOP_TIER, PHONE_TIER } = await import('../../src/perf.ts');
 
-/** The first drive's download (MB gzip). */
+/** The first drive's download (MB gzip): the map files and the page's script. */
 const LIMITS: Record<string, number> = { 'first drive MB': 11 };
 /** The vertices a 16-bit index addresses: a mesh past it needs 32-bit indices. */
 const INDEX16 = 65535;
@@ -50,6 +52,7 @@ interface TileStat { id: string; x: number; z: number; layers: LayerStat[]; terr
 const { values: args } = parseArgs({
   options: {
     map: { type: 'string', default: 'public/map' },
+    dist: { type: 'string', default: 'dist' },
     baseline: { type: 'string' },
     'write-baseline': { type: 'boolean', default: false },
   },
@@ -74,10 +77,28 @@ const tileDistance = (t: { x: number; z: number }, x: number, z: number) => rect
 const spawnTiles = map.meta.tiles.list.filter((t) => tileDistance(t, spawn.x, spawn.z) <= RESIDENT_RADIUS);
 const { districts } = map.meta;
 const spawnDistricts = districts.list.filter((d) => rectDistance(districts.x0 + d.i * districts.size, districts.z0 + d.j * districts.size, districts.size, spawn.x, spawn.z) <= RESIDENT_RADIUS);
-values['first drive MB'] = mb(
-  size('map.bin') + size('map.json') + spawnTiles.reduce((s, t) => s + size(`tiles/${t.id}.bin`), 0) + spawnDistricts.reduce((s, d) => s + size(`districts/${d.id}.bin`), 0),
-);
-notes['first drive MB'] = `map.bin + map.json + ${spawnTiles.length} tiles and ${spawnDistricts.length} districts within ${RESIDENT_RADIUS} m of the spawn`;
+const mapBytes =
+  size('map.bin') + size('map.json') + spawnTiles.reduce((s, t) => s + size(`tiles/${t.id}.bin`), 0) + spawnDistricts.reduce((s, d) => s + size(`districts/${d.id}.bin`), 0);
+
+// The page itself before its first frame: index.html and what it loads up front (the entry script,
+// its modulepreloads, the stylesheets) plus any .wasm those scripts fetch, gzipped as served. Chunks
+// the script imports later (import()) are not counted; fonts the CSS names are not either.
+if (!existsSync(join(args.dist, 'index.html'))) throw new Error(`budgets:check: no ${args.dist}/index.html: run \`pnpm exec vite build\` first (or pass --dist)`);
+const html = readFileSync(join(args.dist, 'index.html'), 'utf8');
+const page = new Set(['index.html']);
+for (const m of html.matchAll(/<script\b[^>]*\bsrc="\/?([^"]+)"|<link\b[^>]*\brel="(?:stylesheet|modulepreload)"[^>]*\bhref="\/?([^"]+)"/g)) page.add(m[1] ?? m[2]);
+for (const name of [...page]) {
+  if (!name.endsWith('.js')) continue;
+  for (const m of readFileSync(join(args.dist, name), 'utf8').matchAll(/assets\/[\w.-]+\.wasm/g)) page.add(m[0]);
+}
+const gz = (name: string) => gzipSync(readFileSync(join(args.dist, name)), { level: 9 }).length;
+const scriptBytes = [...page].reduce((s, name) => s + gz(name), 0);
+values['first drive MB'] = mb(mapBytes + scriptBytes);
+notes['first drive MB'] = 'the map files and the page below';
+values['first drive map MB'] = mb(mapBytes);
+notes['first drive map MB'] = `map.bin + map.json + ${spawnTiles.length} tiles and ${spawnDistricts.length} districts within ${RESIDENT_RADIUS} m of the spawn`;
+values['first drive page MB'] = mb(scriptBytes);
+notes['first drive page MB'] = [...page].join(' + ');
 values['map total MB'] = mb(files.reduce((s, f) => s + f.bytes, 0));
 for (const f of files.filter((f) => !f.name.startsWith('tiles/')).slice(0, 4)) values[`file MB ${f.name}`] = mb(f.bytes);
 const biggestTile = files.find((f) => f.name.startsWith('tiles/'))!;

@@ -1,0 +1,2270 @@
+{
+ "zone": "Broadway, Capitol Hill (E Pine St to E Roy St)",
+ "about": "Facade pilot: every building fronting Broadway and Broadway E from E Pine St north to E Roy St, both sides.",
+ "box": {
+  "south": 47.6151,
+  "west": -122.3223,
+  "north": 47.6251,
+  "east": -122.3195
+ },
+ "sources": {
+  "m1010031984200676": {
+   "title": "Mapillary 360 image 1010031984200676",
+   "url": "https://www.mapillary.com/app/?pKey=1010031984200676",
+   "author": "Mapillary contributors",
+   "licence": "CC BY-SA 4.0",
+   "date": "2024-08-27",
+   "mapillary": "1010031984200676"
+  },
+  "m1030417152638634": {
+   "title": "Mapillary 360 image 1030417152638634",
+   "url": "https://www.mapillary.com/app/?pKey=1030417152638634",
+   "author": "Mapillary contributors",
+   "licence": "CC BY-SA 4.0",
+   "date": "2025-07-24",
+   "mapillary": "1030417152638634"
+  },
+  "m1036093098685523": {
+   "title": "Mapillary 360 image 1036093098685523",
+   "url": "https://www.mapillary.com/app/?pKey=1036093098685523",
+   "author": "Mapillary contributors",
+   "licence": "CC BY-SA 4.0",
+   "date": "2025-07-24",
+   "mapillary": "1036093098685523"
+  },
+  "m1053188999666156": {
+   "title": "Mapillary 360 image 1053188999666156",
+   "url": "https://www.mapillary.com/app/?pKey=1053188999666156",
+   "author": "Mapillary contributors",
+   "licence": "CC BY-SA 4.0",
+   "date": "2024-08-27",
+   "mapillary": "1053188999666156"
+  },
+  "m1057584622415677": {
+   "title": "Mapillary 360 image 1057584622415677",
+   "url": "https://www.mapillary.com/app/?pKey=1057584622415677",
+   "author": "Mapillary contributors",
+   "licence": "CC BY-SA 4.0",
+   "date": "2024-08-27",
+   "mapillary": "1057584622415677"
+  },
+  "m1058555146471036": {
+   "title": "Mapillary 360 image 1058555146471036",
+   "url": "https://www.mapillary.com/app/?pKey=1058555146471036",
+   "author": "Mapillary contributors",
+   "licence": "CC BY-SA 4.0",
+   "date": "2025-07-24",
+   "mapillary": "1058555146471036"
+  },
+  "m1063570858730219": {
+   "title": "Mapillary 360 image 1063570858730219",
+   "url": "https://www.mapillary.com/app/?pKey=1063570858730219",
+   "author": "Mapillary contributors",
+   "licence": "CC BY-SA 4.0",
+   "date": "2025-07-11",
+   "mapillary": "1063570858730219"
+  },
+  "m1075250814049275": {
+   "title": "Mapillary 360 image 1075250814049275",
+   "url": "https://www.mapillary.com/app/?pKey=1075250814049275",
+   "author": "Mapillary contributors",
+   "licence": "CC BY-SA 4.0",
+   "date": "2025-07-11",
+   "mapillary": "1075250814049275"
+  },
+  "m1102523468432588": {
+   "title": "Mapillary 360 image 1102523468432588",
+   "url": "https://www.mapillary.com/app/?pKey=1102523468432588",
+   "author": "Mapillary contributors",
+   "licence": "CC BY-SA 4.0",
+   "date": "2025-07-21",
+   "mapillary": "1102523468432588"
+  },
+  "m1107202727992463": {
+   "title": "Mapillary 360 image 1107202727992463",
+   "url": "https://www.mapillary.com/app/?pKey=1107202727992463",
+   "author": "Mapillary contributors",
+   "licence": "CC BY-SA 4.0",
+   "date": "2025-07-24",
+   "mapillary": "1107202727992463"
+  },
+  "m1107225571221703": {
+   "title": "Mapillary 360 image 1107225571221703",
+   "url": "https://www.mapillary.com/app/?pKey=1107225571221703",
+   "author": "Mapillary contributors",
+   "licence": "CC BY-SA 4.0",
+   "date": "2025-07-11",
+   "mapillary": "1107225571221703"
+  },
+  "m1114141347227080": {
+   "title": "Mapillary 360 image 1114141347227080",
+   "url": "https://www.mapillary.com/app/?pKey=1114141347227080",
+   "author": "Mapillary contributors",
+   "licence": "CC BY-SA 4.0",
+   "date": "2025-07-21",
+   "mapillary": "1114141347227080"
+  },
+  "m1116547367164253": {
+   "title": "Mapillary 360 image 1116547367164253",
+   "url": "https://www.mapillary.com/app/?pKey=1116547367164253",
+   "author": "Mapillary contributors",
+   "licence": "CC BY-SA 4.0",
+   "date": "2025-07-21",
+   "mapillary": "1116547367164253"
+  },
+  "m1138936398067873": {
+   "title": "Mapillary 360 image 1138936398067873",
+   "url": "https://www.mapillary.com/app/?pKey=1138936398067873",
+   "author": "Mapillary contributors",
+   "licence": "CC BY-SA 4.0",
+   "date": "2025-07-24",
+   "mapillary": "1138936398067873"
+  },
+  "m1158218096111476": {
+   "title": "Mapillary 360 image 1158218096111476",
+   "url": "https://www.mapillary.com/app/?pKey=1158218096111476",
+   "author": "Mapillary contributors",
+   "licence": "CC BY-SA 4.0",
+   "date": "2025-07-21",
+   "mapillary": "1158218096111476"
+  },
+  "m1193409481864941": {
+   "title": "Mapillary 360 image 1193409481864941",
+   "url": "https://www.mapillary.com/app/?pKey=1193409481864941",
+   "author": "Mapillary contributors",
+   "licence": "CC BY-SA 4.0",
+   "date": "2024-08-27",
+   "mapillary": "1193409481864941"
+  },
+  "m1249648173569569": {
+   "title": "Mapillary 360 image 1249648173569569",
+   "url": "https://www.mapillary.com/app/?pKey=1249648173569569",
+   "author": "Mapillary contributors",
+   "licence": "CC BY-SA 4.0",
+   "date": "2025-07-21",
+   "mapillary": "1249648173569569"
+  },
+  "m1256335056224197": {
+   "title": "Mapillary 360 image 1256335056224197",
+   "url": "https://www.mapillary.com/app/?pKey=1256335056224197",
+   "author": "Mapillary contributors",
+   "licence": "CC BY-SA 4.0",
+   "date": "2025-07-11",
+   "mapillary": "1256335056224197"
+  },
+  "m1257238656185274": {
+   "title": "Mapillary 360 image 1257238656185274",
+   "url": "https://www.mapillary.com/app/?pKey=1257238656185274",
+   "author": "Mapillary contributors",
+   "licence": "CC BY-SA 4.0",
+   "date": "2025-07-11",
+   "mapillary": "1257238656185274"
+  },
+  "m1257922652711108": {
+   "title": "Mapillary 360 image 1257922652711108",
+   "url": "https://www.mapillary.com/app/?pKey=1257922652711108",
+   "author": "Mapillary contributors",
+   "licence": "CC BY-SA 4.0",
+   "date": "2025-07-15",
+   "mapillary": "1257922652711108"
+  },
+  "m1262491971905000": {
+   "title": "Mapillary 360 image 1262491971905000",
+   "url": "https://www.mapillary.com/app/?pKey=1262491971905000",
+   "author": "Mapillary contributors",
+   "licence": "CC BY-SA 4.0",
+   "date": "2025-07-11",
+   "mapillary": "1262491971905000"
+  },
+  "m1271026431069790": {
+   "title": "Mapillary 360 image 1271026431069790",
+   "url": "https://www.mapillary.com/app/?pKey=1271026431069790",
+   "author": "Mapillary contributors",
+   "licence": "CC BY-SA 4.0",
+   "date": "2025-07-21",
+   "mapillary": "1271026431069790"
+  },
+  "m1272733380928209": {
+   "title": "Mapillary 360 image 1272733380928209",
+   "url": "https://www.mapillary.com/app/?pKey=1272733380928209",
+   "author": "Mapillary contributors",
+   "licence": "CC BY-SA 4.0",
+   "date": "2025-07-24",
+   "mapillary": "1272733380928209"
+  },
+  "m1286174849897235": {
+   "title": "Mapillary 360 image 1286174849897235",
+   "url": "https://www.mapillary.com/app/?pKey=1286174849897235",
+   "author": "Mapillary contributors",
+   "licence": "CC BY-SA 4.0",
+   "date": "2025-07-11",
+   "mapillary": "1286174849897235"
+  },
+  "m1290458415800995": {
+   "title": "Mapillary 360 image 1290458415800995",
+   "url": "https://www.mapillary.com/app/?pKey=1290458415800995",
+   "author": "Mapillary contributors",
+   "licence": "CC BY-SA 4.0",
+   "date": "2025-07-21",
+   "mapillary": "1290458415800995"
+  },
+  "m1306216987764212": {
+   "title": "Mapillary 360 image 1306216987764212",
+   "url": "https://www.mapillary.com/app/?pKey=1306216987764212",
+   "author": "Mapillary contributors",
+   "licence": "CC BY-SA 4.0",
+   "date": "2025-07-11",
+   "mapillary": "1306216987764212"
+  },
+  "m1331476015001953": {
+   "title": "Mapillary 360 image 1331476015001953",
+   "url": "https://www.mapillary.com/app/?pKey=1331476015001953",
+   "author": "Mapillary contributors",
+   "licence": "CC BY-SA 4.0",
+   "date": "2025-07-21",
+   "mapillary": "1331476015001953"
+  },
+  "m1383434213212156": {
+   "title": "Mapillary 360 image 1383434213212156",
+   "url": "https://www.mapillary.com/app/?pKey=1383434213212156",
+   "author": "Mapillary contributors",
+   "licence": "CC BY-SA 4.0",
+   "date": "2025-07-11",
+   "mapillary": "1383434213212156"
+  },
+  "m1386564015975624": {
+   "title": "Mapillary 360 image 1386564015975624",
+   "url": "https://www.mapillary.com/app/?pKey=1386564015975624",
+   "author": "Mapillary contributors",
+   "licence": "CC BY-SA 4.0",
+   "date": "2025-07-11",
+   "mapillary": "1386564015975624"
+  },
+  "m1417953259355316": {
+   "title": "Mapillary 360 image 1417953259355316",
+   "url": "https://www.mapillary.com/app/?pKey=1417953259355316",
+   "author": "Mapillary contributors",
+   "licence": "CC BY-SA 4.0",
+   "date": "2025-07-11",
+   "mapillary": "1417953259355316"
+  },
+  "m1423935812259273": {
+   "title": "Mapillary 360 image 1423935812259273",
+   "url": "https://www.mapillary.com/app/?pKey=1423935812259273",
+   "author": "Mapillary contributors",
+   "licence": "CC BY-SA 4.0",
+   "date": "2025-07-15",
+   "mapillary": "1423935812259273"
+  },
+  "m1424320305573088": {
+   "title": "Mapillary 360 image 1424320305573088",
+   "url": "https://www.mapillary.com/app/?pKey=1424320305573088",
+   "author": "Mapillary contributors",
+   "licence": "CC BY-SA 4.0",
+   "date": "2025-07-11",
+   "mapillary": "1424320305573088"
+  },
+  "m1427790841888106": {
+   "title": "Mapillary 360 image 1427790841888106",
+   "url": "https://www.mapillary.com/app/?pKey=1427790841888106",
+   "author": "Mapillary contributors",
+   "licence": "CC BY-SA 4.0",
+   "date": "2025-07-21",
+   "mapillary": "1427790841888106"
+  },
+  "m1431213651417815": {
+   "title": "Mapillary 360 image 1431213651417815",
+   "url": "https://www.mapillary.com/app/?pKey=1431213651417815",
+   "author": "Mapillary contributors",
+   "licence": "CC BY-SA 4.0",
+   "date": "2025-07-21",
+   "mapillary": "1431213651417815"
+  },
+  "m1434609347850727": {
+   "title": "Mapillary 360 image 1434609347850727",
+   "url": "https://www.mapillary.com/app/?pKey=1434609347850727",
+   "author": "Mapillary contributors",
+   "licence": "CC BY-SA 4.0",
+   "date": "2025-07-15",
+   "mapillary": "1434609347850727"
+  },
+  "m1483219559780973": {
+   "title": "Mapillary 360 image 1483219559780973",
+   "url": "https://www.mapillary.com/app/?pKey=1483219559780973",
+   "author": "Mapillary contributors",
+   "licence": "CC BY-SA 4.0",
+   "date": "2025-07-21",
+   "mapillary": "1483219559780973"
+  },
+  "m1780331862875938": {
+   "title": "Mapillary 360 image 1780331862875938",
+   "url": "https://www.mapillary.com/app/?pKey=1780331862875938",
+   "author": "Mapillary contributors",
+   "licence": "CC BY-SA 4.0",
+   "date": "2025-07-21",
+   "mapillary": "1780331862875938"
+  },
+  "m1802328630365201": {
+   "title": "Mapillary 360 image 1802328630365201",
+   "url": "https://www.mapillary.com/app/?pKey=1802328630365201",
+   "author": "Mapillary contributors",
+   "licence": "CC BY-SA 4.0",
+   "date": "2025-07-21",
+   "mapillary": "1802328630365201"
+  },
+  "m2066534843870377": {
+   "title": "Mapillary 360 image 2066534843870377",
+   "url": "https://www.mapillary.com/app/?pKey=2066534843870377",
+   "author": "Mapillary contributors",
+   "licence": "CC BY-SA 4.0",
+   "date": "2025-07-15",
+   "mapillary": "2066534843870377"
+  },
+  "m2154787971696326": {
+   "title": "Mapillary 360 image 2154787971696326",
+   "url": "https://www.mapillary.com/app/?pKey=2154787971696326",
+   "author": "Mapillary contributors",
+   "licence": "CC BY-SA 4.0",
+   "date": "2025-07-21",
+   "mapillary": "2154787971696326"
+  },
+  "m24035926586036182": {
+   "title": "Mapillary 360 image 24035926586036182",
+   "url": "https://www.mapillary.com/app/?pKey=24035926586036182",
+   "author": "Mapillary contributors",
+   "licence": "CC BY-SA 4.0",
+   "date": "2025-07-21",
+   "mapillary": "24035926586036182"
+  },
+  "m24300986676208666": {
+   "title": "Mapillary 360 image 24300986676208666",
+   "url": "https://www.mapillary.com/app/?pKey=24300986676208666",
+   "author": "Mapillary contributors",
+   "licence": "CC BY-SA 4.0",
+   "date": "2025-07-21",
+   "mapillary": "24300986676208666"
+  },
+  "m2850204761848341": {
+   "title": "Mapillary 360 image 2850204761848341",
+   "url": "https://www.mapillary.com/app/?pKey=2850204761848341",
+   "author": "Mapillary contributors",
+   "licence": "CC BY-SA 4.0",
+   "date": "2025-07-24",
+   "mapillary": "2850204761848341"
+  },
+  "m2870894976430119": {
+   "title": "Mapillary 360 image 2870894976430119",
+   "url": "https://www.mapillary.com/app/?pKey=2870894976430119",
+   "author": "Mapillary contributors",
+   "licence": "CC BY-SA 4.0",
+   "date": "2025-07-21",
+   "mapillary": "2870894976430119"
+  },
+  "m2965026407009964": {
+   "title": "Mapillary 360 image 2965026407009964",
+   "url": "https://www.mapillary.com/app/?pKey=2965026407009964",
+   "author": "Mapillary contributors",
+   "licence": "CC BY-SA 4.0",
+   "date": "2025-07-24",
+   "mapillary": "2965026407009964"
+  },
+  "m2997840857043629": {
+   "title": "Mapillary 360 image 2997840857043629",
+   "url": "https://www.mapillary.com/app/?pKey=2997840857043629",
+   "author": "Mapillary contributors",
+   "licence": "CC BY-SA 4.0",
+   "date": "2025-07-21",
+   "mapillary": "2997840857043629"
+  },
+  "m3718820328418572": {
+   "title": "Mapillary 360 image 3718820328418572",
+   "url": "https://www.mapillary.com/app/?pKey=3718820328418572",
+   "author": "Mapillary contributors",
+   "licence": "CC BY-SA 4.0",
+   "date": "2025-07-11",
+   "mapillary": "3718820328418572"
+  },
+  "m3979237928954377": {
+   "title": "Mapillary 360 image 3979237928954377",
+   "url": "https://www.mapillary.com/app/?pKey=3979237928954377",
+   "author": "Mapillary contributors",
+   "licence": "CC BY-SA 4.0",
+   "date": "2025-07-21",
+   "mapillary": "3979237928954377"
+  },
+  "m4051001538548838": {
+   "title": "Mapillary 360 image 4051001538548838",
+   "url": "https://www.mapillary.com/app/?pKey=4051001538548838",
+   "author": "Mapillary contributors",
+   "licence": "CC BY-SA 4.0",
+   "date": "2025-07-24",
+   "mapillary": "4051001538548838"
+  }
+ },
+ "buildings": {
+  "w206081850": {
+   "name": "621 Broadway E (Roy St corner)",
+   "storeys": 1,
+   "wall": {
+    "material": "stucco",
+    "colour": "#c9bba2",
+    "trim": "#b4a68c"
+   },
+   "ground": {
+    "height": 5.0,
+    "head": 3.6,
+    "bays": 9,
+    "glass": 0.9,
+    "frame": "#1c1d1e",
+    "bulkhead": {
+     "height": 0.5,
+     "colour": "#2a2a2a"
+    }
+   },
+   "upper": {
+    "windows": "none",
+    "bay": 3,
+    "width": 0.5,
+    "height": 0.5
+   },
+   "top": {
+    "kind": "parapet"
+   },
+   "src": "m1030417152638634",
+   "date": "2025-07-24",
+   "photo": "m1030417152638634",
+   "notes": "One-storey corner block rounding onto E Roy St: stone-textured beige band over continuous black-framed glass and a railed patio. The rounded corner is drawn square."
+  },
+  "w206084192": {
+   "name": "617 Broadway E",
+   "storeys": 1,
+   "wall": {
+    "material": "panel",
+    "colour": "#2f3133"
+   },
+   "ground": {
+    "height": 5.0,
+    "head": 3.6,
+    "bays": 3,
+    "glass": 0.92,
+    "frame": "#151515",
+    "bulkhead": {
+     "height": 0.35,
+     "colour": "#151515"
+    }
+   },
+   "upper": {
+    "windows": "none",
+    "bay": 3,
+    "width": 0.5,
+    "height": 0.5
+   },
+   "top": {
+    "kind": "parapet"
+   },
+   "src": "m2965026407009964",
+   "date": "2025-07-24",
+   "photo": "m2965026407009964",
+   "notes": "Black glass shopfront under a charcoal fascia."
+  },
+  "w206084187": {
+   "name": "601-609 Broadway E",
+   "storeys": 1,
+   "wall": {
+    "material": "brick",
+    "colour": "#bfa27a"
+   },
+   "ground": {
+    "height": 4.8,
+    "head": 3.4,
+    "bays": 3,
+    "glass": 0.85,
+    "frame": "#202224",
+    "bulkhead": {
+     "height": 0.45,
+     "colour": "#202224"
+    }
+   },
+   "upper": {
+    "windows": "none",
+    "bay": 3,
+    "width": 0.5,
+    "height": 0.5
+   },
+   "top": {
+    "kind": "parapet"
+   },
+   "src": "m1107202727992463",
+   "date": "2025-07-24",
+   "photo": "m1107202727992463",
+   "notes": "Three shopfronts under one OSM outline and one lot: tan brick, a dark glass front and a brown board-clad front with a roll-up door.",
+   "faces": 90,
+   "segments": [
+    {
+     "width": 12,
+     "name": "tan brick shops"
+    },
+    {
+     "width": 12,
+     "name": "dark glass shopfront",
+     "wall": {
+      "material": "panel",
+      "colour": "#2e2f30"
+     },
+     "ground": {
+      "bays": 2,
+      "glass": 0.92
+     }
+    },
+    {
+     "width": 11,
+     "name": "board-clad shop",
+     "wall": {
+      "material": "wood",
+      "colour": "#6b4a32"
+     },
+     "ground": {
+      "bays": 2,
+      "glass": 0.6
+     }
+    }
+   ]
+  },
+  "w206798353": {
+   "name": "Patent 523",
+   "storeys": 6,
+   "wall": {
+    "material": "brick",
+    "colour": "#8e4a3a",
+    "trim": "#3b3d3f"
+   },
+   "ground": {
+    "height": 5.0,
+    "head": 4.2,
+    "bays": 14,
+    "glass": 0.88,
+    "frame": "#3c3f42",
+    "bulkhead": {
+     "height": 0.3,
+     "colour": "#3c3f42"
+    }
+   },
+   "upper": {
+    "windows": "paired",
+    "bay": 3.4,
+    "width": 0.6,
+    "height": 0.55,
+    "frame": "dark"
+   },
+   "top": {
+    "kind": "parapet",
+    "colour": "#4a4c4e"
+   },
+   "src": "m1138936398067873",
+   "date": "2025-07-24",
+   "photo": "m1138936398067873",
+   "notes": "2009 mixed-use block: red brick and grey panel bays over a glazed retail base with a steel-and-glass canopy (canopy not drawn)."
+  },
+  "w206042647": {
+   "name": "Crossroads Trading",
+   "storeys": 1,
+   "wall": {
+    "material": "stucco",
+    "colour": "#3d3f41"
+   },
+   "ground": {
+    "height": 5.0,
+    "head": 3.4,
+    "bays": 4,
+    "glass": 0.85,
+    "frame": "#141414",
+    "bulkhead": {
+     "height": 0.45,
+     "colour": "#141414"
+    }
+   },
+   "upper": {
+    "windows": "none",
+    "bay": 3,
+    "width": 0.5,
+    "height": 0.5
+   },
+   "top": {
+    "kind": "parapet"
+   },
+   "src": "m1271026431069790",
+   "date": "2025-07-21",
+   "photo": "m1271026431069790",
+   "notes": "Dark grey one-storey shop at the E Harrison St corner."
+  },
+  "w206042643": {
+   "name": "Casa Del Rey",
+   "storeys": 4,
+   "wall": {
+    "material": "brick",
+    "colour": "#d9d4c6",
+    "trim": "#cfc8b5"
+   },
+   "ground": {
+    "height": 4.3,
+    "head": 3.4,
+    "bays": 3,
+    "glass": 0.8,
+    "frame": "#3b2a20",
+    "bulkhead": {
+     "height": 0.5,
+     "colour": "#5a4636"
+    }
+   },
+   "upper": {
+    "windows": "punched",
+    "bay": 2.4,
+    "width": 0.45,
+    "height": 0.6,
+    "frame": "light"
+   },
+   "top": {
+    "kind": "cornice",
+    "height": 0.7,
+    "depth": 0.5,
+    "colour": "#cfc8b5"
+   },
+   "src": "m24035926586036182",
+   "date": "2025-07-21",
+   "photo": "m24035926586036182",
+   "notes": "1910 apartment block, painted cream brick with sash windows, a centre fire escape (not drawn) and a pressed-metal cornice."
+  },
+  "w209695040": {
+   "name": "shed between Casa Del Rey and Chase",
+   "storeys": 1,
+   "wall": {
+    "material": "stucco",
+    "colour": "#4a4440"
+   },
+   "ground": {
+    "height": 4.4,
+    "head": 3.0,
+    "bays": 1,
+    "glass": 0.6,
+    "frame": "#202020"
+   },
+   "upper": {
+    "windows": "none",
+    "bay": 3,
+    "width": 0.5,
+    "height": 0.5
+   },
+   "top": {
+    "kind": "flat"
+   },
+   "src": "m3979237928954377",
+   "date": "2025-07-21",
+   "photo": "m3979237928954377"
+  },
+  "w53919514": {
+   "name": "Chase bank",
+   "storeys": 1,
+   "wall": {
+    "material": "brick",
+    "colour": "#8f4b35",
+    "trim": "#9a5a40"
+   },
+   "ground": {
+    "height": 5.2,
+    "head": 3.9,
+    "bays": 5,
+    "glass": 0.8,
+    "frame": "#2b2b2b",
+    "bulkhead": {
+     "height": 0.5,
+     "colour": "#6f3b2a"
+    }
+   },
+   "upper": {
+    "windows": "none",
+    "bay": 3,
+    "width": 0.5,
+    "height": 0.5
+   },
+   "top": {
+    "kind": "parapet"
+   },
+   "src": "m2997840857043629",
+   "date": "2025-07-21",
+   "photo": "m2997840857043629",
+   "notes": "Red-brown brick bank at E Thomas St with arched openings (drawn as square-headed bays)."
+  },
+  "w206084189:6003501191": {
+   "name": "Lota Building",
+   "storeys": 2,
+   "wall": {
+    "material": "stucco",
+    "colour": "#d8cdb4",
+    "trim": "#efe8d8"
+   },
+   "ground": {
+    "height": 4.4,
+    "head": 3.5,
+    "bays": 5,
+    "glass": 0.75,
+    "frame": "#3a2e24",
+    "bulkhead": {
+     "height": 0.5,
+     "colour": "#5c4a3a"
+    }
+   },
+   "upper": {
+    "windows": "punched",
+    "bay": 2.6,
+    "width": 0.5,
+    "height": 0.6,
+    "frame": "light"
+   },
+   "top": {
+    "kind": "cornice",
+    "height": 0.8,
+    "depth": 0.5,
+    "colour": "#efe8d8"
+   },
+   "src": "m1257922652711108",
+   "date": "2025-07-15",
+   "photo": "m1257922652711108",
+   "notes": "Cream two-storey commercial block with white trim, oriel bays upstairs and a bracketed cornice; posters on the ground-floor piers.",
+   "details": [
+    {
+     "kind": "bay_windows",
+     "at": [
+      0.25,
+      0.75
+     ],
+     "width": 3,
+     "depth": 0.6,
+     "floors": [
+      2,
+      2
+     ],
+     "windows": "triple"
+    }
+   ]
+  },
+  "w206047411": {
+   "name": "2-storey frame building north of Broadway Alley",
+   "storeys": 2,
+   "wall": {
+    "material": "wood",
+    "colour": "#a7a9a3",
+    "trim": "#f0eee8"
+   },
+   "ground": {
+    "height": 3.8,
+    "head": 3.0,
+    "bays": 2,
+    "glass": 0.7,
+    "frame": "#2a2a2a",
+    "bulkhead": {
+     "height": 0.5,
+     "colour": "#3d3d3d"
+    }
+   },
+   "upper": {
+    "windows": "punched",
+    "bay": 2.6,
+    "width": 0.45,
+    "height": 0.6,
+    "frame": "light"
+   },
+   "top": {
+    "kind": "cornice",
+    "height": 0.4,
+    "depth": 0.25,
+    "colour": "#f0eee8"
+   },
+   "src": "m1434609347850727",
+   "date": "2025-07-15",
+   "photo": "m1434609347850727",
+   "notes": "Grey clapboard two-storey with white sash windows over a small shop."
+  },
+  "w206047412": {
+   "name": "Broadway Alley Building",
+   "storeys": 2,
+   "wall": {
+    "material": "brick",
+    "colour": "#8a3f2e",
+    "trim": "#7a3626"
+   },
+   "ground": {
+    "height": 4.4,
+    "head": 3.4,
+    "bays": 4,
+    "glass": 0.8,
+    "frame": "#1f2a2a",
+    "bulkhead": {
+     "height": 0.45,
+     "colour": "#4a2a22"
+    },
+    "awnings": [
+     {
+      "type": "fixed",
+      "colour": "#1f5f63",
+      "bays": [
+       3
+      ],
+      "src": "m1423935812259273",
+      "date": "2025-07-15"
+     }
+    ]
+   },
+   "upper": {
+    "windows": "paired",
+    "bay": 3.0,
+    "width": 0.55,
+    "height": 0.62,
+    "frame": "light"
+   },
+   "top": {
+    "kind": "cornice",
+    "height": 0.5,
+    "depth": 0.25,
+    "colour": "#7a3626"
+   },
+   "src": "m1423935812259273",
+   "date": "2025-07-15",
+   "photo": "m1423935812259273",
+   "notes": "Red brick two-storey with round-arched paired windows (drawn square-headed) and a corbelled brick top; teal awning over Sumo."
+  },
+  "w209695042": {
+   "name": "Broadway Place",
+   "storeys": 1,
+   "wall": {
+    "material": "stucco",
+    "colour": "#c8bfae",
+    "trim": "#9e9585"
+   },
+   "ground": {
+    "height": 4.8,
+    "head": 3.4,
+    "bays": 8,
+    "glass": 0.85,
+    "frame": "#333536",
+    "bulkhead": {
+     "height": 0.4,
+     "colour": "#333536"
+    }
+   },
+   "upper": {
+    "windows": "none",
+    "bay": 3,
+    "width": 0.5,
+    "height": 0.5
+   },
+   "top": {
+    "kind": "parapet"
+   },
+   "src": "m2066534843870377",
+   "date": "2025-07-15",
+   "photo": "m2066534843870377",
+   "notes": "One-storey strip of shops between E Thomas and E John."
+  },
+  "w197445241": {
+   "name": "former Broadway theatre corner (E John St)",
+   "storeys": 1,
+   "wall": {
+    "material": "stucco",
+    "colour": "#d6c9ad",
+    "trim": "#c7b79a"
+   },
+   "ground": {
+    "height": 5.6,
+    "head": 3.6,
+    "bays": 3,
+    "glass": 0.8,
+    "frame": "#2a2a2a",
+    "bulkhead": {
+     "height": 0.45,
+     "colour": "#2a2a2a"
+    }
+   },
+   "upper": {
+    "windows": "none",
+    "bay": 3,
+    "width": 0.5,
+    "height": 0.5
+   },
+   "top": {
+    "kind": "parapet"
+   },
+   "src": "m1256335056224197",
+   "date": "2025-07-11",
+   "photo": "m1256335056224197",
+   "notes": "Streamline-moderne corner with a curved front and a projecting BROADWAY marquee box (the marquee is not drawn)."
+  },
+  "w206048364": {
+   "name": "4-storey block north of E Denny Way",
+   "storeys": 4,
+   "wall": {
+    "material": "stucco",
+    "colour": "#d9b48f"
+   },
+   "ground": {
+    "height": 4.4,
+    "head": 3.6,
+    "bays": 3,
+    "glass": 0.85,
+    "frame": "#2b2b2b",
+    "bulkhead": {
+     "height": 0.45,
+     "colour": "#2b2b2b"
+    }
+   },
+   "upper": {
+    "windows": "punched",
+    "bay": 2.8,
+    "width": 0.55,
+    "height": 0.55,
+    "frame": "light"
+   },
+   "top": {
+    "kind": "parapet"
+   },
+   "src": "m1417953259355316",
+   "date": "2025-07-11",
+   "photo": "m1417953259355316"
+  },
+  "w206048407": {
+   "name": "Hollywood Lofts",
+   "storeys": 6,
+   "wall": {
+    "material": "stucco",
+    "colour": "#e3ddd0",
+    "trim": "#bdb6a8"
+   },
+   "ground": {
+    "height": 4.8,
+    "head": 4.0,
+    "bays": 4,
+    "glass": 0.85,
+    "frame": "#2c2f31",
+    "bulkhead": {
+     "height": 0.45,
+     "colour": "#2c2f31"
+    }
+   },
+   "upper": {
+    "windows": "punched",
+    "bay": 3.0,
+    "width": 0.6,
+    "height": 0.55,
+    "frame": "dark"
+   },
+   "top": {
+    "kind": "parapet"
+   },
+   "src": "m1075250814049275",
+   "date": "2025-07-11",
+   "photo": "m1075250814049275"
+  },
+  "w206048450:6003002095": {
+   "name": "Dick's Drive-In",
+   "storeys": 1,
+   "wall": {
+    "material": "stucco",
+    "colour": "#ece7da",
+    "trim": "#e8762b"
+   },
+   "ground": {
+    "height": 3.3,
+    "head": 2.6,
+    "bays": 3,
+    "glass": 0.9,
+    "frame": "#cfcfcf",
+    "bulkhead": {
+     "height": 0.8,
+     "colour": "#e8762b"
+    }
+   },
+   "upper": {
+    "windows": "none",
+    "bay": 3,
+    "width": 0.5,
+    "height": 0.5
+   },
+   "top": {
+    "kind": "cornice",
+    "height": 0.9,
+    "depth": 0.6,
+    "colour": "#e8762b"
+   },
+   "src": "m1424320305573088",
+   "date": "2025-07-11",
+   "photo": "m1424320305573088",
+   "notes": "1950s walk-up stand: white with the orange fascia band; the hand-built sign is dicks.ts's.",
+   "join": [
+    "6003002100"
+   ]
+  },
+  "w160193252": {
+   "name": "1-storey shop north of Dick's",
+   "storeys": 1,
+   "wall": {
+    "material": "panel",
+    "colour": "#4b4d50"
+   },
+   "ground": {
+    "height": 5.5,
+    "head": 3.8,
+    "bays": 4,
+    "glass": 0.88,
+    "frame": "#151515",
+    "bulkhead": {
+     "height": 0.45,
+     "colour": "#151515"
+    },
+    "awnings": [
+     {
+      "type": "retractable",
+      "colour": "#1e6fd0",
+      "bays": [
+       1,
+       2
+      ],
+      "src": "m1193409481864941",
+      "date": "2024-08-27"
+     }
+    ]
+   },
+   "upper": {
+    "windows": "none",
+    "bay": 3,
+    "width": 0.5,
+    "height": 0.5
+   },
+   "top": {
+    "kind": "parapet"
+   },
+   "src": "m1193409481864941",
+   "date": "2024-08-27",
+   "photo": "m1193409481864941"
+  },
+  "w537030539": {
+   "name": "101 Broadway E",
+   "storeys": 7,
+   "wall": {
+    "material": "brick",
+    "colour": "#4b3f3c",
+    "trim": "#2b2b2b"
+   },
+   "ground": {
+    "height": 4.8,
+    "head": 4.0,
+    "bays": 4,
+    "glass": 0.85,
+    "frame": "#2b2b2b",
+    "bulkhead": {
+     "height": 0.45,
+     "colour": "#2b2b2b"
+    }
+   },
+   "upper": {
+    "windows": "punched",
+    "bay": 2.6,
+    "width": 0.55,
+    "height": 0.65,
+    "frame": "dark"
+   },
+   "top": {
+    "kind": "parapet"
+   },
+   "src": "m1010031984200676",
+   "date": "2024-08-27",
+   "photo": "m1010031984200676",
+   "notes": "Dark brick mid-rise at E Denny Way with glass-railed balconies.",
+   "details": [
+    {
+     "kind": "balconies",
+     "at": [
+      0.3,
+      0.7
+     ],
+     "width": 2.4,
+     "depth": 0.9,
+     "floors": [
+      3,
+      7
+     ]
+    }
+   ]
+  },
+  "w206048373": {
+   "name": "Denny Way corner apartments",
+   "storeys": 3,
+   "wall": {
+    "material": "stucco",
+    "colour": "#cdb894",
+    "trim": "#6e5a44"
+   },
+   "ground": {
+    "height": 4.2,
+    "head": 3.4,
+    "bays": 4,
+    "glass": 0.85,
+    "frame": "#25303a",
+    "bulkhead": {
+     "height": 0.45,
+     "colour": "#25303a"
+    }
+   },
+   "upper": {
+    "windows": "paired",
+    "bay": 3.0,
+    "width": 0.6,
+    "height": 0.6,
+    "frame": "light"
+   },
+   "top": {
+    "kind": "cornice",
+    "height": 0.6,
+    "depth": 0.4,
+    "colour": "#6e5a44"
+   },
+   "src": "m1053188999666156",
+   "date": "2024-08-27",
+   "photo": "m1053188999666156",
+   "notes": "1920s three-storey with stacked oriel bays over corner shops.",
+   "details": [
+    {
+     "kind": "bay_windows",
+     "at": [
+      0.2,
+      0.5,
+      0.8
+     ],
+     "width": 2.6,
+     "depth": 0.6,
+     "floors": [
+      2,
+      3
+     ],
+     "windows": "triple"
+    }
+   ]
+  },
+  "w206048405": {
+   "name": "Capitol Hill Station west entrance",
+   "storeys": 1,
+   "wall": {
+    "material": "panel",
+    "colour": "#5c6166"
+   },
+   "ground": {
+    "height": 5.5,
+    "head": 4.2,
+    "bays": 3,
+    "glass": 0.95,
+    "frame": "#3a3f44"
+   },
+   "upper": {
+    "windows": "none",
+    "bay": 3,
+    "width": 0.5,
+    "height": 0.5
+   },
+   "top": {
+    "kind": "flat"
+   },
+   "src": "m1057584622415677",
+   "date": "2024-08-27",
+   "photo": "m1057584622415677"
+  },
+  "w137775894:6003000600": {
+   "name": "Broadway Edison (Seattle Central)",
+   "storeys": 4,
+   "wall": {
+    "material": "concrete",
+    "colour": "#d2b48c",
+    "trim": "#b09370"
+   },
+   "ground": {
+    "height": 4.5,
+    "head": 3.6,
+    "bays": 10,
+    "glass": 0.6,
+    "frame": "#3b3b3b",
+    "bulkhead": {
+     "height": 0.45,
+     "colour": "#3b3b3b"
+    }
+   },
+   "upper": {
+    "windows": "ribbon",
+    "bay": 3.6,
+    "width": 0.9,
+    "height": 0.45,
+    "frame": "dark"
+   },
+   "top": {
+    "kind": "parapet"
+   },
+   "src": "m1107225571221703",
+   "date": "2025-07-11",
+   "photo": "m1107225571221703",
+   "notes": "1920s Edison Technical School, refaced: banded sand-coloured concrete with ribbon windows.",
+   "join": [
+    "6003001130"
+   ]
+  },
+  "w206084186": {
+   "name": "Roy St corner shops (east side)",
+   "storeys": 1,
+   "wall": {
+    "material": "stucco",
+    "colour": "#d2c3a5"
+   },
+   "ground": {
+    "height": 4.8,
+    "head": 3.5,
+    "bays": 6,
+    "glass": 0.85,
+    "frame": "#26282a",
+    "bulkhead": {
+     "height": 0.45,
+     "colour": "#26282a"
+    }
+   },
+   "upper": {
+    "windows": "none",
+    "bay": 3,
+    "width": 0.5,
+    "height": 0.5
+   },
+   "top": {
+    "kind": "parapet"
+   },
+   "src": "m2850204761848341",
+   "date": "2025-07-24",
+   "photo": "m2850204761848341"
+  },
+  "w1123061088": {
+   "name": "tan brick shops",
+   "storeys": 1,
+   "wall": {
+    "material": "brick",
+    "colour": "#9c7b5b"
+   },
+   "ground": {
+    "height": 4.4,
+    "head": 3.4,
+    "bays": 4,
+    "glass": 0.85,
+    "frame": "#2b2b2b",
+    "bulkhead": {
+     "height": 0.45,
+     "colour": "#2b2b2b"
+    }
+   },
+   "upper": {
+    "windows": "none",
+    "bay": 3,
+    "width": 0.5,
+    "height": 0.5
+   },
+   "top": {
+    "kind": "parapet"
+   },
+   "src": "m1036093098685523",
+   "date": "2025-07-24",
+   "photo": "m1036093098685523"
+  },
+  "w206081849": {
+   "name": "dark shopfront (Tribe)",
+   "storeys": 1,
+   "wall": {
+    "material": "panel",
+    "colour": "#3b3c3d",
+    "trim": "#cbbd9e"
+   },
+   "ground": {
+    "height": 4.4,
+    "head": 3.4,
+    "bays": 4,
+    "glass": 0.9,
+    "frame": "#141414",
+    "bulkhead": {
+     "height": 0.45,
+     "colour": "#141414"
+    }
+   },
+   "upper": {
+    "windows": "none",
+    "bay": 3,
+    "width": 0.5,
+    "height": 0.5
+   },
+   "top": {
+    "kind": "parapet",
+    "colour": "#cbbd9e"
+   },
+   "src": "m1272733380928209",
+   "date": "2025-07-24",
+   "photo": "m1272733380928209"
+  },
+  "w206625011": {
+   "name": "Brix",
+   "storeys": 6,
+   "wall": {
+    "material": "brick",
+    "colour": "#9b5a42",
+    "trim": "#d9d4c8"
+   },
+   "ground": {
+    "height": 5.0,
+    "head": 4.2,
+    "bays": 10,
+    "glass": 0.88,
+    "frame": "#3a3d40",
+    "bulkhead": {
+     "height": 0.3,
+     "colour": "#3a3d40"
+    }
+   },
+   "upper": {
+    "windows": "paired",
+    "bay": 3.2,
+    "width": 0.6,
+    "height": 0.6,
+    "frame": "dark"
+   },
+   "top": {
+    "kind": "parapet"
+   },
+   "src": "m1058555146471036",
+   "date": "2025-07-24",
+   "photo": "m1058555146471036",
+   "notes": "2007 condominium block: orange-red brick and light panel over a glazed retail base."
+  },
+  "w206625010": {
+   "name": "brown brick shops",
+   "storeys": 1,
+   "wall": {
+    "material": "brick",
+    "colour": "#7c5a44"
+   },
+   "ground": {
+    "height": 3.8,
+    "head": 3.2,
+    "bays": 3,
+    "glass": 0.85,
+    "frame": "#222222",
+    "bulkhead": {
+     "height": 0.45,
+     "colour": "#222222"
+    }
+   },
+   "upper": {
+    "windows": "none",
+    "bay": 3,
+    "width": 0.5,
+    "height": 0.5
+   },
+   "top": {
+    "kind": "parapet"
+   },
+   "src": "m1102523468432588",
+   "date": "2025-07-21",
+   "photo": "m1102523468432588"
+  },
+  "w206082176": {
+   "name": "Kismet",
+   "storeys": 1,
+   "wall": {
+    "material": "brick",
+    "colour": "#6f4e3a"
+   },
+   "ground": {
+    "height": 4.0,
+    "head": 3.2,
+    "bays": 1,
+    "glass": 0.85,
+    "frame": "#222222",
+    "bulkhead": {
+     "height": 0.45,
+     "colour": "#222222"
+    }
+   },
+   "upper": {
+    "windows": "none",
+    "bay": 3,
+    "width": 0.5,
+    "height": 0.5
+   },
+   "top": {
+    "kind": "parapet"
+   },
+   "src": "m1431213651417815",
+   "date": "2025-07-21",
+   "photo": "m1431213651417815"
+  },
+  "w206084190": {
+   "name": "Pizza Twist",
+   "storeys": 1,
+   "wall": {
+    "material": "stucco",
+    "colour": "#c7b08f"
+   },
+   "ground": {
+    "height": 4.2,
+    "head": 3.2,
+    "bays": 2,
+    "glass": 0.85,
+    "frame": "#2a2a2a",
+    "bulkhead": {
+     "height": 0.45,
+     "colour": "#2a2a2a"
+    }
+   },
+   "upper": {
+    "windows": "none",
+    "bay": 3,
+    "width": 0.5,
+    "height": 0.5
+   },
+   "top": {
+    "kind": "parapet"
+   },
+   "src": "m1290458415800995",
+   "date": "2025-07-21",
+   "photo": "m1290458415800995"
+  },
+  "w206081847": {
+   "name": "church set back from Broadway E",
+   "storeys": 2,
+   "wall": {
+    "material": "brick",
+    "colour": "#8a4a3a",
+    "trim": "#d6cdb8"
+   },
+   "ground": {
+    "height": 3.0,
+    "head": 2.4,
+    "bays": 0,
+    "glass": 0,
+    "frame": "#2a2a2a",
+    "bulkhead": {
+     "height": 0.45,
+     "colour": "#2a2a2a"
+    }
+   },
+   "upper": {
+    "windows": "punched",
+    "bay": 3.2,
+    "width": 0.4,
+    "height": 0.75,
+    "frame": "light"
+   },
+   "top": {
+    "kind": "parapet"
+   },
+   "src": "m4051001538548838",
+   "date": "2025-07-24",
+   "photo": "m4051001538548838"
+  },
+  "w206084185": {
+   "name": "brick and yellow shops",
+   "storeys": 1,
+   "wall": {
+    "material": "brick",
+    "colour": "#7a4b3a"
+   },
+   "ground": {
+    "height": 4.8,
+    "head": 3.4,
+    "bays": 2,
+    "glass": 0.85,
+    "frame": "#232323",
+    "bulkhead": {
+     "height": 0.45,
+     "colour": "#232323"
+    }
+   },
+   "upper": {
+    "windows": "none",
+    "bay": 3,
+    "width": 0.5,
+    "height": 0.5
+   },
+   "top": {
+    "kind": "parapet"
+   },
+   "src": "m2870894976430119",
+   "date": "2025-07-21",
+   "photo": "m2870894976430119",
+   "notes": "A brown brick shop under a green awning and a yellow-painted front, one OSM outline.",
+   "faces": 270,
+   "segments": [
+    {
+     "width": 9,
+     "name": "brick shop",
+     "ground": {
+      "awnings": [
+       {
+        "type": "fixed",
+        "colour": "#2f5a3a",
+        "bays": [
+         0,
+         1
+        ],
+        "src": "m2870894976430119",
+        "date": "2025-07-21"
+       }
+      ]
+     }
+    },
+    {
+     "width": 9,
+     "name": "yellow shopfront",
+     "wall": {
+      "material": "stucco",
+      "colour": "#e2c24a"
+     }
+    }
+   ]
+  },
+  "w206081766": {
+   "name": "400 block shops (Capitale)",
+   "storeys": 1,
+   "wall": {
+    "material": "brick",
+    "colour": "#8c3b2e"
+   },
+   "ground": {
+    "height": 4.8,
+    "head": 3.4,
+    "bays": 2,
+    "glass": 0.85,
+    "frame": "#202020",
+    "bulkhead": {
+     "height": 0.45,
+     "colour": "#202020"
+    }
+   },
+   "upper": {
+    "windows": "none",
+    "bay": 3,
+    "width": 0.5,
+    "height": 0.5
+   },
+   "top": {
+    "kind": "parapet"
+   },
+   "src": "m1116547367164253",
+   "date": "2025-07-21",
+   "photo": "m1116547367164253",
+   "notes": "Three shopfronts under one outline: red brick, the blue-painted Capitale front and a grey brick shop.",
+   "faces": 270,
+   "segments": [
+    {
+     "width": 9,
+     "name": "red brick shop"
+    },
+    {
+     "width": 12,
+     "name": "Capitale",
+     "wall": {
+      "material": "stucco",
+      "colour": "#2f5d8c"
+     },
+     "ground": {
+      "bays": 3
+     }
+    },
+    {
+     "width": 9.4,
+     "name": "grey brick shop",
+     "wall": {
+      "material": "brick",
+      "colour": "#4a4a4a"
+     }
+    }
+   ]
+  },
+  "w206084191": {
+   "name": "teal shopfront",
+   "storeys": 1,
+   "wall": {
+    "material": "stucco",
+    "colour": "#2d6d7d"
+   },
+   "ground": {
+    "height": 4.2,
+    "head": 3.3,
+    "bays": 2,
+    "glass": 0.85,
+    "frame": "#1d1d1d",
+    "bulkhead": {
+     "height": 0.45,
+     "colour": "#1d1d1d"
+    }
+   },
+   "upper": {
+    "windows": "none",
+    "bay": 3,
+    "width": 0.5,
+    "height": 0.5
+   },
+   "top": {
+    "kind": "parapet"
+   },
+   "src": "m1331476015001953",
+   "date": "2025-07-21",
+   "photo": "m1331476015001953"
+  },
+  "w206084196": {
+   "name": "dark brick shop",
+   "storeys": 1,
+   "wall": {
+    "material": "brick",
+    "colour": "#5d3a32"
+   },
+   "ground": {
+    "height": 4.6,
+    "head": 3.4,
+    "bays": 2,
+    "glass": 0.85,
+    "frame": "#1d1d1d",
+    "bulkhead": {
+     "height": 0.45,
+     "colour": "#1d1d1d"
+    }
+   },
+   "upper": {
+    "windows": "none",
+    "bay": 3,
+    "width": 0.5,
+    "height": 0.5
+   },
+   "top": {
+    "kind": "parapet"
+   },
+   "src": "m1158218096111476",
+   "date": "2025-07-21",
+   "photo": "m1158218096111476"
+  },
+  "w206084193": {
+   "name": "Harrison St corner shops (Mattress Firm)",
+   "storeys": 1,
+   "wall": {
+    "material": "brick",
+    "colour": "#b79a74"
+   },
+   "ground": {
+    "height": 5.0,
+    "head": 3.4,
+    "bays": 3,
+    "glass": 0.85,
+    "frame": "#232323",
+    "bulkhead": {
+     "height": 0.45,
+     "colour": "#232323"
+    }
+   },
+   "upper": {
+    "windows": "none",
+    "bay": 3,
+    "width": 0.5,
+    "height": 0.5
+   },
+   "top": {
+    "kind": "parapet"
+   },
+   "src": "m1483219559780973",
+   "date": "2025-07-21",
+   "photo": "m1483219559780973",
+   "notes": "Three one-storey fronts on one lot: orange-awninged brick, a blue awning and the cream corner shop.",
+   "faces": 270,
+   "segments": [
+    {
+     "width": 12,
+     "name": "tan brick shop",
+     "ground": {
+      "awnings": [
+       {
+        "type": "fixed",
+        "colour": "#d8682a",
+        "bays": [
+         0,
+         1,
+         2
+        ],
+        "src": "m1483219559780973",
+        "date": "2025-07-21"
+       }
+      ]
+     }
+    },
+    {
+     "width": 12,
+     "name": "cream shop",
+     "wall": {
+      "material": "stucco",
+      "colour": "#d7cfc0"
+     },
+     "ground": {
+      "awnings": [
+       {
+        "type": "fixed",
+        "colour": "#1f4fa8",
+        "bays": [
+         0,
+         1,
+         2
+        ],
+        "src": "m1483219559780973",
+        "date": "2025-07-21"
+       }
+      ]
+     }
+    },
+    {
+     "width": 12.2,
+     "name": "Mattress Firm corner",
+     "wall": {
+      "material": "stucco",
+      "colour": "#e2d6bf",
+      "trim": "#b22a2a"
+     },
+     "top": {
+      "kind": "parapet",
+      "colour": "#b22a2a"
+     }
+    }
+   ]
+  },
+  "w206047334": {
+   "name": "Taqueria El Pastorcito row",
+   "storeys": 1,
+   "wall": {
+    "material": "panel",
+    "colour": "#2c2d2f"
+   },
+   "ground": {
+    "height": 4.0,
+    "head": 3.2,
+    "bays": 5,
+    "glass": 0.85,
+    "frame": "#141414",
+    "bulkhead": {
+     "height": 0.45,
+     "colour": "#141414"
+    }
+   },
+   "upper": {
+    "windows": "none",
+    "bay": 3,
+    "width": 0.5,
+    "height": 0.5
+   },
+   "top": {
+    "kind": "parapet"
+   },
+   "src": "m1114141347227080",
+   "date": "2025-07-21",
+   "photo": "m1114141347227080",
+   "notes": "Black one-storey row; a rainbow mural on its south end (not drawn)."
+  },
+  "w206047339": {
+   "name": "Thomas to Harrison shops",
+   "storeys": 1,
+   "wall": {
+    "material": "panel",
+    "colour": "#2a2a2b"
+   },
+   "ground": {
+    "height": 5.0,
+    "head": 3.4,
+    "bays": 3,
+    "glass": 0.85,
+    "frame": "#141414",
+    "bulkhead": {
+     "height": 0.45,
+     "colour": "#141414"
+    }
+   },
+   "upper": {
+    "windows": "none",
+    "bay": 3,
+    "width": 0.5,
+    "height": 0.5
+   },
+   "top": {
+    "kind": "parapet"
+   },
+   "src": "m24300986676208666",
+   "date": "2025-07-21",
+   "photo": "m24300986676208666",
+   "faces": 270,
+   "segments": [
+    {
+     "width": 11,
+     "name": "black shopfront"
+    },
+    {
+     "width": 11,
+     "name": "grey-blue shop",
+     "wall": {
+      "material": "stucco",
+      "colour": "#7c8a96"
+     }
+    },
+    {
+     "width": 11.1,
+     "name": "brown brick shop",
+     "wall": {
+      "material": "brick",
+      "colour": "#6a4636"
+     }
+    }
+   ]
+  },
+  "r4767151": {
+   "name": "The Lyric",
+   "storeys": 7,
+   "wall": {
+    "material": "brick",
+    "colour": "#c2a27a",
+    "trim": "#3c4045"
+   },
+   "ground": {
+    "height": 5.2,
+    "head": 4.4,
+    "bays": 12,
+    "glass": 0.85,
+    "frame": "#2f3236",
+    "bulkhead": {
+     "height": 0.3,
+     "colour": "#2f3236"
+    }
+   },
+   "upper": {
+    "windows": "paired",
+    "bay": 3.4,
+    "width": 0.65,
+    "height": 0.6,
+    "frame": "dark"
+   },
+   "top": {
+    "kind": "parapet"
+   },
+   "src": "m2154787971696326",
+   "date": "2025-07-21",
+   "photo": "m2154787971696326",
+   "notes": "Buff brick mid-rise with dark window bays; Bank of America on the John St corner."
+  },
+  "w818256387": {
+   "name": "Post Pike Bar & Cafe (under the Lyric)",
+   "storeys": 7,
+   "wall": {
+    "material": "brick",
+    "colour": "#c2a27a",
+    "trim": "#3c4045"
+   },
+   "ground": {
+    "height": 5.2,
+    "head": 4.4,
+    "bays": 1,
+    "glass": 0.85,
+    "frame": "#2f3236",
+    "bulkhead": {
+     "height": 0.45,
+     "colour": "#2f3236"
+    }
+   },
+   "upper": {
+    "windows": "paired",
+    "bay": 3.4,
+    "width": 0.65,
+    "height": 0.6,
+    "frame": "dark"
+   },
+   "top": {
+    "kind": "parapet"
+   },
+   "src": "m1802328630365201",
+   "date": "2025-07-21",
+   "photo": "m1802328630365201"
+  },
+  "w206047335": {
+   "name": "two-storey shops south of the Lyric",
+   "storeys": 2,
+   "wall": {
+    "material": "stucco",
+    "colour": "#3e4245"
+   },
+   "ground": {
+    "height": 4.6,
+    "head": 3.6,
+    "bays": 4,
+    "glass": 0.88,
+    "frame": "#1c1c1c",
+    "bulkhead": {
+     "height": 0.45,
+     "colour": "#1c1c1c"
+    }
+   },
+   "upper": {
+    "windows": "ribbon",
+    "bay": 3.0,
+    "width": 0.9,
+    "height": 0.55,
+    "frame": "dark"
+   },
+   "top": {
+    "kind": "parapet"
+   },
+   "src": "m1780331862875938",
+   "date": "2025-07-21",
+   "photo": "m1780331862875938"
+  },
+  "w206047338": {
+   "name": "The Capitol Building",
+   "storeys": 5,
+   "wall": {
+    "material": "brick",
+    "colour": "#8b3d2f",
+    "trim": "#e8e1d3"
+   },
+   "ground": {
+    "height": 4.4,
+    "head": 3.6,
+    "bays": 4,
+    "glass": 0.85,
+    "frame": "#2a2a2a",
+    "bulkhead": {
+     "height": 0.45,
+     "colour": "#3a2a24"
+    }
+   },
+   "upper": {
+    "windows": "punched",
+    "bay": 2.6,
+    "width": 0.5,
+    "height": 0.6,
+    "frame": "light"
+   },
+   "top": {
+    "kind": "cornice",
+    "height": 0.6,
+    "depth": 0.35,
+    "colour": "#d8d0bf"
+   },
+   "src": "m1427790841888106",
+   "date": "2025-07-21",
+   "photo": "m1427790841888106",
+   "notes": "Red brick apartment block at E John St with white sash windows and a light cornice."
+  },
+  "w393901738": {
+   "name": "Capitol Hill Station",
+   "storeys": 1,
+   "wall": {
+    "material": "panel",
+    "colour": "#c9ccce"
+   },
+   "ground": {
+    "height": 6.0,
+    "head": 4.5,
+    "bays": 2,
+    "glass": 0.95,
+    "frame": "#3a3f44"
+   },
+   "upper": {
+    "windows": "none",
+    "bay": 3,
+    "width": 0.5,
+    "height": 0.5
+   },
+   "top": {
+    "kind": "flat"
+   },
+   "src": "m1257238656185274",
+   "date": "2025-07-11",
+   "photo": "m1257238656185274"
+  },
+  "w686781388": {
+   "name": "Connection on Broadway South",
+   "storeys": 7,
+   "wall": {
+    "material": "panel",
+    "colour": "#e9edf0",
+    "trim": "#5f86b5"
+   },
+   "ground": {
+    "height": 5.2,
+    "head": 4.4,
+    "bays": 9,
+    "glass": 0.88,
+    "frame": "#2b2f33",
+    "bulkhead": {
+     "height": 0.45,
+     "colour": "#2b2f33"
+    }
+   },
+   "upper": {
+    "windows": "punched",
+    "bay": 3.0,
+    "width": 0.55,
+    "height": 0.55,
+    "frame": "dark"
+   },
+   "top": {
+    "kind": "parapet"
+   },
+   "src": "m1063570858730219",
+   "date": "2025-07-11",
+   "photo": "m1063570858730219"
+  },
+  "w685748094": {
+   "name": "Modera Broadway North",
+   "storeys": 6,
+   "wall": {
+    "material": "panel",
+    "colour": "#cfcac0",
+    "trim": "#3c3f42"
+   },
+   "ground": {
+    "height": 5.2,
+    "head": 4.4,
+    "bays": 10,
+    "glass": 0.88,
+    "frame": "#2e3134",
+    "bulkhead": {
+     "height": 0.45,
+     "colour": "#2e3134"
+    }
+   },
+   "upper": {
+    "windows": "paired",
+    "bay": 3.6,
+    "width": 0.7,
+    "height": 0.6,
+    "frame": "dark"
+   },
+   "top": {
+    "kind": "parapet"
+   },
+   "src": "m1383434213212156",
+   "date": "2025-07-11",
+   "photo": "m1383434213212156"
+  },
+  "w206051261": {
+   "name": "Modera Broadway South",
+   "storeys": 6,
+   "wall": {
+    "material": "brick",
+    "colour": "#4a3c37",
+    "trim": "#2f3134"
+   },
+   "ground": {
+    "height": 5.2,
+    "head": 4.4,
+    "bays": 6,
+    "glass": 0.88,
+    "frame": "#2e3134",
+    "bulkhead": {
+     "height": 0.45,
+     "colour": "#2e3134"
+    }
+   },
+   "upper": {
+    "windows": "paired",
+    "bay": 3.6,
+    "width": 0.7,
+    "height": 0.6,
+    "frame": "dark"
+   },
+   "top": {
+    "kind": "parapet"
+   },
+   "src": "m3718820328418572",
+   "date": "2025-07-11",
+   "photo": "m3718820328418572"
+  },
+  "w206625013": {
+   "name": "Charles H. Mitchell Activity Center",
+   "storeys": 3,
+   "wall": {
+    "material": "concrete",
+    "colour": "#c6b9a5"
+   },
+   "ground": {
+    "height": 3.0,
+    "head": 2.4,
+    "bays": 0,
+    "glass": 0,
+    "frame": "#333333",
+    "bulkhead": {
+     "height": 0.45,
+     "colour": "#333333"
+    }
+   },
+   "upper": {
+    "windows": "ribbon",
+    "bay": 3.6,
+    "width": 0.9,
+    "height": 0.4,
+    "frame": "dark"
+   },
+   "top": {
+    "kind": "parapet"
+   },
+   "src": "m1286174849897235",
+   "date": "2025-07-11",
+   "photo": "m1286174849897235"
+  },
+  "w209695038": {
+   "name": "Seattle Central building at E Olive Way",
+   "storeys": 2,
+   "wall": {
+    "material": "concrete",
+    "colour": "#d4b49a"
+   },
+   "ground": {
+    "height": 4.6,
+    "head": 3.4,
+    "bays": 3,
+    "glass": 0.6,
+    "frame": "#2b2b2b",
+    "bulkhead": {
+     "height": 0.45,
+     "colour": "#2b2b2b"
+    }
+   },
+   "upper": {
+    "windows": "punched",
+    "bay": 3.2,
+    "width": 0.6,
+    "height": 0.45,
+    "frame": "dark"
+   },
+   "top": {
+    "kind": "parapet"
+   },
+   "src": "m1306216987764212",
+   "date": "2025-07-11",
+   "photo": "m1306216987764212"
+  },
+  "w215404536:6003000615": {
+   "name": "The Broadway Building",
+   "storeys": 5,
+   "wall": {
+    "material": "panel",
+    "colour": "#6a3a2e",
+    "trim": "#2e2e2e"
+   },
+   "ground": {
+    "height": 5.0,
+    "head": 4.2,
+    "bays": 14,
+    "glass": 0.9,
+    "frame": "#2a2a2a",
+    "bulkhead": {
+     "height": 0.3,
+     "colour": "#2a2a2a"
+    }
+   },
+   "upper": {
+    "windows": "punched",
+    "bay": 3.4,
+    "width": 0.7,
+    "height": 0.55,
+    "frame": "dark"
+   },
+   "top": {
+    "kind": "cornice",
+    "height": 0.5,
+    "depth": 1.2,
+    "colour": "#3a2a22"
+   },
+   "src": "m1262491971905000",
+   "date": "2025-07-11",
+   "photo": "m1262491971905000",
+   "notes": "Dark red panel block with deep flat roof overhangs over a glass retail base.",
+   "join": [
+    "6003000620",
+    "6003000625",
+    "6003000630"
+   ]
+  },
+  "w206051310": {
+   "name": "Pine St corner (east side)",
+   "storeys": 2,
+   "wall": {
+    "material": "stucco",
+    "colour": "#d8c8a8",
+    "trim": "#c7b48f"
+   },
+   "ground": {
+    "height": 5.0,
+    "head": 4.0,
+    "bays": 6,
+    "glass": 0.85,
+    "frame": "#5a2a20",
+    "bulkhead": {
+     "height": 0.5,
+     "colour": "#7a3a2a"
+    }
+   },
+   "upper": {
+    "windows": "punched",
+    "bay": 5.5,
+    "width": 0.7,
+    "height": 0.75,
+    "frame": "dark"
+   },
+   "top": {
+    "kind": "cornice",
+    "height": 0.6,
+    "depth": 0.3,
+    "colour": "#cdbb98"
+   },
+   "src": "m1386564015975624",
+   "date": "2025-07-11",
+   "photo": "m1386564015975624",
+   "notes": "Mission-revival two-storey at E Pine: tall round-arched openings (drawn square-headed) and a stepped parapet."
+  },
+  "w53919504": {
+   "name": "Broadway Market",
+   "storeys": 2,
+   "wall": {
+    "material": "concrete",
+    "colour": "#8a6a52",
+    "trim": "#c9a24a"
+   },
+   "ground": {
+    "height": 5.5,
+    "head": 4.0,
+    "bays": 16,
+    "glass": 0.75,
+    "frame": "#2a2c2c",
+    "bulkhead": {
+     "height": 0.4,
+     "colour": "#2a2c2c"
+    }
+   },
+   "upper": {
+    "windows": "ribbon",
+    "bay": 4,
+    "width": 0.9,
+    "height": 0.45,
+    "frame": "dark"
+   },
+   "top": {
+    "kind": "cornice",
+    "height": 1.2,
+    "depth": 0.15,
+    "colour": "#c8a14c"
+   },
+   "src": "m1249648173569569",
+   "date": "2025-07-21",
+   "photo": "m1249648173569569",
+   "notes": "1980s market hall (QFC upstairs): brown piers and ochre top band over a long run of shop glass."
+  }
+ }
+}

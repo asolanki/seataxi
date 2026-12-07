@@ -38,9 +38,10 @@ import {
   type Ring,
 } from './lib/mapdata.ts';
 import { BUILDINGS_FILE, BuildingIndex, decodeBuildings, ringCentroid } from './lib/buildingdata.ts';
-import { buildCoreFreewayBarriers, buildEdgeBarricades, buildRoads, buildStreetMesh, carveRoads, closeSidewalks, exportStreets, freewayRoads, groundBridges, moveRoadbeds, parkRings, placeFurniture, roadRoughness, SegmentIndex, sinkCoveredFreeway, spanCovers, type Road } from './lib/streets.ts';
+import { buildCoreFreewayBarriers, buildEdgeBarricades, buildRoads, buildStreetMesh, carveRoads, closeSidewalks, exportStreets, freewayRoads, groundBridges, moveRoadbeds, parkRings, placeFurniture, roadRoughness, SegmentIndex, sinkCoveredFreeway, spanCovers, surfaceOf, type Road } from './lib/streets.ts';
 import { buildPassages, buildPiers, buildPortals, buildTrusses, buildTubes, raiseLids } from './lib/structures.ts';
 import { buildBuildings, collectFootprints, footprintRaster, NEIGHBORHOODS, placeTrees, residentialLand, SHOPFRONT_AREA, StreetPoints, type ResidentialLand } from './lib/city.ts';
+import { loadFacades, splitOutlines } from './lib/facades.ts';
 import { buildLandmarks, LANDMARK_BUILDING_NAMES, northSites, PARK_LANDMARK_WAYS, RESERVOIR_WAY, type ParkLandmarks, type PikeCorner, type PoolRing } from './lib/landmarks.ts';
 import { trollReady } from './lib/troll.ts';
 import { dicksAprons, dicksLotMarks, dicksSites } from './lib/dicks.ts';
@@ -72,6 +73,7 @@ import { DISTRICT_SIZE, RESIDENT_RADIUS, STREAM_TILE } from '../src/streamconfig
 import { seatRegionI90 } from './lib/i90cut.ts';
 import { bakeScenery, packScenery, type SceneryCell, type SceneryTileView } from './lib/scenery.ts';
 import { placeEncampments } from './lib/encampments.ts';
+import { FeatureLog } from './lib/fidelity.ts';
 
 /**
  * Terrain ground classes, 2 bits per cell in map.bin (src/materials.ts GROUND_COLORS paints them).
@@ -896,7 +898,8 @@ async function main() {
   const decks = new MeshData();
   // I-5 and its ramps: the walls and markings that must continue the region's at E Roanoke.
   const freeways = freewayRoads(roads);
-  const deckGaps = buildStreetMesh(roads, marks, decks, freeways);
+  const crosswalks: { x: number; z: number; kind: string }[] = [];
+  const deckGaps = buildStreetMesh(roads, marks, decks, freeways, crosswalks);
   const barrierAudit = buildCoreFreewayBarriers(roads, freeways, decks);
   console.log(
     `core freeway barriers: ${freeways.size} roads in the set, ${Math.round(barrierAudit.walls / 1000)}k tris, ` +
@@ -958,7 +961,7 @@ async function main() {
     for (const [px, pz] of ring) { x += px; z += pz; }
     return sampleGrid(terrain, x / ring.length, z / ring.length) <= LAKE_LEVEL - 0.5;
   };
-  const outlines = poolOutlines.filter((f) => {
+  let outlines = poolOutlines.filter((f) => {
     if (isFloatingStructure(f.tags) && centroidOnWater(f.outer)) {
       floating.push({ id: f.id, ring: f.outer, tags: f.tags });
       floatRings.push(f.outer);
@@ -994,6 +997,20 @@ async function main() {
       if (f.data) matched++;
     }
   }
+  // Facade zones (scripts/lib/facades.ts): outlines cut into their buildings along parcel lines, and
+  // each building's facade record (scripts/data/facades/).
+  const facades = loadFacades();
+  if (facades.problems.length) throw new Error(`scripts/data/facades/:\n  ${facades.problems.join('\n  ')}`);
+  const facadeSplit = splitOutlines(outlines, facades.zones, project, (f) => parts.some((p) => pointInRing(...ringCentroid(p.outer), f.outer)));
+  outlines = facadeSplit.outlines;
+  // A recorded building drawn by its building:parts: each part wears the building's record.
+  for (const p of parts) {
+    const [px, pz] = ringCentroid(p.outer);
+    const o = outlines.find((f) => f.facade?.record && pointInRing(px, pz, f.outer));
+    if (o) p.facade = { ...o.facade!, host: o.id };
+  }
+  const facadeReport = facadeSplit.report;
+  console.log(`facades: ${facades.zones.length} zones, ${facadeReport.outlines} outlines, ${facadeReport.split} cut into ${facadeReport.pieces} buildings by parcel, ${facadeReport.recorded} recorded`);
   // Commercial-zone storefronts (scripts/lib/storefronts.ts): every named business on its own
   // frontage, its sign, awning and shopfront from its zone's look records (scripts/data/storefronts/).
   const looks = loadZones();
@@ -1011,7 +1028,7 @@ async function main() {
     new Set(fronts.frontages.map((f) => f.run.host)), wallColoursOf(fronts.frontages, looks.records),
   );
   const glyphAtlas = buildGlyphAtlas();
-  const kit = drawStorefronts(buildings.mesh, fronts.frontages, looks.records, glyphAtlas, terrain, buildings.hosts);
+  const kit = drawStorefronts(buildings.mesh, fronts.frontages, looks.records, glyphAtlas, terrain, buildings.hosts, buildings.grounds);
   // Lettering rides in the tile holding the middle of its line; traced fields in their tile's art page.
   const artPages = pageArt(buildings.mesh, kit.layers, kit.artVerts, tileKey);
   const tileRuns = new Map<string, LetterRun[]>();
@@ -1148,6 +1165,25 @@ async function main() {
   // Dick's lots: the stall lines, painted after every terrain edit like the grates.
   console.log(`Dick's: ${dicksLotMarks(marks, terrain)} stall lines on ${dicksSites().length} lots`);
   console.log(`trees: ${trees.length}, signals: ${signals.length}, lamps: ${lamps.length}, signs: ${signs.length}, hydrants: ${hydrants.length}, bins: ${bins.length}`);
+  // What the street rules drew, for the fidelity report (scripts/fidelity.ts); never shipped.
+  const features = new FeatureLog();
+  for (const t of trees) if (t.t !== 2) features.add('trees', t.t === 1 ? 'conifer' : 'broadleaf', t.x, t.z);
+  for (const [cat, kind, list] of [['lights', 'cobra', lamps], ['signals', 'mast arm', signals], ['hydrants', 'hydrant', hydrants], ['bins', 'can', bins]] as const) {
+    for (const p of list) features.add(cat, kind, p.x, p.z);
+  }
+  for (let i = 0; i < parkProps.length; i += 6) {
+    const [kind, x, , z] = parkProps.slice(i, i + 6);
+    if (kind === Prop.Bench || kind === Prop.Table) features.add('benches', kind === Prop.Bench ? 'bench' : 'table', x, z);
+    else if (kind === Prop.Globe) features.add('lights', 'park globe', x, z);
+  }
+  for (const c of crosswalks) features.add('crosswalks', c.kind, c.x, c.z);
+  const SURFACES = ['asphalt', 'pavers', 'concrete', 'alley'];
+  for (const road of roads) {
+    if (road.bridge || road.pts.length < 2) continue;
+    const mid = road.pts[Math.floor(road.pts.length / 2)];
+    const len = road.pts.reduce((s, p, i) => (i ? s + Math.hypot(p[0] - road.pts[i - 1][0], p[1] - road.pts[i - 1][1]) : 0), 0);
+    features.add('roadSurface', SURFACES[surfaceOf(road.way.tags)], mid[0], mid[1], len);
+  }
   // Every terrain edit is done: compare the street grades the car drives against the raw lidar.
   const grades = auditGrades(roads, terrain, dem);
   console.log(grades.summary);
@@ -1538,6 +1574,7 @@ async function main() {
   const namedBytes = packNamedStreets(shopStreets);
   await writeFile(new URL('named-streets.bin', OUT_DIR), namedBytes);
   await writeFile(new URL('named-streets.bin.gz', OUT_DIR), gzipSync(namedBytes, { level: 9 }));
+  features.write(`${new Date().toISOString().slice(0, 16)}Z`);
 
   const mb = (n: number) => (n / 1e6).toFixed(2);
   const kb = (n: number) => (n / 1e3).toFixed(1);

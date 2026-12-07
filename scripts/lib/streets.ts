@@ -65,7 +65,7 @@ const SIDEWALK: Record<string, number> = {
 /** Street surface kinds, read by the terrain shader (src/materials.ts). Keep in sync. */
 export const enum Surface { Asphalt = 0, Pavers = 1, Concrete = 2, Alley = 3 }
 /** OSM `surface` wins (Seattle has a lot of concrete streets, and brick at the Market). */
-function surfaceOf(tags: Tags): Surface {
+export function surfaceOf(tags: Tags): Surface {
   // The highway region draws every freeway lane in dark asphalt; the core used to honour I-5's
   // `surface=concrete` tag, so the pale carriageway changed colour at the E Roanoke seam and
   // white lane paint washed out on it. Match the region on the motorway network.
@@ -5165,7 +5165,11 @@ function deckJoints(decks: Road[]): Map<Road, [[number, number] | null, [number,
  * Road markings and bridge decks. The roadway, curbs and sidewalks themselves are drawn by
  * the terrain shader from the street field, so corners and junctions come out clean.
  */
-export function buildStreetMesh(roads: Road[], markings: MeshData, decks: MeshData, freeways?: Set<Road>): { openings: number; runs: number } {
+export function buildStreetMesh(
+  roads: Road[], markings: MeshData, decks: MeshData, freeways?: Set<Road>,
+  /** Each crosswalk painted, at its centre (for the fidelity log). */
+  painted?: { x: number; z: number; kind: string }[],
+): { openings: number; runs: number } {
   const index = new SegmentIndex();
   for (const road of roads) index.add(road);
   const spans: RoadSpan[] = roads.map((road) => {
@@ -5282,6 +5286,7 @@ export function buildStreetMesh(roads: Road[], markings: MeshData, decks: MeshDa
         const toward = enters ? 1 : -1;
         const y = base.h + MARK_LIFT;
         const bars = Math.max(2, Math.floor((road.width - 0.6) / CROSSWALK_PITCH));
+        painted?.push({ x: base.x, z: base.z, kind: 'ladder' });
         for (let k = 0; k < bars; k++) {
           const o = -road.width / 2 + 0.3 + (k + 0.5) * ((road.width - 0.6) / bars);
           quad(base.x, base.z, y, base, CROSSWALK_LENGTH / 2, o - CROSSWALK_BAR / 2, o + CROSSWALK_BAR / 2);

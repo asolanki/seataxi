@@ -35,7 +35,7 @@ import { loadOsm, unproject } from './mapdata.ts';
 const DIR = new URL('buildings/', CACHE_DIR);
 
 /** A footprint to measure: its ring in lon/lat, tags, and whether it is near enough for shapes and colour. */
-interface Target { key: string; lon: number; lat: number; ring: [number, number][]; tags: Record<string, string>; area: number; near: boolean }
+export interface Target { key: string; lon: number; lat: number; ring: [number, number][]; tags: Record<string, string>; area: number; near: boolean }
 
 const keyOf = (lon: number, lat: number) => `${lon.toFixed(7)},${lat.toFixed(7)}`;
 const R = 6378137;
@@ -218,7 +218,7 @@ const TIERS = { near: { unit: 7, depth: 30 }, far: { unit: 6, depth: 8 } } as co
 /** Lidar read around each footprint: the ground ring reaches 25 m past the walls. */
 const UNIT_MARGIN = 27;
 
-async function lidar(list: Target[]): Promise<Map<string, LidarMeasure | null>> {
+export async function lidar(list: Target[]): Promise<Map<string, LidarMeasure | null>> {
   const eptOf = await projects(list);
   const results = new Map<string, LidarMeasure | null>();
   // Units: (project, tier, cell) → targets.

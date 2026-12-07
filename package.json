@@ -6,17 +6,22 @@
   "packageManager": "pnpm@10.2.1",
   "scripts": {
     "dev": "vite",
+    "dev:prodmap": "vite --config vite.prodmap.config.ts",
     "build": "pnpm typecheck && vite build",
     "typecheck": "tsc && tsc -p scripts && tsc -p worker",
+    "test": "tsx --test 'scripts/**/*.test.ts'",
     "preview": "vite preview",
     "check:daily": "tsx scripts/daily-check.ts",
     "bench": "tsx scripts/bench/bench.ts",
     "drive": "tsx scripts/drive/drive.ts",
+    "smoke": "tsx scripts/smoke.ts",
     "storefronts": "tsx scripts/storefronts.ts",
     "storefronts:svg": "tsx scripts/storefront-svg.ts",
+    "facades": "tsx scripts/facades.ts",
     "roads:check": "tsx scripts/check/roads.ts",
     "world:check": "tsx scripts/check/world.ts",
     "budgets:check": "tsx scripts/check/budgets.ts",
+    "fidelity:report": "tsx scripts/fidelity.ts",
     "map:fetch": "tsx scripts/fetch-data.ts",
     "map:build": "tsx scripts/build-map.ts",
     "release": "pnpm build && tsx scripts/release.ts",
@@ -44,6 +49,7 @@
     "laz-perf": "0.0.7",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
-    "vite": "^8.3.8"
+    "vite": "^8.3.8",
+    "wrangler": "4.168.0"
   }
 }

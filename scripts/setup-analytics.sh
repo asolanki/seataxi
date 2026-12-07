@@ -192,7 +192,7 @@ TOTAL_STAGES=6
 # Cloudflare account that owns the seataxi Worker (`wrangler whoami`).
 ACCOUNT_ID=6c00dffc360efc4b0bfd48224a6ecbb3
 HOST=seataxi.adarshsolanki.com
-WRANGLER=(pnpm dlx wrangler@4.168.0)
+WRANGLER=(pnpm exec wrangler)
 # gh writes variables to the repo of the current checkout (asolanki/seataxi); .env lands in the repo root.
 cd "$(dirname "$0")/.."
 
@@ -201,8 +201,8 @@ worker_secret() {
   if printf '%s' "$2" | "${WRANGLER[@]}" secret put "$1" >/dev/null 2>&1; then
     printf '  %s✓ set%s Worker secret %s\n' "$GREEN" "$RESET" "$1"
   else
-    SKIPPED+=("Worker secret $1 (run: pnpm dlx wrangler@4.168.0 secret put $1)")
-    warn "couldn't set Worker secret $1 — is wrangler logged in? (pnpm dlx wrangler@4.168.0 login)"
+    SKIPPED+=("Worker secret $1 (run: pnpm exec wrangler secret put $1)")
+    warn "couldn't set Worker secret $1 — is wrangler logged in? (pnpm exec wrangler login)"
   fi
 }
 

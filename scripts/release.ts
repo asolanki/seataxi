@@ -12,13 +12,12 @@
  *   pnpm release --preview=pr-12   # same, at its own alias (CI uses one per pull request)
  *   pnpm release --dry-run     # prune and check only
  *
- * One-time: `pnpm dlx wrangler@4.168.0 login`.
+ * One-time: `pnpm exec wrangler login` (wrangler is a pinned devDependency, in the lockfile).
  */
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 
-const WRANGLER = 'wrangler@4.168.0';
 const ROOT = new URL('..', import.meta.url).pathname;
 const DIST = join(ROOT, 'dist');
 /** Workers static asset limits (free plan): https://developers.cloudflare.com/workers/platform/limits/ */
@@ -69,7 +68,7 @@ const message = `${sha}${dirty ? '+dirty' : ''} ${git('log', '-1', '--format=%s'
 const command = previewAlias !== null
   ? ['versions', 'upload', '--preview-alias', previewAlias, '--tag', sha, '--message', message]
   : ['deploy', '--tag', sha, '--message', message];
-const wrangler = (...a: string[]) => spawnSync('pnpm', ['dlx', WRANGLER, ...a], { cwd: ROOT, stdio: 'inherit' }).status ?? 1;
+const wrangler = (...a: string[]) => spawnSync('pnpm', ['exec', 'wrangler', ...a], { cwd: ROOT, stdio: 'inherit' }).status ?? 1;
 const migrated = wrangler('d1', 'migrations', 'apply', previewAlias !== null ? 'seataxi-preview' : 'seataxi', '--remote');
 if (migrated !== 0) process.exit(migrated);
 process.exit(wrangler(...command));

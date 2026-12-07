@@ -13,6 +13,7 @@ export class Cdp {
   private readonly waiting = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void; method: string }>();
   /** Uncaught page exceptions, newest last (reported when a wait times out). */
   readonly errors: string[] = [];
+  private readonly listeners: { method: string; fn: (params: Record<string, unknown>) => void }[] = [];
 
   private constructor(private readonly ws: WebSocket) {
     ws.addEventListener('message', (e) => {
@@ -20,6 +21,7 @@ export class Cdp {
         id?: number; result?: unknown; error?: { message: string };
         method?: string; params?: { exceptionDetails?: { text: string; exception?: { description?: string } } };
       };
+      for (const l of this.listeners) if (l.method === msg.method) l.fn(msg.params as Record<string, unknown>);
       if (msg.method === 'Runtime.exceptionThrown') {
         const d = msg.params!.exceptionDetails!;
         this.errors.push((d.exception?.description ?? d.text).slice(0, 500));
@@ -35,6 +37,11 @@ export class Cdp {
       for (const w of this.waiting.values()) w.reject(new Error(`${w.method}: the browser connection closed`));
       this.waiting.clear();
     });
+  }
+
+  /** Calls `fn` with the params of every `method` event (from any session). */
+  on(method: string, fn: (params: Record<string, unknown>) => void) {
+    this.listeners.push({ method, fn });
   }
 
   static async connect(url: string) {
@@ -106,9 +113,10 @@ export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /**
  * The DevTools WebSocket to use: `browser` as given (ws://…) or looked up (http://host:port), else a
- * headless Chrome launched for this process (`chrome`, or $CHROME, or the usual install path).
+ * headless Chrome launched for this process (`chrome`, or $CHROME, or the usual install path), with
+ * `flags` added to its command line.
  */
-export async function browserUrl(browser: string | undefined, chrome: string | undefined) {
+export async function browserUrl(browser: string | undefined, chrome: string | undefined, flags: string[] = []) {
   if (browser?.startsWith('ws')) return browser;
   if (browser) {
     const v = await (await fetch(new URL('/json/version', browser))).json() as { webSocketDebuggerUrl: string };
@@ -118,7 +126,7 @@ export async function browserUrl(browser: string | undefined, chrome: string | u
   const proc = spawn(exe, [
     '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${mkdtempSync(join(tmpdir(), 'seataxi-cdp-'))}`,
     '--no-first-run', '--disable-background-timer-throttling', '--disable-renderer-backgrounding',
-    '--disable-backgrounding-occluded-windows', '--autoplay-policy=no-user-gesture-required',
+    '--disable-backgrounding-occluded-windows', '--autoplay-policy=no-user-gesture-required', ...flags,
   ], { stdio: ['ignore', 'ignore', 'pipe'] });
   process.on('exit', () => proc.kill());
   return new Promise<string>((resolve, reject) => {
