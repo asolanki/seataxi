@@ -197,8 +197,9 @@
     "height": 0.9,
     "colour": "#d4cfc2"
    },
-   "details": {
-    "bay_windows": {
+   "details": [
+    {
+     "kind": "bay_windows",
      "at": [
       0.2,
       0.5,
@@ -212,7 +213,7 @@
      ],
      "windows": 3
     }
-   },
+   ],
    "src": "m1003741724286674",
    "date": "2023-05-12",
    "photo": "c-sanitary",
@@ -343,8 +344,9 @@
     "depth": 0.6,
     "colour": "#5f6a5c"
    },
-   "details": {
-    "bay_windows": {
+   "details": [
+    {
+     "kind": "bay_windows",
      "at": [
       0.5
      ],
@@ -356,7 +358,7 @@
      ],
      "windows": 3
     }
-   },
+   ],
    "src": "c-lasalle",
    "date": "2022-10-18",
    "photo": "c-lasalle-back",
