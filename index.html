@@ -152,7 +152,7 @@
       #toast b { display: block; margin-bottom: 3px; font: 900 13px/1 var(--led-font); color: var(--amber); letter-spacing: 0.1em; text-shadow: 0 0 6px #ff8a00; }
       #toast.alert { border-color: #ff3b3b; }
       /* A deploy landed since this page loaded: the map files it streams next are another build's. */
-      #map-update { position: fixed; left: 50%; top: calc(env(safe-area-inset-top, 0px) + 12px); transform: translateX(-50%); z-index: 50; display: flex; gap: 10px; align-items: center; padding: 6px 8px 6px 14px; border-radius: 10px; background: #0b0b0df2; border: 3px solid var(--amber); box-shadow: 0 4px 0 #000; color: #fff; font: 800 14px/1.25 var(--sign-font); pointer-events: auto; }
+      #map-update { position: fixed; left: 50%; top: calc(env(safe-area-inset-top, 0px) + 12px); transform: translateX(-50%); z-index: 1001; display: flex; gap: 10px; align-items: center; padding: 6px 8px 6px 14px; border-radius: 10px; background: #0b0b0df2; border: 3px solid var(--amber); box-shadow: 0 4px 0 #000; color: #fff; font: 800 14px/1.25 var(--sign-font); pointer-events: auto; }
       #map-update[hidden] { display: none; }
       #toast.alert b { color: #ff5a4a; text-shadow: 0 0 6px #ff2020; }
       #toast.fresh { animation: toast-in 0.35s cubic-bezier(0.3, 1.5, 0.5, 1); }
@@ -581,6 +581,7 @@
     </style>
   </head>
   <body>
+    <div id="map-update" role="alert" hidden>SeaTaxi updated, reload to keep driving<button id="map-reload" type="button">Reload</button></div>
     <div id="stick-zone" hidden></div>
     <div id="hud">
       <div id="street">
@@ -627,7 +628,6 @@
         </div>
       </section>
       <div id="bubble" hidden><b id="bubble-who"></b><span id="bubble-text"></span></div>
-      <div id="map-update" role="alert" hidden>SeaTaxi updated, reload to keep driving<button id="map-reload" type="button">Reload</button></div>
       <div id="toast" role="status" aria-live="polite" hidden><b>SEATAXI · NOW</b><span id="toast-text"></span></div>
       <div id="dash">
         <div id="receipt" aria-live="polite"></div>
