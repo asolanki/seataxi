@@ -55,7 +55,7 @@ import { buildParks } from './lib/parks.ts';
 import { Prop } from './lib/parktypes.ts';
 import { buildHouseboats, buildSeawall, isFloatingStructure, PROMENADE } from './lib/waterfront.ts';
 import { waterTable, type WaterTable } from './lib/watertable.ts';
-import { buildFarField, FAR_CACHE_FILES, type FarBlock, type FarLayer } from './lib/farfield.ts';
+import { buildFarField, FAR_CACHE_FILES, standInFootprints, type FarBlock, type FarLayer } from './lib/farfield.ts';
 import { buildRegion, REG_X0, REG_X1, REG_Z0, REG_Z1, type RegionBuild } from './lib/highways.ts';
 import { buildVectorChunks, type VectorField, type VectorMapInput } from './lib/mapvector.ts';
 import { buildSignAtlas, type SignAtlas } from './lib/signatlas.ts';
@@ -1253,9 +1253,10 @@ async function main() {
   // terrain and cut its mouths out of the tiles, before anything else stands on that terrain.
   const i90 = region ? seatRegionI90(terrain, region.roads, roads) : null;
   for (const line of i90?.lines ?? []) console.log(line);
-  // Low-detail land and building masses around the playable map, so no direction shows open sea.
+  // Low-detail land and building masses around the playable map, so no direction shows open sea,
+  // and over it: the core's (and the squares') buildings as masses, for its tiles not yet streamed in.
   const farReady = !OWNER && FAR_CACHE_FILES.every((f) => existsSync(new URL(f, CACHE_DIR)));
-  const far = farReady ? await buildFarField(terrain, ground, region ?? undefined, measured ?? undefined) : null;
+  const far = farReady ? await buildFarField(terrain, ground, region ?? undefined, measured ?? undefined, standInFootprints(outlines, skip)) : null;
   console.log(far ? far.summary : OWNER ? 'far field: skipped (lattice square)' : 'far field: SKIPPED, its data is not fetched (MAP_FETCH=far pnpm map:fetch)');
   const occupied = footprintRaster([...outlines, ...parts], true);
   for (const { ring } of poolRings) blockRing(occupied, ring);
@@ -1860,8 +1861,8 @@ async function main() {
     crowds: hero.crowds,
     // The deferred highway region's geometry layers and collision mesh; its props follow in region.json.
     region: region ? { layers: regionLayers, collision: regionCollisionTable } : null,
-    // A joined map's squares: the far field and the highway region step aside there (src/farfield.ts,
-    // src/highways.ts). And where it ends at a barricade (roads:check leaves those out): the core's
+    // A joined map's squares: the far ground and the highway region step aside there (src/farfield.ts,
+    // src/highways.ts; the far building masses only over resident tiles). And where it ends at a barricade (roads:check leaves those out): the core's
     // open sides with no listed square beyond, and each square's own (CellPlan.edges).
     ...(cellPieces.length
       ? {

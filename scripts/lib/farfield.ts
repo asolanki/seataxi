@@ -10,7 +10,9 @@
  * the Ship Canal, the Duwamish), dropped to the seabed so the global water plane shows there.
  *
  * Buildings: OSM footprints outside the playable map as plain extruded masses (oriented boxes,
- * or the outline itself for L- and U-shapes), sized from tags or by type.
+ * or the outline itself for L- and U-shapes), sized from tags or by type. The core's own
+ * footprints (standInFootprints) and the lattice squares' are massed the same way: they stand in
+ * for a stream tile's buildings while that tile is not resident (src/farfield.ts).
  *
  * All three layers are emitted with their triangles sorted into tile squares; the tile table lets
  * the game frustum- and distance-cull each square on its own.
@@ -20,7 +22,7 @@ import { readFile } from 'node:fs/promises';
 import { fromArrayBuffer } from 'geotiff';
 import * as THREE from 'three';
 import { CACHE_DIR, REGION, REGION_RECTS } from '../area.ts';
-import { CELL, COLS, hash01, M_PER_DEG_LAT, M_PER_DEG_LON, project, ROWS, SEABED, smoothstep, unproject, WATER_DEM, X0, Z0 } from './mapdata.ts';
+import { CELL, COLS, hash01, M_PER_DEG_LAT, M_PER_DEG_LON, project, ROWS, sampleGrid, SEABED, smoothstep, unproject, WATER_DEM, X0, Z0 } from './mapdata.ts';
 import { BuildingUse, ringCentroid, RoofKind, type BuildingIndex } from './buildingdata.ts';
 import { houseRidge, roofFromPhoto, wallFromRecord } from './buildinglook.ts';
 import { joinLines } from './rings.ts';
@@ -747,8 +749,24 @@ export function farFootprints(elements: OverpassElement[]): FarFootprint[] {
   return out;
 }
 
+/**
+ * The core's building outlines as far masses: what the page draws over the core's tiles until
+ * they stream in. Sheds and garages are left out as in farFootprints, and so are the outlines a
+ * hand-built landmark replaces (`skip`, by name): a mass would stand where the landmark's own
+ * shape is not.
+ */
+export function standInFootprints(outlines: readonly { id: number; outer: [number, number][]; tags: Record<string, string> }[], skip: ReadonlySet<string>): FarFootprint[] {
+  const out: FarFootprint[] = [];
+  for (const { id, outer, tags } of outlines) {
+    if (outer.length < 3 || (tags.name && skip.has(tags.name))) continue;
+    const area = Math.abs(ringArea(outer));
+    if (area >= MIN_FOOTPRINT) out.push({ id, ring: outer, tags, area });
+  }
+  return out;
+}
+
 function buildBuildings(
-  elements: OverpassElement[],
+  footprints: readonly FarFootprint[],
   groundAt: (x: number, z: number) => number,
   region?: FarRegion,
   measured?: BuildingIndex,
@@ -763,7 +781,7 @@ function buildBuildings(
   const sources = { tagged: 0, lidar: 0, assessor: 0, estimated: 0 };
   let count = 0;
   let stadiumParts = 0;
-  for (const { id, tags, area, ring: outline } of farFootprints(elements)) {
+  for (const { id, tags, area, ring: outline } of footprints) {
     // Lumen Field and T-Mobile Park are built whole in the region (stadiums.ts): their stands,
     // roof parts and annexes in OSM would stand inside them as plain blocks.
     const [mx, mz] = outline.reduce((s, [x, z]) => [s[0] + x / outline.length, s[1] + z / outline.length], [0, 0]);
@@ -896,13 +914,15 @@ function pack(layers: {
 /**
  * `terrain`/`ground`: the finished playable terrain grid and its ground classes; the far field's
  * inner edge copies them so the two meet exactly. The horizon ring is a third, coarser layer from
- * the far field's edge out to HORIZON_AREA, so the far shores are real ground.
+ * the far field's edge out to HORIZON_AREA, so the far shores are real ground. `standIns`: the
+ * core's footprints (standInFootprints), massed with the far buildings on the playable terrain.
  */
 export async function buildFarField(
   terrain: Float32Array,
   ground: Uint8Array,
   region?: FarRegion,
   measured?: BuildingIndex,
+  standIns: readonly FarFootprint[] = [],
 ): Promise<{ ground: FarLayer; buildings: FarLayer; horizon: FarLayer | null; summary: string; blocks: FarBlock[] }> {
   const dem = await readDem('far-dem.json');
   const [fx0, fz0] = project(FAR_AREA.west, FAR_AREA.north);
@@ -1003,8 +1023,9 @@ export async function buildFarField(
     )
     : null;
 
-  const groundAt = (x: number, z: number) => (isWater(x, z) ? 0 : elev(x, z));
-  const { big, tall, small, count, blocks, stadiumParts, sources } = buildBuildings(elements, groundAt, region, measured);
+  // Far footprints never touch the playable grid (farFootprints); the core's stand on its terrain.
+  const groundAt = (x: number, z: number) => (inPlayable(x, z) ? sampleGrid(terrain, x, z) : isWater(x, z) ? 0 : elev(x, z));
+  const { big, tall, small, count, blocks, stadiumParts, sources } = buildBuildings([...farFootprints(elements), ...standIns], groundAt, region, measured);
   const groundLayer = pack([{ soup: groundBuilt.soup, range: GROUND_RANGE }]);
   const buildingLayer = pack([
     { soup: tall, range: TALL_RANGE },
@@ -1012,7 +1033,7 @@ export async function buildFarField(
     { soup: small, range: SMALL_RANGE },
   ]);
   const horizonLayer = horizonSoup ? pack([{ soup: horizonSoup, range: HORIZON_RANGE, tileSize: HORIZON_TILE }]) : null;
-  const summary = `far field: ground ${(groundLayer.idx.length / 3 / 1000).toFixed(0)}k tris, ${count} buildings (${stadiumParts} on the stadium sites left to stadiums.ts; `
+  const summary = `far field: ground ${(groundLayer.idx.length / 3 / 1000).toFixed(0)}k tris, ${count} buildings (${standIns.length} the core's stand-ins, ${stadiumParts} on the stadium sites left to stadiums.ts; `
     + `heights: lidar ${sources.lidar}, assessor ${sources.assessor}, tagged ${sources.tagged}, estimated ${sources.estimated}) `
     + `${(buildingLayer.idx.length / 3 / 1000).toFixed(0)}k tris (${(small.idx.length / 3 / 1000).toFixed(0)}k house-tier with pitched roofs, `
     + `${(tall.idx.length / 3 / 1000).toFixed(1)}k skyline), `

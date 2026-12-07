@@ -75,7 +75,7 @@ export interface MapMeta {
   /** The core grid and every street's extent: what the full map fits at its widest. */
   streetBounds: { x0: number; z0: number; x1: number; z1: number };
   /**
-   * Squares the far field and the highway region must not draw or collide over (a joined map's
+   * Squares the far ground and the highway region must not draw or collide over (a joined map's
    * lattice squares, which stand where the core's far field and region were built;
    * scripts/build-map.ts joins them). Absent on a map of the core alone.
    */
@@ -590,7 +590,7 @@ export function buildMap(
         if (bin && meta.far) {
           await meshDecoderReady;
           for (const layer of meta.far) {
-            const part = createFarField(layer, bin, gradient, meta.farHoles ?? []);
+            const part = createFarField(layer, bin, gradient, meta.farHoles ?? [], stream.resident);
             scene.add(part.group);
             if (budget) part.setRanges(budget.houseRange, budget.blockRange, budget.farLodAngle);
             far.push(part);
@@ -633,7 +633,7 @@ export function buildMap(
     heights: data.heights,
     standIns: () => [
       ...(meta.region ? regionStandIns(meta.region, gradient, meta.farHoles ?? []) : []),
-      ...(meta.far ? farStandIns(meta.far, gradient, meta.farHoles ?? []) : []),
+      ...(meta.far ? farStandIns(meta.far, gradient, meta.farHoles ?? [], stream.resident) : []),
     ],
     terrain: stream,
     loadFarField,
