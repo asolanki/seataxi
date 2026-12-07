@@ -7,11 +7,13 @@
 //
 //   pnpm world:check [--map public/map] [--only buildings,props,places,water] [--json out.json]
 //                    [--top 15] [--near=x,z,r] [--baseline scripts/check/world.baseline.json]
-//                    [--write-baseline] [--recall]
+//                    [--write-baseline | --ratchet] [--recall]
 //
 // --near=x,z,r checks only the tiles within r m of (x, z). --recall re-creates the historical defects (scripts/check/world-recall.ts) on the loaded map and
-// reports which each check catches. With --baseline it exits 1 when any kind/severity count is
-// above the baseline's (scripts/check/baseline.ts); --write-baseline rewrites it.
+// reports which each check catches. With --baseline it exits 1 on a finding site the baseline does
+// not hold, or a kind/severity count above the baseline's (scripts/check/baseline.ts);
+// --write-baseline rewrites it; --ratchet (main's CI) rewrites it when the gate passes and this
+// whole-map run differs.
 import { existsSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { gate, printCounts, countFindings, SEVERITIES } from './baseline.ts';
@@ -32,6 +34,7 @@ const { values: args } = parseArgs({
     near: { type: 'string' },
     baseline: { type: 'string' },
     'write-baseline': { type: 'boolean', default: false },
+    ratchet: { type: 'boolean', default: false },
     'buildings-bin': { type: 'string', default: 'data/cache/buildings.bin' },
     recall: { type: 'boolean', default: false },
   },
@@ -54,6 +57,7 @@ const lidar = existsSync(args['buildings-bin']) ? args['buildings-bin'] : undefi
 const world = loadWorld(map, lidar);
 const near = args.near?.split(',').map(Number);
 if (near) world.focus = { x: near[0], z: near[1], r: near[2] };
+if (args.ratchet && near) throw new Error('world:check: --ratchet needs a whole-map run, not --near');
 console.log(`world:check ${args.map}: ${map.meta.tiles.list.length} tiles loaded in ${seconds()} s${lidar ? `, lidar records from ${lidar}` : '; no data/cache/buildings.bin, so no lidar-height check'}`);
 
 if (args.recall) {
@@ -90,5 +94,8 @@ if (args.recall) {
   printCounts(countFindings(kinds, findings));
   if (args.json) writeFileSync(args.json, JSON.stringify(findings, null, 1));
   console.log(`\n${findings.length} findings in ${seconds()} s`);
-  if (args.baseline) process.exitCode = gate({ path: args.baseline, write: args['write-baseline'], kinds, findings, radius: 25, line });
+  // A site is the thing found (a building, a sign, a prop, a stop, a shore), merged per kind within
+  // 4-15 m (40 m for water): within 25 m of its old point is the same thing re-measured. Across the
+  // baseline's one rewrite so far (033dc41) not one of its 2478 sites moved.
+  if (args.baseline) process.exitCode = gate({ path: args.baseline, mode: args['write-baseline'] ? 'write' : args.ratchet ? 'ratchet' : 'check', kinds, findings, radius: 25, line });
 }

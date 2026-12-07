@@ -38,7 +38,7 @@ import {
   type Ring,
 } from './lib/mapdata.ts';
 import { BUILDINGS_FILE, BuildingIndex, decodeBuildings, ringCentroid } from './lib/buildingdata.ts';
-import { buildCoreFreewayBarriers, buildEdgeBarricades, buildRoads, buildStreetMesh, carveRoads, closeSidewalks, exportStreets, freewayRoads, groundBridges, moveRoadbeds, parkRings, placeFurniture, roadRoughness, SegmentIndex, sinkCoveredFreeway, spanCovers, type Road } from './lib/streets.ts';
+import { buildCoreFreewayBarriers, buildEdgeBarricades, buildRoads, buildStreetMesh, carveRoads, closeSidewalks, exportStreets, freewayRoads, groundBridges, moveRoadbeds, parkRings, placeFurniture, roadRoughness, SegmentIndex, sinkCoveredFreeway, spanCovers, surfaceOf, type Road } from './lib/streets.ts';
 import { buildPassages, buildPiers, buildPortals, buildTrusses, buildTubes, raiseLids } from './lib/structures.ts';
 import { buildBuildings, collectFootprints, footprintRaster, NEIGHBORHOODS, placeTrees, residentialLand, SHOPFRONT_AREA, StreetPoints, type ResidentialLand } from './lib/city.ts';
 import { loadFacades, splitOutlines } from './lib/facades.ts';
@@ -70,6 +70,7 @@ import { buildTables } from './lib/tables.ts';
 import { bakeScenery, packScenery, type SceneryCell, type SceneryTileView } from './lib/scenery.ts';
 import { placeEncampments } from './lib/encampments.ts';
 import { decodeTables, type TablesMeta } from '../src/tables.ts';
+import { FeatureLog } from './lib/fidelity.ts';
 
 /**
  * Terrain ground classes, 2 bits per cell in map.bin (src/materials.ts GROUND_COLORS paints them).
@@ -826,7 +827,8 @@ async function main() {
   const decks = new MeshData();
   // I-5 and its ramps: the walls and markings that must continue the region's at E Roanoke.
   const freeways = freewayRoads(roads);
-  const deckGaps = buildStreetMesh(roads, marks, decks, freeways);
+  const crosswalks: { x: number; z: number; kind: string }[] = [];
+  const deckGaps = buildStreetMesh(roads, marks, decks, freeways, crosswalks);
   const barrierAudit = buildCoreFreewayBarriers(roads, freeways, decks);
   console.log(
     `core freeway barriers: ${freeways.size} roads in the set, ${Math.round(barrierAudit.walls / 1000)}k tris, ` +
@@ -1092,6 +1094,25 @@ async function main() {
   // Dick's lots: the stall lines, painted after every terrain edit like the grates.
   console.log(`Dick's: ${dicksLotMarks(marks, terrain)} stall lines on ${dicksSites().length} lots`);
   console.log(`trees: ${trees.length}, signals: ${signals.length}, lamps: ${lamps.length}, signs: ${signs.length}, hydrants: ${hydrants.length}, bins: ${bins.length}`);
+  // What the street rules drew, for the fidelity report (scripts/fidelity.ts); never shipped.
+  const features = new FeatureLog();
+  for (const t of trees) if (t.t !== 2) features.add('trees', t.t === 1 ? 'conifer' : 'broadleaf', t.x, t.z);
+  for (const [cat, kind, list] of [['lights', 'cobra', lamps], ['signals', 'mast arm', signals], ['hydrants', 'hydrant', hydrants], ['bins', 'can', bins]] as const) {
+    for (const p of list) features.add(cat, kind, p.x, p.z);
+  }
+  for (let i = 0; i < parkProps.length; i += 6) {
+    const [kind, x, , z] = parkProps.slice(i, i + 6);
+    if (kind === Prop.Bench || kind === Prop.Table) features.add('benches', kind === Prop.Bench ? 'bench' : 'table', x, z);
+    else if (kind === Prop.Globe) features.add('lights', 'park globe', x, z);
+  }
+  for (const c of crosswalks) features.add('crosswalks', c.kind, c.x, c.z);
+  const SURFACES = ['asphalt', 'pavers', 'concrete', 'alley'];
+  for (const road of roads) {
+    if (road.bridge || road.pts.length < 2) continue;
+    const mid = road.pts[Math.floor(road.pts.length / 2)];
+    const len = road.pts.reduce((s, p, i) => (i ? s + Math.hypot(p[0] - road.pts[i - 1][0], p[1] - road.pts[i - 1][1]) : 0), 0);
+    features.add('roadSurface', SURFACES[surfaceOf(road.way.tags)], mid[0], mid[1], len);
+  }
   // Every terrain edit is done: compare the street grades the car drives against the raw lidar.
   const grades = auditGrades(roads, terrain, dem);
   console.log(grades.summary);
@@ -1409,6 +1430,7 @@ async function main() {
   const namedBytes = packNamedStreets(shopStreets);
   await writeFile(new URL('named-streets.bin', OUT_DIR), namedBytes);
   await writeFile(new URL('named-streets.bin.gz', OUT_DIR), gzipSync(namedBytes, { level: 9 }));
+  features.write(`${new Date().toISOString().slice(0, 16)}Z`);
 
   const mb = (n: number) => (n / 1e6).toFixed(2);
   const sectionMb = (section: Section) => {

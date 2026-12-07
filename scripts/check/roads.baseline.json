@@ -6,6 +6,18 @@
     "obstruction": { "minor": 57, "major": 27, "severe": 342 },
     "hole": { "minor": 2, "major": 14, "severe": 0 }
   },
+  "keyStreets": {
+    "Pike St": { "major": 0, "severe": 2 },
+    "Pine St": { "major": 0, "severe": 0 },
+    "Broadway": { "major": 0, "severe": 0 },
+    "Madison St": { "major": 0, "severe": 1 },
+    "Denny Way": { "major": 1, "severe": 2 },
+    "Aurora Ave N": { "major": 1, "severe": 8 },
+    "I-5": { "major": 16, "severe": 51 },
+    "I-90": { "major": 13, "severe": 62 },
+    "Mercer St": { "major": 0, "severe": 0 },
+    "Alaskan Way": { "major": 3, "severe": 5 }
+  },
   "findings": [
     "obstruction severe 457,2304",
     "obstruction severe 850,-3889",
