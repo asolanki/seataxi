@@ -4885,14 +4885,19 @@ export function auditBridges(roads: Road[], terrain: Float32Array): BridgeAudit 
 /** |cos| of the angle above which another road runs alongside rather than across. */
 const ALONGSIDE = 0.8;
 
-/** Distance from each point to the nearest other road's centerline, for junction detection. */
+/**
+ * Road segments by grid cell: distances to the nearest other road (junction detection, posts),
+ * roads crossing or covering a point. Ground roads only, or with `bridges` the decks alone.
+ */
 export class SegmentIndex {
   private readonly cellSize = 16;
   private readonly cells = new Map<string, number[]>();
   private readonly segs: { x1: number; z1: number; x2: number; z2: number; half: number; way: number; h1: number; h2: number; layer: number }[] = [];
 
+  constructor(private readonly bridges = false) {}
+
   add(road: Road) {
-    if (road.bridge) return;
+    if (road.bridge !== this.bridges) return;
     const layer = parseInt(road.way.tags.layer ?? '0', 10);
     for (let i = 1; i < road.pts.length; i += 4) {
       const [x1, z1] = road.pts[i - 1];
@@ -4908,6 +4913,34 @@ export class SegmentIndex {
       if (list) list.push(id);
       else this.cells.set(key, [id]);
     }
+  }
+
+  /**
+   * The nearest road that isn't `way` (-1: any road): how far the point clears its roadway edge
+   * (m, negative: on it) and its surface height there. d is Infinity with no road within 32 m.
+   */
+  nearest(x: number, z: number, way: number): { d: number; h: number } {
+    let best = Infinity;
+    let h = NaN;
+    const cx = Math.floor(x / this.cellSize);
+    const cz = Math.floor(z / this.cellSize);
+    for (let dz = -2; dz <= 2; dz++) {
+      for (let dx = -2; dx <= 2; dx++) {
+        for (const id of this.cells.get(`${cx + dx},${cz + dz}`) ?? []) {
+          const s = this.segs[id];
+          if (s.way === way) continue;
+          const vx = s.x2 - s.x1;
+          const vz = s.z2 - s.z1;
+          const t = THREE.MathUtils.clamp(((x - s.x1) * vx + (z - s.z1) * vz) / (vx * vx + vz * vz || 1), 0, 1);
+          const d = Math.hypot(x - (s.x1 + vx * t), z - (s.z1 + vz * t)) - s.half;
+          if (d < best) {
+            best = d;
+            h = s.h1 + (s.h2 - s.h1) * t;
+          }
+        }
+      }
+    }
+    return { d: best, h };
   }
 
   /**
@@ -6512,6 +6545,20 @@ export interface Furniture {
 const LAMP_SPACING = 32;
 /** The region's freeway lights stand every ~58 m; the core must not change cadence at the seam. */
 const FREEWAY_LAMP_SPACING = 58;
+/** Post tops (m, src/scenerykit.ts and src/signs.ts): the cobra head's luminaire, the signal mast, the name blades, a hydrant or a bin. */
+const LAMP_TOP = 8.9;
+const SIGNAL_TOP = 5.3;
+const SIGN_TOP = 3.6;
+const LOW_TOP = 1.1;
+/** How far a post reaches out from its foot (m): the cobra head's arm leans 2 m over the road. */
+const LAMP_ARM = 2.3;
+const POST_REACH = 0.5;
+/** A road surface over a post sits this far above its own underside (m): I-5's decks are 1.3 m thick. */
+const DECK_DEPTH = 1.5;
+/** A post's foot within this (m) of the nearest roadway's surface stands at that street's level. */
+const POST_LEVEL = 1.5;
+/** A roadway under something (tunnel, covered): lit from its ceiling, never by a cobra head. */
+const underCover = (tags: Tags) => isTunnel(tags) || (!!tags.covered && tags.covered !== 'no');
 
 export function placeFurniture(
   roads: Road[],
@@ -6523,6 +6570,25 @@ export function placeFurniture(
 ): Furniture {
   const junctions = findJunctions(roads, nodes);
   const near = (list: { x: number; z: number }[], x: number, z: number, r: number) => list.some((p) => Math.hypot(p.x - x, p.z - z) < r);
+  // `index` holds ground roads only; a post must see the decks too.
+  const decks = new SegmentIndex(true);
+  for (const road of roads) decks.add(road);
+  /**
+   * Nothing overhead: no road surface over the post's reach between its foot and its top plus a
+   * deck's structure (a freeway light under the street spanning it pokes up through that deck).
+   */
+  const openAbove = (x: number, z: number, y: number, top: number, reach: number, way = -1) => [index, decks].every((ix) =>
+    ix.overlapping(x, z, way, reach).every((o) => !(o.h > y + POST_LEVEL && o.h < y + top + DECK_DEPTH)));
+  /**
+   * A post at ground height on a corner or a sidewalk: at the level of the roadway nearest it (not in
+   * the trench beside a deck or under it) and clear overhead.
+   */
+  const standsClear = (x: number, z: number, y: number, top: number, reach = POST_REACH) => {
+    const a = index.nearest(x, z, -1);
+    const b = decks.nearest(x, z, -1);
+    const level = (a.d <= b.d ? a : b).h;
+    return !(Math.abs(level - y) > POST_LEVEL) && openAbove(x, z, y, top, reach);
+  };
 
   // Street-name signs: one post per named intersection, on the first corner that's a sidewalk.
   const signs: SignData[] = [];
@@ -6532,7 +6598,7 @@ export function placeFurniture(
     const key = j.streets.map((s) => s.road.name).sort().join('|');
     // Divided streets meet at several nodes; one sign per intersection is enough.
     if (signed.some((p) => p.key === key && Math.hypot(p.x - j.x, p.z - j.z) < 40)) continue;
-    const spot = corners(j, 1.6).find(([x, z]) => onSidewalk(index, x, z));
+    const spot = corners(j, 1.6).find(([x, z]) => onSidewalk(index, x, z) && standsClear(x, z, sampleGrid(terrain, x, z), SIGN_TOP));
     if (!spot) continue;
     signs.push({
       x: spot[0], y: sampleGrid(terrain, spot[0], spot[1]), z: spot[1],
@@ -6554,17 +6620,18 @@ export function placeFurniture(
     signalled.push({ x: p[0], z: p[1] });
     const spots = corners(j, 1.0);
     for (const pair of [[0, 3], [1, 2]]) {
-      const ok = pair.map((i) => spots[i]).filter(([x, z]) => onSidewalk(index, x, z));
+      const ok = pair.map((i) => spots[i]).filter(([x, z]) => onSidewalk(index, x, z) && standsClear(x, z, sampleGrid(terrain, x, z), SIGNAL_TOP));
       if (!ok.length) continue;
       for (const [x, z] of ok) signals.push({ x, y: sampleGrid(terrain, x, z), z, r: Math.atan2(-(j.z - z), j.x - x) });
       break;
     }
   }
 
-  // Street lights: a cobra head every ~32 m, alternating sides, just behind the curb.
+  // Street lights: a cobra head every ~32 m, alternating sides, just behind the curb, where the sky
+  // is open over it.
   const lamps: Post[] = [];
   for (const road of roads) {
-    if (road.bridge || road.rank < 2 || road.sidewalk === 0) continue;
+    if (road.bridge || road.rank < 2 || road.sidewalk === 0 || underCover(road.way.tags)) continue;
     const at = alongStart(road, LAMP_SPACING);
     let travelled = at.travelled;
     let side = at.placed % 2 ? -1 : 1;
@@ -6581,15 +6648,17 @@ export function placeFurniture(
       const off = road.width / 2 + 0.7;
       const x = bx + nx * off * side;
       const z = bz + nz * off * side;
-      if (onSidewalk(index, x, z) && !near(lamps, x, z, 14)) lamps.push({ x, y: road.heights[i], z, r: Math.atan2(-nx * side, -nz * side) });
+      const y = road.heights[i];
+      if (onSidewalk(index, x, z) && !near(lamps, x, z, 14) && standsClear(x, z, y, LAMP_TOP, LAMP_ARM)) lamps.push({ x, y, z, r: Math.atan2(-nx * side, -nz * side) });
     }
   }
   // Freeway shoulder lights: the region puts a cobra head just inside the jersey wall every
   // ~58 m; match it across the seam. A merge mouth where another roadway covers the shoulder
-  // skips the lamp rather than standing a pole in a live ramp lane.
+  // skips the lamp rather than standing a pole in a live ramp lane, and a covered stretch (a
+  // tunnel, the deck of a street spanning the freeway) gets none.
   if (freeways) {
     for (const road of roads) {
-      if (!freeways.has(road) || !road.heights.length) continue;
+      if (!freeways.has(road) || !road.heights.length || underCover(road.way.tags)) continue;
       const at = alongStart(road, FREEWAY_LAMP_SPACING, 26);
       let travelled = at.travelled;
       let side = at.placed % 2 ? -1 : 1;
@@ -6606,8 +6675,8 @@ export function placeFurniture(
         const x = bx + nx * off * side;
         const z = bz + nz * off * side;
         const h = road.heights[i];
-        const covered = index.overlapping(x, z, road.way.id, -0.2).some((o) => Math.abs(o.h - h) < 2.5);
-        if (!covered && !near(lamps, x, z, 14)) lamps.push({ x, y: h, z, r: Math.atan2(-nx * side, -nz * side) });
+        const merge = index.overlapping(x, z, road.way.id, -0.2).some((o) => Math.abs(o.h - h) < 2.5);
+        if (!merge && !near(lamps, x, z, 14) && openAbove(x, z, h, LAMP_TOP, LAMP_ARM, road.way.id)) lamps.push({ x, y: h, z, r: Math.atan2(-nx * side, -nz * side) });
         side = -side;
       }
     }
@@ -6617,7 +6686,8 @@ export function placeFurniture(
     if (tags.highway !== 'street_lamp') continue;
     const p = nodes.get(id);
     if (!p || !onSidewalk(index, p[0], p[1]) || near(lamps, p[0], p[1], 12)) continue;
-    lamps.push({ x: p[0], y: sampleGrid(terrain, p[0], p[1]), z: p[1], r: hash01Local(id) * Math.PI * 2 });
+    const y = sampleGrid(terrain, p[0], p[1]);
+    if (standsClear(p[0], p[1], y, LAMP_TOP, LAMP_ARM)) lamps.push({ x: p[0], y, z: p[1], r: hash01Local(id) * Math.PI * 2 });
   }
 
   // Corner clutter: a hydrant and a trash can at most intersections.
@@ -6627,13 +6697,13 @@ export function placeFurniture(
   for (const [id, j] of junctions) {
     if (j.streets.some((st) => st.road.rank < 2) || near(done, j.x, j.z, 30)) continue;
     done.push({ x: j.x, z: j.z });
-    const spots = corners(j, 0.9).filter(([x, z]) => onSidewalk(index, x, z));
+    const spots = corners(j, 0.9).filter(([x, z]) => onSidewalk(index, x, z) && standsClear(x, z, sampleGrid(terrain, x, z), LOW_TOP));
     const h = hash01Local(id);
     if (spots[0] && h < 0.7) {
       const [a] = j.streets;
       const x = spots[0][0] + a.dx * 2.2;
       const z = spots[0][1] + a.dz * 2.2;
-      if (onSidewalk(index, x, z)) hydrants.push({ x, y: sampleGrid(terrain, x, z), z, r: h * 6 });
+      if (onSidewalk(index, x, z) && standsClear(x, z, sampleGrid(terrain, x, z), LOW_TOP)) hydrants.push({ x, y: sampleGrid(terrain, x, z), z, r: h * 6 });
     }
     if (spots[1] && h > 0.25) bins.push({ x: spots[1][0], y: sampleGrid(terrain, spots[1][0], spots[1][1]), z: spots[1][1], r: h * 9 });
   }

@@ -1,14 +1,15 @@
 // world:check props: street furniture, trees, park kits, street-name posts, sitters and encampment
-// items standing in a drivable lane; tree canopies through a deck; walks people take along a
-// freeway's shoulder. Reads the tiles' baked scenery, map.json's signs, sitters and encampments,
-// and tables.bin's walking graph (scripts/check/loadmap.ts).
+// items standing in a drivable lane; tree canopies and posts (lights, signals, name posts) through a
+// deck over them; walks people take along a freeway's shoulder. Reads the tiles' baked scenery,
+// map.json's signs, sitters and encampments, and tables.bin's walking graph (scripts/check/loadmap.ts).
 import type { CampMap } from '../../src/encampments.ts';
 import { Group, sceneryTemplates, type SceneryView } from '../../src/scenerykit.ts';
 import { viewOf } from '../../src/binview.ts';
+import type { StreamTileMeta } from '../../src/streamtiles.ts';
 import type { MapTile } from './loadmap.ts';
 import { mergeNear, SegmentGrid, severityOf, TileSurfaces, type Finding, type World } from './worldgeo.ts';
 
-export const PROP_KINDS = ['prop-in-lane', 'canopy-deck', 'walk-on-freeway'] as const;
+export const PROP_KINDS = ['prop-in-lane', 'canopy-deck', 'post-deck', 'walk-on-freeway'] as const;
 
 /** How far inside a roadway's edge a prop's foot stands (m): minor, major, severe (a lane is ~3.3 m). */
 const LANE_LIMITS = [0.5, 1.5, 3];
@@ -17,6 +18,10 @@ const LEVEL = 1.5;
 /** A deck's structure under its road surface (scripts/lib/parks.ts DECK_DEPTH): a canopy reaching into it, through it, well through it (m). */
 const DECK_DEPTH = 2.5;
 const CANOPY_LIMITS = [0.3, DECK_DEPTH, DECK_DEPTH + 3];
+/** A post's top reaching into a deck over it (m), as for canopies: a light's head at the deck's underside is minor. */
+const POST_LIMITS = CANOPY_LIMITS;
+/** A street-name post's top: its blades (src/signs.ts FIRST_BLADE_Y and the blades over it). */
+const SIGN_TOP = 3.6;
 /** Walks are sampled this often (m) at the middle of the band walkers keep to. */
 const WALK_STEP = 3;
 /** Closed-walk runs this long (m): minor, major, severe. */
@@ -34,12 +39,13 @@ const GROUP_NAMES: Record<number, string> = {
   [Group.Trunk]: 'tree', [Group.Signal]: 'signal', [Group.Lamp]: 'lamp', [Group.Hydrant]: 'hydrant', [Group.Bin]: 'bin',
 };
 
-/** Something standing on the ground: what it is and its foot. */
+/** Something standing on the ground: what it is, its foot and, for a post or a kit, its top. */
 export interface Prop {
   what: string;
   x: number;
   y: number;
   z: number;
+  top?: number;
 }
 
 /** A tree canopy: its centre, radius and vertical span. */
@@ -76,8 +82,11 @@ export function tileScenery(tile: MapTile): { props: Prop[]; canopies: Canopy[] 
         if (group === Group.Fir || group === Group.Leafy) {
           const sx = Math.hypot(e[0], e[1], e[2]), sy = Math.hypot(e[4], e[5], e[6]);
           canopies.push({ x, z, r: sx * box.r, base: y + sy * box.y0, top: y + sy * box.y1 });
+        } else if (group !== Group.Trunk) {
+          const sy = Math.hypot(e[4], e[5], e[6]);
+          props.push({ what: GROUP_NAMES[group] ?? 'park kit', x, y, z, top: y + sy * box.y1 });
         } else {
-          props.push({ what: GROUP_NAMES[group] ?? 'park kit', x, y, z });
+          props.push({ what: GROUP_NAMES[group], x, y, z });
         }
       }
     }
@@ -120,7 +129,7 @@ export function checkProps(world: World, edit?: PropEdit): Finding[] {
     props.push(...s.props);
     for (const c of s.canopies) canopies.push({ c, tile });
   }
-  for (const s of map.meta.signs as { x: number; y: number; z: number }[]) if (inTiles(s.x, s.z)) props.push({ what: 'street sign', x: s.x, y: s.y, z: s.z });
+  for (const s of map.meta.signs as { x: number; y: number; z: number }[]) if (inTiles(s.x, s.z)) props.push({ what: 'street sign', x: s.x, y: s.y, z: s.z, top: s.y + SIGN_TOP });
   const sitters = map.meta.sitters as number[];
   for (let i = 0; i < sitters.length; i += 8) if (inTiles(sitters[i], sitters[i + 2])) props.push({ what: 'sitter', x: sitters[i], y: sitters[i + 1], z: sitters[i + 2] });
   const camps = map.meta.encampments as CampMap;
@@ -160,6 +169,27 @@ export function checkProps(world: World, edit?: PropEdit): Finding[] {
     }
     const sev = severityOf(worst, CANOPY_LIMITS);
     if (sev) found.push({ section: 'props', kind: 'canopy-deck', severity: sev, name: world.nearName(c.x, c.z), x: c.x, y: c.top, z: c.z, value: worst, unit: 'm', detail: `canopy top ${worst.toFixed(1)} m into the structure of the deck over it` });
+  }
+
+  // Posts into a deck over them: a freeway light under the street spanning it, its head through the deck.
+  const byTile = new Map<StreamTileMeta, Prop[]>();
+  for (const p of props) {
+    if (p.top === undefined) continue;
+    const meta = tiles.find((t) => p.x >= t.x && p.x < t.x + size && p.z >= t.z && p.z < t.z + size);
+    if (!meta) continue;
+    const list = byTile.get(meta);
+    if (list) list.push(p);
+    else byTile.set(meta, [p]);
+  }
+  for (const [meta, posts] of byTile) {
+    const grid = decks.around(map.tile(meta));
+    for (const p of posts) {
+      let worst = -Infinity;
+      // Only a deck overhead: a surface at the post's own level is the barrier a freeway light stands on.
+      for (const h of grid.heights(p.x, p.z)) if (h > p.y + DECK_DEPTH) worst = Math.max(worst, p.top! - (h - DECK_DEPTH));
+      const sev = severityOf(worst, POST_LIMITS);
+      if (sev) found.push({ section: 'props', kind: 'post-deck', severity: sev, name: `${p.what} at ${world.nearName(p.x, p.z)}`, x: p.x, y: p.top!, z: p.z, value: worst, unit: 'm', detail: `${p.what}'s top ${worst.toFixed(1)} m into the structure of the deck over it` });
+    }
   }
 
   // Walks along a freeway: the middle of each open sidewalk band, at the walk's level, inside a freeway's roadway or shoulder.
