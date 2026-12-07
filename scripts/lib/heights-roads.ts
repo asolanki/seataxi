@@ -841,8 +841,8 @@ export function solvedStreets(terrain: Float32Array, roads: Road[], cells: reado
   const lifted = liftOverLower(roads);
   console.log(`road heights: ${lifted.size} ground stretches over a lower road beside them made decks`);
   // Crossing decks lie on one plane per junction before the street cells are laid, so the streets
-  // there meet the decks' final surface.
-  console.log(fitDeckJunctions(roads).summary);
+  // there meet the decks' final surface; a street an arm lands on inside the junction rides it too.
+  console.log(fitDeckJunctions(roads, true).summary);
   const N = terrain.length;
   const isCell = new Uint8Array(N);
   for (const k of cells) isCell[k] = 1;

@@ -3703,12 +3703,31 @@ function crossingReach(a: [number, number], wa: number, b: [number, number], wb:
  * Find every deck junction among the city decks, fit its plane and lay every arm on it. Returns
  * the junctions (laid or refused) and the decks whose heights or crossfall changed, which the
  * caller cuts the ground from under again.
+ *
+ * With `ontoGround` (the road-height solver, whose street cells are laid from the ground roads'
+ * heights after this), an arm whose deck lands inside the junction carries on along the street it
+ * lands on, which is fitted and laid on the plane too: Madison St's deck east of 7th Ave ends 7 m
+ * from the node, inside 7th Ave's ribbon, and the plane fitted to the deck alone stood 7th Ave's
+ * edge 0.3 m over Madison's lanes beyond it.
  */
-export function fitDeckJunctions(roads: Road[]): { junctions: DeckJunction[]; touched: Road[]; summary: string } {
+export function fitDeckJunctions(roads: Road[], ontoGround = false): { junctions: DeckJunction[]; touched: Road[]; summary: string } {
   const decks = roads.filter(isCityDeck);
   type End = { road: Road; i: number; step: 1 | -1 };
   const ends: End[] = [];
   for (const road of decks) ends.push({ road, i: 0, step: 1 }, { road, i: road.pts.length - 1, step: -1 });
+  /** The ground streets' ends by point, for `ontoGround`. */
+  const landingStreets = new Map<string, End[]>();
+  if (ontoGround) {
+    for (const road of roads) {
+      if (road.bridge || road.pts.length < 2 || road.heights.length !== road.pts.length) continue;
+      for (const e of [{ road, i: 0, step: 1 }, { road, i: road.pts.length - 1, step: -1 }] as End[]) {
+        const key = endKey(...road.pts[e.i]);
+        const list = landingStreets.get(key);
+        if (list) list.push(e);
+        else landingStreets.set(key, [e]);
+      }
+    }
+  }
   const cell = (v: number) => Math.floor(v / 8);
   const endGrid = new Map<string, number[]>();
   ends.forEach((e, k) => {
@@ -3809,8 +3828,8 @@ export function fitDeckJunctions(roads: Road[]): { junctions: DeckJunction[]; to
     }
   }
 
-  /** The stations along an arm out to `limit` metres, across the plain two-way joints of its road. */
-  const walk = (arm: JunctionArm, limit: number) => {
+  /** The stations along an arm out to `limit` metres, across the plain two-way joints of its road (with `onto`, onto the street it lands on). */
+  const walk = (arm: JunctionArm, limit: number, onto: boolean) => {
     const stations: { road: Road; i: number; s: number }[] = [];
     let { road, i, step } = arm;
     let s = 0;
@@ -3819,11 +3838,19 @@ export function fitDeckJunctions(roads: Road[]): { junctions: DeckJunction[]; to
       const j = i + step;
       if (j < 0 || j >= road.pts.length) {
         // The road's own end: carry on into the next way when this is a plain joint, stop at a
-        // junction node of its own, and fade out at a landing.
+        // junction node of its own, and fade out at a landing (with `ontoGround`, carry on along
+        // the street it lands on: its own way's ground run, or the only street there).
         if (nodeEnds.get(road)?.has(i)) return { stations, ended: null as number | null };
         const [x, z] = road.pts[i];
         const others = endsNear(x, z, 0.6).filter((k) => ends[k].road !== road);
-        if (others.length === 0) return { stations, ended: s as number | null };
+        if (others.length === 0) {
+          const streets = onto ? (landingStreets.get(endKey(x, z)) ?? []).filter((e) => e.road !== road) : [];
+          const next = streets.find((e) => e.road.way.id === road.way.id) ?? (streets.length === 1 ? streets[0] : undefined);
+          if (!next) return { stations, ended: s as number | null };
+          ({ road, i, step } = next);
+          stations.push({ road, i, s });
+          continue;
+        }
         if (others.length > 1 || nodeEnds.get(ends[others[0]].road)?.has(ends[others[0]].i)) return { stations, ended: null as number | null };
         ({ road, i, step } = ends[others[0]]);
         stations.push({ road, i, s });
@@ -3841,53 +3868,62 @@ export function fitDeckJunctions(roads: Road[]): { junctions: DeckJunction[]; to
   for (const j of junctions) {
     if (j.skipped) continue;
     // The plane through the node, by weighted least squares over every arm's own profile. A
-    // ridge term keeps a road with no cross road to pin it level across its width.
-    let sxx = 0;
-    let sxz = 0;
-    let szz = 0;
-    let sxh = 0;
-    let szh = 0;
-    let sw = 0;
-    for (const arm of j.arms) {
-      for (const { road, i, s } of walk(arm, j.zone + JUNCTION_FIT_MARGIN).stations) {
-        if (s < 1) continue;
-        const dx = road.pts[i][0] - j.x;
-        const dz = road.pts[i][1] - j.z;
-        const dh = road.heights[i] - j.h;
-        const w = 1 / (1 + (s / 15) ** 2);
-        sxx += w * dx * dx;
-        sxz += w * dx * dz;
-        szz += w * dz * dz;
-        sxh += w * dx * dh;
-        szh += w * dz * dh;
-        sw += w;
+    // ridge term keeps a road with no cross road to pin it level across its width. With
+    // `ontoGround`, first with the streets the arms land on; a plane they hold too far off (a
+    // landing street falling away down a hill within the zone) is fitted to the decks alone.
+    let onto = false;
+    for (const tryOnto of ontoGround ? [true, false] : [false]) {
+      onto = tryOnto;
+      j.skipped = null;
+      let sxx = 0;
+      let sxz = 0;
+      let szz = 0;
+      let sxh = 0;
+      let szh = 0;
+      let sw = 0;
+      for (const arm of j.arms) {
+        for (const { road, i, s } of walk(arm, j.zone + JUNCTION_FIT_MARGIN, onto).stations) {
+          if (s < 1) continue;
+          const dx = road.pts[i][0] - j.x;
+          const dz = road.pts[i][1] - j.z;
+          const dh = road.heights[i] - j.h;
+          const w = 1 / (1 + (s / 15) ** 2);
+          sxx += w * dx * dx;
+          sxz += w * dx * dz;
+          szz += w * dz * dz;
+          sxh += w * dx * dh;
+          szh += w * dz * dh;
+          sw += w;
+        }
       }
+      const ridge = 0.05 * sw;
+      const det = (sxx + ridge) * (szz + ridge) - sxz * sxz;
+      if (!(det > 1e-9)) {
+        j.skipped = 'no profile to fit';
+        continue;
+      }
+      j.gx = ((szz + ridge) * sxh - sxz * szh) / det;
+      j.gz = ((sxx + ridge) * szh - sxz * sxh) / det;
+      if (Math.hypot(j.gx, j.gz) > JUNCTION_GRADE) {
+        j.skipped = `plane too steep (${(Math.hypot(j.gx, j.gz) * 100).toFixed(0)}%)`;
+        continue;
+      }
+      let off = 0;
+      for (const arm of j.arms) {
+        for (const { road, i, s } of walk(arm, j.zone, onto).stations) {
+          if (s <= j.zone) off = Math.max(off, Math.abs(j.h + j.gx * (road.pts[i][0] - j.x) + j.gz * (road.pts[i][1] - j.z) - road.heights[i]));
+        }
+      }
+      if (off > (j.arms.every((a) => a.road.overCover) ? JUNCTION_RESIDUAL_COVER : JUNCTION_RESIDUAL)) {
+        j.skipped = `plane ${off.toFixed(2)} m off a deck`;
+        continue;
+      }
+      break;
     }
-    const ridge = 0.05 * sw;
-    const det = (sxx + ridge) * (szz + ridge) - sxz * sxz;
-    if (!(det > 1e-9)) {
-      j.skipped = 'no profile to fit';
-      continue;
-    }
-    j.gx = ((szz + ridge) * sxh - sxz * szh) / det;
-    j.gz = ((sxx + ridge) * szh - sxz * sxh) / det;
-    if (Math.hypot(j.gx, j.gz) > JUNCTION_GRADE) {
-      j.skipped = `plane too steep (${(Math.hypot(j.gx, j.gz) * 100).toFixed(0)}%)`;
-      continue;
-    }
+    if (j.skipped) continue;
     const planeAt = (x: number, z: number) => j.h + j.gx * (x - j.x) + j.gz * (z - j.z);
-    let off = 0;
     for (const arm of j.arms) {
-      for (const { road, i, s } of walk(arm, j.zone).stations) {
-        if (s <= j.zone) off = Math.max(off, Math.abs(planeAt(road.pts[i][0], road.pts[i][1]) - road.heights[i]));
-      }
-    }
-    if (off > (j.arms.every((a) => a.road.overCover) ? JUNCTION_RESIDUAL_COVER : JUNCTION_RESIDUAL)) {
-      j.skipped = `plane ${off.toFixed(2)} m off a deck`;
-      continue;
-    }
-    for (const arm of j.arms) {
-      const { stations, ended } = walk(arm, j.zone + JUNCTION_BLEND);
+      const { stations, ended } = walk(arm, j.zone + JUNCTION_BLEND, onto);
       // Where the zone ends the plane may stand off the deck's own profile; that leftover eases
       // out over the blend, so the correction is bounded by the plane's misfit at the zone's edge.
       let edge = 0;
@@ -3911,11 +3947,14 @@ export function fitDeckJunctions(roads: Road[]): { junctions: DeckJunction[]; to
         const b = road.pts[Math.min(road.pts.length - 1, i + 1)];
         const len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
         const crossfall = (j.gx * -(b[1] - a[1]) + j.gz * (b[0] - a[0])) / len;
-        const bank = road.bank ?? (road.bank = new Array<number>(road.pts.length).fill(0));
         const was = road.heights[i];
         road.heights[i] = inside ? was + w * (planeAt(x, z) - was) : was + w * edge;
-        bank[i] = bank[i] * (1 - w) + w * crossfall;
         j.moved = Math.max(j.moved, Math.abs(road.heights[i] - was));
+        // A street carried on to (`ontoGround`) takes the plane's height along its centreline; the
+        // junction's decks lay the cells across it.
+        if (!road.bridge) continue;
+        const bank = road.bank ?? (road.bank = new Array<number>(road.pts.length).fill(0));
+        bank[i] = bank[i] * (1 - w) + w * crossfall;
         j.crossfall = Math.max(j.crossfall, Math.abs(bank[i]));
         touched.add(road);
       }
