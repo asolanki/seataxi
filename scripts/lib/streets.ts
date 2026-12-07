@@ -1341,7 +1341,7 @@ const WALLED_PAD = CELL;
 const WALLED = /^(motorway|trunk)(_link)?$/;
 const flatPad = (road: Road) => (road.sidewalk === 0 && WALLED.test(road.way.tags.highway ?? '') ? WALLED_PAD : 0);
 /** No street is below the tide line: the bare-earth DEM calls the seawall and piers water. */
-const QUAY_LEVEL = 2.6;
+export const QUAY_LEVEL = 2.6;
 /** Masked 3x3 box-blur passes over street cells: σ ≈ CELL·√(2n/3) ≈ 11 m. */
 const SMOOTH_PASSES = 45;
 
@@ -1363,8 +1363,18 @@ export interface StreetField {
 const SDF_STEP = 0.05;
 const sdfByte = (d: number) => 128 + THREE.MathUtils.clamp(Math.round(d / SDF_STEP), -127, 127);
 
-/** `locked` cells (freeway lids, see structures.ts) keep their height: shoulders never ramp them down. */
-export function carveRoads(terrain: Float32Array, roads: Road[], locked?: Uint8Array, tunnels?: TunnelLine[]): StreetField {
+/**
+ * The road-height solver (heights-roads.ts), when carveRoads runs with it: given the terrain, the
+ * roads and the street cells, it sets every road's heights (decks final) and returns the street
+ * surface at every street cell (a copy of the terrain elsewhere).
+ */
+export type RoadSolver = (terrain: Float32Array, roads: Road[], cells: readonly number[]) => Float32Array;
+
+/**
+ * `locked` cells (freeway lids, see structures.ts) keep their height: shoulders never ramp them down.
+ * With `solver`, the street surface and the decks come from it instead of the blur and the deck passes.
+ */
+export function carveRoads(terrain: Float32Array, roads: Road[], locked?: Uint8Array, tunnels?: TunnelLine[], solver?: RoadSolver): StreetField {
   const N = terrain.length;
   const edge = new Float32Array(N).fill(Infinity); // meters beyond the nearest street's outer (sidewalk) edge
   const flat = new Float32Array(N).fill(Infinity); // meters beyond the flattened surface: `edge`, less a walled road's pad
@@ -1419,11 +1429,11 @@ export function carveRoads(terrain: Float32Array, roads: Road[], locked?: Uint8A
     } else if (flat[k] <= SHOULDER) shoulder.push(k);
   }
 
-  // Masked blur of the street surface.
-  let a = terrain.slice();
-  for (const k of cells) a[k] = Math.max(a[k], QUAY_LEVEL);
+  // Masked blur of the street surface, or the solved roads'.
+  let a = solver ? solver(terrain, roads, cells) : terrain.slice();
+  if (!solver) for (const k of cells) a[k] = Math.max(a[k], QUAY_LEVEL);
   let b = a.slice();
-  for (let pass = 0; pass < SMOOTH_PASSES; pass++) {
+  for (let pass = 0; pass < (solver ? 0 : SMOOTH_PASSES); pass++) {
     for (const k of cells) {
       const c = k % COLS;
       let sum = 0;
@@ -1478,14 +1488,17 @@ export function carveRoads(terrain: Float32Array, roads: Road[], locked?: Uint8A
   for (const road of roads) if (!road.bridge) road.heights = road.pts.map(([x, z]) => sampleGrid(terrain, x, z));
   // The mouths blendTunnelMouths eases a landing deck into (the same open, non-lid tubes).
   const mouths = new Set((tunnels ?? []).filter((t) => !t.lid && t.pts.length >= 3).flatMap((t) => [t.pts[0], t.pts[t.pts.length - 1]].map(([x, z]) => endKey(x, z))));
-  solveBridges(roads, terrain, street, mouths);
+  if (solver) cutUnderDecks(roads.filter((r) => r.bridge), terrain, street);
+  else solveBridges(roads, terrain, street, mouths);
   if (tunnels?.length) blendTunnelMouths(terrain, roads, street, tunnels);
-  // The ground roads as the decks were solved against them, before the underpasses regrade them.
-  const asSolved = new Map(roads.filter((r) => !r.bridge).map((r) => [r, r.heights]));
-  openUnderpasses(roads, terrain, locked);
-  landOnStreets(roads, terrain, street);
-  const alongside = alignAlongside(roads, terrain, street, asSolved);
-  console.log(`freeway decks alongside: ${alongside.decks} decks laid on their neighbours' asphalt where the ribbons overlap (${alongside.ground} on the freeway they merge into), largest move ${alongside.moved.toFixed(2)} m${alongside.at ? ` @ ${alongside.at}` : ''}`);
+  if (!solver) {
+    // The ground roads as the decks were solved against them, before the underpasses regrade them.
+    const asSolved = new Map(roads.filter((r) => !r.bridge).map((r) => [r, r.heights]));
+    openUnderpasses(roads, terrain, locked);
+    landOnStreets(roads, terrain, street);
+    const alongside = alignAlongside(roads, terrain, street, asSolved);
+    console.log(`freeway decks alongside: ${alongside.decks} decks laid on their neighbours' asphalt where the ribbons overlap (${alongside.ground} on the freeway they merge into), largest move ${alongside.moved.toFixed(2)} m${alongside.at ? ` @ ${alongside.at}` : ''}`);
+  }
   // Last, once every deck height is final: lay crossing decks on one plane per junction.
   const junctions = fitDeckJunctions(roads);
   if (junctions.touched.length) cutUnderDecks(junctions.touched, terrain, street);
@@ -1783,6 +1796,32 @@ function inheritFloors(at: Map<string, { road: Road; atStart: boolean }[]>, terr
 /** …and every other span takes its published clearance at a gentle bridge approach, not a step. */
 const WATER_EDGE_GRADE = 0.1;
 const HIGH_BRIDGE_GRADE = 0.08;
+
+/**
+ * For the road-height solver (heights-roads.ts): each deck's lowest top at each station (its
+ * water floor, -Infinity where it is over land) and the steepest grade it climbs at: a water
+ * crossing's approach grade, else OVERPASS_GRADE.
+ */
+export function deckFloors(roads: Road[], terrain: Float32Array): Map<Road, { floor: Float64Array; grade: number }> {
+  const bridges = roads.filter((r) => r.bridge && r.pts.length >= 2);
+  const at = new Map<string, { road: Road; atStart: boolean }[]>();
+  for (const road of bridges) {
+    for (const atStart of [true, false]) {
+      const k = deckKey(road, atStart);
+      const list = at.get(k);
+      if (list) list.push({ road, atStart });
+      else at.set(k, [{ road, atStart }]);
+    }
+  }
+  inheritFloors(at, terrain);
+  return new Map(
+    bridges.map((road) => {
+      const floor = Float64Array.from(road.pts, ([x, z]) => (overWater(terrain, road, x, z) ? deckOverWater(road) : -Infinity));
+      const wet = floor.some((f) => f > -Infinity);
+      return [road, { floor, grade: isHighDeck(road) ? HIGH_BRIDGE_GRADE : wet ? WATER_EDGE_GRADE : OVERPASS_GRADE }];
+    }),
+  );
+}
 /**
  * The express deck tracks the mainline while the two are this close in plan. Wider than the 8 m
  * OSM offset but not so wide that it reaches across the approaches, where the decks diverge and

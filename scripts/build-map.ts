@@ -70,6 +70,7 @@ import { packLakes } from './lib/districts.ts';
 import { packOverview, writeDistricts } from './lib/mapindex.ts';
 import { cellOf, METRO_X0, METRO_Z0 } from './lib/lattice.ts';
 import { DISTRICT_SIZE, RESIDENT_RADIUS, STREAM_TILE } from '../src/streamconfig.ts';
+import { solvedStreets } from './lib/heights-roads.ts';
 import { seatRegionI90 } from './lib/i90cut.ts';
 import { bakeScenery, packScenery, type SceneryCell, type SceneryTileView } from './lib/scenery.ts';
 import { placeEncampments } from './lib/encampments.ts';
@@ -891,7 +892,8 @@ async function main() {
   const coverSpans = spanCovers(roads, sunk.cut);
   const grounded = groundBridges(roads, terrain);
   const rough = roadRoughness(roads, terrain);
-  const streetField = carveRoads(terrain, roads, lids.locked, lids.tubes);
+  // ROAD_SOLVER=1: every road's heights from one network solve (scripts/lib/heights-roads.ts).
+  const streetField = carveRoads(terrain, roads, lids.locked, lids.tubes, process.env.ROAD_SOLVER === '1' ? solvedStreets : undefined);
   console.log(`street surface roughness: natural ${rough} → carved ${roadRoughness(roads, terrain)}`);
   console.log(`roads: ${roads.length} ways (${roads.filter((r) => r.bridge).length} bridges, ${grounded} OSM bridges on the ground, ${coverSpans} street spans over covered freeway), ${parks.length} parks`);
 
