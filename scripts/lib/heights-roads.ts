@@ -391,7 +391,8 @@ export function solveRoadHeights<R extends NetRoad>(roads: R[], input: NetworkIn
         // One level, or alongside each other on the terrain grid, which holds one height at a
         // point. Crossing it at another level, the higher keeps the grid (solvedStreets).
         const alongside = Math.abs(((bx - ax) * hit.dx + (bz - az) * hit.dz) / len) > ALONGSIDE;
-        if (!road.bridge && !other.bridge && alongside) {
+        // (A covered freeway's bare earth is the street over it: it is never tied to that street.)
+        if (!road.bridge && !other.bridge && alongside && levels[p] === levels[q]) {
           // …where the bare earth has them at one level: further apart there is a wall between.
           const apart = Math.max(0, hit.d - other.width / 2 - road.width / 2);
           const step = Math.abs(estimate[p][i] - heightAt(estimate, hit.ref));
