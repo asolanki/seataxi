@@ -523,20 +523,31 @@ class Kit {
     return [f.ax + f.dx * t + f.nx * out, y, f.az + f.dz * t + f.nz * out];
   }
 
-  /** Signs drawn flat on each wall line (t along it, heights), so a plaque keeps clear of them. */
-  private readonly claimed = new Map<string, [number, number, number, number][]>();
-  private wallKey = (f: Frame) => `${f.ax.toFixed(2)},${f.az.toFixed(2)},${f.dx.toFixed(3)},${f.dz.toFixed(3)}`;
+  /** Signs drawn on the walls (their wall line, t along it, heights), by 16 m cell, so a plaque keeps clear of them. */
+  private readonly claimed = new Map<string, { ax: number; az: number; dx: number; dz: number; t0: number; t1: number; y0: number; y1: number }[]>();
 
   claim(f: Frame, t0: number, t1: number, y0: number, y1: number) {
-    const key = this.wallKey(f);
-    const list = this.claimed.get(key);
-    if (list) list.push([t0, t1, y0, y1]);
-    else this.claimed.set(key, [[t0, t1, y0, y1]]);
+    const t = (t0 + t1) / 2;
+    const key = `${Math.floor((f.ax + f.dx * t) / 16)},${Math.floor((f.az + f.dz * t) / 16)}`;
+    const list = this.claimed.get(key) ?? [];
+    list.push({ ax: f.ax, az: f.az, dx: f.dx, dz: f.dz, t0, t1, y0, y1 });
+    this.claimed.set(key, list);
   }
 
-  /** Whether a sign already drawn on this wall line overlaps the rectangle (with a 5 cm margin). */
+  /** Whether a sign already drawn on this wall line (any wall run along it) overlaps the rectangle, with a 5 cm margin. */
   covered(f: Frame, t0: number, t1: number, y0: number, y1: number) {
-    return (this.claimed.get(this.wallKey(f)) ?? []).some(([a, b, c, d]) => a < t1 + 0.05 && b > t0 - 0.05 && c < y1 + 0.05 && d > y0 - 0.05);
+    const t = (t0 + t1) / 2;
+    const cx = Math.floor((f.ax + f.dx * t) / 16), cz = Math.floor((f.az + f.dz * t) / 16);
+    for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+      for (const c of this.claimed.get(`${cx + dx},${cz + dz}`) ?? []) {
+        const dot = c.dx * f.dx + c.dz * f.dz;
+        if (Math.abs(dot) < 0.99 || Math.abs((c.ax - f.ax) * f.dz - (c.az - f.az) * f.dx) > 0.5) continue;
+        const along = (c.ax - f.ax) * f.dx + (c.az - f.az) * f.dz;
+        const a = along + c.t0 * dot, b = along + c.t1 * dot;
+        if (Math.min(a, b) < t1 + 0.05 && Math.max(a, b) > t0 - 0.05 && c.y0 < y1 + 0.05 && c.y1 > y0 - 0.05) return true;
+      }
+    }
+    return false;
   }
 
   /** A recorded sign of `fr` about to be drawn at `t` along its frame. */
