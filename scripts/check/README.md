@@ -1,8 +1,12 @@
 # Map checks
 
 Headless, deterministic checks over the built map (`public/map`, plain or `.gz`), no browser and no
-timings. Each one exits 1 in CI when a count rises above its committed baseline. They share
-`loadmap.ts` (the shipped map in Node) and `baseline.ts` (the count gate).
+timings. They share `loadmap.ts` (the shipped map in Node) and `baseline.ts` (the gate).
+
+The gate (roads and world) fails in CI on a finding site its committed baseline does not hold (no
+baseline site of the same kind and the same or a worse severity within 8 m for roads, 25 m for the
+world), or on a kind/severity count above the baseline's, so one fix cannot hide one new defect. A
+PR that changes a check itself rewrites that check's baseline with `--write-baseline` and says why.
 
 - `pnpm roads:check`: the road-surface audit. See the header of `roads.ts`.
 - `pnpm world:check`: buildings, props and people, places and water (below).

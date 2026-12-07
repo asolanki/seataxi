@@ -8,6 +8,7 @@
     "dev": "vite",
     "build": "pnpm typecheck && vite build",
     "typecheck": "tsc && tsc -p scripts && tsc -p worker",
+    "test": "tsx --test 'scripts/**/*.test.ts'",
     "preview": "vite preview",
     "check:daily": "tsx scripts/daily-check.ts",
     "bench": "tsx scripts/bench/bench.ts",

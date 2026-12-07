@@ -7,8 +7,8 @@
 //   pnpm roads:check [--map public/map] [--json out.json] [--near x,z,r] [--top 25]
 //                    [--baseline scripts/check/roads.baseline.json] [--write-baseline] [--trace x,z,r]
 //
-// With --baseline it exits 1 when any kind/severity count is above the baseline's, printing the
-// findings that are not in it (scripts/check/baseline.ts). --write-baseline rewrites the baseline.
+// With --baseline it exits 1 on a finding site the baseline does not hold, or a kind/severity count
+// above the baseline's, printing what is new (scripts/check/baseline.ts). --write-baseline rewrites it.
 // --trace prints the sampled surface heights of every track within r m of (x, z). A negative x needs
 // the = form: --near=-1009,-4419,30. Whole-map runs split the roads over --workers threads (default:
 // up to 4); the result does not depend on the count.
@@ -1041,7 +1041,15 @@ if (!isMainThread) {
       write: args['write-baseline'],
       kinds: KINDS,
       findings,
+      // A site's reported point is its worst finding, so a change that leaves a defect as it was
+      // reports it where it was, and one that moves it re-merges it within MERGE of its old point.
+      // On the map change in this file's history (0be0492, mitre deck joints) every one of its
+      // 1271 sites matched within MERGE this way; check changes moved 24-166 sites beyond it, which
+      // is why a PR that changes this check rewrites the baseline instead.
       radius: MERGE,
+      // The merge above folds a finding into a worse site within MERGE m: fixing that site uncovers it.
+      absorbs: (site, f) => rank(site.severity as Severity) > rank(f.severity)
+        || (site.severity === f.severity && order.indexOf(site.kind as Kind) < order.indexOf(f.kind)),
       line,
     });
   }

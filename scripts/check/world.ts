@@ -10,8 +10,9 @@
 //                    [--write-baseline] [--recall]
 //
 // --near=x,z,r checks only the tiles within r m of (x, z). --recall re-creates the historical defects (scripts/check/world-recall.ts) on the loaded map and
-// reports which each check catches. With --baseline it exits 1 when any kind/severity count is
-// above the baseline's (scripts/check/baseline.ts); --write-baseline rewrites it.
+// reports which each check catches. With --baseline it exits 1 on a finding site the baseline does
+// not hold, or a kind/severity count above the baseline's (scripts/check/baseline.ts);
+// --write-baseline rewrites it.
 import { existsSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { gate, printCounts, countFindings, SEVERITIES } from './baseline.ts';
@@ -90,5 +91,8 @@ if (args.recall) {
   printCounts(countFindings(kinds, findings));
   if (args.json) writeFileSync(args.json, JSON.stringify(findings, null, 1));
   console.log(`\n${findings.length} findings in ${seconds()} s`);
+  // A site is the thing found (a building, a sign, a prop, a stop, a shore), merged per kind within
+  // 4-15 m (40 m for water): within 25 m of its old point is the same thing re-measured. Across the
+  // baseline's one rewrite so far (033dc41) not one of its 2478 sites moved.
   if (args.baseline) process.exitCode = gate({ path: args.baseline, write: args['write-baseline'], kinds, findings, radius: 25, line });
 }
