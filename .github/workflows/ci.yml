@@ -117,6 +117,11 @@ jobs:
       # Buildings, props, places and water (scripts/check/world.ts), gated by its committed baseline
       # (scripts/check/README.md).
       - run: pnpm world:check --top 10 --json world.json --baseline scripts/check/world.baseline.json 2>&1 | tee world.log
+      - run: |
+          for p in 2207,-3505,30 2381,-3575,15 352,-630,25 2945,-3632,12 2011,-3397,10; do
+            echo "=== $p"; pnpm -s roads:check --near=$p --trace=$p --top 20 2>&1 | tail -n 400
+          done > trace.log
+        continue-on-error: true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -129,6 +134,7 @@ jobs:
             world.log
             world.json
             budgets.log
+            trace.log
       - name: Build the site
         run: pnpm exec vite build
         env:
