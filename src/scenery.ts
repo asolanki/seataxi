@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { flatMaterial, instancedDepth } from './materials';
-import { coloured, PROP_RANGE, propRange, sceneryInstances, sceneryTemplates, SCENERY_BLOCK, SCENERY_CELL, type SceneryView, type Template, type TemplateKind } from './scenerykit';
+import { coloured, Group, PROP_RANGE, propRange, sceneryInstances, sceneryTemplates, SCENERY_BLOCK, SCENERY_CELL, type SceneryView, type Template, type TemplateKind } from './scenerykit';
 
 /**
  * The shadow map only covers 240 m around the car, so a prop cell beyond this contributes no
@@ -34,6 +34,14 @@ const HIDDEN = -1;
  * cell's instances reach the camera through the camera draws and the shadow map through its own.
  */
 const SHADOW_ONLY = 1;
+
+/** One cell's instances of a park or street kit (`Group.Park`/`Group.Street` + key): 16 floats each. */
+export interface KitRun {
+  group: number;
+  matrix: Float32Array;
+  count: number;
+}
+const NO_KITS: readonly KitRun[] = [];
 
 /** Every loaded instance of one template. */
 interface TemplateDraw {
@@ -144,6 +152,8 @@ export class Scenery {
   private readonly glow: THREE.MeshToonMaterial;
   private readonly cells: Cell[] = [];
   private readonly byTile = new Map<string, Cell[]>();
+  /** Each resident tile's park and street kits, cell by cell and group by group (Surroundings makes them physical). */
+  private readonly kitsByTile = new Map<string, KitRun[]>();
   private readonly merged: Merged[] = [];
   private readonly batches: Partial<Record<TemplateKind, Batch>> = {};
   /** Every casting cell's kits, for the shadow map. */
@@ -201,6 +211,7 @@ export class Scenery {
         if ('shadow' in o && o.shadow instanceof THREE.LightShadow) o.shadow.camera.layers.enable(SHADOW_ONLY);
       });
     }
+    const kits: KitRun[] = [];
     const { matrix, color } = sceneryInstances(bin, base, view);
     let m = 0;
     let c = 0;
@@ -241,6 +252,7 @@ export class Scenery {
           const blockColor = runColor ? runColor.subarray(b.from * 3, (b.from + b.count) * 3) : null;
           for (const draw of draws) block.runs.push(this.run(draw, blockMatrix, blockColor, b.count, b.sphere, true));
         }
+        if (group >= Group.Park) kits.push({ group, matrix: runMatrix, count });
       }
     }
     for (const cell of cells) {
@@ -248,6 +260,7 @@ export class Scenery {
       this.cells.push(cell);
     }
     this.byTile.set(tile, cells);
+    if (kits.length) this.kitsByTile.set(tile, kits);
     this.slack = -1;
     this.rewrite(false);
   }
@@ -318,6 +331,7 @@ export class Scenery {
     const cells = this.byTile.get(tile);
     if (!cells) return;
     this.byTile.delete(tile);
+    this.kitsByTile.delete(tile);
     for (const cell of cells) {
       for (const run of cell.runs) {
         this.move(run, HIDDEN);
@@ -359,6 +373,15 @@ export class Scenery {
     if (m === this.shadowRange) return;
     this.shadowRange = m;
     this.slack = -1;
+  }
+
+  /**
+   * The park and street kits standing in a resident tile: per cell and group, its instances'
+   * matrices (block order, stable for the tile's data). A knocked instance's matrix reads zero
+   * (hide), so read them as the tile arrives.
+   */
+  kits(tile: string): readonly KitRun[] {
+    return this.kitsByTile.get(tile) ?? NO_KITS;
   }
 
   /**
