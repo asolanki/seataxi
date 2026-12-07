@@ -231,7 +231,85 @@ export function collectFootprints(
       (rel.tags['building:part'] ? parts : outlines).push(f);
     }
   }
+  fitPartsToOutlines(outlines, parts);
   return { outlines, parts };
+}
+
+/** A part vertex this close (m) to its outline's ring counts as on it. */
+const PART_ON_OUTLINE = 0.5;
+/**
+ * Part vertices this far (m) at most past their outline are mapping slop, brought back onto it; a
+ * part reaching farther (a wing, a skybridge drawn past the outline) leaves its building as mapped.
+ */
+const PART_SNAP = 3.5;
+
+/** The point of a ring's edges nearest (x, z), and its distance. */
+function nearestOnRing(x: number, z: number, ring: Ring): { p: [number, number]; d: number } {
+  let best: { p: [number, number]; d: number } = { p: ring[0], d: Infinity };
+  for (let i = 0; i < ring.length; i++) {
+    const [ax, az] = ring[i];
+    const [bx, bz] = ring[(i + 1) % ring.length];
+    const vx = bx - ax;
+    const vz = bz - az;
+    const t = THREE.MathUtils.clamp(((x - ax) * vx + (z - az) * vz) / (vx * vx + vz * vz || 1), 0, 1);
+    const p: [number, number] = [ax + vx * t, az + vz * t];
+    const d = Math.hypot(p[0] - x, p[1] - z);
+    if (d < best.d) best = { p, d };
+  }
+  return best;
+}
+
+/**
+ * Simple 3D Buildings: parts lie within their building's outline. Where a part's vertices stray a
+ * little past it (the Augusta's parts reach 2.9 m past an outline drawn clear of NE 40th Alley,
+ * standing a wall in the alley's lane), they come back onto the outline. Every part of a building
+ * moves or none does, so stacked parts keep resting on each other. Its outline is the one holding
+ * most of its vertices.
+ */
+function fitPartsToOutlines(outlines: Footprint[], parts: Footprint[]) {
+  const bounds = outlines.map((o) => ringBounds(o.outer));
+  const fits = new Map<Footprint, { part: Footprint; strays: boolean }[]>();
+  const wild = new Set<Footprint>();
+  for (const part of parts) {
+    const b = ringBounds(part.outer);
+    let owner: Footprint | undefined;
+    let ownerIn = 0;
+    let ownerArea = Infinity;
+    for (let i = 0; i < outlines.length; i++) {
+      const ob = bounds[i];
+      if (b.maxX < ob.minX || b.minX > ob.maxX || b.maxZ < ob.minZ || b.minZ > ob.maxZ) continue;
+      const ring = outlines[i].outer;
+      const inside = part.outer.filter(([x, z]) => pointInRing(x, z, ring) || nearestOnRing(x, z, ring).d < PART_ON_OUTLINE).length;
+      if (inside * 2 <= part.outer.length || inside < ownerIn) continue;
+      const area = Math.abs(signedArea(ring));
+      if (inside === ownerIn && area >= ownerArea) continue;
+      owner = outlines[i];
+      ownerIn = inside;
+      ownerArea = area;
+    }
+    if (!owner) continue;
+    let reach = 0;
+    for (const [x, z] of part.outer) if (!pointInRing(x, z, owner.outer)) reach = Math.max(reach, nearestOnRing(x, z, owner.outer).d);
+    if (reach > PART_SNAP) wild.add(owner);
+    const list = fits.get(owner) ?? [];
+    list.push({ part, strays: reach > PART_ON_OUTLINE });
+    fits.set(owner, list);
+  }
+  for (const [owner, list] of fits) {
+    if (wild.has(owner)) continue;
+    for (const { part, strays } of list) {
+      if (!strays) continue;
+      const ring: Ring = [];
+      for (const [x, z] of part.outer) {
+        const p: [number, number] = pointInRing(x, z, owner.outer) ? [x, z] : nearestOnRing(x, z, owner.outer).p;
+        const last = ring[ring.length - 1];
+        if (!last || Math.hypot(p[0] - last[0], p[1] - last[1]) > 0.05) ring.push(p);
+      }
+      if (ring.length > 3 && Math.hypot(ring[0][0] - ring[ring.length - 1][0], ring[0][1] - ring[ring.length - 1][1]) <= 0.05) ring.pop();
+      // A part mostly outside its outline is not slop: it keeps its ring.
+      if (ring.length >= 3 && Math.abs(signedArea(ring)) > 0.5 * Math.abs(signedArea(part.outer))) part.outer = ring;
+    }
+  }
 }
 
 // ---------- residential land ----------
