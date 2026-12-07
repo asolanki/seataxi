@@ -31,7 +31,7 @@ Lowering a count after a fix: edit its line in `world.baseline.json`, or rerun w
 
 `pnpm budgets:check [--map public/map] [--baseline scripts/check/budgets.baseline.json] [--write-baseline]`
 
-The first drive's download (map.bin, map.json, tables.bin and the tiles within 800 m of the spawn;
+The first drive's download (map.bin, map.json and the tiles and districts within 800 m of the spawn;
 limit 11 MB), the largest files, the largest tile mesh and far/region unit and how many meshes need
 32-bit indices, and at each benchmark spot (`scripts/bench/spots.ts`) for the desktop and phone
 tiers: tiles resident, meshes within draw distance and the triangles they draw at the runtime's LOD
