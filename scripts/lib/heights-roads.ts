@@ -140,6 +140,10 @@ const FREEWAY = /^(motorway|trunk)(_link)?$/;
 const BLEND_LEVEL = 1;
 /** Passes of the seam blur over the street cells (2 m each): grades a seam out over about 6 m. */
 const SEAM_PASSES = 10;
+/** Passes of the bare-earth blur (the old street surface's, σ ≈ 11 m) whose fall across a roadway its cells keep. */
+const CROSS_PASSES = 45;
+/** A deck's landing stub ranks after every roadway (ranks run -10·level + depth): it lays only cells no roadway holds. */
+const STUB_RANK = 50;
 /** A deck landing on a ground road eases onto the street surface over this far (m). */
 const DECK_EASE = 12;
 /** …and lays the street surface under its last this much (m), so the ground there is its approach, not a lip. */
@@ -755,7 +759,10 @@ export function solvedStreets(terrain: Float32Array, roads: Road[], cells: reado
   const ground = roads.filter((r) => !r.bridge && r.pts.length >= 2);
   const onGround = new Set(ground.flatMap((r) => r.pts.map(([x, z]) => pointKey(x, z))));
   // A deck landing on a ground road lays the street surface under its last LANDING_STUB m: the
-  // ground there is its approach, not a lip it lands on. A lifted stretch's cells stay the lower road's.
+  // ground there is its approach, not a lip it lands on. A lifted stretch's cells stay the lower
+  // road's, and so does every cell in another roadway (a street span landing over the SR 520 lid
+  // keeps off the freeway under it, whose own heights are the street surface there).
+  const stubs = new Set<Road>();
   for (const road of roads) {
     if (!road.bridge || lifted.has(road) || road.pts.length < 2) continue;
     const s = arcLengths(road.pts);
@@ -768,7 +775,9 @@ export function solvedStreets(terrain: Float32Array, roads: Road[], cells: reado
       const into = road.pts.map((_, i) => (e === 0 ? s[i] : total - s[i]));
       const k = e === 0 ? into.findIndex((d) => d >= LANDING_STUB) : into.filter((d) => d >= LANDING_STUB).length - 1;
       const [a, b] = e === 0 ? [0, k < 0 ? last : Math.max(1, k)] : [k < 0 ? 0 : Math.min(last - 1, k), last];
-      ground.push({ ...road, bridge: false, pts: road.pts.slice(a, b + 1), heights: road.heights.slice(a, b + 1) });
+      const stub = { ...road, bridge: false, pts: road.pts.slice(a, b + 1), heights: road.heights.slice(a, b + 1) };
+      ground.push(stub);
+      stubs.add(stub);
     }
   }
   /** Every street cell within `reach` (m) of a road's centreline: its index, distance, segment and place along it. */
@@ -796,55 +805,85 @@ export function solvedStreets(terrain: Float32Array, roads: Road[], cells: reado
       }
     }
   };
-  // Lay the ground roads' heights on the street cells.
-  for (const pass of [0, 1] as const) {
-    for (const road of ground) {
-      const level = levelOf(road);
-      const half = road.width / 2;
-      const outer = half + road.sidewalk + CELL;
-      eachCell(road, outer, (k, d, i, t) => {
-        const h = road.heights[i - 1] + (road.heights[i] - road.heights[i - 1]) * t;
-        if (pass === 0) {
-          // The cell is the road's whose roadway it lies in, the higher level first (a street
-          // crossing over a covered freeway), then the one it lies deeper in; off every
-          // roadway, the nearest roadway's.
-          const rank = d <= half ? -10 * level + d / half : 100 + d - half;
-          if (rank < nearD[k]) {
-            nearD[k] = rank;
-            nearH[k] = h;
+  /**
+   * Lay the ground roads' heights on the street cells. With `cross` (a smoothed bare earth), a
+   * cell off a road's centreline takes the road's height plus the rise of `cross` from the
+   * centreline to it: a street keeps the hillside's fall across its roadway, so where one crosses
+   * another on a slope each meets the other's lanes as the hill does, not as a level shelf.
+   */
+  const lay = (cross?: Float32Array) => {
+    nearD.fill(Infinity);
+    sum.fill(0);
+    total.fill(0);
+    for (const pass of [0, 1] as const) {
+      for (const road of ground) {
+        const level = levelOf(road);
+        const stub = stubs.has(road);
+        const half = road.width / 2;
+        const outer = half + road.sidewalk + CELL;
+        const base = cross ? road.pts.map(([x, z]) => sampleGrid(cross, x, z)) : null;
+        eachCell(road, outer, (k, d, i, t) => {
+          let h = road.heights[i - 1] + (road.heights[i] - road.heights[i - 1]) * t;
+          if (cross && base) h += cross[k] - (base[i - 1] + (base[i] - base[i - 1]) * t);
+          if (pass === 0) {
+            // The cell is the road's whose roadway it lies in, the higher level first (a street
+            // crossing over a covered freeway), then the one it lies deeper in, a deck's landing
+            // stub last; off every roadway, the nearest roadway's.
+            const rank = d <= half ? (stub ? STUB_RANK : -10 * level) + d / half : 100 + d - half;
+            if (rank < nearD[k]) {
+              nearD[k] = rank;
+              nearH[k] = h;
+            }
+          } else if (Math.abs(h - nearH[k]) <= BLEND_LEVEL) {
+            const w = (1 - smoothstep(half, outer, d)) / (0.5 + d) ** 2 + 1e-9;
+            sum[k] += w * h;
+            total[k] += w;
           }
-        } else if (Math.abs(h - nearH[k]) <= BLEND_LEVEL) {
-          const w = (1 - smoothstep(half, outer, d)) / (0.5 + d) ** 2 + 1e-9;
-          sum[k] += w * h;
-          total[k] += w;
-        }
-      });
+        });
+      }
     }
-  }
-  let out = terrain.slice();
-  for (const k of cells) out[k] = total[k] > 0 ? sum[k] / total[k] : Math.max(QUAY_LEVEL, terrain[k]);
+    const laid = terrain.slice();
+    for (const k of cells) laid[k] = total[k] > 0 ? sum[k] / total[k] : Math.max(QUAY_LEVEL, terrain[k]);
+    return laid;
+  };
+  /** `passes` of a 3x3 blur of `src` over the street cells, each among its neighbours within BLEND_LEVEL of it in `guide` (`src` itself if absent). */
+  const blurLevels = (src: Float32Array, passes: number, guide?: Float32Array) => {
+    let a = src.slice();
+    let b = src.slice();
+    for (let pass = 0; pass < passes; pass++) {
+      const g = guide ?? a;
+      for (const k of cells) {
+        const c = k % COLS;
+        let acc = 0;
+        let n = 0;
+        for (let dr = -COLS; dr <= COLS; dr += COLS) {
+          for (let dc = -1; dc <= 1; dc++) {
+            if ((c === 0 && dc < 0) || (c === COLS - 1 && dc > 0)) continue;
+            const nk = k + dr + dc;
+            if (nk < 0 || nk >= N || !isCell[nk] || Math.abs(g[nk] - g[k]) > BLEND_LEVEL) continue;
+            acc += a[nk];
+            n++;
+          }
+        }
+        b[k] = acc / n;
+      }
+      [a, b] = [b, a];
+    }
+    return a;
+  };
+  // The roads' levels first, then the bare earth smoothed over the street cells at each level (the
+  // old street blur, kept off the walls between levels) for the fall across each roadway. The
+  // levels laid without it have a level shelf wherever a street crosses a slope, so the first
+  // smoothing is kept apart only by real walls once the shelves are graded out, and the second by
+  // the surface the first laid.
+  const bare = terrain.slice();
+  for (const k of cells) bare[k] = Math.max(QUAY_LEVEL, bare[k]);
+  let laid = blurLevels(lay(), SEAM_PASSES);
+  for (let round = 0; round < 2; round++) laid = lay(blurLevels(bare, CROSS_PASSES, laid));
   // Where the roadways of two roads at one level lap (OSM's widths often do), the cells change
   // hands along a seam: a few passes of a blur among street cells within BLEND_LEVEL of each
   // other grade it out, while the cliff to another level (the retaining wall) stays.
-  let next = out.slice();
-  for (let pass = 0; pass < SEAM_PASSES; pass++) {
-    for (const k of cells) {
-      const c = k % COLS;
-      let acc = 0;
-      let n = 0;
-      for (let dr = -COLS; dr <= COLS; dr += COLS) {
-        for (let dc = -1; dc <= 1; dc++) {
-          if ((c === 0 && dc < 0) || (c === COLS - 1 && dc > 0)) continue;
-          const nk = k + dr + dc;
-          if (nk < 0 || nk >= N || !isCell[nk] || Math.abs(out[nk] - out[k]) > BLEND_LEVEL) continue;
-          acc += out[nk];
-          n++;
-        }
-      }
-      next[k] = acc / n;
-    }
-    [out, next] = [next, out];
-  }
+  const out = blurLevels(laid, SEAM_PASSES);
   // The street surface is the roads' blend, a few centimetres off each road's own solve: a deck
   // landing on a ground road eases onto the surface there, not onto the solve.
   for (const road of roads) {
