@@ -1344,14 +1344,44 @@ const flatPad = (road: Road) => (road.sidewalk === 0 && WALLED.test(road.way.tag
 const QUAY_LEVEL = 2.6;
 /** Masked 3x3 box-blur passes over street cells: σ ≈ CELL·√(2n/3) ≈ 11 m. */
 const SMOOTH_PASSES = 45;
+/** How far (m) past the wider road's sidewalk edge two roads meeting at a node blur into each other. */
+const JUNCTION_MIX = 4;
+/**
+ * Two roads' cells blur fully into each other while their own levels are within LEVEL_NEAR (m)
+ * of each other, and not at all from LEVEL_GAP (m) apart: a ramp climbing away beside a freeway
+ * parts from it gradually, never at a step.
+ */
+const LEVEL_NEAR = 0.5;
+const LEVEL_GAP = 2;
+/** [1 2 1]/4 passes along a road for its own level: σ ≈ PROFILE_STEP·√(n/2) ≈ 11 m, as the blur's. */
+const LEVEL_PASSES = 27;
+
+/** A ground road's own level along it: the lidar under its points, smoothed along it alone. */
+function roadLevel(road: Road, terrain: Float32Array): Float64Array {
+  let h = Float64Array.from(road.pts, ([x, z]) => Math.max(sampleGrid(terrain, x, z), QUAY_LEVEL));
+  let g = new Float64Array(h.length);
+  const last = h.length - 1;
+  for (let pass = 0; pass < LEVEL_PASSES; pass++) {
+    for (let i = 0; i <= last; i++) g[i] = (h[Math.max(0, i - 1)] + 2 * h[i] + h[Math.min(last, i + 1)]) / 4;
+    [h, g] = [g, h];
+  }
+  return h;
+}
 
 /**
  * Street surface: one smooth height field over the whole street network (roadway and
  * sidewalks), so crossing streets meet at a single height and lidar noise never reaches the
- * tires. The blur only mixes street cells with street cells — hills keep their grade, but
- * junctions, curbs and parked-car bumps in the lidar vanish. Surrounding ground then blends
- * in over a shoulder, and every road profile is re-sampled from the result, so the street
- * you see is exactly the surface the car drives on.
+ * tires. The blur only mixes street cells with street cells, and only along one level: each
+ * cell belongs to its nearest road, and two roads' cells mix only where those roads meet at an
+ * OSM node (within JUNCTION_MIX of their ribbons there) or run side by side at one level (their
+ * own lidar profiles within LEVEL_GAP). A road is never pulled toward a road passing above or
+ * below it, or a parallel roadway at another level (I-5 Express beside the mainline, a street
+ * under a bridge's landing). Where OSM draws two roadways at different levels over each other
+ * (its widths are wider than the gap between them), the shared cells still blend: a heightfield
+ * cannot hold both, and a cliff through the lanes would be worse than a crossfall. Hills keep
+ * their grade, but junctions, curbs and parked-car bumps in the lidar vanish. Surrounding ground
+ * then blends in over a shoulder, and every road profile is re-sampled from the result, so the
+ * street you see is exactly the surface the car drives on.
  */
 export interface StreetField {
   /** RGBA8 per terrain cell: roadway SDF, sidewalk SDF (both 128 + m/0.05), cos 2θ, sin 2θ of the nearest street. */
@@ -1363,8 +1393,11 @@ export interface StreetField {
 const SDF_STEP = 0.05;
 const sdfByte = (d: number) => 128 + THREE.MathUtils.clamp(Math.round(d / SDF_STEP), -127, 127);
 
-/** `locked` cells (freeway lids, see structures.ts) keep their height: shoulders never ramp them down. */
-export function carveRoads(terrain: Float32Array, roads: Road[], locked?: Uint8Array, tunnels?: TunnelLine[]): StreetField {
+/**
+ * `nodes` are the OSM node positions (the junctions roads share); `locked` cells (freeway lids,
+ * see structures.ts) keep their height: shoulders never ramp them down.
+ */
+export function carveRoads(terrain: Float32Array, roads: Road[], nodes: ReadonlyMap<number, [number, number]>, locked?: Uint8Array, tunnels?: TunnelLine[]): StreetField {
   const N = terrain.length;
   const edge = new Float32Array(N).fill(Infinity); // meters beyond the nearest street's outer (sidewalk) edge
   const flat = new Float32Array(N).fill(Infinity); // meters beyond the flattened surface: `edge`, less a walled road's pad
@@ -1372,13 +1405,18 @@ export function carveRoads(terrain: Float32Array, roads: Road[], locked?: Uint8A
   const dirX = new Float32Array(N);
   const dirZ = new Float32Array(N);
   const kind = new Uint8Array(N);
-  for (const road of roads) {
-    if (road.bridge) continue;
+  const owner = new Int32Array(N).fill(-1); // the road whose roadway is nearest
+  const level = new Float32Array(N); // that road's own level there (its lidar profile, smoothed along it)
+  const onWay = new Int32Array(N).fill(-1); // the first road whose roadway covers the cell…
+  const overlap = new Uint8Array(N); // …and whether another road's roadway covers it too
+  roads.forEach((road, index) => {
+    if (road.bridge) return;
     const half = road.width / 2;
     const outer = half + road.sidewalk;
     const pad = flatPad(road);
     const reach = outer + pad + SHOULDER;
     const surface = surfaceOf(road.way.tags);
+    const own = roadLevel(road, terrain);
     for (let i = 1; i < road.pts.length; i++) {
       const [ax, az] = road.pts[i - 1];
       const [bx, bz] = road.pts[i];
@@ -1398,16 +1436,22 @@ export function carveRoads(terrain: Float32Array, roads: Road[], locked?: Uint8A
           const k = r * COLS + c;
           if (dist - outer < edge[k]) edge[k] = dist - outer;
           if (dist - outer - pad < flat[k]) flat[k] = dist - outer - pad;
+          if (dist <= half) {
+            if (onWay[k] < 0) onWay[k] = index;
+            else if (onWay[k] !== index) overlap[k] = 1;
+          }
           if (dist - half < roadD[k]) {
             roadD[k] = dist - half;
             dirX[k] = dx;
             dirZ[k] = dz;
             kind[k] = surface;
+            owner[k] = index;
+            level[k] = own[i - 1] + (own[i] - own[i - 1]) * t;
           }
         }
       }
     }
-  }
+  });
 
   const street = new Uint8Array(N);
   const cells: number[] = [];
@@ -1419,27 +1463,95 @@ export function carveRoads(terrain: Float32Array, roads: Road[], locked?: Uint8A
     } else if (flat[k] <= SHOULDER) shoulder.push(k);
   }
 
-  // Masked blur of the street surface.
+  // How strongly each street cell blurs with its 3x3 neighbours (0-255, the same both ways; stored
+  // at the lower index per direction E, S, SE, SW): fully with its own road's cells, where both
+  // roadways cover both cells and, around a node two roads share, with the other road's; with
+  // another road's by how near their own levels are, fading out from LEVEL_NEAR to LEVEL_GAP apart.
+  const weight = new Uint8Array(N * 4);
+  const STEPS = [1, COLS, COLS + 1, COLS - 1];
+  const link = (k: number, joined: (nk: number) => number) => {
+    const c = k % COLS;
+    for (let dr = -1; dr <= 1; dr++) {
+      for (let dc = -1; dc <= 1; dc++) {
+        if ((dr === 0 && dc === 0) || (c === 0 && dc < 0) || (c === COLS - 1 && dc > 0)) continue;
+        const nk = k + dr * COLS + dc;
+        if (nk < 0 || nk >= N || !street[nk]) continue;
+        const w = Math.round(255 * joined(nk));
+        const slot = Math.min(k, nk) * 4 + STEPS.indexOf(Math.abs(nk - k));
+        if (w > weight[slot]) weight[slot] = w;
+      }
+    }
+  };
+  for (const k of cells) {
+    link(k, (nk) =>
+      owner[nk] === owner[k] || (overlap[k] === 1 && overlap[nk] === 1) ? 1 : 1 - smoothstep(LEVEL_NEAR, LEVEL_GAP, Math.abs(level[nk] - level[k])),
+    );
+  }
+  const meeting = new Map<number, number[]>();
+  roads.forEach((road, index) => {
+    if (road.bridge) return;
+    for (const id of new Set(road.way.nodes)) {
+      const list = meeting.get(id);
+      if (list) list.push(index);
+      else meeting.set(id, [index]);
+    }
+  });
+  for (const [id, met] of meeting) {
+    const at = nodes.get(id);
+    if (!at || new Set(met.map((i) => roads[i].way)).size < 2) continue;
+    const reach = Math.max(...met.map((i) => roads[i].width / 2 + roads[i].sidewalk)) + JUNCTION_MIX;
+    const c0 = Math.max(0, Math.floor((at[0] - reach - X0) / CELL));
+    const c1 = Math.min(COLS - 1, Math.ceil((at[0] + reach - X0) / CELL));
+    const r0 = Math.max(0, Math.floor((at[1] - reach - Z0) / CELL));
+    const r1 = Math.min(ROWS - 1, Math.ceil((at[1] + reach - Z0) / CELL));
+    for (let r = r0; r <= r1; r++) {
+      for (let c = c0; c <= c1; c++) {
+        const k = r * COLS + c;
+        if (!street[k] || !met.includes(owner[k]) || Math.hypot(X0 + c * CELL - at[0], Z0 + r * CELL - at[1]) > reach) continue;
+        link(k, (nk) => (met.includes(owner[nk]) ? 1 : 0));
+      }
+    }
+  }
+
+  // Weighted blur of the street surface.
   let a = terrain.slice();
   for (const k of cells) a[k] = Math.max(a[k], QUAY_LEVEL);
   let b = a.slice();
   for (let pass = 0; pass < SMOOTH_PASSES; pass++) {
     for (const k of cells) {
       const c = k % COLS;
-      let sum = 0;
-      let n = 0;
-      for (let dr = -COLS; dr <= COLS; dr += COLS) {
-        for (let dc = -1; dc <= 1; dc++) {
-          if ((c === 0 && dc < 0) || (c === COLS - 1 && dc > 0)) continue;
-          const nk = k + dr + dc;
-          if (nk < 0 || nk >= N || !street[nk]) continue;
-          sum += a[nk];
-          n++;
-        }
+      let sum = 255 * a[k];
+      let n = 255;
+      for (let d = 0; d < 4; d++) {
+        // The neighbour ahead in direction d (stored here) and the one behind (stored there).
+        const step = STEPS[d];
+        const ahead = d === 0 || d === 2 ? c < COLS - 1 : d === 3 ? c > 0 : true;
+        const behind = d === 0 || d === 2 ? c > 0 : d === 3 ? c < COLS - 1 : true;
+        const w0 = ahead && k + step < N ? weight[k * 4 + d] : 0;
+        const w1 = behind && k - step >= 0 ? weight[(k - step) * 4 + d] : 0;
+        if (w0) sum += w0 * a[k + step];
+        if (w1) sum += w1 * a[k - step];
+        n += w0 + w1;
       }
       b[k] = sum / n;
     }
     [a, b] = [b, a];
+  }
+  // DEBUG-CARVE (temporary, not for commit)
+  if (process.env.CARVE_DEBUG) {
+    const out: Record<string, number[][]> = {};
+    for (const spec of process.env.CARVE_DEBUG.split(';')) {
+      const [x, z, r] = spec.split(',').map(Number);
+      const rows: number[][] = [];
+      for (let rr = Math.floor((z - r - Z0) / CELL); rr <= Math.ceil((z + r - Z0) / CELL); rr++) {
+        for (let cc = Math.floor((x - r - X0) / CELL); cc <= Math.ceil((x + r - X0) / CELL); cc++) {
+          const k = rr * COLS + cc;
+          rows.push([X0 + cc * CELL, Z0 + rr * CELL, street[k], owner[k] >= 0 ? roads[owner[k]].way.id : -1, +level[k].toFixed(2), +terrain[k].toFixed(2), +a[k].toFixed(2), 0]);
+        }
+      }
+      out[spec] = rows;
+    }
+    process.getBuiltinModule('node:fs').writeFileSync('/tmp/roadfix/carve-debug.json', JSON.stringify(out));
   }
 
   // Carry the street height outward into the shoulder, then blend back to natural ground. A

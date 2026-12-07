@@ -801,7 +801,7 @@ async function main() {
   const coverSpans = spanCovers(roads, sunk.cut);
   const grounded = groundBridges(roads, terrain);
   const rough = roadRoughness(roads, terrain);
-  const streetField = carveRoads(terrain, roads, lids.locked, lids.tubes);
+  const streetField = carveRoads(terrain, roads, osm.nodes, lids.locked, lids.tubes);
   console.log(`street surface roughness: natural ${rough} → carved ${roadRoughness(roads, terrain)}`);
   console.log(`roads: ${roads.length} ways (${roads.filter((r) => r.bridge).length} bridges, ${grounded} OSM bridges on the ground, ${coverSpans} street spans over covered freeway), ${parks.length} parks`);
 
