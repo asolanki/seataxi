@@ -52,7 +52,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: public/map
-          key: map-rs7-${{ github.ref_name }}-${{ hashFiles('scripts/build-map.ts', 'scripts/area.ts', 'scripts/lib/**', 'scripts/data/**', 'data/VERSION', 'pnpm-lock.yaml') }}
+          key: map-rs8-${{ github.ref_name }}-${{ hashFiles('scripts/build-map.ts', 'scripts/area.ts', 'scripts/lib/**', 'scripts/data/**', 'data/VERSION', 'pnpm-lock.yaml') }}
       - name: Download the map data snapshot
         if: steps.map.outputs.cache-hit != 'true'
         run: scripts/data.sh pull
@@ -80,7 +80,7 @@ jobs:
         # in use with all three groups on). Node sizes its default heap from the runner's 7 GB, so set it explicitly.
         env:
           NODE_OPTIONS: --max-old-space-size=5120
-          ROAD_SOLVER: '1'
+          ROAD_SOLVER: ''
           RS6X: ''
         run: |
           pnpm map:build 2>&1 | tee build.log
