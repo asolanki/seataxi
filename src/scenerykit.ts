@@ -67,6 +67,8 @@ export interface Template {
   fine: THREE.BufferGeometry;
   /** Trees only: the cheap silhouette past the LOD range, sharing the instance transforms. */
   coarse?: THREE.BufferGeometry;
+  /** Trees only: the cheapest one, which a tier that counts triangles draws there instead (src/perf.ts canopyFar). */
+  far?: THREE.BufferGeometry;
 }
 
 // Two canopy silhouettes: a stacked-cone Douglas fir and a lumpy broadleaf cluster. Each has a
@@ -94,7 +96,10 @@ const broadleafGeo = (detail: number) => mergeGeometries([
   lump(detail, 0.46, -0.38, 0.45, -0.2),
   lump(detail, 0.42, 0.05, 0.95, -0.1),
 ]);
-const trunkGeo = (seg: number) => new THREE.CylinderGeometry(0.14, 0.24, 1, seg).translate(0, 0.5, 0);
+const trunkGeo = (seg: number, open = false) => new THREE.CylinderGeometry(0.14, 0.24, 1, seg, 1, open).translate(0, 0.5, 0);
+// The far silhouettes: one cone, one lump over the cluster's bounds, a bare three-sided trunk.
+const farFirGeo = () => new THREE.ConeGeometry(0.95, 2.35, 5, 1, true).translate(0, 1.175, 0);
+const farBroadleafGeo = () => lump(0, 0.78, 0, 0.62, 0).scale(1.05, 0.95, 1.05);
 
 const SIGNAL_COLOR = new THREE.Color('#3f4a43');
 const POLE_COLOR = new THREE.Color('#7d8580');
@@ -177,9 +182,9 @@ function furniture(parts: PropPart[]): THREE.BufferGeometry {
 /** The templates a group draws, built on first use (the build only needs them for bounds). */
 export function sceneryTemplates(group: number): Template[] {
   switch (group) {
-    case Group.Trunk: return [{ kind: 'trunk', fine: trunkGeo(5), coarse: trunkGeo(4) }];
-    case Group.Fir: return [{ kind: 'canopy', fine: firGeo(7)!, coarse: firGeo(4)! }];
-    case Group.Leafy: return [{ kind: 'canopy', fine: broadleafGeo(1)!, coarse: broadleafGeo(0)! }];
+    case Group.Trunk: return [{ kind: 'trunk', fine: trunkGeo(5), coarse: trunkGeo(4), far: trunkGeo(3, true) }];
+    case Group.Fir: return [{ kind: 'canopy', fine: firGeo(7)!, coarse: firGeo(4)!, far: farFirGeo() }];
+    case Group.Leafy: return [{ kind: 'canopy', fine: broadleafGeo(1)!, coarse: broadleafGeo(0)!, far: farBroadleafGeo() }];
     default: {
       const parts = streetParts(group);
       const out: Template[] = [];

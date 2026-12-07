@@ -10,8 +10,13 @@ const PROP_RANGE = 950;
  * shadow; switching its casters off saves a shadow draw and its instances every frame.
  */
 const PROP_SHADOW_RANGE = 240;
-/** Past this distance from a cell's near edge the canopy swaps to its cheap silhouette. */
+/** Past this distance from a cell's near edge the canopy swaps to its cheap silhouette (each tier sets its own: setTreeDetail). */
 const TREE_LOD_RANGE = 420;
+/**
+ * The camera draws a cell's trees by blocks this many metres square, each culled and LOD-switched
+ * on its own, so full canopy detail can stay near the camera without the whole 300 m cell.
+ */
+const TREE_BLOCK = 100;
 
 const LAMP_GLOW = new THREE.Color('#ffc978'); // sodium-ish warm white
 const LAMP_GLOW_INTENSITY = 1.6;
@@ -33,8 +38,8 @@ const SHADOW_ONLY = 1;
 interface TemplateDraw {
   template: Template;
   coloured: boolean;
-  /** Its merged draws (what the camera sees): fine, then (trees only) coarse. */
-  merged: [Merged, Merged | null];
+  /** Its merged draws (what the camera sees): fine, then (trees only) coarse and far. */
+  merged: [Merged, Merged | null, Merged | null];
 }
 
 /**
@@ -71,11 +76,15 @@ interface Run {
    * while the cell casts; null for templates that never cast.
    */
   caster: THREE.InstancedMesh | null;
+  /** In the camera's merged draws; false for a cell's tree casters, whose camera runs are its blocks'. */
+  camera: boolean;
 }
 
 interface Cell {
   x: number;
   z: number;
+  /** Half its side (m): a prop cell's, or a tree block's. */
+  half: number;
   runs: Run[];
   /** HIDDEN, or COARSE | CAST bits. */
   state: number;
@@ -105,6 +114,11 @@ export class Scenery {
   private readonly merged: Merged[] = [];
   /** Props farther than this from the taxi stop casting shadows (the shadow box is smaller on phones). */
   private shadowRange = PROP_SHADOW_RANGE;
+  /** Where canopy leaves its full detail, and whether past it the tier draws the far silhouettes. */
+  private treeRange = TREE_LOD_RANGE;
+  private treeFar = false;
+  /** Per tree group: its templates' reach (m) from an instance's origin at scale 1. */
+  private readonly reaches = new Map<number, number>();
   /** Where the cells were last placed, and how far the camera may move from there before any cell changes band. */
   private atX = 0;
   private atZ = 0;
@@ -151,7 +165,10 @@ export class Scenery {
     let c = 0;
     const cells: Cell[] = [];
     for (const cellView of view.cells) {
-      const cell: Cell = { x: cellView.x, z: cellView.z, runs: [], state: HIDDEN };
+      const cell: Cell = { x: cellView.x, z: cellView.z, half: SCENERY_CELL / 2, runs: [], state: HIDDEN };
+      cells.push(cell);
+      /** The cell's tree blocks (row-major from its low corner), made as a tree group needs them. */
+      const blocks: Cell[] = [];
       for (const { group, count, sphere } of cellView.groups) {
         const bounds = new THREE.Sphere(new THREE.Vector3(sphere[0], sphere[1], sphere[2]), sphere[3]);
         const runMatrix = matrix.subarray(m * 16, (m + count) * 16);
@@ -166,19 +183,90 @@ export class Scenery {
           draws = sceneryTemplates(group).map((template) => this.templateDraw(template, coloured(group)));
           this.templates.set(group, draws);
         }
+        const tree = !!draws[0].template.coarse;
         for (const draw of draws) {
-          const run: Run = { draw, matrix: runMatrix, color: runColor, count, sphere: bounds, merged: null, seen: false, caster: null };
+          // A tree's cell keeps only its shadow casters: the camera draws its blocks.
+          const run: Run = { draw, matrix: runMatrix, color: runColor, count, sphere: bounds, merged: null, seen: false, caster: null, camera: !tree };
           if (draw.template.kind !== 'glow') run.caster = this.caster(run);
           cell.runs.push(run);
         }
+        if (!tree) continue;
+        for (const b of this.split(cell, group, runMatrix, runColor, count)) {
+          let block = blocks[b.index];
+          if (!block) {
+            block = blocks[b.index] = { x: b.x, z: b.z, half: TREE_BLOCK / 2, runs: [], state: HIDDEN };
+            cells.push(block);
+          }
+          const blockMatrix = runMatrix.subarray(b.from * 16, (b.from + b.count) * 16);
+          const blockColor = runColor ? runColor.subarray(b.from * 3, (b.from + b.count) * 3) : null;
+          for (const draw of draws) block.runs.push({ draw, matrix: blockMatrix, color: blockColor, count: b.count, sphere: b.sphere, merged: null, seen: false, caster: null, camera: true });
+        }
       }
+    }
+    for (const cell of cells) {
       this.move(cell, CAST);
-      cells.push(cell);
       this.cells.push(cell);
     }
     this.byTile.set(tile, cells);
     this.slack = -1;
     this.rewrite(false);
+  }
+
+  /**
+   * Order a cell's tree run (in place: the tile's copy) by TREE_BLOCK block, and bound each block's
+   * instances: their origins' box grown by the largest instance's reach.
+   */
+  private split(cell: Cell, group: number, matrix: Float32Array, color: Float32Array | null, count: number) {
+    const side = Math.ceil((cell.half * 2) / TREE_BLOCK);
+    const x0 = cell.x - cell.half, z0 = cell.z - cell.half;
+    const index = new Uint8Array(count);
+    const starts = new Uint32Array(side * side + 1);
+    for (let i = 0; i < count; i++) {
+      const bx = Math.min(side - 1, Math.max(0, Math.floor((matrix[i * 16 + 12] - x0) / TREE_BLOCK)));
+      const bz = Math.min(side - 1, Math.max(0, Math.floor((matrix[i * 16 + 14] - z0) / TREE_BLOCK)));
+      index[i] = bz * side + bx;
+      starts[index[i] + 1]++;
+    }
+    for (let b = 0; b < side * side; b++) starts[b + 1] += starts[b];
+    const fromMatrix = matrix.slice();
+    const fromColor = color?.slice();
+    const next = starts.slice();
+    for (let i = 0; i < count; i++) {
+      const k = next[index[i]]++;
+      matrix.set(fromMatrix.subarray(i * 16, i * 16 + 16), k * 16);
+      if (color && fromColor) color.set(fromColor.subarray(i * 3, i * 3 + 3), k * 3);
+    }
+    let reach = this.reaches.get(group);
+    if (reach === undefined) {
+      reach = 0;
+      for (const t of sceneryTemplates(group)) {
+        t.fine.computeBoundingSphere();
+        const s = t.fine.boundingSphere!;
+        reach = Math.max(reach, s.radius + s.center.length());
+      }
+      this.reaches.set(group, reach);
+    }
+    const blocks: { index: number; x: number; z: number; from: number; count: number; sphere: THREE.Sphere }[] = [];
+    for (let b = 0; b < side * side; b++) {
+      const from = starts[b], n = starts[b + 1] - from;
+      if (!n) continue;
+      const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+      let grow = 0;
+      for (let i = from; i < from + n; i++) {
+        const e = matrix.subarray(i * 16, i * 16 + 16);
+        for (let a = 0; a < 3; a++) {
+          lo[a] = Math.min(lo[a], e[12 + a]);
+          hi[a] = Math.max(hi[a], e[12 + a]);
+        }
+        grow = Math.max(grow, Math.hypot(e[0], e[1], e[2]), Math.hypot(e[4], e[5], e[6]), Math.hypot(e[8], e[9], e[10]));
+      }
+      const sphere = new THREE.Sphere(
+        new THREE.Vector3((lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2),
+        Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) / 2 + grow * reach,
+      );
+      blocks.push({ index: b, x: x0 + ((b % side) + 0.5) * TREE_BLOCK, z: z0 + (Math.floor(b / side) + 0.5) * TREE_BLOCK, from, count: n, sphere });
+    }
+    return blocks;
   }
 
   /** Drop a released tile's cells and their casters (the templates and merged draws stay). */
@@ -229,17 +317,32 @@ export class Scenery {
     this.slack = -1;
   }
 
+  /**
+   * Where canopy leaves its full detail (m from a tree block's near edge), and whether past it this
+   * tier draws the far silhouettes rather than the coarse ones.
+   */
+  setTreeDetail(range: number, far: boolean) {
+    if (range === this.treeRange && far === this.treeFar) return;
+    // Off every draw, so the next placement puts each cell's trees in the new band's draws.
+    if (far !== this.treeFar) for (const cell of this.cells) this.move(cell, HIDDEN);
+    this.treeRange = range;
+    this.treeFar = far;
+    this.slack = -1;
+  }
+
   private templateDraw(template: Template, tinted: boolean): TemplateDraw {
     const merged = (geometry: THREE.BufferGeometry): Merged => {
       const draw: Merged = { geometry, material: this.materials[template.kind], coloured: tinted, runs: [], total: 0, mesh: null, dirty: false };
       this.merged.push(draw);
       return draw;
     };
-    return { template, coloured: tinted, merged: [merged(template.fine), template.coarse ? merged(template.coarse) : null] };
+    return {
+      template, coloured: tinted,
+      merged: [merged(template.fine), template.coarse ? merged(template.coarse) : null, template.far ? merged(template.far) : null],
+    };
   }
 
   private place(x: number, z: number) {
-    const half = SCENERY_CELL / 2;
     let slack = Infinity;
     for (const cell of this.cells) {
       const centre = Math.hypot(cell.x - x, cell.z - z);
@@ -248,9 +351,9 @@ export class Scenery {
         slack = Math.min(slack, centre - PROP_RANGE);
         continue;
       }
-      const near = Math.hypot(Math.max(Math.abs(cell.x - x) - half, 0), Math.max(Math.abs(cell.z - z) - half, 0));
-      this.move(cell, (near > TREE_LOD_RANGE ? COARSE : 0) | (near < this.shadowRange ? CAST : 0));
-      slack = Math.min(slack, PROP_RANGE - centre, Math.abs(near - TREE_LOD_RANGE), Math.abs(near - this.shadowRange));
+      const near = Math.hypot(Math.max(Math.abs(cell.x - x) - cell.half, 0), Math.max(Math.abs(cell.z - z) - cell.half, 0));
+      this.move(cell, (near > this.treeRange ? COARSE : 0) | (near < this.shadowRange ? CAST : 0));
+      slack = Math.min(slack, PROP_RANGE - centre, Math.abs(near - this.treeRange), Math.abs(near - this.shadowRange));
     }
     this.atX = x;
     this.atZ = z;
@@ -263,8 +366,8 @@ export class Scenery {
     cell.state = state;
     for (const run of cell.runs) {
       const { template, merged } = run.draw;
-      const coarse = (state & COARSE) && template.coarse ? 1 : 0;
-      const next = state === HIDDEN ? null : merged[coarse];
+      const coarse = (state & COARSE) !== 0 && !!template.coarse;
+      const next = state === HIDDEN || !run.camera ? null : merged[coarse ? (this.treeFar && merged[2] ? 2 : 1) : 0];
       if (run.caster) {
         run.caster.visible = state !== HIDDEN && (state & CAST) !== 0;
         run.caster.geometry = coarse ? template.coarse! : template.fine;

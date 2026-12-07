@@ -2728,10 +2728,16 @@ export function placeTrees(
     for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) if (realCells.has(`${cx + dx},${cz + dz}`)) return true;
     return false;
   };
+  /** OSM trees and yard candidates a surveyed tree stands in for: they keep their share of the budget, so invented canopy does not grow into it. */
+  let replaced = 0;
   for (const [id, [x, z]] of nodes) {
     const tags = nodeTags.get(id);
+    if (tags?.natural !== 'tree') continue;
     // An OSM tree within a few metres of a surveyed one is the same tree (OSM imported many).
-    if (tags?.natural !== 'tree' || nearReal(x, z)) continue;
+    if (nearReal(x, z)) {
+      replaced++;
+      continue;
+    }
     pushMapped(x, z, id, tags);
     markMapped(x, z);
   }
@@ -2840,6 +2846,7 @@ export function placeTrees(
   // walls; the cap below thins the rest evenly across the city. With the City's inventory the
   // curb trees are surveyed: a candidate near a mapped tree is that tree, so yards keep to gardens.
   const yards: Tree[] = [];
+  let yardsReplaced = 0;
   const YARD_STEP = 4; // cells: one candidate per 8 m
   for (let r = 0; r < ROWS; r += YARD_STEP) {
     for (let c = 0; c < COLS; c += YARD_STEP) {
@@ -2848,7 +2855,11 @@ export function placeTrees(
       const x = X0 + (c + (rnd() - 0.5) * YARD_STEP) * CELL;
       const z = Z0 + (r + (rnd() - 0.5) * YARD_STEP) * CELL;
       const at = Math.round((z - Z0) / CELL) * COLS + Math.round((x - X0) / CELL);
-      if (ground[at] !== GROUND_LAWN || land.paved(x, z) || (surveyed && nearMapped(x, z))) continue;
+      if (ground[at] !== GROUND_LAWN || land.paved(x, z)) continue;
+      if (surveyed && nearMapped(x, z)) {
+        yardsReplaced++;
+        continue;
+      }
       push(x, z, Math.round(x * 19 + z * 23 + 7), 0.6, undefined, 0.9 + hash01(Math.round(x + z)) * 0.35, yards);
     }
   }
@@ -2880,7 +2891,8 @@ export function placeTrees(
   };
   const keptFixed = capList(trees, FIXED_TREE_CAP);
   const keptYard = capList(yards, YARD_TREE_CAP);
-  const keptCanopy = capList(canopy, Math.max(0, MAX_TREES - keptFixed.length - keptYard.length));
-  const keptGeneral = capList(general, Math.max(0, MAX_TREES - keptFixed.length - keptYard.length - keptCanopy.length));
+  const spent = keptFixed.length + replaced + Math.min(YARD_TREE_CAP, yards.length + yardsReplaced);
+  const keptCanopy = capList(canopy, Math.max(0, MAX_TREES - spent));
+  const keptGeneral = capList(general, Math.max(0, MAX_TREES - spent - keptCanopy.length));
   return [...real, ...keptFixed, ...keptYard, ...keptCanopy, ...keptGeneral];
 }

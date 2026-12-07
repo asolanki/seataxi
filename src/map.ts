@@ -142,6 +142,9 @@ export interface WorldBudget {
   terrainLodScale: number;
   /** How far from the taxi (m) trees and street furniture still cast shadows. */
   propShadowRange: number;
+  /** Where canopy leaves its full detail (m), and whether past it the far silhouettes draw (src/scenery.ts setTreeDetail). */
+  canopyRange: number;
+  canopyFar: boolean;
 }
 
 export interface MapRuntime {
@@ -541,6 +544,7 @@ export function buildMap(
     // they scale with the tile rings (desktop 1200 / 2000 m).
     districtStore.setBudget(next.loadRadius / 2, next.unloadRadius * 0.625);
     props.setShadowRange(next.propShadowRange);
+    props.setTreeDetail(next.canopyRange, next.canopyFar);
     stream.signs.setShadowRange(next.propShadowRange);
     for (const part of far) part.setRanges?.(next.houseRange, next.blockRange, next.farLodAngle);
   };
