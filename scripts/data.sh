@@ -6,7 +6,7 @@
 # square's measured buildings, buildings/<id>.bin).
 #
 #   pnpm data:pull      download the snapshot in data/VERSION into data/cache (the squares' asset,
-#                       219 MB, only when MAP_AREAS lists squares or with `pull areas`)
+#                       200 MB, only when MAP_AREAS lists squares or with `pull areas`)
 #   pnpm data:publish   upload data/cache as a new snapshot and pin it in data/VERSION (commit that file)
 set -euo pipefail
 cd "$(dirname "$0")/.."
