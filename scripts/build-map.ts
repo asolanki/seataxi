@@ -35,7 +35,7 @@ import { existsSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { assertPinnedData, BUILD_CELL, CACHE_DIR, MAP_AREAS, OUT_DIR, type CellId } from './area.ts';
 import { buildPieces } from './lib/cellplan.ts';
-import { inRect, joinGraphs, joinLakes, joinRaster, readCellPiece, type Grid, type Overview } from './lib/join.ts';
+import { cutStreets, inRect, joinGraphs, joinLakes, joinRaster, readCellPiece, type Grid, type Overview } from './lib/join.ts';
 import {
   buildTerrain, CELL, COLS, DEPTH, LAKE_LEVEL, MeshData, pointInRing, project, rawDem, ringBounds, ringMask, ROWS, sampleGrid, SEABED, signedArea, UPLAND_LAKE_DEPTH, uplandLakes, waterHoles, waterLevelRings, WIDTH, wayRing, X0, X1, Z0, Z1, loadOsm,
   type Ring, type UplandLake,
@@ -892,6 +892,28 @@ function packTile(
   return { payload: stamped(container(header, writer)), collisionBytes, letterBytes };
 }
 
+/**
+ * A lattice square's own stretches of each road (lattice.ts `owns`): the station-to-station segments
+ * whose middle lies in its square, as runs. A road crossing into the neighbour ends at the station
+ * where the neighbour's run begins: both squares resample the whole way from its first node, so
+ * the two runs share that station exactly. The core keeps every road whole.
+ */
+function ownedRuns(roads: Road[]): Road[] {
+  if (!OWNER) return roads;
+  const out: Road[] = [];
+  for (const r of roads) {
+    let start = -1;
+    for (let i = 1; i <= r.pts.length; i++) {
+      const mine = i < r.pts.length && owns((r.pts[i - 1][0] + r.pts[i][0]) / 2, (r.pts[i - 1][1] + r.pts[i][1]) / 2);
+      if (mine && start < 0) start = i - 1;
+      if (mine || start < 0) continue;
+      out.push({ ...r, pts: r.pts.slice(start, i), heights: r.heights.slice(start, i), ...(r.walkClosed ? { walkClosed: r.walkClosed.slice(start, i) } : {}) });
+      start = -1;
+    }
+  }
+  return out;
+}
+
 /** Lattice squares built at once beside the core's own build (each about 1.3 GB at peak, the core 3 GB). */
 const PIECE_JOBS = 1;
 
@@ -1447,9 +1469,9 @@ async function main() {
   if (process.env.SIDEWALK_AUDIT) for (const line of walks.where) console.log(`closed sidewalk: ${line}`);
 
   // ---------- districts: the street network and the route graph, cut into 2 km cells ----------
-  // A lattice square's build exports only the streets it owns (by their first point; lattice.ts
-  // `owns`, always true for the core); the joined map's build joins the pieces' graphs and redoes this.
-  const ownStreets = exportStreets(roads.filter((r) => !r.pts.length || owns(r.pts[0][0], r.pts[0][1])));
+  // A lattice square's build exports only the stretches of streets in its square (ownedRuns; the
+  // core exports every street whole); the joined map's build joins the pieces' streets and graphs.
+  const ownStreets = exportStreets(ownedRuns(roads));
   const coreStreets = region ? mergeStreets(ownStreets, region.streets) : ownStreets;
   // A joined map's streets, signal poles and route graph: each piece's own, the core's outside the
   // squares (a street by its first point), the graphs joined across the piece lines (join.ts).
@@ -1460,23 +1482,23 @@ async function main() {
   if (cellPieces.length) {
     const coreOwns = (x: number, z: number) => !cellAt(x, z);
     const names = [...coreStreets.names];
-    const roadsOut = coreStreets.roads.filter((r) => !r.p.length || coreOwns(r.p[0], r.p[1]));
+    const roadsOut = cutStreets(coreStreets.roads, coreOwns);
     mapSignals = signals.filter((p) => coreOwns(p.x, p.z));
     for (const p of cellPieces) {
       const offset = names.length;
       names.push(...p.join.streets.names);
-      for (const r of p.join.streets.roads) if (!r.p.length || inRect(p.owner, r.p[0], r.p[1])) roadsOut.push(r.n < 0 ? r : { ...r, n: r.n + offset });
+      for (const r of p.join.streets.roads) roadsOut.push(r.n < 0 ? r : { ...r, n: r.n + offset });
       for (const [x, z] of p.join.signals) if (inRect(p.owner, x, z)) mapSignals.push({ x, z });
     }
     streets = { names, roads: roadsOut };
     const joined = joinGraphs([
       { owns: coreOwns, graph: routes.graph, places: routes.places },
       ...cellPieces.map((p) => ({ owns: (x: number, z: number) => inRect(p.owner, x, z), graph: p.join.graph, places: p.join.places })),
-    ], spawn);
+    ], spawn, (x, z) => !!cellAt(x, z) || (x >= X0 && x <= X1 && z >= Z0 && z <= Z1));
     ({ graph, places } = joined);
     const a = joined.audit;
     console.log(
-      `areas: route graph ${a.kept}/${a.nodes} nodes reachable, ${a.edges} edges (${a.crossing} cross a piece line, ${a.snapped} landed by position, ` +
+      `areas: route graph ${a.kept}/${a.nodes} nodes reachable, ${a.edges} edges (${a.crossing} cross a piece line, ${a.snapped} landed by position, ${a.offMap} off the map's open edges, ` +
         `${a.unresolved.length} unresolved${a.unresolved.length ? ` at ${a.unresolved.slice(0, 8).join(' ')}` : ''}); ${places.length} places (${a.movedPlaces} moved onto the joined graph, ${a.lostPlaces} lost)`,
     );
   }
