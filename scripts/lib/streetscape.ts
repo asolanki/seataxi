@@ -104,10 +104,22 @@ class Curbs {
   }
 }
 
-/** How far inside a roadway's edge (m) an item may stand before it counts as in the lane (scripts/check/world-props.ts LANE_LIMITS less a margin). */
-const LANE_DEPTH = 0.3;
+/**
+ * How far inside a roadway's edge (m) an item may stand before it counts as in the lane: negative,
+ * outside it. world:check flags 0.5 m inside the shipped centreline, which the export simplifies
+ * within 0.75 m (streets.ts exportStreets), so the guard keeps that much clear of our own edge.
+ */
+const LANE_DEPTH = -0.3;
 /** An item at a roadway's level: its foot within this of the road surface (world-props.ts LEVEL). */
 const ROAD_LEVEL = 1.5;
+/** The shipped surface height is the route graph's, interpolated between its nodes: allow this much more (m). */
+const LEVEL_SLACK = 1;
+/** A deck's structure under its road surface (city.ts DECK_DEPTH): an item standing under a deck must clear it. */
+const DECK_DEPTH = 2.5;
+/** How tall an item stands (m): a pedestrian lantern is the tallest kit but the cobra head (src/streetprops.ts). */
+const ITEM_TALL = 4.7;
+/** A cobra head's pole and arm (src/scenerykit.ts Group.Lamp). */
+const COBRA_TALL = 9;
 
 /**
  * Every roadway, decks included, with its surface height: Curbs pushes items off the ground-level
@@ -123,7 +135,7 @@ class Roadways {
 
   constructor(roads: Roadway[], private readonly terrain: Float32Array) {
     for (const road of roads) {
-      const pad = road.width / 2;
+      const pad = road.width / 2 - LANE_DEPTH;
       for (let i = 1; i < road.pts.length; i++) {
         const [ax, az] = road.pts[i - 1];
         const [bx, bz] = road.pts[i];
@@ -139,8 +151,12 @@ class Roadways {
     }
   }
 
-  /** Whether (x, y, z) stands more than LANE_DEPTH inside some roadway at that roadway's level. */
-  inLane(x: number, y: number, z: number): boolean {
+  /**
+   * Whether an item `tall` m high at (x, y, z) stands more than LANE_DEPTH inside some roadway whose
+   * surface is at its level or over it lower than its top plus the deck's structure (it would stand
+   * in the lanes, or through the deck).
+   */
+  inLane(x: number, y: number, z: number, tall = ITEM_TALL): boolean {
     for (const id of this.cells.get(`${Math.floor(x / 16)},${Math.floor(z / 16)}`) ?? []) {
       const { road, i } = this.segs[id];
       const [ax, az] = road.pts[i - 1];
@@ -151,7 +167,7 @@ class Roadways {
       const h = road.heights.length === road.pts.length
         ? road.heights[i - 1] + (road.heights[i] - road.heights[i - 1]) * t
         : sampleGrid(this.terrain, x, z);
-      if (Math.abs(h - y) <= ROAD_LEVEL) return true;
+      if (h - y >= -(ROAD_LEVEL + LEVEL_SLACK) && h - y <= tall + DECK_DEPTH) return true;
     }
     return false;
   }
@@ -193,7 +209,7 @@ export function buildStreetscape(input: StreetscapeInput): Streetscape {
    * `face` is the yaw that points the kit's front (+z) at the street. Null when no spot clears
    * every roadway (decks included) and building.
    */
-  const spot = (x: number, z: number, setback: number) => {
+  const spot = (x: number, z: number, setback: number, tall = ITEM_TALL) => {
     const n = curbs.nearest(x, z);
     let px = x, pz = z;
     let face = 0, along = 0;
@@ -210,7 +226,7 @@ export function buildStreetscape(input: StreetscapeInput): Streetscape {
     const clear = Math.min(setback, 0.4) - 0.05;
     if ((after && after.d < clear) || index.clearance(px, pz, -1) < clear || inBuilding(px, pz)) return null;
     const y = sampleGrid(terrain, px, pz);
-    if (roadways.inLane(px, y, pz)) return null;
+    if (roadways.inLane(px, y, pz, tall)) return null;
     return { x: px, z: pz, y, face, along, deep: !n || n.d > DEEP };
   };
   const props: number[] = [];
@@ -285,7 +301,7 @@ export function buildStreetscape(input: StreetscapeInput): Streetscape {
   for (const row of data.city.lights) {
     const ft = Number(row.a.HEIGHT) || 0;
     const ped = ft > 0 ? ft < PED_LIGHT_FT : crowded(row.x, row.z);
-    const at = spot(row.x, row.z, CURB_SETBACK.post);
+    const at = spot(row.x, row.z, CURB_SETBACK.post, ped ? ITEM_TALL : COBRA_TALL);
     if (!at) continue;
     take('lights', at.x, at.z);
     if (ped) put('lights', StreetProp.PedLamp, at.x, at.z, at.y, at.face, lanternStyle(at.x, at.z), 'pedestrian');

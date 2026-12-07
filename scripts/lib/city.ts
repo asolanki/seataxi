@@ -2502,7 +2502,7 @@ const BRIDGE_BUCKET = 32;
 const DECK_BUCKET = 8;
 /** A deck's structure below its road surface (slab and girders, m): a canopy must stay under this. */
 const DECK_DEPTH = 2.5;
-/** Off the trunk, a surface lower than this over the foot is a barrier, curb or wall top beside the tree, not a deck over it. */
+/** Off the crown's core, a surface lower than this over the foot is a barrier, curb or wall top beside the tree, not a deck over it. */
 const DECK_HEADROOM = 2.5;
 
 /**
@@ -2610,13 +2610,12 @@ function deckMeshOverhead(decks: MeshData) {
     }
     return best;
   };
-  /** Crown samples (fractions of its radius): the trunk, world-props.ts's core cross, and a ring further out. */
+  /** Crown samples (fractions of its radius): world-props.ts's core cross, where any surface above the crown's bottom counts as there, then a ring further out, where only one above DECK_HEADROOM is a deck. */
   const SAMPLES = [[0.35, 0], [-0.35, 0], [0, 0.35], [0, -0.35], ...[0, 1, 2, 3, 4, 5, 6, 7].map((k) => [Math.cos((k * Math.PI) / 4) * 0.7, Math.sin((k * Math.PI) / 4) * 0.7])];
   return (x: number, z: number, y: number, canopy: { r: number; base: number; top: number }): boolean => {
     const ceiling = y + canopy.top + DECK_DEPTH;
     if (lowest(x, z, y + 0.5) < ceiling) return true;
-    const floor = y + Math.max(canopy.base + 0.5, DECK_HEADROOM);
-    return SAMPLES.some(([dx, dz]) => lowest(x + dx * canopy.r, z + dz * canopy.r, floor) < ceiling);
+    return SAMPLES.some(([dx, dz], k) => lowest(x + dx * canopy.r, z + dz * canopy.r, y + (k < 4 ? canopy.base + 0.5 : Math.max(canopy.base + 0.5, DECK_HEADROOM))) < ceiling);
   };
 }
 
