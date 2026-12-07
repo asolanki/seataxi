@@ -1067,7 +1067,7 @@ const TUNNEL_LAMP = new THREE.Color('#ffc679');
 const TUNNEL_STEP = 2;
 const TUNNEL_LAMP_SPACING = 7;
 const TUNNEL_LAMP_ROW = 7;
-/** Tunnel walls and bare portal pieces reach this far below the road and ground at their foot. */
+/** Tunnel walls reach this far below the road and the ground at their foot. */
 const TUNNEL_WALL_SINK = 3;
 /** Walls reach this far below the lowest ground under the footprint (coarse terrain LODs sag). */
 const GROUND_SINK = 1.5;
@@ -1800,9 +1800,7 @@ function extrude(
           mesh.vert(qx, yb, qz, colour, u1, yb - street, style.seed, kind), mesh.vert(px, yb, pz, colour, u0, yb - street, style.seed, kind),
         );
         const cut = c0 ? THREE.MathUtils.clamp(s.ceiling, y0, eaves) : y0;
-        // A bare stretch is its own wall piece: its foot goes a little deeper than the wall's, so the
-        // piece never stands on a sag the longer wall spanned.
-        if (cut > y0) band(y0 === bottom ? y0 - TUNNEL_WALL_SINK : y0, cut, PORTAL_CONCRETE, facadeW(Facade.Parapet, 0));
+        if (cut > y0) band(y0, cut, PORTAL_CONCRETE, facadeW(Facade.Parapet, 0));
         if (eaves > cut) band(cut, eaves, style.wall, w);
         k0 = k;
         y0 = y;
