@@ -1270,6 +1270,8 @@ export const DRIVER_COSTS = {
   CLEANING_COMFORT: 45,
   /** Body work, $ per m/s of crash impact. */
   DAMAGE_PER_IMPACT: 3,
+  /** A tow out of the bay or a lake, with the water-ingress inspection: $, on the damage bill. */
+  TOW_FEE: 60,
   /**
    * Licence strikes: each time someone has to jump clear of a taxi that would have hit them in a
    * crosswalk or on a sidewalk or plaza. Each strike in a shift costs the next amount here, taken

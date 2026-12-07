@@ -216,14 +216,52 @@ export function frontageHosts(outlines: HostOutline[], parts: HostOutline[]): Ho
   return [...outlines, ...standalone];
 }
 
-/** Named street centrelines from OSM (any highway with a name, pedestrian streets like Post Alley too; sidewalks and paths aside). */
+/**
+ * Named street centrelines from OSM (any highway with a name, pedestrian streets like Post Alley too),
+ * and named promenades: a footway with a name of its own that is not a sidewalk or crossing (the
+ * Waterfront Trail along the Alaskan Way piers), so a building that fronts only the promenade still
+ * finds its street face. Paths, cycleways and steps stay out.
+ */
 export function namedStreets(osm: OsmData): NamedStreet[] {
   const out: NamedStreet[] = [];
   for (const w of osm.ways) {
     const hw = w.tags.highway;
-    if (!hw || !w.tags.name || /^(footway|path|cycleway|steps|corridor|platform|bridleway|construction|proposed)$/.test(hw)) continue;
+    if (!hw || !w.tags.name || /^(path|cycleway|steps|corridor|platform|bridleway|construction|proposed)$/.test(hw)) continue;
+    if (hw === 'footway' && /^(sidewalk|crossing|traffic_island|access_aisle)$/.test(w.tags.footway ?? '')) continue;
     const pts = w.nodes.map((id) => osm.nodes.get(id)).filter((p): p is [number, number] => !!p);
     if (pts.length > 1) out.push({ name: w.tags.name, pts });
+  }
+  return out;
+}
+
+/**
+ * The named streets as the map build records them for world:check (public/map/named-streets.bin),
+ * which tests storefront lettering against the streets the matcher fronted: the street count and
+ * each street's point count (Uint32), then every point's x, z (Float32). Names are left out.
+ */
+export function packNamedStreets(streets: NamedStreet[]): Uint8Array {
+  const points = streets.reduce((n, s) => n + s.pts.length, 0);
+  const counts = new Uint32Array(1 + streets.length + points * 2);
+  const coords = new Float32Array(counts.buffer, (1 + streets.length) * 4);
+  counts[0] = streets.length;
+  let o = 0;
+  streets.forEach((s, i) => {
+    counts[1 + i] = s.pts.length;
+    for (const [x, z] of s.pts) { coords[o++] = x; coords[o++] = z; }
+  });
+  return new Uint8Array(counts.buffer);
+}
+
+/** packNamedStreets' streets back, each as its x, z pairs. */
+export function unpackNamedStreets(buffer: ArrayBuffer): Float64Array[] {
+  const n = new Uint32Array(buffer, 0, 1)[0];
+  const counts = new Uint32Array(buffer, 4, n);
+  const coords = new Float32Array(buffer, (1 + n) * 4);
+  const out: Float64Array[] = [];
+  let o = 0;
+  for (const c of counts) {
+    out.push(Float64Array.from(coords.subarray(o, o + c * 2)));
+    o += c * 2;
   }
   return out;
 }

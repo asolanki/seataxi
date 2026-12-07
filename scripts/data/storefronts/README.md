@@ -30,7 +30,10 @@ building carrying its own address within 40 m (points drawn out in the street). 
 also tagged a building and stands in no outline (King County's `building=retail` + `building:part=yes`
 blocks, like the Harvard Market under the Broadway QFC) hosts too. Its frontage is that building's wall
 run facing its `addr:street` squarely (within ~32°), or, when no wall does, at a diagonal street's angle
-(within ~49°: grid-aligned blocks on Olive Way and Madison). Doors on one run sit at least 3.5 m apart
+(within ~49°: grid-aligned blocks on Olive Way and Madison). A building with no wall on its own street
+takes the nearest named street it does face, named pedestrian streets and promenades included (a named
+footway that is not a sidewalk or crossing: the Alaskan Way piers front the Waterfront Trail, ~40 m from
+Alaskan Way itself). Doors on one run sit at least 3.5 m apart
 where the run has room (points bunched deep inside a mall block spread along its street face). Canopies
 (`building=roof`/`carport`: the Market's sidewalk roofs, gas-station canopies) host a business only when no
 building holds its point, and never hide a wall from the street. Fix a single odd case with the record's

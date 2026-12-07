@@ -50,7 +50,7 @@ const AIR_PATH_LIMIT = 0.42;
 const AIR_RATE_GAIN = 7;
 /** The last stretch before touchdown blends the target attitude onto the landing surface. */
 const AIR_LAND_BLEND = 0.38; // s of predicted fall
-const MASS = 1200;
+export const MASS = 1200;
 /** Collision box half extents (m): x across, y up, z along. */
 export const HALF = new THREE.Vector3(0.95, 0.5, 2.15);
 const COM_DROP = 0.35;
@@ -61,10 +61,10 @@ const INERTIA = new THREE.Vector3(
   (MASS / 3) * (HALF.x ** 2 + HALF.y ** 2),
 );
 const WHEEL_RADIUS = 0.38;
-const SUSPENSION_REST = 0.45;
-const RAY_LENGTH = SUSPENSION_REST + WHEEL_RADIUS;
-const SPRING = 32000;
-const DAMPER = 3200;
+export const SUSPENSION_REST = 0.45;
+export const RAY_LENGTH = SUSPENSION_REST + WHEEL_RADIUS;
+export const SPRING = 32000;
+export const DAMPER = 3200;
 
 /**
  * Single-speed EV drivetrain. Full motor torque from a standstill up to BASE_SPEED (an instant,
@@ -99,7 +99,7 @@ const GRIP_DRIFT = 0.3;
 /** How far contact forces are lifted from the tire toward the COM (1 = no roll torque). */
 const ANTI_ROLL = 0.75;
 
-const WHEELBASE = 2.7;
+export const WHEELBASE = 2.7;
 /** Steering is capped so a full-lock turn never asks for more sideways accel than this (m/s²). */
 const MAX_TURN_ACCEL = 32;
 const MAX_STEER = 0.6; // rad
@@ -199,8 +199,8 @@ const AIR_LAND_FOLLOW = 8;
 const LANDING_DAMP_TIME = 0.22;
 const LANDING_DAMP = 2.6;
 /** Bump stop: the last part of the suspension travel stiffens so a big landing does not bottom out. */
-const BUMP_STOP = 0.72; // share of travel where it starts
-const BUMP_STOP_RATE = 9; // × SPRING over the stop
+export const BUMP_STOP = 0.72; // share of travel where it starts
+export const BUMP_STOP_RATE = 9; // × SPRING over the stop
 /** Rear wheels free-rev in the air under throttle (m/s of tread speed above the road speed). */
 const FREE_REV = 26;
 
@@ -1129,6 +1129,14 @@ export class Car {
 
     this.stuckTimer = !upright && this.speed < 2 ? this.stuckTimer + dt : 0;
     if (this.stuckTimer > STUCK_RESET_TIME) this.respawn();
+  }
+
+  /** Set the taxi down at (x, y, z) heading `yaw`, at rest; it becomes the safe spot a later respawn returns to. */
+  placeAt(x: number, y: number, z: number, yaw: number) {
+    this.safe.position.set(x, y, z);
+    this.safe.yaw = yaw;
+    this.safeTimer = 0;
+    this.respawn();
   }
 
   private respawn() {

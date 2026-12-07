@@ -48,13 +48,14 @@ import { buildRoutes, poiSigns } from './lib/routes.ts';
 import { buildParks } from './lib/parks.ts';
 import { Prop } from './lib/parktypes.ts';
 import { buildHouseboats, buildSeawall, isFloatingStructure, PROMENADE } from './lib/waterfront.ts';
+import { waterTable, type WaterTable } from './lib/watertable.ts';
 import { buildFarField, FAR_CACHE_FILES, type FarBlock, type FarLayer } from './lib/farfield.ts';
 import { buildRegion, REG_X0, REG_X1, REG_Z0, REG_Z1, type RegionBuild } from './lib/highways.ts';
 import { buildVectorChunks, type VectorField, type VectorMapInput } from './lib/mapvector.ts';
 import { buildSignAtlas, type SignAtlas } from './lib/signatlas.ts';
 import { buildGlyphAtlas } from './lib/glyphatlas.ts';
 import { drawStorefronts, loadZones, lookCredit, matchOverrides, packRuns, pageArt, wallColoursOf, type ArtPage, type LetterRun } from './lib/storefrontkit.ts';
-import { collectBusinesses, frontageHosts, matchFrontages, namedStreets } from './lib/storefronts.ts';
+import { collectBusinesses, frontageHosts, matchFrontages, namedStreets, packNamedStreets } from './lib/storefronts.ts';
 import { placeSitters } from './lib/sitters.ts';
 import { buildStadiums, onStadiumSite, type StadiumBuild } from './lib/stadiums.ts';
 import { meshEncoderReady, packMeshLayer, type SectionSink } from './lib/meshpack.ts';
@@ -304,6 +305,11 @@ interface TileHeader {
   props?: Record<string, unknown>;
   /** Crop cells cut out of the chunk and its collider (the region's I-90 tunnel mouths). */
   holes?: number[];
+  /**
+   * Where water stands over the ground (watertable.ts), one byte per 2 m cell over the crop: 0 dry,
+   * else 1 + the index in `levels` of its surface (m). Only tiles with water carry it.
+   */
+  water?: Section & { cols: number; rows: number; x0: number; z0: number; levels: number[] };
   /**
    * With holes, the tile's ground collision mesh in place of a heightfield (which cannot leave a
    * cell out): COLLISION_WORDS Int32 per trimesh collider, like `collision`.
@@ -750,6 +756,7 @@ function packTile(
   runs: LetterRun[] | undefined,
   art: ArtPage | undefined,
   scenery: SceneryCell[] | undefined,
+  water: WaterTable,
 ): { payload: Buffer; collisionBytes: number; letterBytes: number } {
   const writer = new BinWriter();
   const header: TileHeader = { id, x: i * TILE, z: j * TILE, layers: {} };
@@ -821,6 +828,15 @@ function packTile(
       bits.set(footprints.subarray((r0 + r) * COLS + c0, (r0 + r) * COLS + c0 + cols), r * cols);
     }
     header.footprints = { ...writer.add('footprints', packBits(bits, 1)), cols, rows, x0: crop.x, z0: crop.z };
+    // The water sensor's crop, on the ground class's cells.
+    const wet = new Uint8Array(cols * rows);
+    let any = false;
+    for (let r = 0; r < rows; r++) {
+      const row = water.cells.subarray((r0 + r) * COLS + c0, (r0 + r) * COLS + c0 + cols);
+      wet.set(row, r * cols);
+      any ||= row.some((v) => v > 0);
+    }
+    if (any) header.water = { ...writer.add('water', wet), cols, rows, x0: crop.x, z0: crop.z, levels: water.levels };
     // Cells cut out under the region's I-90 tunnel mouths (i90cut.ts), indexed over the crop's
     // (cols - 1) x (rows - 1) cells: the runtime leaves them out of the chunk, and its ground
     // collides as the mesh built here instead of a heightfield.
@@ -1046,7 +1062,8 @@ async function main() {
   const looks = loadZones();
   if (looks.problems.length) throw new Error(`scripts/data/storefronts/:\n  ${looks.problems.join('\n  ')}`);
   const businesses = collectBusinesses(osm, looks.zones);
-  const fronts = matchFrontages(businesses, frontageHosts(outlines, parts), namedStreets(osm), matchOverrides(looks.records));
+  const shopStreets = namedStreets(osm);
+  const fronts = matchFrontages(businesses, frontageHosts(outlines, parts), shopStreets, matchOverrides(looks.records));
   // Named shops from the POI passes: their buildings get shopfronts and painted signs, unless the
   // business now has its own frontage.
   const shopSigns = poiSigns(osm).filter((s) => !fronts.frontages.some((f) => Math.hypot(f.business.x - s.x, f.business.z - s.z) < 3));
@@ -1476,11 +1493,16 @@ async function main() {
   let letterRaw = 0;
   let letterGz = 0;
   let artGz = 0;
+  const allLakes = [...lakes, ...(region?.lakes ?? [])];
+  // The water sensor's marks (watertable.ts): the bay wherever the ground is under sea level, the
+  // lake-level water in its rings (Lake Union, Portage Bay, the ship canal and the region's lakes).
+  const water = waterTable(terrain, [{ level: MAP_WATER_LEVEL, rings: [] }, { level: LAKE_LEVEL, rings: allLakes }]);
+  console.log(`water table: ${water.cells.reduce((n, v) => n + (v ? 1 : 0), 0)} wet 2 m cells at ${water.levels.join(', ')} m`);
   for (const [i, j] of cellsSorted) {
     const id = `x${i}z${j}`;
     const runs = tileRuns.get(`${i},${j}`);
     const art = artPages.get(`${i},${j}`);
-    const { payload, collisionBytes, letterBytes } = packTile(id, i, j, layerPacks, corePieces.get(`${i},${j}`), streetField, heights, { y0, yScale }, ground, footprintCells, i90?.holes ?? null, tileProps.get(`${i},${j}`), runs, art, scenery.get(`${i},${j}`));
+    const { payload, collisionBytes, letterBytes } = packTile(id, i, j, layerPacks, corePieces.get(`${i},${j}`), streetField, heights, { y0, yScale }, ground, footprintCells, i90?.holes ?? null, tileProps.get(`${i},${j}`), runs, art, scenery.get(`${i},${j}`), water);
     tileCollisionBytes += collisionBytes;
     if (runs || art) {
       // What lettering and traced art cost this tile on the wire, gzipped on their own.
@@ -1509,7 +1531,7 @@ async function main() {
 
   // Lake Union and Portage Bay from the core, then Lake Washington, the ship canal and the cut,
   // packed into map.bin as integers.
-  const lakeRings = packLakes([...lakes, ...(region?.lakes ?? [])], core);
+  const lakeRings = packLakes(allLakes, core);
   const coreBytes = core.buffer();
   const farBytes = farBin.buffer();
   const regionBytes = regionBin.buffer();
@@ -1618,6 +1640,10 @@ async function main() {
   console.log(`sign atlases: ${signAtlases.size} districts, ${(signGz / 1e6).toFixed(2)} MB gzip total (largest ${(signMax / 1e3).toFixed(0)} KB), ${new Set(signs.flatMap((s) => s.blades.map((b) => b.text))).size} distinct blade texts`);
   await writeFile(new URL('glyphs.bin', OUT_DIR), glyphAtlas.bytes);
   await writeFile(new URL('glyphs.bin.gz', OUT_DIR), glyphAtlas.gzip);
+  // The streets the storefront matcher fronts buildings on, for world:check's letters-off-street; the game never loads it.
+  const namedBytes = packNamedStreets(shopStreets);
+  await writeFile(new URL('named-streets.bin', OUT_DIR), namedBytes);
+  await writeFile(new URL('named-streets.bin.gz', OUT_DIR), gzipSync(namedBytes, { level: 9 }));
 
   const mb = (n: number) => (n / 1e6).toFixed(2);
   const kb = (n: number) => (n / 1e3).toFixed(1);

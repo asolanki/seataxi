@@ -505,6 +505,38 @@ export class Router {
   }
 
   /**
+   * The nodes one hop from `id` either way over what is loaded: out of it (neighbours) and into it,
+   * so a one-way street's way in counts too. Empty when `id` is not resident.
+   */
+  linked(id: number): number[] {
+    const out = this.neighbours(id);
+    if (!this.node(id)) return out;
+    if (id < this.transit) {
+      for (let a = 0; a < this.transit; a++) {
+        for (let k = this.crossStart[a]; k < this.crossStart[a + 1]; k++) if (this.crossNext[k] === id) out.push(a);
+      }
+    }
+    const d = id < this.transit ? this.loaded.get(this.backbone.district[id]) : this.localOf(id);
+    if (d) {
+      const members = this.backbone.cliques[d.district].members;
+      const slots = d.start.length - 1;
+      for (let s = 0; s < slots; s++) {
+        for (let k = d.start[s]; k < d.start[s + 1]; k++) if (d.next[k] === id) out.push(s < d.count ? d.first + s : members[s - d.count]);
+      }
+    }
+    return out;
+  }
+
+  /** Every resident node (transit nodes, then each loaded district's) with its position and typical speed (m/s). */
+  forEachResident(visit: (id: number, x: number, y: number, z: number, speed: number) => void) {
+    const { pos, speed } = this.backbone;
+    for (let i = 0; i < this.transit; i++) visit(i, pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2], speed[i] / 2);
+    for (const d of this.order) {
+      for (let i = 0; i < d.count; i++) visit(d.first + i, d.pos[i * 3], d.pos[i * 3 + 1], d.pos[i * 3 + 2], d.speed[i] / 2);
+    }
+  }
+
+  /**
    * The cheapest route from `from` to `to` over what is loaded (jumps across the rest), `from`
    * first. Empty when either end is not resident or no route exists. Shared: never mutate it.
    */

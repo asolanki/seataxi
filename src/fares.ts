@@ -106,6 +106,15 @@ const INCIDENT_LINES: Record<'crosswalk' | 'walk', string[]> = {
     'Is that a Seattle thing or a you thing?',
   ],
 };
+/** Comfort a rider loses riding into the water and back out on a hook. */
+const TOW_COMFORT = 30;
+/** What a rider says on the tow truck's hook. */
+const TOW_LINES = [
+  'I asked for a taxi. Not a ferry.',
+  'I have lived in Seattle nine years. My socks have never been this wet.',
+  'Is this the scenic route?',
+  "I'm leaving a review. A wet one.",
+];
 /** How the notices and the money feed say where it happened. */
 export const FOOTING_TEXT: Record<Footing, string> = {
   crosswalk: 'in a crosswalk', jaywalk: 'mid-block', kerb: 'stepping off the kerb', sidewalk: 'on the sidewalk', plaza: 'on a pedestrian street', road: 'in the roadway',
@@ -503,6 +512,26 @@ export class FareGame {
     if (this.phase === 'dropoff' && lostStreak > 1 && this.scenario.temperament.stuntComfort > 0) this.speak(`Booo. You had a ×${lostStreak} going.`);
     this.chatCooldown = 4;
     return damage;
+  }
+
+  /**
+   * The taxi went into the water (`water`: 'bay' or 'lake') and was towed out to the nearest
+   * street. The tow and the water-ingress inspection go on the shift's damage bill; the route
+   * starts over from where the truck left you. Returns the fee.
+   */
+  tow(water: 'bay' | 'lake'): number {
+    this.dwell = 0; this.from = -1; this.routeTimer = 0;
+    if (this.phase !== 'pickup' && this.phase !== 'dropoff') return 0;
+    const fee = DRIVER_COSTS.TOW_FEE;
+    this.damage += fee;
+    const before = (0.2 + this.chatter() * 0.5).toFixed(1);
+    this.notify(`Autopilot disengaged ${before} s before the ${water === 'bay' ? 'bay' : 'lake'}. Tow and water-ingress inspection: $${fee}, billed at the end of your shift. The taxi is not rated for marine use.`, 'alert');
+    if (this.phase === 'dropoff') {
+      this.comfort = Math.max(0, this.comfort - TOW_COMFORT);
+      this.say(TOW_LINES);
+    }
+    this.chatCooldown = 5;
+    return fee;
   }
 
   /**

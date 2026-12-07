@@ -7,7 +7,7 @@ import * as THREE from 'three';
 import { AREA } from '../area.ts';
 import { CELL, COLS, hash01, LAKE_LEVEL, MeshData, mulberry32, pointInRing, project, relationRings, ROWS, sampleGrid, type OsmData, type Ring, type Tags, signedArea, SEABED, smoothstep, wayRing, X0, Z0 } from './mapdata.ts';
 import { DECK_FASCIA, type Road } from './streets.ts';
-import { PROMENADE } from './waterfront.ts';
+import { centralWaterfront, PROMENADE } from './waterfront.ts';
 import { fremontTroll, streetEdges, type TrollSite } from './troll.ts';
 
 const STEEL = new THREE.Color('#dde1e4');
@@ -725,17 +725,30 @@ function monorail(mesh: MeshData, lines: [number, number][][], terrain: Float32A
 
 // ---------- piers ----------
 const PILE_SPACING = 4;
-function piers(mesh: MeshData, piers: { ring: Ring; tags: Tags }[], terrain: Float32Array) {
+/** A fixed pier's guardrail on its edges over the water: posts this far apart (m), a timber bull rail at the deck edge, two steel rails. */
+const RAIL_POST = 2.5;
+const BULL_RAIL = { inner: 0.4, outer: 0.05, height: 0.25 };
+const RAIL_HEIGHTS = [0.55, 1.05];
+const RAIL_SIZE = 0.07;
+const POST_SIZE = 0.1;
+/** The rail's line, in from the deck edge (m): on the bull rail. */
+const RAIL_INSET = 0.22;
+function piers(mesh: MeshData, piers: { ring: Ring; tags: Tags }[], terrain: Float32Array, canStand: (x: number, z: number) => boolean): number {
   const deck = new THREE.Color('#a39b8d');
   const edge = new THREE.Color('#6e675c');
   const pile = new THREE.Color('#4a4038');
+  const timber = new THREE.Color('#6b5a48');
+  const steel = new THREE.Color('#3f4b4f');
+  const decks = piers.filter(({ ring }) => ring.length >= 3).map(({ ring }) => ring);
+  let railed = 0;
   for (const { ring, tags } of piers) {
     // Fixed piers meet the promenade at street level; floating docks ride just above the water.
     const floating = tags.floating === 'yes';
     const deckY = floating ? 1.5 : PROMENADE + 0.15;
     const footY = floating ? 0.3 : -2;
     const closed = ring.length >= 3 && Math.abs(signedArea(ring)) > 120;
-    const edges: [number, number, number, number][] = [];
+    // Each edge with the unit normal pointing off the deck.
+    const edges: [number, number, number, number, number, number][] = [];
     if (closed) {
       const contour = (signedArea(ring) < 0 ? ring : ring.slice().reverse()).map(([x, z]) => new THREE.Vector2(x, z));
       const base = contour.map((p) => mesh.vert(p.x, deckY, p.y, deck));
@@ -748,7 +761,10 @@ function piers(mesh: MeshData, piers: { ring: Ring; tags: Tags }[], terrain: Flo
       for (let i = 0; i < contour.length; i++) {
         const p = contour[i];
         const q = contour[(i + 1) % contour.length];
-        edges.push([p.x, p.y, q.x, q.y]);
+        const len = Math.hypot(q.x - p.x, q.y - p.y) || 1;
+        let nx = -(q.y - p.y) / len, nz = (q.x - p.x) / len;
+        if (pointInRing((p.x + q.x) / 2 + nx * 0.3, (p.y + q.y) / 2 + nz * 0.3, ring)) { nx = -nx; nz = -nz; }
+        edges.push([p.x, p.y, q.x, q.y, nx, nz]);
       }
     } else {
       // Open way: a deck strip along the pier's centerline.
@@ -758,25 +774,31 @@ function piers(mesh: MeshData, piers: { ring: Ring; tags: Tags }[], terrain: Flo
         const [ax, az] = pts[i - 1];
         const [bx, bz] = pts[i];
         const len = Math.hypot(bx - ax, bz - az) || 1;
-        const nx = (-(bz - az) / len) * half;
-        const nz = ((bx - ax) / len) * half;
+        const ux = -(bz - az) / len, uz = (bx - ax) / len;
+        const nx = ux * half, nz = uz * half;
         mesh.quad(
           mesh.vert(ax + nx, deckY, az + nz, deck), mesh.vert(bx + nx, deckY, bz + nz, deck),
           mesh.vert(bx - nx, deckY, bz - nz, deck), mesh.vert(ax - nx, deckY, az - nz, deck),
         );
-        edges.push([ax + nx, az + nz, bx + nx, bz + nz], [bx - nx, bz - nz, ax - nx, az - nz]);
+        edges.push([ax + nx, az + nz, bx + nx, bz + nz, ux, uz], [bx - nx, bz - nz, ax - nx, az - nz, -ux, -uz]);
       }
     }
+    // A fixed pier on the central waterfront keeps a guardrail where its edge stands over the bay,
+    // as Seattle's public piers and Colman Dock do: not where it meets land or another pier's deck,
+    // and not across a road running off it (a ferry slip's apron).
+    const rails = !floating && tags.man_made === 'pier' && centralWaterfront(ring[0][0], ring[0][1]);
     // Fascia under the deck edge, and timber piles along it where the edge stands over water.
-    for (const [ax, az, bx, bz] of edges) {
+    for (const [ax, az, bx, bz, nx, nz] of edges) {
       // Edges resting on the promenade have no fascia: it would poke out of the paving.
       if (sampleGrid(terrain, (ax + bx) / 2, (az + bz) / 2) > deckY - 1) continue;
       mesh.quad(
         mesh.vert(ax, deckY, az, edge), mesh.vert(bx, deckY, bz, edge),
         mesh.vert(bx, deckY - 0.7, bz, edge), mesh.vert(ax, deckY - 0.7, az, edge),
       );
-      if (floating) continue;
       const len = Math.hypot(bx - ax, bz - az);
+      if (rails) railed += pierRail(mesh, ax, az, bx, bz, nx, nz, deckY, (x, z) =>
+        sampleGrid(terrain, x + nx, z + nz) < deckY - 1 && canStand(x, z) && !decks.some((r) => r !== ring && pointInRing(x + nx * 0.75, z + nz * 0.75, r)), timber, steel);
+      if (floating) continue;
       for (let d = PILE_SPACING / 2; d < len; d += PILE_SPACING) {
         const px = ax + ((bx - ax) * d) / len, pz = az + ((bz - az) * d) / len;
         if (sampleGrid(terrain, px, pz) > 0.5) continue;
@@ -784,6 +806,53 @@ function piers(mesh: MeshData, piers: { ring: Ring; tags: Tags }[], terrain: Flo
       }
     }
   }
+  return railed;
+}
+
+/**
+ * The guardrail along one deck edge a→b (`n` off the deck): stations every RAIL_POST where `open`
+ * says the edge drops to water, a post at each, and between neighbouring stations the bull rail and
+ * the steel rails. It all collides. Returns the meters railed.
+ */
+function pierRail(mesh: MeshData, ax: number, az: number, bx: number, bz: number, nx: number, nz: number, deckY: number,
+  open: (x: number, z: number) => boolean, timber: THREE.Color, steel: THREE.Color): number {
+  const len = Math.hypot(bx - ax, bz - az);
+  const n = Math.max(1, Math.round(len / RAIL_POST));
+  const ex = (bx - ax) / len, ez = (bz - az) / len;
+  const at = (s: number, off: number): [number, number] => [ax + ex * s - nx * off, az + ez * s - nz * off];
+  const keep: boolean[] = [];
+  for (let k = 0; k <= n; k++) keep.push(open(...at((len * k) / n, 0)));
+  let meters = 0;
+  for (let k = 0; k <= n; k++) {
+    if (!keep[k]) continue;
+    const s = (len * k) / n;
+    const p = POST_SIZE / 2;
+    railBox(mesh, at(s - p, RAIL_INSET), at(s + p, RAIL_INSET), ex, ez, nx, nz, p, deckY + BULL_RAIL.height, deckY + RAIL_HEIGHTS[1] + RAIL_SIZE, steel, true);
+    if (k === n || !keep[k + 1]) continue;
+    const s1 = (len * (k + 1)) / n;
+    meters += s1 - s;
+    const mid = (BULL_RAIL.inner + BULL_RAIL.outer) / 2, half = (BULL_RAIL.inner - BULL_RAIL.outer) / 2;
+    railBox(mesh, at(s, mid), at(s1, mid), ex, ez, nx, nz, half, deckY, deckY + BULL_RAIL.height, timber, false);
+    for (const h of RAIL_HEIGHTS) railBox(mesh, at(s, RAIL_INSET), at(s1, RAIL_INSET), ex, ez, nx, nz, RAIL_SIZE / 2, deckY + h, deckY + h + RAIL_SIZE, steel, false);
+  }
+  return meters;
+}
+
+/** A box from a to b (its centreline in plan), `half` either side along (nx, nz), y0..y1; top and sides, ends with `ends`, wound outward. */
+function railBox(mesh: MeshData, [ax, az]: [number, number], [bx, bz]: [number, number], ex: number, ez: number, nx: number, nz: number,
+  half: number, y0: number, y1: number, color: THREE.Color, ends: boolean) {
+  const c = (x: number, z: number, side: number, y: number) => new THREE.Vector3(x + nx * half * side, y, z + nz * half * side);
+  const face = (p: THREE.Vector3[], out: THREE.Vector3) => {
+    const normal = p[1].clone().sub(p[0]).cross(p[2].clone().sub(p[0]));
+    const v = p.map((q) => mesh.vert(q.x, q.y, q.z, color));
+    if (normal.dot(out) >= 0) mesh.quad(v[0], v[1], v[2], v[3]);
+    else mesh.quad(v[0], v[3], v[2], v[1]);
+  };
+  face([c(ax, az, 1, y1), c(bx, bz, 1, y1), c(bx, bz, -1, y1), c(ax, az, -1, y1)], new THREE.Vector3(0, 1, 0));
+  for (const side of [1, -1]) face([c(ax, az, side, y0), c(bx, bz, side, y0), c(bx, bz, side, y1), c(ax, az, side, y1)], new THREE.Vector3(nx * side, 0, nz * side));
+  if (!ends) return;
+  face([c(ax, az, 1, y0), c(ax, az, -1, y0), c(ax, az, -1, y1), c(ax, az, 1, y1)], new THREE.Vector3(-ex, 0, -ez));
+  face([c(bx, bz, 1, y0), c(bx, bz, -1, y0), c(bx, bz, -1, y1), c(bx, bz, 1, y1)], new THREE.Vector3(ex, 0, ez));
 }
 
 // ---------- massings ----------
@@ -2628,8 +2697,8 @@ export function buildLandmarks(
   japaneseGardenGate(mesh, GARDEN_GATE_X, GARDEN_GATE_Z, sampleGrid(terrain, GARDEN_GATE_X, GARDEN_GATE_Z), GARDEN_GATE_YAW);
   names.push('Japanese Garden gate');
 
-  piers(mesh, rings, terrain);
-  names.push('waterfront piers');
+  const railed = piers(mesh, rings, terrain, canStand);
+  names.push(`waterfront piers (${Math.round(railed)} m of guardrail)`);
 
   if (pioneer.pergola) { pergola(mesh, pioneer.pergola, terrain); names.push('Pioneer Square Pergola'); }
   for (const [tx, tz] of pioneer.totems) totemPole(mesh, tx, tz, sampleGrid(terrain, tx, tz));

@@ -5445,6 +5445,66 @@ function deckOpenings(road: Road, spans: RoadSpan[], along: Float64Array, city: 
   return mergeGaps(gaps);
 }
 
+/** Two decks meeting end to end within this angle (cosine) run on as one road: their joint is mitred. */
+const JOINT_MITRE_COS = Math.cos((40 * Math.PI) / 180);
+
+/**
+ * Each deck end that runs straight on into another deck (the best-aligned pair at a shared node),
+ * with the joint's tangent: the mean of the two ways' headings there, in this deck's direction.
+ * Each ribbon ends square to its own last segment, so at a bend the two ends left a wedge open on
+ * the outside of it, as wide as the half width times the bend's tangent: half a metre where an
+ * I-90 ramp turns 9° at a joint, a gap a wheel ray fell through to the ground 15 m below.
+ */
+function deckJoints(decks: Road[]): Map<Road, [[number, number] | null, [number, number] | null]> {
+  /** A deck end: where it is and the unit heading from there into the deck. */
+  type End = { road: Road; start: boolean; x: number; z: number; h: number; ux: number; uz: number };
+  const at = new Map<string, End[]>();
+  for (const road of decks) {
+    const n = road.pts.length;
+    if (n < 2) continue;
+    for (const start of [true, false]) {
+      const [x, z] = road.pts[start ? 0 : n - 1];
+      const [bx, bz] = road.pts[start ? 1 : n - 2];
+      const len = Math.hypot(bx - x, bz - z) || 1;
+      const key = endKey(x, z);
+      const end = { road, start, x, z, h: road.heights[start ? 0 : n - 1], ux: (bx - x) / len, uz: (bz - z) / len };
+      const list = at.get(key);
+      if (list) list.push(end);
+      else at.set(key, [end]);
+    }
+  }
+  const out = new Map<Road, [[number, number] | null, [number, number] | null]>();
+  for (const ends of at.values()) {
+    // Ends heading apart (u·u' near -1) carry one road straight through the node.
+    const best = (e: End) => {
+      let pick: End | null = null;
+      let cos = JOINT_MITRE_COS;
+      for (const o of ends) {
+        if (o === e || o.road === e.road || Math.hypot(o.x - e.x, o.z - e.z) > 0.05 || !(Math.abs(o.h - e.h) <= OPENING_LEVEL)) continue;
+        const c = -(e.ux * o.ux + e.uz * o.uz);
+        if (c > cos) {
+          cos = c;
+          pick = o;
+        }
+      }
+      return pick;
+    };
+    for (const e of ends) {
+      const o = best(e);
+      if (!o || best(o) !== e) continue;
+      // The through heading, leaving the node into e's deck; along e's travel it flips at its end.
+      let tx = e.ux - o.ux, tz = e.uz - o.uz;
+      const len = Math.hypot(tx, tz) || 1;
+      tx /= len;
+      tz /= len;
+      const pair = out.get(e.road) ?? [null, null];
+      pair[e.start ? 0 : 1] = e.start ? [tx, tz] : [-tx, -tz];
+      out.set(e.road, pair);
+    }
+  }
+  return out;
+}
+
 /**
  * Road markings and bridge decks. The roadway, curbs and sidewalks themselves are drawn by
  * the terrain shader from the street field, so corners and junctions come out clean.
@@ -5586,10 +5646,19 @@ export function buildStreetMesh(roads: Road[], markings: MeshData, decks: MeshDa
 
   // Bridge decks: their own mesh (it is also their collider), with fascias.
   const cover = new DeckCover(roads.filter((r) => r.bridge));
+  const joints = deckJoints(roads.filter((r) => r.bridge));
   for (const road of roads) {
     if (!road.bridge) continue;
     const half = road.width / 2;
     const st = stations(road, index);
+    // Where the deck runs on into the next way at a bend, both end on the joint's mitre line.
+    for (const [i, t] of [[0, joints.get(road)?.[0]], [st.length - 1, joints.get(road)?.[1]]] as const) {
+      if (!t) continue;
+      const s = st[i];
+      const cos = t[0] * s.dx + t[1] * s.dz;
+      s.nx = -t[1] / cos;
+      s.nz = t[0] / cos;
+    }
     const along = cumulativeLengths(road.pts);
     const lead = leadLength(road);
     const freeway = !!freeways?.has(road);
