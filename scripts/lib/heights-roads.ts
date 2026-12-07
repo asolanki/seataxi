@@ -99,8 +99,10 @@ const JOINED_FAR = 60;
 const ALONGSIDE = 0.8;
 /** Ground roads alongside each other this near (m, edge to edge) share a level, fully when their edges touch. */
 const NEAR_GAP = 4;
-/** …while the bare earth has them within this (m) of each other, and not at all from twice that. */
+/** …while the bare earth has them within this (m) of each other, and not at all from twice that… */
 const NEAR_LEVEL = 1;
+/** …or within this when their roadways lap. */
+const LAPPING_LEVEL = 2;
 /** …with this weight, as do overlapping roads at one level. */
 const SHARE_WEIGHT = 30;
 /** A deck within this far (m) of an end it lands on is landing: a freeway under it rides up to it instead of passing under. */
@@ -403,8 +405,10 @@ export function solveRoadHeights<R extends NetRoad>(roads: R[], input: NetworkIn
         const carriageways = FREEWAY.test(highway(road)) && FREEWAY.test(highway(other)) && !isBore(road) && !isBore(other);
         if (!road.bridge && !other.bridge && alongside && (levels[p] === levels[q] || carriageways)) {
           // …where the bare earth has them at one level: further apart there is a wall between.
+          // Roadways that lap have no room for a wall: they are one level over a wider step.
           const step = Math.abs(estimate[p][i] - heightAt(estimate, hit.ref));
-          const weight = (1 - smoothstep(0, NEAR_GAP, Math.max(0, edgeGap))) * (1 - smoothstep(NEAR_LEVEL, 2 * NEAR_LEVEL, step));
+          const level = edgeGap < 0 ? LAPPING_LEVEL : NEAR_LEVEL;
+          const weight = (1 - smoothstep(0, NEAR_GAP, Math.max(0, edgeGap))) * (1 - smoothstep(level, 2 * level, step));
           if (weight > 0) soft({ p, i }, hit.ref, SHARE_WEIGHT * weight);
           continue;
         }
