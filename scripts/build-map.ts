@@ -989,8 +989,9 @@ async function main() {
   const lids = raiseLids(terrain, tubes, roads);
   console.log(`tunnels: ${lids.tubes.length} tubes (${lids.tubes.filter((t) => t.lid).length} lidded), ${lids.cells} lid cells, raised up to ${lids.maxRaise.toFixed(1)} m, ${lids.portals.length} mouths`);
   // ROAD_SOLVER=1: every road's heights from one network solve (scripts/lib/heights-roads.ts),
-  // which also sets the covered freeway's grade and keeps every street span over it clear.
-  const solver = process.env.ROAD_SOLVER === '1';
+  // which also sets the covered freeway's grade and keeps every street span over it clear. The
+  // core's build only: a lattice square's piece and a long-structure solve keep the chain below.
+  const solver = process.env.ROAD_SOLVER === '1' && !BUILD_CELL;
   let coverSpans: number;
   if (solver) coverSpans = spanCovers(roads);
   else {
@@ -1148,7 +1149,7 @@ async function main() {
   const buildings = buildBuildings(
     outlines, parts, terrain, streetIndex, new StreetPoints(roads), land,
     (f) => skip.has(f.tags.name ?? '') || onStadiumSite(...ringCentroid(f.outer)), shopSigns,
-    new Set(fronts.frontages.map((f) => f.run.host)), wallColoursOf(fronts.frontages, looks.records),
+    new Set(fronts.frontages.map((f) => f.run.host)), wallColoursOf(fronts.frontages, looks.records), solver,
   );
   const glyphAtlas = buildGlyphAtlas();
   // Traced art on the hand-built landmarks (the Starbucks Center's Sirens) is paged with the storefronts'.
