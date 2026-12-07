@@ -235,7 +235,11 @@ const FACADE_GLSL = /* glsl */ `
     // Far away the grid averages into the wall: its glass share.
     float share = windowed ? (wkind > 3.5 ? 0.7 : gw * gh * (wkind > 2.5 ? 1.6 : 1.0)) : 0.0;
     col = mix(mix(diffuseColor.rgb, glass, share * 0.8 * onWall), col, detail);
-    glow = mix(0.14 * share * 3.0, glassM * step(0.5, h21(id * 1.3 + seed * 9.0)), detail) * onWall;
+    // Night: half the rooms lit, as on the other windowed kinds; far away the wall glows at that average.
+    // The packed seed runs to 65; its golden-ratio fraction keeps the hash's argument as small as
+    // the other kinds' (seeds 0..1), so the lit rooms scatter alike on every GPU.
+    float roomSeed = fract(packedS * 0.618034);
+    glow = mix(0.5 * share, glassM * step(0.5, h21(id * 1.3 + roomSeed * 9.0)), detail) * onWall;
     if (streetBand > 0.5) col *= mix(0.84, 1.0, smoothstep(0.0, 5.0, v));
     diffuseColor.rgb = col;
   } else if (kind > 12.5) {

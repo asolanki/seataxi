@@ -515,6 +515,11 @@ const DEFAULT_TRIM = '#d9d2c3';
 const STREET_PROBES = [2, 5, 8];
 const STREET_REACH = 3.5;
 const MIN_FACE = 2.5;
+/**
+ * A whole building found no street face (set back behind a plaza or a forecourt, as the Broadway
+ * Edison is): its face nearest a roadway, within this reach, fronts the street instead.
+ */
+const SETBACK_REACH = 30;
 
 export interface FacadeContext {
   mesh: MeshData;
@@ -543,7 +548,7 @@ export function drawFacade(r: FacadeRecord, c: FacadeContext): FacadeGround | nu
   const { mesh, outer, bottom, eaves, terrain, streets } = c;
   const trim = new THREE.Color(r.wall.trim ?? r.top.colour ?? DEFAULT_TRIM);
   const n = outer.length;
-  type Edge = { ax: number; az: number; dx: number; dz: number; nx: number; nz: number; len: number; g: number; street: boolean };
+  type Edge = { ax: number; az: number; dx: number; dz: number; nx: number; nz: number; len: number; g: number; street: boolean; reach: number };
   const edges: Edge[] = [];
   for (let i = 0; i < n; i++) {
     const [ax, az] = outer[i];
@@ -556,8 +561,12 @@ export function drawFacade(r: FacadeRecord, c: FacadeContext): FacadeGround | nu
     const nz = dx;
     const mx = (ax + bx) / 2;
     const mz = (az + bz) / 2;
-    const street = len >= MIN_FACE && STREET_PROBES.some((k) => streets.clearance(mx + nx * k, mz + nz * k, -1) < STREET_REACH);
-    edges.push({ ax, az, dx, dz, nx, nz, len, g: Math.min(sampleGrid(terrain, ax, az), sampleGrid(terrain, bx, bz)), street });
+    const reach = len >= MIN_FACE ? Math.min(...STREET_PROBES.map((k) => streets.clearance(mx + nx * k, mz + nz * k, -1))) : Infinity;
+    edges.push({ ax, az, dx, dz, nx, nz, len, g: Math.min(sampleGrid(terrain, ax, az), sampleGrid(terrain, bx, bz)), street: reach < STREET_REACH, reach });
+  }
+  if (!c.part && !edges.some((e) => e.street)) {
+    const nearest = edges.reduce<Edge | null>((best, e) => (!best || e.reach < best.reach ? e : best), null);
+    if (nearest && nearest.reach < SETBACK_REACH) nearest.street = true;
   }
   const fronts = edges.filter((e) => e.street);
   const primary = fronts.reduce<Edge | null>((best, e) => (!best || e.len > best.len ? e : best), null);
@@ -616,13 +625,28 @@ export function drawFacade(r: FacadeRecord, c: FacadeContext): FacadeGround | nu
       y = y1;
       floorsLeft -= count;
     });
-    // Party and back walls are blank; street walls get their windows.
+    // Party and back walls are plain below the upper floors and carry their windows above, as
+    // unrecorded buildings' walls do; street walls get the storefront band, belt course and top.
     const blank = (y0: number, y1: number, w: WallSpec, street = false) => {
       if (y1 <= y0 + 0.05) return;
       quad(e, 0, e.len, y0, y1, 0, new THREE.Color(w.colour), recordedW(3, w.material, street ? STREET_BAND : 0), 0, street ? e.g : y0, packWindows('none', 3, 0.5, 0.5, 'wall'));
     };
+    const drawBands = () => {
+      for (const b of bandList) {
+        const w = b.spec.wall ?? r.wall;
+        const fit = fitBay(e.len, b.spec.bay);
+        const base = Math.max(storefront ? b.y0 : bottom, b.y0, c.raised ? bottom : -Infinity);
+        if (b.y1 <= base + 0.05) continue;
+        quad(e, 0, e.len, base, b.y1, 0, new THREE.Color(w.colour), recordedW(b.floor, w.material, storefront ? 0 : STREET_BAND), fit.u0, storefront ? b.y0 : e.g,
+          packWindows(b.spec.windows, fit.bay, b.spec.width, b.spec.height, b.spec.frame ?? 'wall'));
+      }
+      const topOfBands = bandList.length ? bandList[bandList.length - 1].y1 : e.g + (storefront ? groundH : 0);
+      blank(Math.max(topOfBands, bottom), eaves, bands[bands.length - 1].wall ?? r.wall);
+    };
     if (!e.street) {
-      blank(bottom, eaves, r.wall);
+      if (storefront) blank(bottom, e.g + groundH, r.wall);
+      else if (bottom < e.g) blank(bottom, e.g, r.wall);
+      drawBands();
       continue;
     }
     // Storefront band.
@@ -634,16 +658,7 @@ export function drawFacade(r: FacadeRecord, c: FacadeContext): FacadeGround | nu
       quad(e, 0, e.len, bottom, e.g + groundH, 0, new THREE.Color((b.wall ?? r.wall).colour), recordedW(groundH, (b.wall ?? r.wall).material, STREET_BAND), fit.u0, e.g,
         packWindows(b.windows === 'curtain' ? 'curtain' : 'punched', fit.bay, b.width, Math.min(0.55, b.height), b.frame ?? 'wall'));
     } else if (bottom < e.g) blank(bottom, e.g, r.wall, true);
-    for (const b of bandList) {
-      const w = b.spec.wall ?? r.wall;
-      const fit = fitBay(e.len, b.spec.bay);
-      const base = Math.max(storefront ? b.y0 : bottom, b.y0, c.raised ? bottom : -Infinity);
-      if (b.y1 <= base + 0.05) continue;
-      quad(e, 0, e.len, base, b.y1, 0, new THREE.Color(w.colour), recordedW(b.floor, w.material, storefront ? 0 : STREET_BAND), fit.u0, storefront ? b.y0 : e.g,
-        packWindows(b.spec.windows, fit.bay, b.spec.width, b.spec.height, b.spec.frame ?? 'wall'));
-    }
-    const topOfBands = bandList.length ? bandList[bandList.length - 1].y1 : e.g + (storefront ? groundH : 0);
-    blank(Math.max(topOfBands, bottom), eaves, bands[bands.length - 1].wall ?? r.wall);
+    drawBands();
     // Belt course under the upper floors, and the cornice at the top.
     mesh.visualOnly(() => {
       if (ownBand && upperFloors > 0 && e.g + groundH < eaves - 0.5) box(e, -0.05, e.len + 0.05, e.g + groundH - 0.18, e.g + groundH + 0.1, 0, 0.12, trim);
@@ -667,7 +682,7 @@ export function drawFacade(r: FacadeRecord, c: FacadeContext): FacadeGround | nu
       const [bx, bz] = ring[(i + 1) % ring.length];
       const len = Math.hypot(bx - ax, bz - az);
       if (len < 0.01) continue;
-      const e = { ax, az, dx: (bx - ax) / len, dz: (bz - az) / len, nx: 0, nz: 0, len, g: bottom, street: false };
+      const e = { ax, az, dx: (bx - ax) / len, dz: (bz - az) / len, nx: 0, nz: 0, len, g: bottom, street: false, reach: Infinity };
       quad(e, 0, len, bottom, eaves, 0, new THREE.Color(r.wall.colour), recordedW(3, r.wall.material), 0, bottom, blankSeed);
     }
   }
