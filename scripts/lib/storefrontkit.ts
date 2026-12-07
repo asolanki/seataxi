@@ -478,7 +478,10 @@ interface Frame { ax: number; az: number; dx: number; dz: number; nx: number; nz
 interface SignFace { flags: number; ends: boolean }
 
 /** Where a sign face's art goes: its top-left corner (world), and right and facing (level unit vectors). */
-interface ArtPlace { x: number; y: number; z: number; rx: number; rz: number; fx: number; fz: number }
+export interface ArtPlace { x: number; y: number; z: number; rx: number; rz: number; fx: number; fz: number }
+
+/** Traced art a hand-built landmark carries (starbucks.ts): its pieces on a face whose top-left corner is `at`; `lit` glows after dark. */
+export interface LandmarkArt { pieces: ArtPiece[]; at: ArtPlace; lit: boolean }
 
 /**
  * A recorded sign as the map build drew it, or why it was not drawn: world:check's signs section
@@ -849,6 +852,7 @@ export interface Drawn {
  * `hosts` gives each host outline's roof height and whether it stands over a passage. On a host with
  * a recorded facade (`grounds`, facades.ts) the facade has drawn the shopfronts: its businesses keep
  * their signs, hung over its glass, and the facade's awnings (when it records any) replace theirs.
+ * `landmarks` is the hand-built landmarks' traced art, paged with the signs'.
  */
 export function drawStorefronts(
   mesh: MeshData,
@@ -859,6 +863,7 @@ export function drawStorefronts(
   hosts: Map<number, HostInfo>,
   grounds: Map<number, FacadeGround> = new Map(),
   built?: (x: number, z: number) => boolean,
+  landmarks: LandmarkArt[] = [],
 ): Drawn {
   const kit = new Kit(mesh, glyphs);
   const looks = looksOf(frontages, records, grounds, built);
@@ -919,6 +924,7 @@ export function drawStorefronts(
     for (const { a, signs, shape } of facadeAwnings) {
       drawAwning(kit, { ax: a.ax, az: a.az, dx: a.dx, dz: a.dz, nx: -a.dz, nz: a.dx, g: a.g, t0: a.t0, t1: a.t1 }, a.awning, a.t0, a.t1, shape, signs);
     }
+    for (const a of landmarks) kit.art(a.pieces, a.at, a.lit ? LIT_FACE : 0);
   });
   return { drawn, recorded, traced, quads: kit.quads, runs: kit.runs, layers: kit.layers, artVerts: kit.artVerts, placed: kit.placed };
 }
