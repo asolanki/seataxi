@@ -9,7 +9,7 @@
 //   seam-prop    a tree, lamp or other post standing twice, once from each side.
 // A map of the core alone has no such lines and no findings.
 import { inCoreTile } from '../lib/lattice.ts';
-import { drivableRoads, type MapTile } from './loadmap.ts';
+import { drivableRoads, tileQuant, type MapTile } from './loadmap.ts';
 import { tileScenery, type Prop } from './world-props.ts';
 import { mergeNear, severityOf, type Finding, type World } from './worldgeo.ts';
 
@@ -73,7 +73,8 @@ function seams(world: World): Seam[] {
 function cropHeight(world: World, tile: MapTile, x: number, z: number): number {
   const view = tile.header.heights;
   if (!view) return NaN;
-  const { cell, y0, yScale } = world.map.meta.terrain;
+  const { cell } = world.map.meta.terrain;
+  const { y0, yScale } = tileQuant(world.map, tile);
   const c = Math.round((x - view.x0) / cell);
   const r = Math.round((z - view.z0) / cell);
   if (c < 0 || r < 0 || c >= view.cols || r >= view.rows) return NaN;
@@ -111,18 +112,26 @@ export function checkSeams(world: World): Finding[] {
     const across = (e: { x: number; z: number }) => (s.vertical ? e.x : e.z) - s.at;
     const near = ends.filter((e) => along(e) >= s.from && along(e) <= s.to && Math.abs(across(e)) <= END_REACH);
     for (const e of near) {
-      // Cut by its piece at the line: the street runs toward it from its own side.
-      const side = Math.sign(across(e)) || Math.sign(across({ x: e.ox, z: e.oz }));
-      if (Math.sign(across({ x: e.ox, z: e.oz })) !== side || Math.abs(across({ x: e.ox, z: e.oz })) <= Math.abs(across(e))) continue;
+      // Cut by its piece at the line: the street runs toward it from its own side, across the line
+      // rather than along it (its last segment heads within 60° of square on to it).
+      const o = { x: e.ox, z: e.oz };
+      const side = Math.sign(across(e)) || Math.sign(across(o));
+      if (Math.sign(across(o)) !== side || Math.abs(across(o)) <= Math.abs(across(e))) continue;
+      if (Math.abs(across(o) - across(e)) < 0.5 * Math.hypot(o.x - e.x, o.z - e.z)) continue;
       let best = Infinity;
       let partner: (typeof near)[number] | undefined;
       for (const f of near) {
-        if (f.road === e.road || Math.sign(across(f)) === side) continue;
+        // The street going on across the line runs away from it on the other side; the station two
+        // runs share need not lie on the line itself (a run ends at the first station past it).
+        if (f.road === e.road || Math.sign(across({ x: f.ox, z: f.oz })) !== -side) continue;
         const d = Math.hypot(f.x - e.x, f.z - e.z);
         if (d < best) { best = d; partner = f; }
       }
       const name = world.nearName(e.x, e.z);
-      if (best > GAP_LIMITS[0]) add('seam-road', e.x, e.z, Math.min(best, 99), GAP_LIMITS, 'm', `a street stops at the line; the nearest end across it is ${Number.isFinite(best) ? `${best.toFixed(1)} m` : 'none'} away (${name})`);
+      // No street going on, but others meeting it at a junction by the line: it ends there, not cut.
+      if (best > GAP_LIMITS[0] && !ends.some((f) => f.road !== e.road && Math.hypot(f.x - e.x, f.z - e.z) <= GAP_LIMITS[0])) {
+        add('seam-road', e.x, e.z, Math.min(best, 99), GAP_LIMITS, 'm', `a street stops at the line; the nearest end across it is ${Number.isFinite(best) ? `${best.toFixed(1)} m` : 'none'} away (${name})`);
+      }
       if (partner && best <= PARTNER && Number.isFinite(e.y) && Number.isFinite(partner.y)) {
         add('seam-step', e.x, e.z, Math.abs(e.y - partner.y), STEP_LIMITS, 'm', `the street's two ends meet ${Math.abs(e.y - partner.y).toFixed(2)} m apart in height`);
       }

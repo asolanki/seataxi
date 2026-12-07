@@ -65,7 +65,8 @@ export interface MapTile {
   header: Record<string, unknown> & {
     collision?: BufferView;
     groundCollision?: BufferView;
-    heights?: TileSection & { cols: number; rows: number; x0: number; z0: number };
+    /** A lattice square's tiles carry their own `y0`, `yScale`; the core's use map.json terrain's (tileQuant). */
+    heights?: TileSection & { cols: number; rows: number; x0: number; z0: number; y0?: number; yScale?: number };
     water?: TileSection & { cols: number; rows: number; x0: number; z0: number; levels: number[] };
     ground?: TileSection & { cols: number; rows: number; x0: number; z0: number };
     field?: TileSection & { cols: number; rows: number };
@@ -234,7 +235,7 @@ export async function collisionWorld(map: ShippedMap): Promise<CollisionWorld> {
     c.clearShapeCache();
     labels.set(c.handle, label);
   };
-  const { cell, y0, yScale } = map.meta.terrain;
+  const { cell } = map.meta.terrain;
   for (const meta of map.meta.tiles.list) {
     const tile = map.tile(meta);
     const { groundCollision, heights, collision } = tile.header;
@@ -244,6 +245,7 @@ export async function collisionWorld(map: ShippedMap): Promise<CollisionWorld> {
     } else if (heights) {
       // As StreamWorld.addGroundCollider: the crop's inner cells, column-major, centred.
       const q = map.section<Uint16Array>(tile, heights);
+      const { y0, yScale } = tileQuant(map, tile);
       const nc = heights.cols - 2;
       const nr = heights.rows - 2;
       const hf = new Float32Array(nc * nr);
@@ -488,14 +490,21 @@ export interface TerrainGrid {
   at(x: number, z: number): number;
 }
 
+/** A tile's height quantization (`y0 + q * yScale` m): its own (a lattice square's), else map.json terrain's. */
+export function tileQuant(map: ShippedMap, tile: MapTile): { y0: number; yScale: number } {
+  const h = tile.header.heights;
+  return { y0: h?.y0 ?? map.meta.terrain.y0, yScale: h?.yScale ?? map.meta.terrain.yScale };
+}
+
 export function terrainGrid(map: ShippedMap): TerrainGrid {
-  const { cols, rows, cell, x0, z0, y0, yScale } = map.meta.terrain;
+  const { cols, rows, cell, x0, z0 } = map.meta.terrain;
   const h = new Float32Array(cols * rows).fill(NaN);
   for (const meta of map.meta.tiles.list) {
     const tile = map.tile(meta);
     const view = tile.header.heights;
     if (!view) continue;
     const q = map.section<Uint16Array>(tile, view);
+    const { y0, yScale } = tileQuant(map, tile);
     // The crop carries a one-cell halo: its inner cells are the tile's own.
     const c0 = Math.round((view.x0 - x0) / cell);
     const r0 = Math.round((view.z0 - z0) / cell);
