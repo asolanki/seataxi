@@ -121,7 +121,12 @@ const RESOLVE_DY = 2.5;
  * (OSM junctions, rounded to the centimetre) or else the nearest node within RESOLVE_M. Islands
  * are dropped here, once the pieces are joined (each square keeps all of its nodes).
  */
-export function joinGraphs(pieces: { owns: (x: number, z: number) => boolean; graph: GraphBuild; places: { name: string; node: number }[] }[], spawn: { x: number; z: number }) {
+export function joinGraphs(
+  pieces: { owns: (x: number, z: number) => boolean; graph: GraphBuild; places: { name: string; node: number }[] }[],
+  spawn: { x: number; z: number },
+  /** Whether (x, z) is on the map at all: a hop to a point off it leaves through an open edge, toward a barricade. */
+  mapped: (x: number, z: number) => boolean,
+) {
   const key = (p: Vec3) => `${p[0]},${p[2]}`;
   const nodes: Vec3[] = [];
   const speed: number[] = [];
@@ -160,6 +165,7 @@ export function joinGraphs(pieces: { owns: (x: number, z: number) => boolean; gr
   const edges = new Set<string>();
   let crossing = 0;
   let snapped = 0;
+  let offMap = 0;
   const unresolved: string[] = [];
   for (const { owns, graph } of pieces) {
     for (const [a, b] of graph.edges) {
@@ -170,7 +176,8 @@ export function joinGraphs(pieces: { owns: (x: number, z: number) => boolean; gr
       if (ib === undefined) {
         ib = nearest(pb);
         if (ib < 0) {
-          unresolved.push(`${pb[0].toFixed(1)},${pb[2].toFixed(1)}`);
+          if (mapped(pb[0], pb[2])) unresolved.push(`${pb[0].toFixed(1)},${pb[2].toFixed(1)}`);
+          else offMap++;
           continue;
         }
         snapped++;
@@ -233,7 +240,7 @@ export function joinGraphs(pieces: { owns: (x: number, z: number) => boolean; gr
       places.push({ name: p.name, node });
     }
   }
-  return { graph, places, audit: { nodes: nodes.length, kept: graph.nodes.length, edges: graph.edges.length, crossing, snapped, unresolved, lostPlaces: lost, movedPlaces: moved } };
+  return { graph, places, audit: { nodes: nodes.length, kept: graph.nodes.length, edges: graph.edges.length, crossing, snapped, offMap, unresolved, lostPlaces: lost, movedPlaces: moved } };
 }
 
 /** Lakes from every piece: a lake is the same OSM polygon in each piece that sees it, so one copy per extent. */
@@ -251,4 +258,27 @@ export function joinLakes(lists: [number, number][][][]): [number, number][][] {
     }
   }
   return lakes;
+}
+
+/**
+ * The stretches of `roads` (exported streets, flat x, z points) whose segments' middles `owns`, as
+ * runs: the core's streets cut where the squares take over. A run's closed-sidewalk bits (`c`, one
+ * per segment) go with it.
+ */
+export function cutStreets(roads: StreetNetwork['roads'], owns: (x: number, z: number) => boolean): StreetNetwork['roads'] {
+  const out: StreetNetwork['roads'] = [];
+  for (const r of roads) {
+    const n = r.p.length / 2;
+    let start = -1;
+    for (let i = 1; i <= n; i++) {
+      const mine = i < n && owns((r.p[i * 2 - 2] + r.p[i * 2]) / 2, (r.p[i * 2 - 1] + r.p[i * 2 + 1]) / 2);
+      if (mine && start < 0) start = i - 1;
+      if (mine || start < 0) continue;
+      const c = r.c?.slice(start, i - 1);
+      const { c: _, ...rest } = r;
+      out.push({ ...rest, p: r.p.slice(start * 2, i * 2), ...(c?.some((v) => v) ? { c } : {}) });
+      start = -1;
+    }
+  }
+  return out;
 }
