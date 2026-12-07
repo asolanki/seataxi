@@ -1,0 +1,12 @@
+{
+ "zone": "Pike Place Market spawn blocks (Pike St from Pike Pl to 1st Ave, both sides, and the 1st Ave corners)",
+ "about": "Where every drive starts: the taxi spawns on Pike St just east of 1st Ave facing the Public Market sign. Every building a player sees from the spawn camera.",
+ "box": {
+  "south": 47.6083,
+  "west": -122.3412,
+  "north": 47.6093,
+  "east": -122.3392
+ },
+ "sources": {},
+ "buildings": {}
+}
