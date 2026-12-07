@@ -4,6 +4,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { Districts } from './districts';
 import type { HeightSampler } from './streamtiles';
 import { LIGHT_CYCLE, roadCum, TRAFFIC_CELL, type DistrictTables } from './tables';
+import { DECK_SKY_DIST, DECK_SKY_Y, deckAt, deckProfile, onDeck, refineDeck, type DeckLine } from './trafficdeck';
 
 /**
  * Counts kept alive around the taxi, per archetype. `night` (0..1) turns headlights on; it is the
@@ -61,8 +62,8 @@ const STOP_END_CLEARANCE = 30;
 /** A car waits this long at a real dead end, then creeps round at this speed. */
 const U_TURN_PAUSE = 0.8;
 const U_TURN_SPEED = 2.5;
-/** A city bridge whose deck never stands this far above the ground is a street: keep it grounded. */
-const DECK_LIFT = 2;
+/** A turn sharper than this (cosine of the angle between the headings, about 140°) is a hairpin. */
+const HAIRPIN = -0.75;
 
 /** Kinematic bodies exist only for the nearest cars, so the taxi can hit them for real. */
 const PHYS_CARS = 12;
@@ -144,10 +145,6 @@ const FREEWAY_TOP_SPEED = 30;
  * needs a few dozen roads, so this is the floor of how fast freeway traffic can appear.
  */
 const DECK_PROBES_PER_FRAME = 8;
-const DECK_SKY_Y = 400;
-const DECK_SKY_DIST = 800;
-/** A stacked deck reads as one step; anything taller per vertex is another road or a lid. */
-const DECK_STEP = 2.5;
 /** Near a merge, a freeway car eases off this far back when the lane it enters is occupied. */
 const MERGE_LOOKAHEAD = 45;
 const MERGE_SPEED = 13;
@@ -612,6 +609,8 @@ export class Traffic {
 
   /** Road surface height (m) at each polyline vertex of a deck, by road id, probed off fixed colliders while the road is loaded. */
   private readonly deckY = new Map<number, Float32Array>();
+  /** A city bridge's deck profile by distance along it, probed between its vertices too (cityDeckOf). */
+  private readonly deckLine = new Map<number, DeckLine>();
   /** A district left, maybe with roads cars are on: drop those before the next step. */
   private reap = false;
   private readonly deckRay = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 });
@@ -811,6 +810,7 @@ export class Traffic {
     this.reap = false;
     const ref = this.districts.roadRef;
     for (const id of this.deckY.keys()) if (ref[id] < 0) this.deckY.delete(id);
+    for (const id of this.deckLine.keys()) if (ref[id] < 0) this.deckLine.delete(id);
     for (let a = 0; a < ARCH_COUNT; a++) {
       const pool = this.pools[a];
       for (let i = this.live[a] - 1; i >= 0; i--) {
@@ -879,10 +879,8 @@ export class Traffic {
 
   /**
    * Deck heights for a road whose surface is not the terrain grid (a freeway deck, or a city
-   * street OSM marks as a bridge), one vertical probe per vertex against fixed colliders.
-   * A probe from above is exact except where something is stacked over the road (another deck, a
-   * lid, a building), so the profile is walked from both ends and the pass without a cliff that
-   * still matches the most probes wins. Cached: sampling costs one raycast per vertex, once.
+   * street OSM marks as a bridge), one vertical probe per vertex against fixed colliders, made a
+   * profile by src/trafficdeck.ts deckProfile. Cached: sampling costs one raycast per vertex, once.
    */
   private deckOf(road: number): Float32Array | null {
     const cached = this.deckY.get(road);
@@ -923,61 +921,30 @@ export class Traffic {
       }
       return NaN;
     };
-    const startJoin = joinY(0);
-    const endJoin = joinY(1);
-    const forward = new Float32Array(n);
-    const backward = new Float32Array(n);
-    forward[0] = isFinite(startJoin) ? startJoin : sky[0];
-    for (let i = 1; i < n; i++) forward[i] = sky[i] > forward[i - 1] + DECK_STEP ? forward[i - 1] : sky[i];
-    backward[n - 1] = isFinite(endJoin) ? endJoin : sky[n - 1];
-    for (let i = n - 2; i >= 0; i--) backward[i] = sky[i] > backward[i + 1] + DECK_STEP ? backward[i + 1] : sky[i];
-    let fJump = 0;
-    let bJump = 0;
-    let fMatch = 0;
-    let bMatch = 0;
-    for (let i = 0; i < n; i++) {
-      if (Math.abs(sky[i] - forward[i]) <= DECK_STEP) fMatch++;
-      if (Math.abs(sky[i] - backward[i]) <= DECK_STEP) bMatch++;
-      if (i > 0) {
-        fJump = Math.max(fJump, Math.abs(forward[i] - forward[i - 1]));
-        bJump = Math.max(bJump, Math.abs(backward[i] - backward[i - 1]));
-      }
-    }
-    const fBad = fJump > DECK_STEP * 2;
-    const bBad = bJump > DECK_STEP * 2;
-    const pick = fBad !== bBad ? (fBad ? backward : forward) : bMatch > fMatch ? backward : forward;
-    if (isFinite(startJoin)) pick[0] = startJoin;
-    else if (n > 1 && Math.abs(pick[0] - pick[1]) > DECK_STEP) pick[0] = pick[1];
-    if (isFinite(endJoin)) pick[n - 1] = endJoin;
-    else if (n > 1 && Math.abs(pick[n - 1] - pick[n - 2]) > DECK_STEP) pick[n - 1] = pick[n - 2];
+    const pick = deckProfile(sky, p, (x, z) => this.probeDeck(x, z, DECK_SKY_Y, DECK_SKY_DIST), joinY(0), joinY(1));
     this.deckY.set(road, pick);
     return pick;
   }
 
   /**
-   * Deck profile for a city street OSM marks as a bridge. A probe taken before the terrain and
-   * deck tiles under the bridge have streamed in reads the ground the bridge flies over, so the
-   * profile is only kept when some span really stands above that ground; otherwise the road
-   * stays on the terrain and the probe is retried later.
+   * Deck line for a city street OSM marks as a bridge (src/trafficdeck.ts refineDeck), kept only
+   * when it stands on a deck (onDeck): a probe taken before the deck tiles under the bridge have
+   * streamed in reads the ground the bridge flies over, so the road stays on the terrain and the
+   * probe is retried later.
    */
-  private cityDeckOf(road: number): Float32Array | null {
-    const cached = this.deckY.get(road);
+  private cityDeckOf(road: number): DeckLine | null {
+    const cached = this.deckLine.get(road);
     if (cached) return cached;
     const ys = this.deckOf(road);
     if (!ys) return null;
     const p = this.districts.points(road);
-    let lift = 0;
-    // A deck's landings sit on the ground, so the lift shows between them, not at the ends.
-    for (let i = 0; i + 1 < ys.length; i++) {
-      const mx = (p[i * 2] + p[i * 2 + 2]) * 0.5;
-      const mz = (p[i * 2 + 1] + p[i * 2 + 3]) * 0.5;
-      lift = Math.max(lift, (ys[i] + ys[i + 1]) * 0.5 - this.terrain.heightAt(mx, mz));
-    }
-    if (lift < DECK_LIFT) {
+    if (!onDeck(ys, p, (x, z) => this.terrain.heightAt(x, z))) {
       this.deckY.delete(road);
       return null;
     }
-    return ys;
+    const line = refineDeck(ys, p, (x, z) => this.probeDeck(x, z, DECK_SKY_Y, DECK_SKY_DIST));
+    this.deckLine.set(road, line);
+    return line;
   }
 
   private releaseBody(a: Vehicle) {
@@ -1634,7 +1601,11 @@ export class Traffic {
     if (!a.leave) a.curveLimit = Math.min(a.curveLimit, this.bendLimit(a, a.nRoad, a.nI0, a.nDir));
   }
 
-  /** A random onward link of junction `node` in `t` (or -1), weighted straight ahead, restricted to what this archetype drives on. */
+  /**
+   * A random onward link of junction `node` in `t` (or -1), weighted straight ahead, restricted to
+   * what this archetype drives on. A hairpin onto a street that meets this one at a sliver of an
+   * angle (Terry Ave north into Hubbell Pl south at Pike St) is taken only when nothing else is.
+   */
   private chooseLink(a: Vehicle, t: DistrictTables, node: number): number {
     const spec = SPECS[a.arch];
     const { linkFirst, linkRoad, linkDir, freeway, escape } = t.traffic;
@@ -1654,7 +1625,7 @@ export class Traffic {
       // A freeway link counts only if the road it enters still has motorway at its far end.
       const onward = a.free ? escape[r * 2 + (linkDir[k] > 0 ? 1 : 0)] : 0;
       const rank = t.rank[r];
-      const ok = a.free ? onward === 1 : rank >= spec.minRank && rank <= spec.maxRank;
+      const ok = straight > HAIRPIN && (a.free ? onward === 1 : rank >= spec.minRank && rank <= spec.maxRank);
       if (ok) {
         const w = 1 + Math.max(0, straight) * 1.8;
         total += w;
@@ -1702,9 +1673,18 @@ export class Traffic {
     // The deck profile replaces the terrain grid: a bridge deck is not the ground it flies over
     // (Madison St over I-5 is 70.4 m while the freeway under it is 59.7 m), and the profile is
     // where the road surface actually is. Freeway roads always use it; city streets only when
-    // OSM marks them a bridge (a low one probes back to the ground and is unchanged).
-    const ys = v.free ? (this.deckY.get(v.road) ?? this.deckOf(v.road))
-      : this.districts.bridge(v.road) === 1 ? this.cityDeckOf(v.road) : null;
+    // OSM marks them a bridge (a low one probes back to the ground and is unchanged), along the
+    // deck line probed between their vertices.
+    const line = !v.free && this.districts.bridge(v.road) === 1 ? this.cityDeckOf(v.road) : null;
+    if (line) {
+      const cum = this.cum(v.road);
+      const u = cum[v.i0] + v.dir * (v.s0 + Math.min(v.s, v.len));
+      v.py = deckAt(line, u);
+      v.pitch = THREE.MathUtils.clamp(-Math.atan2(((deckAt(line, u + 1) - deckAt(line, u - 1)) / 2) * v.dir, 1), -0.28, 0.28);
+      v.roll = 0;
+      return;
+    }
+    const ys = v.free ? (this.deckY.get(v.road) ?? this.deckOf(v.road)) : null;
     if (ys) {
       const i1 = v.i0 + v.dir;
       const t = Math.min(1, v.s / v.len);

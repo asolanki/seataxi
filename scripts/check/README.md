@@ -20,6 +20,12 @@ The budgets baseline is not ratcheted: its numbers move both ways within their 5
   (`keyStreets`) and may never rise. The target is zero. `--selftest` puts a step, a launch crest, a
   dip, a post in a lane and a hole into the loaded map at a quiet street and fails unless each is
   caught (`roads-selftest.ts`); CI runs it after the audit.
+  Its lane tracks (`tracks.ts`) are shared with traffic:check.
+- `pnpm traffic:check`: every lane Traffic drives, at the height `src/traffic.ts` gives its cars (the
+  terrain grid on a ground street, the deck profile of `src/trafficdeck.ts` on a freeway or a bridge),
+  against the road surface under it: `traffic-under` (cars driven inside or under the road) and
+  `traffic-over` (floating over it), minor/major/severe at 0.5/1.5/3 m. Gated by
+  `traffic.baseline.json`; about 20 s on the whole map. See the header of `traffic.ts`.
 - `pnpm world:check`: buildings, props and people, places, water and storefront signs (below).
 - `pnpm budgets:check`: download, mesh and per-spot draw budgets (below).
 
