@@ -649,9 +649,11 @@ export function looksOf(
         door: THREE.MathUtils.clamp((fr.door - fr.t0) / Math.max(share, 0.1), 0.1, 0.9), band: bandOf(ground),
         secondary: fr.secondary, facadeAwnings: !!ground?.awnings,
         bladeRoom: (m) => {
+          // Not by either end of the wall run, where its wall turns (a corner, a chamfer, a jog out)...
+          if (fr.t0 + m < BLADE_GAP || fr.run.length - fr.t0 - m < BLADE_GAP) return false;
           const [x, z] = bladeAt(fr, m);
           if (blades.some(([bx, bz]) => Math.abs(bx - x) < BLADE_GAP && Math.abs(bz - z) < BLADE_GAP && Math.hypot(bx - x, bz - z) < BLADE_GAP)) return false;
-          // Clear of every other shop's front (its awning or sign would sit beside the blade's face)...
+          // ...clear of every other blade and every other shop's front (its awning or sign would sit beside the face)...
           for (const o of frontages) {
             if (o === fr) continue;
             const ox = o.run.ax + o.run.dx * o.t0, oz = o.run.az + o.run.dz * o.t0;

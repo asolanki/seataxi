@@ -233,9 +233,11 @@ export function deriveLook(input: LookInput, signText: string, attempt = 0): Loo
   let type: Type = brand?.type ?? weighted(TYPES[category]);
   if (type === 'valance' && (input.facadeAwnings || (r?.awning && r.awning.type !== 'none'))) type = 'painted';
   if (type === 'marquee' && !/^(theatre|cinema)$/.test(input.kind)) type = 'blade';
-  // A blade hangs by one end of the share, the other, or the middle, wherever no building (a wall
-  // turning out at a corner, a neighbour standing forward, a canopy) stands beside its faces.
-  const bladeAt = [0.6, input.share - 0.6, input.share / 2].find((m) => m > 0.3 && m < input.share - 0.3 && input.bladeRoom(m));
+  // A blade hangs by one end of the share, the other, or the middle, wherever it has room (looksOf:
+  // away from corners, other shops' fronts, other blades and buildings).
+  // Not over an awning: the blade would hang into it.
+  const awninged = input.facadeAwnings || (!!r?.awning && r.awning.type !== 'none');
+  const bladeAt = awninged ? undefined : [0.6, input.share - 0.6, input.share / 2].find((m) => m > 0.3 && m < input.share - 0.3 && input.bladeRoom(m));
   if (type === 'blade' && bladeAt === undefined) type = 'painted';
   const style: LetterStyle = brand?.style ?? weighted(STYLES[category]);
   // Capitals more often than not, never for script; tracked out on some capital signs.
