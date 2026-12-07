@@ -29,7 +29,7 @@
     "seam-ground": { "minor": 1, "major": 0, "severe": 0 },
     "seam-road": { "minor": 0, "major": 0, "severe": 1 },
     "seam-step": { "minor": 0, "major": 0, "severe": 0 },
-    "seam-prop": { "minor": 0, "major": 0, "severe": 0 }
+    "seam-prop": { "minor": 1, "major": 0, "severe": 0 }
   },
   "findings": [
     "buried major 44,-5007",
@@ -2508,6 +2508,7 @@
     "walk-on-freeway minor -177,1239",
     "seam-ground minor 2000,-6142",
     "seam-road severe 298,-8497",
+    "seam-prop minor -1500,-5035",
     "sign-behind-awning minor 74,-5392",
     "sign-behind-awning minor 626,-5388",
     "sign-behind-awning minor 1455,-5703",

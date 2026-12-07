@@ -2659,6 +2659,12 @@ export function placeTrees(
   /** Cells the park pass drew on (paths, plazas, beds, furniture): scattered canopy stays off them. */
   parkBlocked: Uint8Array,
   surveyed: SurveyedTree[] | null = null,
+  /**
+   * Data points of the survey's trees another build owns (scripts/lib/lattice.ts `owns`): an OSM
+   * tree near one is that tree, and the owning build places it. Without this a square's edge drew a
+   * tree twice: the owner placed the surveyed tree, the neighbour (which never had it) the OSM copy.
+   */
+  elsewhere: readonly (readonly [number, number])[] = [],
 ): Tree[] {
   const { nodes, nodeTags } = osm;
   const trees: Tree[] = [];
@@ -2745,6 +2751,7 @@ export function placeTrees(
     realCells.add(realKey(t.x, t.z));
     markMapped(t.x, t.z);
   }
+  for (const [x, z] of elsewhere) realCells.add(realKey(x, z));
   const nearReal = (x: number, z: number) => {
     const cx = Math.floor(x / 3), cz = Math.floor(z / 3);
     for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) if (realCells.has(`${cx + dx},${cz + dz}`)) return true;
