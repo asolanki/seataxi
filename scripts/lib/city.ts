@@ -1153,6 +1153,9 @@ export function planSolids(
   // Parts tagged with levels only (or nothing) under a measured outline: where the lidar's roof
   // stands well above the tallest of them, the levels undercount or the parts are guesses, so they
   // all stretch, bases with them, until the tallest meets it. Parts with a tagged height keep it.
+  // A canopy part (a roof slab) standing at or over the tallest part's roof never sets the stretch
+  // but rises by the tallest's rise, keeping its gap: the Justice Center's 12-level roof canopy
+  // stayed put while its tower grew through it. Lower canopies (City Hall's over its steps) stay.
   for (const [o, kids] of children) {
     const data = o.data;
     if (!data || !Number.isFinite(data.top) || !Number.isFinite(data.ground) || !Number.isFinite(data.level)) continue;
@@ -1166,6 +1169,12 @@ export function planSolids(
     const target = onRef > above * 0.67 ? onRef : above;
     if (target - tallest.height <= Math.max(PART_STRETCH.min, PART_STRETCH.share * target)) continue;
     const k = target / tallest.height;
+    for (const kid of kids) {
+      const c = partDrafts.get(kid);
+      if (!c?.canopy || c.f.tags.height || c.f.tags.min_height || c.ref + c.height < tallest.ref + tallest.height) continue;
+      c.height += target - tallest.height;
+      c.minHeight += target - tallest.height;
+    }
     for (const d of drafted) {
       d.height *= k;
       d.minHeight *= k;
