@@ -27,9 +27,18 @@ const STREET_SPEED = 13;
 /** Steepest grade per class (m per m): Seattle's steepest streets run about 26%. */
 const GRADE: Record<string, number> = { motorway: 0.08, trunk: 0.08, motorway_link: 0.12, trunk_link: 0.12 };
 const STREET_GRADE = 0.3;
-/** Ground wavelengths shorter than this (m) are smoothed out of a road: lidar noise, curbs, parked cars. */
-const SMOOTH: Record<string, number> = { motorway: 160, trunk: 160, motorway_link: 100, trunk_link: 100 };
-const STREET_SMOOTH = 60;
+/**
+ * A ground road's target is the bare earth along it smoothed by a Gaussian this wide (m): lidar
+ * noise, curbs and parked cars go, hills stay. Freeways smooth over more road.
+ */
+const SMOOTH: Record<string, number> = { motorway: 30, trunk: 30, motorway_link: 20, trunk_link: 20 };
+const STREET_SMOOTH = 10;
+/**
+ * Bending stiffness: wavelengths below about this (m) cost more to bend than to leave the target.
+ * Short, so the target's own smoothing and the bend limit shape the road, and a deck (held by
+ * nothing but its ends and clearances) is the least-bent line between them.
+ */
+const BEND_LENGTH = 15;
 /** Pull of a ground road toward the bare earth, per metre of road… */
 const GROUND_WEIGHT = 1;
 /** …and of a covered freeway's, whose bare earth is the lid, the street or the building over it. */
@@ -46,13 +55,27 @@ const SHIP_CANAL_STACK = 8;
 const END_REACH = 2;
 /** …a deck end at a different level only if their grounds are this close (m). */
 const END_LEVEL = 1.5;
+/** A deck end lands on another road's end this near (m), or on another deck's side this near its centreline. */
+const END_SNAP = 4;
+const DECK_SIDE = 1.5;
+/** What a metre of a landing left open costs (heights.ts penalties): a street end guessed onto a deck's side gives way first. */
+const LANDING_PENALTY = 1e3;
+const LOOSE_PENALTY = 10;
 /** Two roads joined at a point share a level where their ribbons overlap this near (m) it, parting beyond… */
 const JOINED_NEAR = 20;
 const JOINED_FAR = 60;
+/** Two roads run alongside when their directions are within about 35° (|cos| above this). */
+const ALONGSIDE = 0.8;
+/** Ground roads alongside each other this near (m, edge to edge) share a level, fully when their edges touch. */
+const NEAR_GAP = 4;
+/** …while the bare earth has them within this (m) of each other, and not at all from twice that. */
+const NEAR_LEVEL = 1;
 /** …with this weight, as do overlapping roads at one level. */
 const SHARE_WEIGHT = 30;
 /** A deck within this far (m) of an end it lands on is landing: a freeway under it rides up to it instead of passing under. */
 const LANDING = 8;
+/** …when the two grounds there are within this (m): a deck landing a kerb's height over the freeway, not one passing over it. */
+const RIDE_LEVEL = 1.5;
 /** Freeways and their ramps: the roads a landing deck is ridden onto. */
 const FREEWAY = /^(motorway|trunk)(_link)?$/;
 /** Street cells blend the roads covering them whose heights there are this close (m); further apart they are another level. */
@@ -89,7 +112,8 @@ class SegmentHash {
   readonly segs: { road: number; i: number }[] = [];
   constructor(private readonly roads: Road[]) {
     roads.forEach((road, k) => {
-      const pad = road.width / 2 + END_REACH + 1;
+      // Every query reaches at most a roadway's half width plus another's and NEAR_GAP past it.
+      const pad = road.width / 2 + 12 + NEAR_GAP;
       for (let i = 1; i < road.pts.length; i++) {
         const id = this.segs.push({ road: k, i }) - 1;
         const [ax, az] = road.pts[i - 1];
@@ -145,6 +169,8 @@ export interface RoadSolve {
   iterations: number;
   primal: number;
   converged: boolean;
+  /** The worst limits that could not hold, described. */
+  violations: string[];
   ms: number;
 }
 
@@ -171,16 +197,29 @@ export function solveRoadHeights(terrain: Float32Array, roads: Road[]): RoadSolv
     const hw = highway(road);
     const speed = DESIGN_SPEED[hw] ?? STREET_SPEED;
     const covered = isTunnel(road.way.tags) && isDrivableCover(road.way.tags);
-    const target = Float64Array.from(road.pts, (_, i) => groundUnder(terrain, road, i));
+    const ground = road.pts.map((_, i) => groundUnder(terrain, road, i));
+    const sigma = SMOOTH[hw] ?? STREET_SMOOTH;
+    const target = Float64Array.from(s, (si) => {
+      let sum = 0;
+      let total = 0;
+      for (let j = 0; j < n; j++) {
+        const d = s[j] - si;
+        if (Math.abs(d) > 3 * sigma) continue;
+        const w = Math.exp((-d * d) / (2 * sigma * sigma));
+        sum += w * ground[j];
+        total += w;
+      }
+      return sum / total;
+    });
     const weight = new Float64Array(n).fill(road.bridge ? DECK_WEIGHT : covered ? COVERED_WEIGHT : GROUND_WEIGHT);
-    const length = SMOOTH[hw] ?? STREET_SMOOTH;
     const profile: Profile = {
       s,
       target,
       weight,
-      stiff: GROUND_WEIGHT * (length / (2 * Math.PI)) ** 4,
+      stiff: GROUND_WEIGHT * (BEND_LENGTH / (2 * Math.PI)) ** 4,
       bend: BEND_ACCEL / (speed * speed),
       grade: GRADE[hw] ?? STREET_GRADE,
+      at: Float64Array.from(road.pts.flat()),
     };
     if (road.bridge) {
       const deck = floors.get(road);
@@ -220,12 +259,30 @@ export function solveRoadHeights(terrain: Float32Array, roads: Road[]): RoadSolv
       }
     }
   }
+  const neighbours = roads.map(() => new Set<number>());
+  for (const pair of shared.keys()) {
+    const [a, b] = pair.split(',').map(Number);
+    neighbours[a].add(b);
+    neighbours[b].add(a);
+  }
+  const sharedPoints = (a: number, b: number) => shared.get(a < b ? `${a},${b}` : `${b},${a}`) ?? [];
+  /**
+   * The points where two roads meet, directly or through one road between them (a deck and the
+   * ground street it continues as, split by a short way): their ribbons share a level near those.
+   */
+  const meetings = (a: number, b: number) => {
+    const pts = [...sharedPoints(a, b)];
+    for (const c of neighbours[a]) if (neighbours[b].has(c)) pts.push(...sharedPoints(a, c), ...sharedPoints(b, c));
+    return pts;
+  };
   const hash = new SegmentHash(roads);
   const relations: Relation[] = [];
   const soft = (a: Ref, b: Ref, weight: number) =>
     relations.push({ terms: [{ ref: a, c: 1 }, { ref: b, c: -1 }], lo: 0, hi: 0, weight });
 
-  // Road ends OSM leaves loose beside another road: they lie on it.
+  // Road ends OSM leaves loose beside another road: they lie on it. A deck end lands on another
+  // road's end nearby, or on a deck's side at its level; a ground street's end on any ground road
+  // it runs into, or on a deck's side when the deck's straight grade there is near the street's.
   const landed = roads.map(() => [false, false]);
   roads.forEach((road, p) => {
     for (const e of [0, 1] as const) {
@@ -236,17 +293,27 @@ export function solveRoadHeights(terrain: Float32Array, roads: Road[]): RoadSolv
         if (road.bridge && users.some((r) => !roads[r.p].bridge)) landed[p][e] = true;
         continue;
       }
-      let best: { ref: Ref; d: number } | null = null;
+      let best: { ref: Ref; d: number; price: number } | null = null;
       for (const [q, hit] of hash.nearest(x, z, p, (o) => o.width / 2 + END_REACH)) {
         const other = roads[q];
         if (other.way.id === road.way.id && Math.abs(hit.ref.i - (e === 0 ? 0 : other.pts.length - 1)) < 2) continue;
-        const sameLevel = levels[q] === levels[p];
-        const nearLevel = (road.bridge !== other.bridge) && Math.abs(estimate[p][i] - heightAt(estimate, hit.ref)) <= END_LEVEL;
-        if (!sameLevel && !nearLevel) continue;
-        if (!best || hit.d < best.d) best = { ref: hit.ref, d: hit.d };
+        let found: { ref: Ref; d: number; price: number } | null = null;
+        if (road.bridge) {
+          const last = other.pts.length - 1;
+          for (const j of [0, last]) {
+            const d = Math.hypot(other.pts[j][0] - x, other.pts[j][1] - z);
+            if (d <= END_SNAP && (!other.bridge || levels[q] === levels[p]) && (!found || d < found.d)) found = { ref: { p: q, i: j }, d, price: LANDING_PENALTY };
+          }
+          if (!found && other.bridge && levels[q] === levels[p] && hit.d <= DECK_SIDE) found = { ref: hit.ref, d: hit.d, price: LANDING_PENALTY };
+        } else if (!other.bridge) {
+          if (levels[q] === levels[p]) found = { ref: hit.ref, d: hit.d, price: LANDING_PENALTY };
+        } else if (hit.d > other.width / 2 - 0.5 && Math.abs(estimate[p][i] - heightAt(estimate, hit.ref)) <= END_LEVEL) {
+          found = { ref: hit.ref, d: hit.d, price: LOOSE_PENALTY };
+        }
+        if (found && (!best || found.d < best.d)) best = found;
       }
       if (best) {
-        relations.push({ terms: [{ ref: { p, i }, c: 1 }, { ref: best.ref, c: -1 }], lo: 0, hi: 0 });
+        relations.push({ terms: [{ ref: { p, i }, c: 1 }, { ref: best.ref, c: -1 }], lo: 0, hi: 0, penalty: best.price });
         if (road.bridge && !roads[best.ref.p].bridge) landed[p][e] = true;
       } else if (road.bridge) {
         // Lands on nothing (a tunnel mouth, the map's edge): it rests on the ground there.
@@ -260,16 +327,34 @@ export function solveRoadHeights(terrain: Float32Array, roads: Road[]): RoadSolv
   roads.forEach((road, p) => {
     const s = profiles[p].s;
     road.pts.forEach(([x, z], i) => {
-      for (const [q, hit] of hash.nearest(x, z, p, (o) => o.width / 2 + 0.5)) {
+      const [ax, az] = road.pts[Math.max(0, i - 1)];
+      const [bx, bz] = road.pts[Math.min(road.pts.length - 1, i + 1)];
+      const len = Math.hypot(bx - ax, bz - az) || 1;
+      // Ground roads beside each other are looked at further out: the grid between them can only
+      // slope across a cell or two, so roads that near share a level too.
+      const reach = (o: Road) => o.width / 2 + (road.bridge || o.bridge ? 0.5 : road.width / 2 + NEAR_GAP);
+      for (const [q, hit] of hash.nearest(x, z, p, reach)) {
         const other = roads[q];
         const inside = hit.d <= other.width / 2;
-        const pair = shared.get(p < q ? `${p},${q}` : `${q},${p}`);
+        const overlapping = hit.d <= other.width / 2 + 0.5;
         let joined = Infinity;
-        for (const [jx, jz] of pair ?? []) joined = Math.min(joined, Math.hypot(jx - x, jz - z));
+        for (const [jx, jz] of meetings(p, q)) joined = Math.min(joined, Math.hypot(jx - x, jz - z));
         if (joined < JOINED_FAR) {
           if (inside) soft({ p, i }, hit.ref, SHARE_WEIGHT * (1 - smoothstep(JOINED_NEAR, JOINED_FAR, joined)));
           continue;
         }
+        // One level, or alongside each other on the terrain grid, which holds one height at a
+        // point. Crossing it at another level, the higher keeps the grid (solvedStreets).
+        const alongside = Math.abs(((bx - ax) * hit.dx + (bz - az) * hit.dz) / len) > ALONGSIDE;
+        if (!road.bridge && !other.bridge && alongside) {
+          // …where the bare earth has them at one level: further apart there is a wall between.
+          const apart = Math.max(0, hit.d - other.width / 2 - road.width / 2);
+          const step = Math.abs(estimate[p][i] - heightAt(estimate, hit.ref));
+          const weight = (1 - smoothstep(0, NEAR_GAP, apart)) * (1 - smoothstep(NEAR_LEVEL, 2 * NEAR_LEVEL, step));
+          if (weight > 0) soft({ p, i }, hit.ref, SHARE_WEIGHT * weight);
+          continue;
+        }
+        if (!overlapping) continue;
         if (levels[p] === levels[q]) {
           if (inside) soft({ p, i }, hit.ref, SHARE_WEIGHT);
           continue;
@@ -282,7 +367,8 @@ export function solveRoadHeights(terrain: Float32Array, roads: Road[]): RoadSolv
         if (FREEWAY.test(highway(roads[down])) && !isTunnel(roads[down].way.tags)) {
           const us = up === p ? s[i] : profiles[q].s[hit.ref.i] + (hit.ref.t ?? 0) * (profiles[q].s[hit.ref.i + 1] - profiles[q].s[hit.ref.i]);
           const ut = profiles[up].s[profiles[up].s.length - 1];
-          if ((landed[up][0] && us < LANDING) || (landed[up][1] && ut - us < LANDING)) {
+          const kerb = Math.abs(heightAt(estimate, upRef) - heightAt(estimate, downRef)) <= RIDE_LEVEL;
+          if (kerb && ((landed[up][0] && us < LANDING) || (landed[up][1] && ut - us < LANDING))) {
             if (inside) soft(upRef, downRef, SHARE_WEIGHT);
             continue;
           }
@@ -294,8 +380,25 @@ export function solveRoadHeights(terrain: Float32Array, roads: Road[]): RoadSolv
   });
 
   const solution = solveHeights({ profiles, joins, relations }, { log: process.env.ROAD_SOLVER_LOG ? console.log : undefined });
+  if (process.env.ROAD_SOLVER_DEBUG) {
+    const ids = new Set(process.env.ROAD_SOLVER_DEBUG.split(',').map(Number));
+    for (const rel of relations) {
+      if (!rel.terms.some((t) => ids.has(roads[t.ref.p].way.id))) continue;
+      console.log(`DEBUG ${rel.weight !== undefined ? `soft ${rel.weight.toFixed(1)}` : `hard [${rel.lo}, ${rel.hi}]`} ${rel.terms.map((t) => { const r = roads[t.ref.p]; const [x, z] = r.pts[t.ref.i]; return `${t.c > 0 ? '+' : '-'}${r.name || r.way.tags.highway} ${r.way.id}${r.bridge ? 'B' : ''}L${levels[t.ref.p]}@${Math.round(x)},${Math.round(z)}=${heightAt(solution.heights, t.ref).toFixed(2)}`; }).join(' ')}`);
+    }
+  }
   roads.forEach((road, p) => (road.heights = Array.from(solution.heights[p])));
   const hard = relations.filter((r) => r.weight === undefined).length;
+  const where = (p: number, i: number) => {
+    const road = roads[p];
+    const [x, z] = road.pts[Math.min(i, road.pts.length - 1)];
+    return `${road.name || road.way.tags.ref || highway(road)} ${road.way.id}${road.bridge ? ' deck' : ''} @ ${Math.round(x)},${Math.round(z)}`;
+  };
+  const violations = solution.violations.slice(0, 12).map((v) => {
+    if (v.kind !== 'relation') return `${v.kind} ${v.by.toFixed(3)} on ${where(v.p, v.i)}`;
+    const rel = relations[v.p];
+    return `${rel.lo > 0 ? 'clearance' : 'landing'} ${v.by.toFixed(3)}: ${rel.terms.map((t) => where(t.ref.p, t.ref.i)).join(' over ')}`;
+  });
   return {
     profiles: profiles.length,
     stations: profiles.reduce((n, p) => n + p.s.length, 0),
@@ -305,6 +408,7 @@ export function solveRoadHeights(terrain: Float32Array, roads: Road[]): RoadSolv
     iterations: solution.iterations,
     primal: solution.primal,
     converged: solution.converged,
+    violations,
     ms: performance.now() - t0,
   };
 }
@@ -319,6 +423,7 @@ export function solvedStreets(terrain: Float32Array, roads: Road[], cells: reado
     `road heights: one solve over ${solve.profiles} roads, ${solve.stations} stations, ${solve.joins} shared points, ${solve.hard} clearances and landings, ${solve.soft} shared levels; ` +
       `${solve.iterations} iterations, worst violation ${solve.primal.toFixed(3)} m${solve.converged ? '' : ' (not converged)'}, ${(solve.ms / 1000).toFixed(1)} s`,
   );
+  for (const line of solve.violations) console.log(`road heights: limit not held: ${line}`);
   const N = terrain.length;
   const isCell = new Uint8Array(N);
   for (const k of cells) isCell[k] = 1;
@@ -329,6 +434,7 @@ export function solvedStreets(terrain: Float32Array, roads: Road[], cells: reado
   const ground = roads.filter((r) => !r.bridge && r.pts.length >= 2);
   const visit = (pass: 0 | 1) => {
     for (const road of ground) {
+      const level = levelOf(road);
       const half = road.width / 2;
       const outer = half + road.sidewalk + CELL;
       for (let i = 1; i < road.pts.length; i++) {
@@ -352,8 +458,12 @@ export function solvedStreets(terrain: Float32Array, roads: Road[], cells: reado
             if (d > outer) continue;
             const h = road.heights[i - 1] + (road.heights[i] - road.heights[i - 1]) * t;
             if (pass === 0) {
-              if (d - half < nearD[k]) {
-                nearD[k] = d - half;
+              // The cell is the road's whose roadway it lies in, the higher level first (a street
+              // crossing over a covered freeway), then the one it lies deeper in; off every
+              // roadway, the nearest roadway's.
+              const rank = d <= half ? -10 * level + d / half : 100 + d - half;
+              if (rank < nearD[k]) {
+                nearD[k] = rank;
                 nearH[k] = h;
               }
             } else if (Math.abs(h - nearH[k]) <= BLEND_LEVEL) {

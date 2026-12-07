@@ -1430,9 +1430,9 @@ export function carveRoads(terrain: Float32Array, roads: Road[], locked?: Uint8A
   }
 
   // Masked blur of the street surface, or the solved roads'.
-  let a = solver ? solver(terrain, roads, cells) : terrain.slice();
+  let a: Float32Array = solver ? solver(terrain, roads, cells) : terrain.slice();
   if (!solver) for (const k of cells) a[k] = Math.max(a[k], QUAY_LEVEL);
-  let b = a.slice();
+  let b: Float32Array = a.slice();
   for (let pass = 0; pass < (solver ? 0 : SMOOTH_PASSES); pass++) {
     for (const k of cells) {
       const c = k % COLS;

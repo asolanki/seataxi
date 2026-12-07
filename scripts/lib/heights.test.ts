@@ -92,3 +92,47 @@ test('a soft relation pulls two overlapping roads together', () => {
   const { heights } = solveHeights({ profiles: [a, b], joins: [], relations });
   for (let i = 0; i < 11; i++) assert.ok(Math.abs(heights[0][i] - heights[1][i]) < 0.05);
 });
+
+test('the sparse factorisation solves a grid of coupled stations', async () => {
+  const { Cholesky, dissect } = await import('./heights-sparse.ts');
+  // A 30 x 30 grid Laplacian plus a diagonal: SPD, with fill under any order.
+  const side = 30;
+  const n = side * side;
+  const cols: number[][] = Array.from({ length: n }, () => []);
+  const vals: number[][] = Array.from({ length: n }, () => []);
+  const adjacency: number[][] = Array.from({ length: n }, () => []);
+  for (let r = 0; r < side; r++) {
+    for (let c = 0; c < side; c++) {
+      const i = r * side + c;
+      cols[i].push(i);
+      vals[i].push(4.5);
+      for (const j of [c > 0 ? i - 1 : -1, r > 0 ? i - side : -1]) {
+        if (j < 0) continue;
+        cols[i].push(j);
+        vals[i].push(-1);
+        adjacency[i].push(j);
+        adjacency[j].push(i);
+      }
+    }
+  }
+  const colPtr = new Int32Array(n + 1);
+  for (let j = 0; j < n; j++) colPtr[j + 1] = colPtr[j] + cols[j].length;
+  const pattern = { n, colPtr, row: Int32Array.from(cols.flat()), val: Float64Array.from(vals.flat()) };
+  const x = Float64Array.from({ length: n }, (_, i) => i % side);
+  const z = Float64Array.from({ length: n }, (_, i) => Math.floor(i / side));
+  const chol = new Cholesky(pattern, dissect(x, z, adjacency.map((a) => Int32Array.from(a))));
+  assert.equal(chol.factor(pattern.val), 0);
+  const truth = Float64Array.from({ length: n }, (_, i) => Math.sin(i));
+  // b = K·truth
+  const b = new Float64Array(n);
+  for (let j = 0; j < n; j++) {
+    for (let p = colPtr[j]; p < colPtr[j + 1]; p++) {
+      const i = pattern.row[p];
+      b[i] += pattern.val[p] * truth[j];
+      if (i !== j) b[j] += pattern.val[p] * truth[i];
+    }
+  }
+  const out = new Float64Array(n);
+  chol.solve(b, out);
+  for (let i = 0; i < n; i++) assert.ok(Math.abs(out[i] - truth[i]) < 1e-9);
+});

@@ -11,11 +11,14 @@
  * another). Stations of different profiles that are one point (a junction, a joint between two
  * OSM ways) are one unknown: they cannot step.
  *
- * It is a convex quadratic program, solved by ADMM in the form OSQP uses (Stellato et al. 2020,
- * https://arxiv.org/abs/1711.08013) with the linear system solved matrix-free by preconditioned
- * conjugate gradients, so a city of a few hundred thousand stations needs no factorisation.
+ * It is a convex quadratic program. Every limit may give way at a price per metre (an exact
+ * penalty: when the limits can all hold, they do), so a network whose limits conflict still has an
+ * answer and says where. It is solved by a primal-dual interior-point method (Mehrotra's
+ * predictor-corrector; Nocedal & Wright, Numerical Optimization, ch. 16.6) whose Newton systems
+ * are factorised by a sparse Cholesky in nested-dissection order (heights-sparse.ts).
  * Nothing here knows about maps: scripts/lib/heights-roads.ts builds the problem from the roads.
  */
+import { Cholesky, dissect } from './heights-sparse.ts';
 
 export interface Profile {
   /** Arc length (m) at each station, ascending. */
@@ -33,6 +36,8 @@ export interface Profile {
   grade?: number;
   /** Hard limit on |h''| (1/m), per station or per profile; absent: none. */
   bend?: number | Float64Array;
+  /** Each station's x, z (interleaved), so the solve can order the network by place; absent: by arc length. */
+  at?: Float64Array;
 }
 
 /** A station of a profile, or a point `t` of the way from station i to i+1. */
@@ -42,12 +47,16 @@ export interface Ref {
   t?: number;
 }
 
-/** Σ c·h(ref) within [lo, hi]; with `weight` it is soft instead: weight·(Σ c·h − lo)², and needs lo === hi. */
+/**
+ * Σ c·h(ref) within [lo, hi]; with `weight` it is soft instead: weight·(Σ c·h − lo)², and needs
+ * lo === hi. `penalty` overrides SolveOptions.penalty.relation for this one.
+ */
 export interface Relation {
   terms: { ref: Ref; c: number }[];
   lo: number;
   hi: number;
   weight?: number;
+  penalty?: number;
 }
 
 export interface Problem {
@@ -57,20 +66,35 @@ export interface Problem {
   relations: Relation[];
 }
 
+export interface Violation {
+  kind: 'bound' | 'grade' | 'bend' | 'relation';
+  /** The profile and station (bound, grade, bend) or the relation's index. */
+  p: number;
+  i: number;
+  /** How far outside its limits (m, on the unit-norm row). */
+  by: number;
+}
+
 export interface Solution {
   heights: Float64Array[];
   iterations: number;
-  /** Largest hard-constraint violation left (m, on unit-norm rows). */
+  /** Largest constraint violation left (m, on unit-norm rows). */
   primal: number;
   converged: boolean;
+  /** The worst violations left, worst first: limits that could not all hold at once. */
+  violations: Violation[];
 }
 
 export interface SolveOptions {
   maxIterations?: number;
-  /** Stop once every hard constraint is within this (m, on unit-norm rows)… */
+  /** A limit left further outside its bounds than this (m, on unit-norm rows) is reported. */
   tolerance?: number;
-  /** …and the heights moved less than this (m) over the last check interval. */
-  settle?: number;
+  /**
+   * What a metre of violation costs, per kind of limit, relative to the objective's largest
+   * curvature term: limits that cannot all hold give way in this order (cheapest first) rather
+   * than leaving the solve without an answer.
+   */
+  penalty?: { bound: number; grade: number; bend: number; relation: number };
   log?: (line: string) => void;
 }
 
@@ -137,15 +161,6 @@ function mulAdd(m: Csr, x: Float64Array, out: Float64Array, scale = 1) {
   }
 }
 
-/** out += scale · mᵀ y */
-function mulTAdd(m: Csr, y: Float64Array, out: Float64Array, scale = 1) {
-  for (let r = 0; r < m.rows; r++) {
-    const v = scale * y[r];
-    if (v === 0) continue;
-    for (let k = m.ptr[r]; k < m.ptr[r + 1]; k++) out[m.col[k]] += m.val[k] * v;
-  }
-}
-
 const normInf = (a: Float64Array) => {
   let m = 0;
   for (const v of a) m = Math.max(m, Math.abs(v));
@@ -163,9 +178,9 @@ function bendAt(s: Float64Array, i: number): [number, number, number] {
 
 export function solveHeights(problem: Problem, options: SolveOptions = {}): Solution {
   const { profiles, joins, relations } = problem;
-  const maxIterations = options.maxIterations ?? 4000;
+  const maxIterations = options.maxIterations ?? 100;
   const tolerance = options.tolerance ?? 2e-3;
-  const settle = options.settle ?? 1e-3;
+  const penalty = options.penalty ?? { bound: 1e3, grade: 1e2, bend: 1e2, relation: 1e3 };
 
   // Unknowns: one per station, joined stations merged.
   const base = new Int32Array(profiles.length + 1);
@@ -237,12 +252,20 @@ export function solveHeights(problem: Problem, options: SolveOptions = {}): Solu
     }
   }
   const Pm = P.csr(n);
+  // Scale the objective so its largest curvature term is 1: ρ and the penalties are then relative to it.
+  let pScale = 0;
+  for (let r = 0; r < n; r++) for (let k = Pm.ptr[r]; k < Pm.ptr[r + 1]; k++) if (Pm.col[k] === r) pScale = Math.max(pScale, Pm.val[k]);
+  pScale = Math.max(1e-12, pScale);
+  for (let k = 0; k < Pm.val.length; k++) Pm.val[k] /= pScale;
+  for (let i = 0; i < n; i++) q[i] /= pScale;
 
   // Constraints l ≤ Ax ≤ u, each row scaled to unit norm.
   const A = new Triplets();
   const lo: number[] = [];
   const hi: number[] = [];
-  const row = (terms: [number, number][], l: number, u: number) => {
+  const cost: number[] = [];
+  const info: Violation[] = [];
+  const row = (terms: [number, number][], l: number, u: number, price: number, at: Omit<Violation, 'by'>) => {
     const merged = new Map<number, number>();
     for (const [x, c] of terms) merged.set(x, (merged.get(x) ?? 0) + c);
     let norm = 0;
@@ -253,18 +276,20 @@ export function solveHeights(problem: Problem, options: SolveOptions = {}): Solu
     for (const [x, c] of merged) A.add(r, x, c / norm);
     lo.push(l / norm);
     hi.push(u / norm);
+    cost.push(price);
+    info.push({ ...at, by: 0 });
   };
   profiles.forEach((p, k) => {
     const m = p.s.length;
     for (let i = 0; i < m; i++) {
       const l = p.lower?.[i] ?? -Infinity;
       const u = p.upper?.[i] ?? Infinity;
-      if (l > -Infinity || u < Infinity) row([[v(k, i), 1]], l, u);
+      if (l > -Infinity || u < Infinity) row([[v(k, i), 1]], l, u, penalty.bound, { kind: 'bound', p: k, i });
     }
     if (p.grade !== undefined) {
       for (let i = 1; i < m; i++) {
         const d = Math.max(1e-3, p.s[i] - p.s[i - 1]);
-        row([[v(k, i), 1 / d], [v(k, i - 1), -1 / d]], -p.grade, p.grade);
+        row([[v(k, i), 1 / d], [v(k, i - 1), -1 / d]], -p.grade, p.grade, penalty.grade, { kind: 'grade', p: k, i });
       }
     }
     if (p.bend !== undefined) {
@@ -272,164 +297,266 @@ export function solveHeights(problem: Problem, options: SolveOptions = {}): Solu
         const limit = typeof p.bend === 'number' ? p.bend : p.bend[i];
         if (!Number.isFinite(limit)) continue;
         const [a, b, c] = bendAt(p.s, i);
-        row([[v(k, i - 1), a], [v(k, i), b], [v(k, i + 1), c]], -limit, limit);
+        row([[v(k, i - 1), a], [v(k, i), b], [v(k, i + 1), c]], -limit, limit, penalty.bend, { kind: 'bend', p: k, i });
       }
     }
   });
-  for (const rel of relations) {
-    if (rel.weight !== undefined) continue;
-    row(rel.terms.flatMap((t) => expand(t.ref, t.c)), rel.lo, rel.hi);
-  }
+  relations.forEach((rel, index) => {
+    if (rel.weight === undefined) row(rel.terms.flatMap((t) => expand(t.ref, t.c)), rel.lo, rel.hi, rel.penalty ?? penalty.relation, { kind: 'relation', p: index, i: 0 });
+  });
   const rows = lo.length;
   const Am = A.csr(rows);
   const l = Float64Array.from(lo);
   const u = Float64Array.from(hi);
 
-  // Start from the targets; a free unknown (no weight anywhere) from the mean of its stations' targets.
+  // One-sided rows g·x ≥ h: a row's lower limit as is, its upper limit negated. Each may give way
+  // by e ≥ 0 at its cost per metre (an exact penalty: e is 0 whenever the limits can all hold).
+  const gRow: number[] = [];
+  const gSign: number[] = [];
+  const gH: number[] = [];
+  const gCost: number[] = [];
+  for (let r = 0; r < rows; r++) {
+    if (l[r] > -Infinity) {
+      gRow.push(r); gSign.push(1); gH.push(l[r]); gCost.push(cost[r]);
+    }
+    if (u[r] < Infinity) {
+      gRow.push(r); gSign.push(-1); gH.push(-u[r]); gCost.push(cost[r]);
+    }
+  }
+  const m = gRow.length;
+  const h = Float64Array.from(gH);
+  const M = Float64Array.from(gCost);
+  /** out = G·vec */
+  const mulG = (vec: Float64Array, out: Float64Array) => {
+    for (let j = 0; j < m; j++) {
+      const r = gRow[j];
+      let sum = 0;
+      for (let k = Am.ptr[r]; k < Am.ptr[r + 1]; k++) sum += Am.val[k] * vec[Am.col[k]];
+      out[j] = gSign[j] * sum;
+    }
+  };
+  /** out += Gᵀ·vec */
+  const mulGT = (vec: Float64Array, out: Float64Array) => {
+    for (let j = 0; j < m; j++) {
+      const r = gRow[j];
+      const s = gSign[j] * vec[j];
+      if (s === 0) continue;
+      for (let k = Am.ptr[r]; k < Am.ptr[r + 1]; k++) out[Am.col[k]] += Am.val[k] * s;
+    }
+  };
+
+  // The Newton system's matrix K = P + Gᵀ·diag(1/D)·G + δI: its pattern (upper triangle by
+  // columns) once, and where each value comes from.
+  const DELTA = 1e-9;
+  const entries = new Map<number, number>();
+  const slot = (i: number, j: number) => {
+    const a = Math.min(i, j);
+    const b = Math.max(i, j);
+    const key = b * n + a;
+    let s = entries.get(key);
+    if (s === undefined) entries.set(key, (s = entries.size));
+    return s;
+  };
+  for (let i = 0; i < n; i++) slot(i, i);
+  const pSlot = new Int32Array(Pm.val.length).fill(-1);
+  for (let r = 0; r < n; r++) for (let k = Pm.ptr[r]; k < Pm.ptr[r + 1]; k++) if (Pm.col[k] >= r) pSlot[k] = slot(r, Pm.col[k]);
+  /** Per A row, the slots of its term pairs (a ≤ b in term order) and their coefficient products. */
+  const pairPtr = new Int32Array(rows + 1);
+  for (let r = 0; r < rows; r++) {
+    const t = Am.ptr[r + 1] - Am.ptr[r];
+    pairPtr[r + 1] = pairPtr[r] + (t * (t + 1)) / 2;
+  }
+  const pairSlot = new Int32Array(pairPtr[rows]);
+  const pairCoef = new Float64Array(pairPtr[rows]);
+  for (let r = 0; r < rows; r++) {
+    let q = pairPtr[r];
+    for (let a = Am.ptr[r]; a < Am.ptr[r + 1]; a++) {
+      for (let b = a; b < Am.ptr[r + 1]; b++) {
+        pairSlot[q] = slot(Am.col[a], Am.col[b]);
+        pairCoef[q] = Am.val[a] * Am.val[b];
+        q++;
+      }
+    }
+  }
+  const nnz = entries.size;
+  const colCount = new Int32Array(n + 1);
+  for (const key of entries.keys()) colCount[Math.floor(key / n) + 1]++;
+  for (let j = 0; j < n; j++) colCount[j + 1] += colCount[j];
+  const colAt = colCount.slice(0, n);
+  const kRow = new Int32Array(nnz);
+  const slotPos = new Int32Array(nnz);
+  for (const [key, s] of entries) {
+    const col = Math.floor(key / n);
+    const p = colAt[col]++;
+    kRow[p] = key - col * n;
+    slotPos[s] = p;
+  }
+  entries.clear();
+  const adjacency: number[][] = Array.from({ length: n }, () => []);
+  for (let j = 0; j < n; j++) {
+    for (let p = colCount[j]; p < colCount[j + 1]; p++) {
+      const i = kRow[p];
+      if (i === j) continue;
+      adjacency[i].push(j);
+      adjacency[j].push(i);
+    }
+  }
+  // Positions for the ordering: the profile's own, else its arc length on a row of its own.
+  const px = new Float64Array(n);
+  const pz = new Float64Array(n);
+  profiles.forEach((p, k) => {
+    for (let i = 0; i < p.s.length; i++) {
+      px[v(k, i)] = p.at ? p.at[2 * i] : p.s[i];
+      pz[v(k, i)] = p.at ? p.at[2 * i + 1] : k * 1e5;
+    }
+  });
+  const chol = new Cholesky({ n, colPtr: colCount, row: kRow, val: new Float64Array(nnz) }, dissect(px, pz, adjacency.map((a) => Int32Array.from(a))));
+  const kVal = new Float64Array(nnz);
+  const assemble = (dinv: Float64Array) => {
+    kVal.fill(0);
+    for (let i = 0; i < n; i++) kVal[slotPos[i]] += DELTA;
+    for (let k = 0; k < Pm.val.length; k++) if (pSlot[k] >= 0) kVal[slotPos[pSlot[k]]] += Pm.val[k];
+    for (let j = 0; j < m; j++) {
+      const r = gRow[j];
+      const d = dinv[j];
+      for (let q = pairPtr[r]; q < pairPtr[r + 1]; q++) kVal[slotPos[pairSlot[q]]] += d * pairCoef[q];
+    }
+    return chol.factor(kVal);
+  };
+  options.log?.(`heights: ${n} unknowns, ${m} limits, K ${nnz} terms, L ${chol.size} terms`);
+
+  // Mehrotra predictor-corrector over x, the slacks w = Gx − h + e ≥ 0, the give e ≥ 0, and their duals λ, ν.
   const x = new Float64Array(n);
   for (let i = 0; i < n; i++) x[i] = start[i] / startWeight[i];
-  const z = new Float64Array(rows);
-  mulAdd(Am, x, z);
-  for (let r = 0; r < rows; r++) z[r] = Math.min(u[r], Math.max(l[r], z[r]));
-  const y = new Float64Array(rows);
-
-  const sigma = 1e-6;
-  const alpha = 1.6;
-  // ρ relative to the objective's scale, ×1000 on equality rows (OSQP).
-  let pScale = 0;
-  for (let r = 0; r < n; r++) for (let k = Pm.ptr[r]; k < Pm.ptr[r + 1]; k++) if (Pm.col[k] === r) pScale = Math.max(pScale, Pm.val[k]);
-  let rho = 0.1 * Math.max(1e-6, pScale);
-  const eq = new Uint8Array(rows);
-  for (let r = 0; r < rows; r++) if (u[r] - l[r] < 1e-9) eq[r] = 1;
-  const rhoRow = new Float64Array(rows);
-  const setRho = () => {
-    for (let r = 0; r < rows; r++) rhoRow[r] = eq[r] ? rho * 1e3 : rho;
-  };
-  setRho();
-
-  // K = P + σI + Aᵀ diag(ρ) A, applied matrix-free; Jacobi preconditioner.
-  const pDiag = new Float64Array(n);
-  for (let r = 0; r < n; r++) for (let k = Pm.ptr[r]; k < Pm.ptr[r + 1]; k++) if (Pm.col[k] === r) pDiag[r] += Pm.val[k];
-  const diag = new Float64Array(n);
-  const buildDiag = () => {
-    diag.set(pDiag);
-    for (let r = 0; r < rows; r++) for (let k = Am.ptr[r]; k < Am.ptr[r + 1]; k++) diag[Am.col[k]] += rhoRow[r] * Am.val[k] * Am.val[k];
-    for (let i = 0; i < n; i++) diag[i] += sigma;
-  };
-  buildDiag();
-  const ax = new Float64Array(rows);
-  const applyK = (vec: Float64Array, out: Float64Array) => {
-    out.fill(0);
-    mulAdd(Pm, vec, out);
-    for (let i = 0; i < n; i++) out[i] += sigma * vec[i];
-    ax.fill(0);
-    mulAdd(Am, vec, ax);
-    for (let r = 0; r < rows; r++) ax[r] *= rhoRow[r];
-    mulTAdd(Am, ax, out);
-  };
-  const rhs = new Float64Array(n);
-  const xt = x.slice();
-  const res = new Float64Array(n);
-  const pre = new Float64Array(n);
-  const dir = new Float64Array(n);
-  const kd = new Float64Array(n);
-  const cg = () => {
-    applyK(xt, res);
-    for (let i = 0; i < n; i++) res[i] = rhs[i] - res[i];
-    let rhsNorm = 0;
-    for (let i = 0; i < n; i++) rhsNorm += rhs[i] * rhs[i];
-    // Warm-started from the last iterate, a relative residual of 1e-6 is plenty for ADMM's next step.
-    const stop = 1e-12 * Math.max(1e-30, rhsNorm);
-    for (let i = 0; i < n; i++) dir[i] = pre[i] = res[i] / diag[i];
-    let rz = 0;
-    for (let i = 0; i < n; i++) rz += res[i] * pre[i];
-    for (let it = 0; it < 100; it++) {
-      let rr = 0;
-      for (let i = 0; i < n; i++) rr += res[i] * res[i];
-      if (rr <= stop) break;
-      applyK(dir, kd);
-      let dkd = 0;
-      for (let i = 0; i < n; i++) dkd += dir[i] * kd[i];
-      if (dkd <= 0) break;
-      const step = rz / dkd;
-      for (let i = 0; i < n; i++) {
-        xt[i] += step * dir[i];
-        res[i] -= step * kd[i];
-      }
-      for (let i = 0; i < n; i++) pre[i] = res[i] / diag[i];
-      let rzNext = 0;
-      for (let i = 0; i < n; i++) rzNext += res[i] * pre[i];
-      const beta = rzNext / rz;
-      rz = rzNext;
-      for (let i = 0; i < n; i++) dir[i] = pre[i] + beta * dir[i];
+  const gx = new Float64Array(m);
+  mulG(x, gx);
+  const e = new Float64Array(m);
+  const w = new Float64Array(m);
+  const lam = new Float64Array(m);
+  const nu = new Float64Array(m);
+  for (let j = 0; j < m; j++) {
+    const g = gx[j] - h[j];
+    e[j] = Math.max(1, 1 - g);
+    w[j] = g + e[j];
+    lam[j] = Math.min(1, M[j] / 2);
+    nu[j] = Math.max(1e-3, M[j] - lam[j]);
+  }
+  const rd = new Float64Array(n);
+  const rp = new Float64Array(m);
+  const re = new Float64Array(m);
+  const dinv = new Float64Array(m);
+  const rhsL = new Float64Array(m);
+  const scaled = new Float64Array(m);
+  const rhsX = new Float64Array(n);
+  const dx = new Float64Array(n);
+  const dl = new Float64Array(m);
+  const dw = new Float64Array(m);
+  const de = new Float64Array(m);
+  const dn = new Float64Array(m);
+  const gdx = new Float64Array(m);
+  const affW = new Float64Array(m);
+  const affL = new Float64Array(m);
+  const affE = new Float64Array(m);
+  const affN = new Float64Array(m);
+  const tolerance2 = tolerance * 1e-3;
+  /** Solve the Newton system for complementarity targets rw = wλ − …, rn = eν − … */
+  const newton = (rw: (j: number) => number, rn: (j: number) => number) => {
+    for (let j = 0; j < m; j++) rhsL[j] = -rp[j] + (e[j] / nu[j]) * re[j] + rn(j) / nu[j] - rw(j) / lam[j];
+    for (let i = 0; i < n; i++) rhsX[i] = -rd[i];
+    for (let j = 0; j < m; j++) scaled[j] = dinv[j] * rhsL[j];
+    mulGT(scaled, rhsX);
+    chol.solve(rhsX, dx);
+    mulG(dx, gdx);
+    for (let j = 0; j < m; j++) {
+      dl[j] = dinv[j] * (rhsL[j] - gdx[j]);
+      de[j] = (e[j] * (dl[j] - re[j]) - rn(j)) / nu[j];
+      dn[j] = re[j] - dl[j];
+      dw[j] = (-rw(j) - w[j] * dl[j]) / lam[j];
     }
   };
-
-  const zt = new Float64Array(rows);
-  const tmp = new Float64Array(rows);
-  const last = x.slice();
-  let primal = Infinity;
+  /** Longest step (≤ 1) keeping every slack and dual positive, times `keep`. */
+  const stepLength = (keep: number) => {
+    let a = 1;
+    for (let j = 0; j < m; j++) {
+      if (dw[j] < 0) a = Math.min(a, -w[j] / dw[j]);
+      if (de[j] < 0) a = Math.min(a, -e[j] / de[j]);
+      if (dl[j] < 0) a = Math.min(a, -lam[j] / dl[j]);
+      if (dn[j] < 0) a = Math.min(a, -nu[j] / dn[j]);
+    }
+    return Math.min(1, keep * a);
+  };
   let iterations = 0;
   let converged = false;
-  const CHECK = 25;
-  options.log?.(`heights: ${n} unknowns, ${Pm.ptr[n]} objective terms, ${rows} constraint rows (${Am.ptr[rows]} terms)`);
+  let primal = Infinity;
+  /** The smallest gap so far and when it was reached: a solve that stops gaining has its answer. */
+  let best = Infinity;
+  let bestAt = 0;
   for (; iterations < maxIterations; iterations++) {
-    // rhs = σx − q + Aᵀ(ρz − y)
-    for (let r = 0; r < rows; r++) tmp[r] = rhoRow[r] * z[r] - y[r];
-    for (let i = 0; i < n; i++) rhs[i] = sigma * x[i] - q[i];
-    mulTAdd(Am, tmp, rhs);
-    cg();
-    zt.fill(0);
-    mulAdd(Am, xt, zt);
-    for (let i = 0; i < n; i++) x[i] = alpha * xt[i] + (1 - alpha) * x[i];
-    for (let r = 0; r < rows; r++) {
-      const relaxed = alpha * zt[r] + (1 - alpha) * z[r];
-      const zn = Math.min(u[r], Math.max(l[r], relaxed + y[r] / rhoRow[r]));
-      y[r] += rhoRow[r] * (relaxed - zn);
-      z[r] = zn;
+    // Residuals.
+    rd.fill(0);
+    mulAdd(Pm, x, rd);
+    for (let i = 0; i < n; i++) rd[i] += q[i];
+    const neg = new Float64Array(m);
+    for (let j = 0; j < m; j++) neg[j] = -lam[j];
+    mulGT(neg, rd);
+    mulG(x, gx);
+    let mu = 0;
+    primal = 0;
+    for (let j = 0; j < m; j++) {
+      rp[j] = gx[j] - h[j] + e[j] - w[j];
+      re[j] = M[j] - lam[j] - nu[j];
+      mu += w[j] * lam[j] + e[j] * nu[j];
+      primal = Math.max(primal, Math.abs(rp[j]));
     }
-    if ((iterations + 1) % CHECK !== 0) continue;
-    // Residuals: primal ‖Ax − z‖, dual ‖Px + q + Aᵀy‖ (both ∞-norms), and how far x moved.
-    tmp.fill(0);
-    mulAdd(Am, x, tmp);
-    let p = 0;
-    let axn = 0;
-    for (let r = 0; r < rows; r++) {
-      p = Math.max(p, Math.abs(tmp[r] - z[r]));
-      axn = Math.max(axn, Math.abs(tmp[r]));
-    }
-    primal = p;
-    let moved = 0;
-    for (let i = 0; i < n; i++) moved = Math.max(moved, Math.abs(x[i] - last[i]));
-    last.set(x);
-    if (p <= tolerance && moved <= settle) {
+    mu /= Math.max(1, 2 * m);
+    const dual = normInf(rd);
+    options.log?.(`heights: iteration ${iterations}, primal ${primal.toExponential(2)}, dual ${dual.toExponential(2)}, gap ${mu.toExponential(2)}`);
+    if (primal < tolerance2 && mu < tolerance2 * 1e-2 && dual < tolerance) {
       converged = true;
-      iterations++;
       break;
     }
-    const dualVec = new Float64Array(n);
-    mulAdd(Pm, x, dualVec);
-    const px = normInf(dualVec);
-    const aty = new Float64Array(n);
-    mulTAdd(Am, y, aty);
-    for (let i = 0; i < n; i++) dualVec[i] += q[i] + aty[i];
-    const d = normInf(dualVec);
-    const pn = p / Math.max(axn, normInf(z), 1e-9);
-    const dn = d / Math.max(px, normInf(aty), normInf(q), 1e-9);
-    const ratio = Math.sqrt(pn / Math.max(dn, 1e-12));
-    if (ratio > 5 || ratio < 0.2) {
-      rho = Math.min(1e6, Math.max(1e-6, rho * ratio));
-      setRho();
-      buildDiag();
+    if (mu < 0.9 * best) {
+      best = mu;
+      bestAt = iterations;
+    } else if (iterations - bestAt >= 5) {
+      converged = primal < tolerance2 && dual < 10 * tolerance;
+      break;
     }
-    options.log?.(`heights: iteration ${iterations + 1}, primal ${p.toExponential(2)}, dual ${d.toExponential(2)}, moved ${moved.toExponential(2)}, rho ${rho.toExponential(2)}`);
+    for (let j = 0; j < m; j++) dinv[j] = 1 / (e[j] / nu[j] + w[j] / lam[j]);
+    assemble(dinv);
+    // Predictor (affine scaling).
+    newton((j) => w[j] * lam[j], (j) => e[j] * nu[j]);
+    const aAff = stepLength(1);
+    let muAff = 0;
+    for (let j = 0; j < m; j++) {
+      affW[j] = dw[j]; affL[j] = dl[j]; affE[j] = de[j]; affN[j] = dn[j];
+      muAff += (w[j] + aAff * dw[j]) * (lam[j] + aAff * dl[j]) + (e[j] + aAff * de[j]) * (nu[j] + aAff * dn[j]);
+    }
+    muAff /= Math.max(1, 2 * m);
+    const sigma = Math.min(1, (muAff / Math.max(mu, 1e-300)) ** 3);
+    // Corrector, centred.
+    newton((j) => w[j] * lam[j] + affW[j] * affL[j] - sigma * mu, (j) => e[j] * nu[j] + affE[j] * affN[j] - sigma * mu);
+    const a = stepLength(0.99);
+    for (let i = 0; i < n; i++) x[i] += a * dx[i];
+    for (let j = 0; j < m; j++) {
+      w[j] += a * dw[j];
+      e[j] += a * de[j];
+      lam[j] += a * dl[j];
+      nu[j] += a * dn[j];
+    }
   }
-  // Report the hard constraints as solved, not as ADMM's auxiliary z.
-  tmp.fill(0);
-  mulAdd(Am, x, tmp);
-  primal = 0;
-  for (let r = 0; r < rows; r++) primal = Math.max(primal, l[r] - tmp[r], tmp[r] - u[r]);
 
+  // Report the limits as solved: how far outside [l, u] each row is.
+  const ax = new Float64Array(rows);
+  mulAdd(Am, x, ax);
+  primal = 0;
+  const violations: Violation[] = [];
+  for (let r = 0; r < rows; r++) {
+    const by = Math.max(l[r] - ax[r], ax[r] - u[r]);
+    primal = Math.max(primal, by);
+    if (by > tolerance) violations.push({ ...info[r], by });
+  }
+  violations.sort((a, b) => b.by - a.by);
   const heights = profiles.map((p, k) => Float64Array.from(p.s, (_, i) => x[v(k, i)]));
-  return { heights, iterations, primal, converged };
+  return { heights, iterations, primal, converged, violations: violations.slice(0, 50) };
 }
