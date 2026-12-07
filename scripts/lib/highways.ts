@@ -134,6 +134,9 @@ const SHIP_CANAL_CLEARANCE = 35;
 const SHIP_CANAL_STACK = 8;
 /** The street-height blur: σ ≈ CELL·√(2n/3) over region cells, ~12 m. */
 const SMOOTH_PASSES = 42;
+/** ROAD_SOLVER=1: passes of the seam blur among street cells (4 m) within SOLVED_SEAM_LEVEL m of each other. */
+const SOLVED_SEAM_PASSES = 4;
+const SOLVED_SEAM_LEVEL = 1;
 /** Ground shoulder either side of a region road. */
 const SHOULDER = 7;
 /** Run ends this close to a road are junctions, not dead ends; heights must agree too. */
@@ -1284,7 +1287,9 @@ function solveGroundRoads(grid: RegionGrid, roads: RegRoad[], solved = false) {
     }
   } else for (const k of cells) a[k] = Math.max(a[k], 2.6);
   let b = a.slice();
-  for (let pass = 0; pass < (solved ? 0 : SMOOTH_PASSES); pass++) {
+  // Solved roads blur only among cells at one level (within SOLVED_SEAM_LEVEL m of each other):
+  // the seams where two roadways lap grade out, a wall to another level stays.
+  for (let pass = 0; pass < (solved ? SOLVED_SEAM_PASSES : SMOOTH_PASSES); pass++) {
     for (const k of cells) {
       const c = k % REG_COLS;
       let sum = 0;
@@ -1294,6 +1299,7 @@ function solveGroundRoads(grid: RegionGrid, roads: RegRoad[], solved = false) {
           if ((c === 0 && dc < 0) || (c === REG_COLS - 1 && dc > 0)) continue;
           const nk = k + dr + dc;
           if (nk < 0 || nk >= N || !street[nk]) continue;
+          if (solved && Math.abs(a[nk] - a[k]) > SOLVED_SEAM_LEVEL) continue;
           sum += a[nk];
           n++;
         }
