@@ -23,6 +23,7 @@ export const EVENTS = {
   incident: { blobs: ['hood', 'label'], doubles: ['x', 'z', 'mph'] },
   stuck: { blobs: ['hood'], doubles: ['x', 'z', 'mph'] },
   reset: { blobs: ['hood'], doubles: ['x', 'z', 'mph'] },
+  tow: { blobs: ['hood', 'water'], doubles: ['x', 'z', 'mph'] },
   shift_end: { blobs: ['slot'], doubles: ['earnings', 'rides', 'clips', 'crashes', 'seconds', 'daily'] },
   error: { blobs: ['message', 'where'], doubles: [] },
   challenge: { blobs: ['id', 'medal'], doubles: ['seconds'] },

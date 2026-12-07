@@ -46,7 +46,7 @@ const of = (c: QueryContext, ...types: string[]) =>
 const ae = (title: string, build: (c: QueryContext) => string): Query => ({ title, run: (c) => sql(c.env, build(c)) });
 const d1 = (title: string, query: string): Query => ({ title, run: async (c) => (await c.target.db.prepare(query).bind(c.since).all()).results });
 
-const HOTSPOTS = ['crash', 'incident', 'stuck', 'reset'];
+const HOTSPOTS = ['crash', 'incident', 'stuck', 'reset', 'tow'];
 /** Hotspots snap to a 50 m grid so nearby events count together. */
 const GRID = 50;
 /** Events counted in the headline numbers. */
@@ -72,7 +72,7 @@ const SECTIONS: Record<string, Record<string, Query>> = {
       `SELECT ${DAY}, blob4 AS tier, ${N}, ${q(0.1, col('perf', 'fps'), 'fps_p10')}, ${q(0.5, col('perf', 'fps'), 'fps_p50')}, ${q(0.95, col('perf', 'cpu'), 'cpu_p95')} ${of(c, 'perf')} GROUP BY day, tier ORDER BY day`),
   },
   quality: {
-    hotspots: ae(`Crash, near-miss, stuck and reset hotspots (${GRID} m grid, game meters)`, (c) =>
+    hotspots: ae(`Crash, near-miss, stuck, reset and tow hotspots (${GRID} m grid, game meters)`, (c) =>
       `SELECT blob1 AS event, blob6 AS hood, round(double2 / ${GRID}) * ${GRID} AS x, round(double3 / ${GRID}) * ${GRID} AS z, ${N}, ${SESSIONS} ${of(c, ...HOTSPOTS)} GROUP BY event, hood, x, z ORDER BY n DESC LIMIT 40`),
     daily: ae('Hotspot events per day', (c) => `SELECT ${DAY}, blob1 AS event, ${N} ${of(c, ...HOTSPOTS)} GROUP BY day, event ORDER BY day`),
     errors: ae('Errors', (c) =>

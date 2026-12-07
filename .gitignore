@@ -7,3 +7,5 @@ scratch
 .wrangler
 .dev.vars
 .env
+.pnpm-store
+omp-session-*.html

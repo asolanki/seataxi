@@ -10,6 +10,8 @@
  *
  * Off in `vite dev` (no Worker there) and outside the browser (headless scripts import game modules).
  */
+import type { EventType } from '../worker/schema';
+
 export type Fields = Record<string, string | number | boolean | null | undefined>;
 
 const FLUSH_MS = 15_000;
@@ -63,8 +65,8 @@ function init() {
   });
 }
 
-/** Records an event; `at` is ms since the page loaded. */
-export function track(t: string, fields: Fields = {}) {
+/** Records an event; `at` is ms since the page loaded. The Worker drops types its table lacks, so `t` is typed against it. */
+export function track(t: EventType, fields: Fields = {}) {
   const s = state;
   if (!s) return;
   if (s.queue.length >= MAX_QUEUE) return;
