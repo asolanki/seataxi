@@ -223,10 +223,10 @@ const RESIDENT_RADIUS = 800;
 /**
  * Whole-map coarse terrain in map.bin: every DETAIL_PER_COARSE-th node of the 2 m grid. Exact
  * samples, never averaged, so a detailed tile's crop and its unloaded neighbours' coarse chunk
- * share every boundary vertex height. 16 m: only terrain beyond the load radius draws from it, and
- * the whole-map rasters are what makes the first drive grow with the map's area (plan section 6).
+ * share every boundary vertex height: the stream tiles' 2 m crops are cut on this lattice, so it
+ * stays at 8 m (the collision ground ends where main's did); its heights ship on a coarser step.
  */
-const COARSE_CELL = 16;
+const COARSE_CELL = 8;
 const DETAIL_PER_COARSE = COARSE_CELL / CELL;
 /** Whole-map ground class: unloaded tiles' vertex colours (the vector map's park outlines come from the 2 m class at build time). */
 const GROUND_CELL = 16;
