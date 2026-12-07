@@ -86,16 +86,18 @@ jobs:
       # Fails on that, on a finding site scripts/check/roads.baseline.json does not hold, or on a
       # kind/severity count above it. On main, --ratchet lowers the baseline to the run (job `ratchet`).
       - run: pnpm roads:check --top 10 --baseline scripts/check/roads.baseline.json $RATCHET
-      # Buildings, props, places and water (scripts/check/world.ts) and the download/draw budgets
-      # (scripts/check/budgets.ts), each gated by its committed baseline (scripts/check/README.md).
+      # Buildings, props, places and water (scripts/check/world.ts), gated by its committed baseline
+      # (scripts/check/README.md).
       - run: pnpm world:check --top 10 --baseline scripts/check/world.baseline.json $RATCHET
-      - run: pnpm budgets:check --baseline scripts/check/budgets.baseline.json
       - name: Build the site
         run: pnpm exec vite build
         env:
           # src/telemetry.ts: the build sent with every event, and the Cloudflare Web Analytics token.
           VITE_BUILD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           VITE_CF_BEACON_TOKEN: ${{ vars.CF_BEACON_TOKEN }}
+      # The download/draw budgets (scripts/check/budgets.ts), after the site build: the first drive
+      # counts the page's own script from dist/ as well as the map.
+      - run: pnpm budgets:check --baseline scripts/check/budgets.baseline.json
       - name: Check the site against Cloudflare's limits
         run: pnpm exec tsx scripts/release.ts --dry-run
 
