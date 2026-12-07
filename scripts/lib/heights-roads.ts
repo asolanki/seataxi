@@ -111,6 +111,10 @@ const RIDE_LEVEL = 1.5;
 const FREEWAY = /^(motorway|trunk)(_link)?$/;
 /** Street cells blend the roads covering them whose heights there are this close (m); further apart they are another level. */
 const BLEND_LEVEL = 1;
+/** Passes of the seam blur over the street cells (2 m each): grades a seam out over about 6 m. */
+const SEAM_PASSES = 10;
+/** A deck landing on a ground road eases onto the street surface over this far (m). */
+const DECK_EASE = 12;
 /** Spatial hash cell (m). */
 const HASH = 16;
 
@@ -488,9 +492,111 @@ export function solveRoadHeights<R extends NetRoad>(roads: R[], input: NetworkIn
   };
 }
 
+/** A solved ground road whose roadway comes within a terrain cell of a lower one's… */
+const LIFT_REACH = CELL;
+/** …is a deck this far (m) either side of where it does, a shorter ground stub than LIFT_STUB at an end or between joining it. */
+const LIFT_MARGIN = 4;
+const LIFT_STUB = 8;
+
 /**
- * carveRoads' RoadSolver (streets.ts): solve the network, then lay the street cells on the ground
- * roads, each cell blending the roads at its level whose ribbon covers it.
+ * The terrain holds one height per cell: where the solve leaves a ground road's roadway within a
+ * cell of another's but more than BLEND_LEVEL over it (a ramp climbing out of the I-5 trench
+ * beside the mainline, OSM's widths lapping; a street beside a covered freeway), the cells
+ * between would stand a wall in one road's lanes. Those stretches of the higher road become decks
+ * at their solved heights, so each road has its own surface; the cells go to the lower road.
+ * Stretches near where the two roads meet are left (they share a level there). Returns the
+ * stretches made decks.
+ */
+function liftOverLower(roads: Road[]): number {
+  const ground = roads.filter((r) => !r.bridge && r.pts.length >= 2 && !isBore(r));
+  const hash = new SegmentHash(ground);
+  const heights = ground.map((r) => r.heights);
+  const shared = new Map<string, number[]>();
+  ground.forEach((r, k) => r.pts.forEach(([x, z]) => {
+    const key = pointKey(x, z);
+    const list = shared.get(key);
+    if (list) list.push(k);
+    else shared.set(key, [k]);
+  }));
+  /** The points each road shares with others, by the other road. */
+  const meets = ground.map(() => new Map<number, [number, number][]>());
+  ground.forEach((r, k) => r.pts.forEach((pt) => {
+    for (const q of shared.get(pointKey(pt[0], pt[1]))!) {
+      if (q === k) continue;
+      const list = meets[k].get(q);
+      if (list) list.push(pt);
+      else meets[k].set(q, [pt]);
+    }
+  }));
+  const spans = new Map<Road, [number, number][]>();
+  ground.forEach((road, p) => {
+    const s = arcLengths(road.pts);
+    road.pts.forEach(([x, z], i) => {
+      for (const [q, hit] of hash.nearest(x, z, p, (o) => o.width / 2 + road.width / 2 + LIFT_REACH)) {
+        // Streets beside streets keep their retaining wall; a freeway or its ramp on either side does not.
+        if (!FREEWAY.test(highway(road)) && !FREEWAY.test(highway(ground[q]))) continue;
+        if (road.heights[i] - heightAt(heights, hit.ref) <= BLEND_LEVEL) continue;
+        if ((meets[p].get(q) ?? []).some(([jx, jz]) => Math.hypot(jx - x, jz - z) < JOINED_FAR)) continue;
+        const list = spans.get(road) ?? [];
+        list.push([Math.max(0, s[i] - LIFT_MARGIN), Math.min(s[s.length - 1], s[i] + LIFT_MARGIN)]);
+        spans.set(road, list);
+        break;
+      }
+    });
+  });
+  let made = 0;
+  for (const [road, list] of spans) {
+    const s = arcLengths(road.pts);
+    const total = s[s.length - 1];
+    const runs: [number, number][] = [];
+    for (const [a, b] of list.sort((u, v) => u[0] - v[0])) {
+      const last = runs[runs.length - 1];
+      if (last && a - last[1] < LIFT_STUB) last[1] = Math.max(last[1], b);
+      else runs.push([a, b]);
+    }
+    if (runs[0][0] < LIFT_STUB) runs[0][0] = 0;
+    if (total - runs[runs.length - 1][1] < LIFT_STUB) runs[runs.length - 1][1] = total;
+    // A point and its height at arc length `at`.
+    const cut = (at: number): [[number, number], number] => {
+      let i = 1;
+      while (i < s.length - 1 && s[i] < at) i++;
+      const f = Math.min(1, Math.max(0, (at - s[i - 1]) / (s[i] - s[i - 1] || 1)));
+      const [ax, az] = road.pts[i - 1];
+      const [bx, bz] = road.pts[i];
+      return [[ax + (bx - ax) * f, az + (bz - az) * f], road.heights[i - 1] + (road.heights[i] - road.heights[i - 1]) * f];
+    };
+    const piece = (a: number, b: number, bridge: boolean): Road => {
+      const [p0, h0] = cut(a);
+      const [p1, h1] = cut(b);
+      const pts: [number, number][] = [p0];
+      const hs = [h0];
+      road.pts.forEach((pt, i) => {
+        if (s[i] <= a + 0.5 || s[i] >= b - 0.5) return;
+        pts.push(pt);
+        hs.push(road.heights[i]);
+      });
+      pts.push(p1);
+      hs.push(h1);
+      return { ...road, pts, heights: hs, bridge };
+    };
+    const pieces: Road[] = [];
+    let from = 0;
+    for (const [a, b] of runs) {
+      if (a - from > 0.5) pieces.push(piece(from, a, false));
+      pieces.push(piece(a, b, true));
+      from = b;
+      made++;
+    }
+    if (total - from > 0.5) pieces.push(piece(from, total, false));
+    roads.splice(roads.indexOf(road), 1, ...pieces);
+  }
+  return made;
+}
+
+/**
+ * carveRoads' RoadSolver (streets.ts): solve the network, lift the ground roads standing over a
+ * lower neighbour onto decks (liftOverLower), then lay the street cells on the ground roads, each
+ * cell blending the roads at its level whose ribbon covers it.
  */
 export function solvedStreets(terrain: Float32Array, roads: Road[], cells: readonly number[]): Float32Array {
   const solve = solveRoadHeights(roads, { ground: (x, z) => sampleGrid(terrain, x, z), floors: deckFloors(roads, terrain), quay: QUAY_LEVEL });
@@ -508,6 +614,7 @@ export function solvedStreets(terrain: Float32Array, roads: Road[], cells: reado
     road.closed ??= [false, false];
     road.closed[end] = true;
   }
+  console.log(`road heights: ${liftOverLower(roads)} ground stretches over a lower road beside them made decks`);
   const N = terrain.length;
   const isCell = new Uint8Array(N);
   for (const k of cells) isCell[k] = 1;
@@ -562,7 +669,46 @@ export function solvedStreets(terrain: Float32Array, roads: Road[], cells: reado
   };
   visit(0);
   visit(1);
-  const out = terrain.slice();
+  let out = terrain.slice();
   for (const k of cells) out[k] = total[k] > 0 ? sum[k] / total[k] : Math.max(QUAY_LEVEL, terrain[k]);
+  // Where the roadways of two roads at one level lap (OSM's widths often do), the cells change
+  // hands along a seam: a few passes of a blur among street cells within BLEND_LEVEL of each
+  // other grade it out, while the cliff to another level (the retaining wall) stays.
+  let next = out.slice();
+  for (let pass = 0; pass < SEAM_PASSES; pass++) {
+    for (const k of cells) {
+      const c = k % COLS;
+      let acc = 0;
+      let n = 0;
+      for (let dr = -COLS; dr <= COLS; dr += COLS) {
+        for (let dc = -1; dc <= 1; dc++) {
+          if ((c === 0 && dc < 0) || (c === COLS - 1 && dc > 0)) continue;
+          const nk = k + dr + dc;
+          if (nk < 0 || nk >= N || !isCell[nk] || Math.abs(out[nk] - out[k]) > BLEND_LEVEL) continue;
+          acc += out[nk];
+          n++;
+        }
+      }
+      next[k] = acc / n;
+    }
+    [out, next] = [next, out];
+  }
+  // The street surface is the roads' blend, a few centimetres off each road's own solve: a deck
+  // landing on a ground road eases onto the surface there, not onto the solve.
+  const onGround = new Set(ground.flatMap((r) => r.pts.map(([x, z]) => pointKey(x, z))));
+  for (const road of roads) {
+    if (!road.bridge || road.pts.length < 2) continue;
+    const s = arcLengths(road.pts);
+    const total = s[s.length - 1];
+    for (const e of [0, 1] as const) {
+      const i = e === 0 ? 0 : road.pts.length - 1;
+      const [x, z] = road.pts[i];
+      if (!onGround.has(pointKey(x, z))) continue;
+      const by = sampleGrid(out, x, z) - road.heights[i];
+      if (Math.abs(by) > BLEND_LEVEL) continue;
+      const reach = Math.min(DECK_EASE, total / 2);
+      road.heights = road.heights.map((h, j) => h + by * (1 - smoothstep(0, reach, e === 0 ? s[j] : total - s[j])));
+    }
+  }
   return out;
 }
