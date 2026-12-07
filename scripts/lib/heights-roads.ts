@@ -74,6 +74,8 @@ const COVERED_WEIGHT = 0.002;
 const DECK_WEIGHT = 1e-6;
 /** A deck end that lands on nothing sits on the ground under it this firmly. */
 const LOOSE_END_WEIGHT = 1;
+/** …and one left standing more than this (m) over the ground there is closed by a barricade. */
+const CLOSED_DROP = 0.5;
 /** Deck top over the roadway under it: 16 ft (4.9 m) of headroom plus the 1.3 m deck. */
 const CLEARANCE = 4.9 + 1.3;
 /** The Ship Canal Bridge's express deck rides one structure (8 m) under its mainline. */
@@ -191,7 +193,7 @@ const heightAt = (h: ArrayLike<number>[], ref: Ref) => {
   return t > 0 ? h[ref.p][ref.i] * (1 - t) + h[ref.p][ref.i + 1] * t : h[ref.p][ref.i];
 };
 
-export interface RoadSolve {
+export interface RoadSolve<R extends NetRoad = NetRoad> {
   profiles: number;
   stations: number;
   joins: number;
@@ -202,6 +204,8 @@ export interface RoadSolve {
   converged: boolean;
   /** The worst limits that could not hold, described. */
   violations: string[];
+  /** Deck and bore ends that land on nothing (a tunnel mouth, the map's edge). */
+  loose: { road: R; end: 0 | 1 }[];
   ms: number;
 }
 
@@ -209,7 +213,7 @@ export interface RoadSolve {
  * Solve every road's heights over the bare earth and set them on the roads. Returns what the
  * solve did.
  */
-export function solveRoadHeights<R extends NetRoad>(roads: R[], input: NetworkInput<R>): RoadSolve {
+export function solveRoadHeights<R extends NetRoad>(roads: R[], input: NetworkInput<R>): RoadSolve<R> {
   const t0 = performance.now();
   const floors = input.floors;
   const levels = roads.map(levelOf);
@@ -323,6 +327,7 @@ export function solveRoadHeights<R extends NetRoad>(roads: R[], input: NetworkIn
   // road's end nearby, or on a deck's side at its level; a ground street's end on any ground road
   // it runs into, or on a deck's side when the deck's straight grade there is near the street's.
   const landed = roads.map(() => [false, false]);
+  const loose: { road: R; end: 0 | 1 }[] = [];
   roads.forEach((road, p) => {
     for (const e of [0, 1] as const) {
       const i = e === 0 ? 0 : road.pts.length - 1;
@@ -357,6 +362,7 @@ export function solveRoadHeights<R extends NetRoad>(roads: R[], input: NetworkIn
       } else if (road.bridge || isBore(road)) {
         // Lands on nothing (a tunnel mouth, the map's edge): it rests on the ground there.
         profiles[p].weight[i] = LOOSE_END_WEIGHT;
+        loose.push({ road, end: e });
       }
     }
   });
@@ -458,6 +464,7 @@ export function solveRoadHeights<R extends NetRoad>(roads: R[], input: NetworkIn
     primal: solution.primal,
     converged: solution.converged,
     violations,
+    loose,
     ms: performance.now() - t0,
   };
 }
@@ -473,6 +480,15 @@ export function solvedStreets(terrain: Float32Array, roads: Road[], cells: reado
       `${solve.iterations} iterations, worst violation ${solve.primal.toFixed(3)} m${solve.converged ? '' : ' (not converged)'}, ${(solve.ms / 1000).toFixed(1)} s`,
   );
   for (const line of solve.violations) console.log(`road heights: limit not held: ${line}`);
+  // A deck that ends in the air (at a tunnel mouth over the roads it crosses) is closed by a
+  // barricade (buildEdgeBarricades), not left as a drop.
+  for (const { road, end } of solve.loose) {
+    if (!road.bridge) continue;
+    const [x, z] = road.pts[end === 0 ? 0 : road.pts.length - 1];
+    if (road.heights[end === 0 ? 0 : road.heights.length - 1] - sampleGrid(terrain, x, z) <= CLOSED_DROP) continue;
+    road.closed ??= [false, false];
+    road.closed[end] = true;
+  }
   const N = terrain.length;
   const isCell = new Uint8Array(N);
   for (const k of cells) isCell[k] = 1;
