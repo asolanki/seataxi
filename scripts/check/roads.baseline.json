@@ -3,7 +3,7 @@
     "step": { "minor": 171, "major": 82, "severe": 129 },
     "launch": { "minor": 22, "major": 31, "severe": 113 },
     "dip": { "minor": 104, "major": 0, "severe": 167 },
-    "obstruction": { "minor": 57, "major": 27, "severe": 342 },
+    "obstruction": { "minor": 57, "major": 38, "severe": 342 },
     "hole": { "minor": 2, "major": 14, "severe": 0 }
   },
   "keyStreets": {
@@ -19,6 +19,8 @@
     "Alaskan Way": { "major": 3, "severe": 5 }
   },
   "findings": [
+    "obstruction severe 2179,-2811",
+    "obstruction severe 3514,-5562",
     "obstruction severe 457,2304",
     "obstruction severe 850,-3889",
     "obstruction severe 379,-1361",
