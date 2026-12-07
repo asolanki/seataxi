@@ -25,7 +25,6 @@ import {
 } from './mapdata.ts';
 import { endKey, isRoadway, isTunnel, roadWidth, roundCorners, solveEnds, type Road } from './streets.ts';
 import { joinLines } from './rings.ts';
-import { solveRoadHeights, type DeckFloor } from './heights-roads.ts';
 import type { StreetNetwork } from './streets.ts';
 import {
   auditLaneClearance, barrierRuns, removeTrianglesByKind, stationNormal, sweepWall,
@@ -134,9 +133,6 @@ const SHIP_CANAL_CLEARANCE = 35;
 const SHIP_CANAL_STACK = 8;
 /** The street-height blur: σ ≈ CELL·√(2n/3) over region cells, ~12 m. */
 const SMOOTH_PASSES = 42;
-/** ROAD_SOLVER=1: passes of the seam blur among street cells (4 m) within SOLVED_SEAM_LEVEL m of each other. */
-const SOLVED_SEAM_PASSES = 4;
-const SOLVED_SEAM_LEVEL = 1;
 /** Ground shoulder either side of a region road. */
 const SHOULDER = 7;
 /** Run ends this close to a road are junctions, not dead ends; heights must agree too. */
@@ -1223,10 +1219,8 @@ function eachRegionCell(a: [number, number], b: [number, number], reach: number,
  * one-lane ramp is drawn with pushed its strip into the unconnected ramp beside it at the SR 520 /
  * I-405 interchange, and the blend lifted the flyover that starts there 1.4 m over the ramp it
  * crosses at grade; the shoulder band grades the verge out to the drawn edge either way.
- * `solved`: the roads already have their heights (ROAD_SOLVER=1): each street cell takes the
- * nearest ground road's instead of the blur, and the roads keep theirs.
  */
-function solveGroundRoads(grid: RegionGrid, roads: RegRoad[], solved = false) {
+function solveGroundRoads(grid: RegionGrid, roads: RegRoad[]) {
   const N = grid.h.length;
   grid.street.fill(0);
   const street = grid.street;
@@ -1267,29 +1261,11 @@ function solveGroundRoads(grid: RegionGrid, roads: RegRoad[], solved = false) {
     }
   }
 
-  // Masked blur of the street surface: junctions meet, lidar-scale bumps vanish. Solved roads
-  // instead lay their own heights on the cells nearest them.
+  // Masked blur of the street surface: junctions meet, lidar-scale bumps vanish.
   let a = grid.h.slice();
-  if (solved) {
-    const near = new Float32Array(N).fill(Infinity);
-    for (const road of roads) {
-      if (road.bridge || road.tunnel) continue;
-      const half = halves.get(road)!;
-      for (let i = 1; i < road.pts.length; i++) {
-        const ha = road.heights[i - 1];
-        const hb = road.heights[i];
-        eachRegionCell(road.pts[i - 1], road.pts[i], half, (k, t, d) => {
-          if (d >= near[k]) return;
-          near[k] = d;
-          a[k] = ha + (hb - ha) * t;
-        });
-      }
-    }
-  } else for (const k of cells) a[k] = Math.max(a[k], 2.6);
+  for (const k of cells) a[k] = Math.max(a[k], 2.6);
   let b = a.slice();
-  // Solved roads blur only among cells at one level (within SOLVED_SEAM_LEVEL m of each other):
-  // the seams where two roadways lap grade out, a wall to another level stays.
-  for (let pass = 0; pass < (solved ? SOLVED_SEAM_PASSES : SMOOTH_PASSES); pass++) {
+  for (let pass = 0; pass < SMOOTH_PASSES; pass++) {
     for (const k of cells) {
       const c = k % REG_COLS;
       let sum = 0;
@@ -1299,7 +1275,6 @@ function solveGroundRoads(grid: RegionGrid, roads: RegRoad[], solved = false) {
           if ((c === 0 && dc < 0) || (c === REG_COLS - 1 && dc > 0)) continue;
           const nk = k + dr + dc;
           if (nk < 0 || nk >= N || !street[nk]) continue;
-          if (solved && Math.abs(a[nk] - a[k]) > SOLVED_SEAM_LEVEL) continue;
           sum += a[nk];
           n++;
         }
@@ -1332,7 +1307,7 @@ function solveGroundRoads(grid: RegionGrid, roads: RegRoad[], solved = false) {
     grid.h[k] = THREE.MathUtils.lerp(ext[k], grid.h[k], f);
   }
   for (const road of roads) {
-    if (road.bridge || road.tunnel || solved) continue;
+    if (road.bridge || road.tunnel) continue;
     road.heights = road.pts.map(([x, z]) => sampleRegion(grid, x, z));
   }
   // The asphalt strip stands a whisker above the ground field; without this the two surfaces
@@ -2068,14 +2043,15 @@ function solveLids(lids: RegRoad[], roads: RegRoad[], ends: Map<RegRoad, [number
   return lowered;
 }
 
-/**
- * The floating spans' heights, fixed: SR 520's west approach is the core's deck at AREA's edge;
- * the region pins its floating span to that endpoint. The 2016 deck rides 20 ft above the lake
- * (WSDOT), so if the core deck is not already at that level, ease down to it over
- * SR520_WEST_BLEND metres: the seam never steps, and the whole floating run still reads as one
- * level from the shore.
- */
-function floatingHeights(floating: RegRoad[]): Map<RegRoad, number[]> {
+/** Solve every bridge and tunnel: end heights, chain profiles, clearance and layer stacking. */
+function solveDecks(grid: RegionGrid, roads: RegRoad[]): number {
+  const ground = roads.filter((r) => !r.bridge && !r.tunnel);
+  const floating = roads.filter((r) => r.floating);
+  const floatingKeys = new Map<string, number>();
+  // SR 520's west approach is the core's deck at AREA's edge; the region pins its floating span
+  // to that endpoint. The 2016 deck rides 20 ft above the lake (WSDOT), so if the core deck is
+  // not already at that level, ease down to it over SR520_WEST_BLEND metres: the seam never
+  // steps, and the whole floating run still reads as one level from the shore.
   let sr520West: { x: number; h: number } | null = null;
   for (const road of floating) {
     if (!isSr520Bridge(road)) continue;
@@ -2094,17 +2070,8 @@ function floatingHeights(floating: RegRoad[]): Map<RegRoad, number[]> {
     if (!sr520West) return LAKE_LEVEL + SR520_FREEBOARD;
     return THREE.MathUtils.lerp(sr520West.h, LAKE_LEVEL + SR520_FREEBOARD, smoothstep(0, SR520_WEST_BLEND, x - sr520West.x));
   };
-  return new Map(floating.map((road) => [road, road.pts.map(([x]) => heightAt(road, x))]));
-}
-
-/** Solve every bridge and tunnel: end heights, chain profiles, clearance and layer stacking. */
-function solveDecks(grid: RegionGrid, roads: RegRoad[]): number {
-  const ground = roads.filter((r) => !r.bridge && !r.tunnel);
-  const floating = roads.filter((r) => r.floating);
-  const floatingKeys = new Map<string, number>();
-  const floated = floatingHeights(floating);
   for (const road of floating) {
-    road.heights = floated.get(road)!;
+    road.heights = road.pts.map(([x]) => heightAt(road, x));
     for (const e of [0, 1] as const) {
       const i = e === 0 ? 0 : road.pts.length - 1;
       floatingKeys.set(endKey(road.pts[i][0], road.pts[i][1]), road.heights[i]);
@@ -2306,17 +2273,10 @@ function solveDecks(grid: RegionGrid, roads: RegRoad[]): number {
   for (const road of decks) {
     if (!road.heights.length) road.heights = road.pts.map(() => sampleRegion(grid, road.pts[0][0], road.pts[0][1]));
   }
-  cutUnderDecks(grid, [...bridges, ...tunnels.filter((r) => r.layer > -2)], lowered);
-  return healed;
-}
-
-/**
- * Ground under a deck is cut away, easing back to natural ground beside it; so is the ground
- * over a shallow tunnel, whose freeway now runs in an open trench under its lid streets, and
- * under the open road a lid profile lowered into that trench.
- */
-function cutUnderDecks(grid: RegionGrid, decks: RegRoad[], lowered: Lowered[]) {
-  const cuts = decks
+  // Ground under a deck is cut away, easing back to natural ground beside it; so is the ground
+  // over a shallow tunnel, whose freeway now runs in an open trench under its lid streets, and
+  // under the open road a lid profile lowered into that trench.
+  const cuts = [...bridges, ...tunnels.filter((r) => r.layer > -2)]
     .filter((road) => !road.floating)
     .map((road) => ({ road, from: 0, to: road.pts.length - 1, cut: DECK_CUT }))
     .concat(lowered.map((l) => ({ ...l, cut: STREET_LIFT })));
@@ -2339,47 +2299,7 @@ function cutUnderDecks(grid: RegionGrid, decks: RegRoad[], lowered: Lowered[]) {
       });
     }
   }
-}
-
-/**
- * ROAD_SOLVER=1: every region road's heights from the one network solve (heights-roads.ts), the
- * core's ends and the floating spans fixed, then the ground carved to them: the ground roads'
- * cells follow their roads (solveGroundRoads) and the ground under decks and lids is cut.
- */
-function solveRegionNetwork(grid: RegionGrid, roads: RegRoad[]) {
-  const fixed = new Map<RegRoad, Float64Array>();
-  for (const [road, h] of floatingHeights(roads.filter((r) => r.floating))) fixed.set(road, Float64Array.from(h));
-  for (const road of roads) {
-    for (const e of [0, 1] as const) {
-      const pin = road.pin[e];
-      if (pin === undefined) continue;
-      const h = fixed.get(road) ?? new Float64Array(road.pts.length).fill(NaN);
-      h[e === 0 ? 0 : road.pts.length - 1] = pin;
-      fixed.set(road, h);
-    }
-  }
-  const floors = new Map<RegRoad, DeckFloor>();
-  for (const road of roads) {
-    if (!road.bridge || road.floating) continue;
-    const ship = road.name.includes('Ship Canal Bridge') && road.layer >= 3;
-    const floor = Float64Array.from(road.pts, ([x, z]) => {
-      if (!grid.water[cellIndex(x, z)]) return -Infinity;
-      // SR 520's east high-rise carries the east navigation channel's 70 ft (21.3 m) clearance
-      // from the channel to the Medina landing: WSDOT FEIS, Navigable Waterways Discipline Report
-      // Addendum (May 2011), east channel maximum overhead clearance.
-      const channel = isSr520Bridge(road) && x >= SR520_CHANNEL_X ? SR520_EAST_CLEARANCE + SR520_EAST_STRUCTURE : 0;
-      return LAKE_LEVEL + Math.max(ship ? SHIP_CANAL_CLEARANCE : 2.4, channel);
-    });
-    floors.set(road, { floor, grade: DECK_GRADE });
-  }
-  const solve = solveRoadHeights(roads, { ground: (x, z) => sampleRegion(grid, x, z), floors, fixed, quay: 2.6 });
-  console.log(
-    `region road heights: one solve over ${solve.profiles} roads, ${solve.stations} stations, ${solve.joins} shared points, ${solve.hard} clearances and landings, ${solve.soft} shared levels; ` +
-      `${solve.iterations} iterations, worst violation ${solve.primal.toFixed(3)} m${solve.converged ? '' : ' (not converged)'}, ${(solve.ms / 1000).toFixed(1)} s`,
-  );
-  for (const line of solve.violations) console.log(`region road heights: limit not held: ${line}`);
-  solveGroundRoads(grid, roads, true);
-  cutUnderDecks(grid, roads.filter((r) => r.bridge || (r.tunnel && r.layer > -2)), []);
+  return healed;
 }
 
 /** Decide which run ends need a barricade, once their heights are known. */
@@ -4064,8 +3984,7 @@ export interface RegionBuild {
   debug: { roads: number; km: number; bridges: number; tunnels: number; barricaded: number; joined: number; nearCoreEnds: number };
 }
 
-/** `solver`: every road height from the one network solve (ROAD_SOLVER=1, scripts/lib/heights-roads.ts). */
-export async function buildRegion(coreTerrain: Float32Array, coreRoads: Road[], coreLakes: Ring[], coreGround: Uint8Array, solver = false): Promise<RegionBuild> {
+export async function buildRegion(coreTerrain: Float32Array, coreRoads: Road[], coreLakes: Ring[], coreGround: Uint8Array): Promise<RegionBuild> {
   const t0 = performance.now();
   const [osm, dem] = await Promise.all([loadRegionOsm(), loadRegionDem()]);
   const water = regionLakes(osm, dem, coreLakes);
@@ -4094,15 +4013,11 @@ export async function buildRegion(coreTerrain: Float32Array, coreRoads: Road[], 
     road.floating = true;
   }
   const joined = joinCore(roads, coreRoads);
-  let jointsHealed = 0;
-  if (solver) solveRegionNetwork(grid, roads);
-  else {
-    solveGroundRoads(grid, roads);
-    blendPins(roads);
-    // Ground road profiles are pinned at their own endpoints; solveDecks fills deck and tunnel
-    // profiles and cuts the ground out beneath every deck.
-    jointsHealed = solveDecks(grid, roads);
-  }
+  solveGroundRoads(grid, roads);
+  blendPins(roads);
+  // Ground road profiles are pinned at their own endpoints; solveDecks fills deck and tunnel
+  // profiles and cuts the ground out beneath every deck.
+  const jointsHealed = solveDecks(grid, roads);
   const jointsRemaining = countJointSteps(roads);
   markBarricades(roads);
   const removedBarricades = removeCrossLaneBarricades(roads);
