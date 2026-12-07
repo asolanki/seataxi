@@ -1059,6 +1059,8 @@ const PASSAGE_STEP = 1;
 const PORTAL_REACH = 4;
 /** The portal faces and retaining walls: the concrete of the core's tunnel headwalls (structures.ts). */
 const PORTAL_CONCRETE = new THREE.Color('#b3ada2');
+/** The concrete facing stands this far (m) off the wall it covers, clear of its depth. */
+const PORTAL_FACING = 0.06;
 /** Inside the tunnel: a darker soffit over the lanes, concrete walls, and warm rows of lights (the real I-5 under the Convention Center). */
 const TUNNEL_SOFFIT = new THREE.Color('#6f6b64');
 const TUNNEL_WALL = new THREE.Color('#99948a');
@@ -1604,9 +1606,9 @@ function offRun(x: number, z: number, run: StreetRun): { d: number; h: number } 
 
 /**
  * The tunnel a covered road runs through under a building (I-5 under the Convention Center): a
- * concrete soffit over its roadway at the passage lintel (road + PASSAGE_CLEARANCE) with rows of
- * lights, and walls at its edges from below the road up to the building's passage ceiling, so no
- * cut bank or daylight shows from the lanes. Clipped to the footprint. A wall is left out where it
+ * concrete soffit over its roadway and sidewalks at the passage lintel (road + PASSAGE_CLEARANCE)
+ * with rows of lights, and, on a road without sidewalks, walls at its edges from below the road up
+ * to the building's passage ceiling, so no cut bank or daylight shows from the lanes. Clipped to the footprint. A wall is left out where it
  * would stand on another roadway (lanes merging, carriageways side by side), and the whole shell
  * where another road under the building passes within the clearance. Visual only, like the
  * region's bores (highways.ts addTunnel).
@@ -1630,8 +1632,10 @@ function tunnelShell(mesh: MeshData, s: Solid, covers: StreetRun[], outer: Ring,
   const lampKind = facadeW(Facade.Neon, 0);
   const others = s.passage!;
   for (const run of covers) {
-    // The tunnel's walls stand past its sidewalks.
+    // The soffit spans its sidewalks too. Only a road without them (a freeway, a ramp) gets walls:
+    // it runs in a cut whose banks they hide, where a street with sidewalks runs on the building's floor.
     const half = run.half + Math.max(PASSAGE_MARGIN, run.walk + 0.5);
+    const walled = run.walk === 0;
     const stations: Station[] = [];
     for (let i = 1; i < run.pts.length; i++) {
       const a = run.pts[i - 1];
@@ -1692,7 +1696,7 @@ function tunnelShell(mesh: MeshData, s: Solid, covers: StreetRun[], outer: Ring,
           mesh.vert(b.x + nbx * half, yb, b.z + nbz * half, TUNNEL_SOFFIT, 0, 0, 0, soffitKind),
           mesh.vert(a.x + nax * half, ya, a.z + naz * half, TUNNEL_SOFFIT, 0, 0, 0, soffitKind),
         );
-        for (const side of [1, -1]) {
+        for (const side of walled ? [1, -1] : []) {
           const [ax, az] = [a.x + nax * half * side, a.z + naz * half * side];
           const [bx, bz] = [b.x + nbx * half * side, b.z + nbz * half * side];
           const [wx, wz] = [(ax + bx) / 2, (az + bz) / 2];
@@ -1761,6 +1765,7 @@ function extrude(
   if (wings?.some((w) => w.eaves < w.ground + 2.2)) split = null;
 
   const covers = s.passage?.filter((r) => r.cover) ?? [];
+  const inSolid = (x: number, z: number) => pointInRing(x, z, outer) && !holes.some((r) => pointInRing(x, z, r));
   const walls = (ring: Ring, eaves: number) => {
     let u = 0;
     for (let i = 0; i < ring.length; i++) {
@@ -1777,36 +1782,58 @@ function extrude(
       const n = s.passage ? Math.max(1, Math.ceil(len / PASSAGE_STEP)) : 1;
       const mid = (k: number): [number, number] => [ax + ((bx - ax) * (k + 0.5)) / n, az + ((bz - az) * (k + 0.5)) / n];
       const foot = (k: number) => (s.passage ? passageLintel(...mid(k), s.passage) ?? bottom : bottom);
-      // Over a covered road the building is its tunnel: below the passage ceiling, the wall at the
-      // road's mouth (its portal face) and wherever it stands down in the cut, below every street
-      // under the building (retaining walls), is bare concrete with no windows.
-      const bare = (k: number) => {
-        if (!covers.length) return false;
-        const [x, z] = mid(k);
-        return sampleGrid(terrain, x, z) < s.ceiling - PASSAGE_CLEARANCE - 1 || covers.some((r) => offRun(x, z, r).d <= PORTAL_REACH);
-      };
       let k0 = 0;
       let y0 = foot(0);
-      let c0 = bare(0);
       for (let k = 1; k <= n; k++) {
         const y = k < n ? foot(k) : NaN;
-        const c = k < n && bare(k);
-        if (y === y0 && c === c0) continue;
+        if (y === y0) continue;
         const [px, pz] = [ax + ((bx - ax) * k0) / n, az + ((bz - az) * k0) / n];
         const [qx, qz] = [ax + ((bx - ax) * k) / n, az + ((bz - az) * k) / n];
         const [u0, u1] = [u + (len * k0) / n, u + (len * k) / n];
-        const band = (ya: number, yb: number, colour: THREE.Color, kind: number) => mesh.quad(
-          mesh.vert(px, ya, pz, colour, u0, ya - street, style.seed, kind), mesh.vert(qx, ya, qz, colour, u1, ya - street, style.seed, kind),
-          mesh.vert(qx, yb, qz, colour, u1, yb - street, style.seed, kind), mesh.vert(px, yb, pz, colour, u0, yb - street, style.seed, kind),
+        mesh.quad(
+          mesh.vert(px, y0, pz, style.wall, u0, y0 - street, style.seed, w), mesh.vert(qx, y0, qz, style.wall, u1, y0 - street, style.seed, w),
+          mesh.vert(qx, eaves, qz, style.wall, u1, eaves - street, style.seed, w), mesh.vert(px, eaves, pz, style.wall, u0, eaves - street, style.seed, w),
         );
-        const cut = c0 ? THREE.MathUtils.clamp(s.ceiling, y0, eaves) : y0;
-        if (cut > y0) band(y0, cut, PORTAL_CONCRETE, facadeW(Facade.Parapet, 0));
-        if (eaves > cut) band(cut, eaves, style.wall, w);
         k0 = k;
         y0 = y;
-        c0 = c;
       }
       u += len;
+      if (!covers.length) continue;
+      // Over a covered road the building is its tunnel: below the passage ceiling, the wall at the
+      // road's mouth (its portal face) and wherever it stands down in the cut, below every street
+      // under the building (retaining walls), is faced in bare concrete with no windows. The facing
+      // stands just off the wall, outside the building, and is drawn only: the wall itself is unchanged.
+      const bare = (k: number) => {
+        const [x, z] = mid(k);
+        const ground = sampleGrid(terrain, x, z);
+        return foot(k) < s.ceiling && ground < s.ceiling && (ground < s.ceiling - PASSAGE_CLEARANCE - 1 || covers.some((r) => offRun(x, z, r).d <= PORTAL_REACH));
+      };
+      const [mx, mz] = mid(0);
+      const [ex, ez] = [-(bz - az) / len, (bx - ax) / len];
+      const out = inSolid(mx + ex * 0.3, mz + ez * 0.3) ? -PORTAL_FACING : PORTAL_FACING;
+      const kind = facadeW(Facade.Parapet, 0);
+      mesh.visualOnly(() => {
+        let k1 = 0;
+        let y1 = foot(0);
+        let c1 = bare(0);
+        for (let k = 1; k <= n; k++) {
+          const y = k < n ? foot(k) : NaN;
+          const c = k < n && bare(k);
+          if (y === y1 && c === c1) continue;
+          if (c1) {
+            const [px, pz] = [ax + ((bx - ax) * k1) / n + ex * out, az + ((bz - az) * k1) / n + ez * out];
+            const [qx, qz] = [ax + ((bx - ax) * k) / n + ex * out, az + ((bz - az) * k) / n + ez * out];
+            const top = Math.min(s.ceiling, eaves);
+            mesh.quad(
+              mesh.vert(px, y1, pz, PORTAL_CONCRETE, 0, 0, 0, kind), mesh.vert(qx, y1, qz, PORTAL_CONCRETE, 0, 0, 0, kind),
+              mesh.vert(qx, top, qz, PORTAL_CONCRETE, 0, 0, 0, kind), mesh.vert(px, top, pz, PORTAL_CONCRETE, 0, 0, 0, kind),
+            );
+          }
+          k1 = k;
+          y1 = y;
+          c1 = c;
+        }
+      });
     }
   };
   // A facade record draws its own walls (facades.ts), unless the building bridges a street; an outline
