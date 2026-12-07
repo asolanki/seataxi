@@ -1,6 +1,8 @@
 {
   "values": {
-    "first drive MB": 9.16,
+    "first drive MB": 11.33,
+    "first drive map MB": 9.29,
+    "first drive page MB": 2.04,
     "map total MB": 81.18,
     "file MB far.bin.gz": 9.81,
     "file MB region.bin.gz": 2.85,
