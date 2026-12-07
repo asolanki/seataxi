@@ -6,6 +6,7 @@
   "packageManager": "pnpm@10.2.1",
   "scripts": {
     "dev": "vite",
+    "dev:prodmap": "vite --config vite.prodmap.config.ts",
     "build": "pnpm typecheck && vite build",
     "typecheck": "tsc && tsc -p scripts && tsc -p worker",
     "test": "tsx --test 'scripts/**/*.test.ts'",
@@ -46,6 +47,7 @@
     "laz-perf": "0.0.7",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
-    "vite": "^8.3.8"
+    "vite": "^8.3.8",
+    "wrangler": "4.168.0"
   }
 }

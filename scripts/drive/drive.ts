@@ -14,8 +14,8 @@
  * device, up to 5) take less wall time where frames are slow, as in a busy or GPU-less browser. Per route: how it ended, crashes (impact, where), airtime over 0.15 s (seconds,
  * where), sudden speed drops, the largest vertical jolt (maxVz, m/s²), the lowest speed once under
  * way, the worst distance off the line, and the seconds the stream left the taxi's tile unloaded. --plan only plans and prints each route's length and
- * ends. To drive another map, serve this checkout with a vite config whose server proxies '/map' to
- * it (changeOrigin: true).
+ * ends. To drive another map, serve this checkout with `pnpm dev:prodmap` (production's map, or a
+ * PR preview's with PR_PREVIEW=<n>: vite.prodmap.config.ts).
  */
 import { readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
