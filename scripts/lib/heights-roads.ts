@@ -255,7 +255,7 @@ const heightAt = (h: ArrayLike<number>[], ref: Ref) => {
  * is nothing to a short deck, but a run long enough to bend cheaply sagged toward the ground
  * (I-5's viaduct along Eastlake lay 9 to 15 m under its landings' line).
  */
-function runLines(roads: NetRoad[], bare: number[][], free: boolean[]): number[][] {
+function runLines(roads: NetRoad[], bare: readonly ArrayLike<number>[], free: boolean[]): ArrayLike<number>[] {
   const users = new Map<string, number[]>();
   roads.forEach((road, p) => road.pts.forEach(([x, z]) => {
     const key = pointKey(x, z);
@@ -318,7 +318,7 @@ function runLines(roads: NetRoad[], bare: number[][], free: boolean[]): number[]
     }
     if (change < 1e-4) break;
   }
-  const lines = roads.map((road, p) => (arcs[p] ? new Array<number>(road.pts.length) : bare[p]));
+  const lines = roads.map((road, p) => (arcs[p] ? new Array<number>(road.pts.length) : bare[p])) as number[][];
   roads.forEach((_, p) => {
     const s = arcs[p];
     if (!s) return;
@@ -361,14 +361,10 @@ export function solveRoadHeights<R extends NetRoad>(roads: R[], input: NetworkIn
   const levels = roads.map(levelOf);
   // First estimates, to tell which way two roads meet: ground roads on the bare earth, decks and
   // bores on the line of their run between the grounds it lands on, which is also what the solve
-  // pulls them toward. A street span over a covered freeway lies on the lid, which 3DEP strips:
-  // its bare earth is the trench wherever the lidar saw through (SR 520 under the Montlake lid,
-  // 6 m under Montlake Blvd), so its lid is the line of its run between the streets it joins, or
-  // the bare earth where that stands higher.
+  // pulls them toward.
   const bare = roads.map((road) => road.pts.map((_, i) => groundUnder(input.ground, road, i)));
   const free = roads.map((road) => (road.bridge && !road.overCover) || isBore(road));
-  const lid = roads.map((road) => !!road.overCover);
-  const estimate = runLines(roads, bare, free.map((f, p) => f || lid[p]));
+  const estimate = runLines(roads, bare, free);
 
   const profiles: Profile[] = roads.map((road, p) => {
     const n = road.pts.length;
@@ -401,7 +397,6 @@ export function solveRoadHeights<R extends NetRoad>(roads: R[], input: NetworkIn
       // Too few stations spread along the road to fit a line (a short stub): the mean.
       return det > 1e-6 * w0 * w0 * sigma * sigma ? (g0 * w2 - g1 * w1) / det : g0 / w0;
     });
-    if (lid[p]) target.forEach((h, i) => (target[i] = Math.max(h, estimate[p][i])));
     const weight = new Float64Array(n).fill(free[p] ? DECK_WEIGHT : covered ? COVERED_WEIGHT : GROUND_WEIGHT);
     const profile: Profile = {
       s,
@@ -424,6 +419,19 @@ export function solveRoadHeights<R extends NetRoad>(roads: R[], input: NetworkIn
       if (covered) profile.upper = target.slice();
     }
     return profile;
+  });
+  // A street span over a covered freeway lies on the lid, which 3DEP strips: its bare earth is the
+  // trench wherever the lidar saw through (SR 520 under the Montlake lid, 6 m under Montlake Blvd).
+  // Its target is the line of its run between the streets it joins, at their fitted levels (not
+  // the bare earth at one point: Montlake Blvd's end stood 1.1 m over E Lake Washington Blvd), or
+  // the bare earth where that stands higher; the span's estimate is its lid too.
+  const lid = roads.map((road) => !!road.overCover);
+  const lidLines = runLines(roads, profiles.map((pr) => pr.target), free.map((f, p) => f || lid[p]));
+  roads.forEach((_, p) => {
+    if (!lid[p]) return;
+    const { target } = profiles[p];
+    target.forEach((h, i) => (target[i] = Math.max(h, lidLines[p][i])));
+    estimate[p] = target;
   });
 
   // Stations drawn as one point.
