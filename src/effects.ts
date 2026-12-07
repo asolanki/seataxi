@@ -81,7 +81,7 @@ class SkidMarks {
         varying float vAlpha;
         #include <fog_pars_fragment>
         void main() {
-          gl_FragColor = vec4(0.07, 0.07, 0.08, vAlpha * 0.7);
+          gl_FragColor = vec3(0.07, 0.07, 0.08);
           #include <colorspace_fragment>
           #include <fog_fragment>
         }`,
