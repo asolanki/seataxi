@@ -268,10 +268,17 @@ export async function collisionWorld(map: ShippedMap): Promise<CollisionWorld> {
   if (region) {
     const bin = map.file('region.bin');
     const t = new Int32Array(bin, region.collision.offset, region.collision.length);
-    for (let c = 0; c < t.length / COLLISION_WORDS; c++) add(colliderDesc(bin, 0, t, c), 'region');
+    // As src/highways.ts createRegion: a joined map's squares (farHoles) cut the region's triangles and blocks.
+    const holes = map.meta.farHoles ?? [];
+    const inHole = (x: number, z: number) => holes.some((h) => x >= h.x0 && x < h.x1 && z >= h.z0 && z < h.z1);
+    for (let c = 0; c < t.length / COLLISION_WORDS; c++) {
+      const desc = holes.length ? colliderDesc(bin, 0, t, c, inHole) : colliderDesc(bin, 0, t, c);
+      if (desc) add(desc, 'region');
+    }
     // The region's collider boxes ride in region.json, fetched with region.bin.
     const { blocks } = JSON.parse(new TextDecoder().decode(map.file('region.json'))) as { blocks: RegionMeta['blocks'] };
     for (const b of blocks) {
+      if (inHole(b.x, b.z)) continue;
       add(
         RAPIER.ColliderDesc.cuboid(b.hz, (b.y1 - b.y0) / 2, b.hx)
           .setTranslation(b.x, (b.y0 + b.y1) / 2, b.z)

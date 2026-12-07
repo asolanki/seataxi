@@ -67,4 +67,17 @@ export const ROUTES: Record<string, RouteSpec> = {
   royal_brougham_E: { wps: [[-110, null, 2266], [800, null, 2240]] },
   royal_brougham_W: { wps: [[800, null, 2240], [-110, null, 2266]] },
   i5_to_lander: { wps: [[892, 47, 1510], [537, 6, 3669]] },
+  // The north group (scripts/area.ts CELL_GROUPS.north) across its joins: the core's tile line at
+  // z -6000 and x -1500, the column it takes west of Fremont at z -4500, and the squares' own lines
+  // (z -6500 and -8500, x 0).
+  north_aurora_N: { wps: [[-1000, null, -5600], [-821, null, -8629]] },
+  north_aurora_S: { wps: [[-821, null, -8629], [-1000, null, -5600]] },
+  north_i5_N: { wps: [[858, null, -5900], [836, null, -8640]] },
+  north_i5_S: { wps: [[836, null, -8640], [858, null, -5900]] },
+  north_roosevelt_N: { wps: [[1225, null, -5832], [1211, null, -7028]] },
+  north_n50th_W: { wps: [[-1100, null, -5810], [-1900, null, -5810]] },
+  north_n50th_E: { wps: [[-1900, null, -5810], [-1100, null, -5810]] },
+  north_phinney_N: { wps: [[-1553, null, -4400], [-1616, null, -8600]] },
+  north_n85th_E: { wps: [[-821, null, -8629], [836, null, -8640]] },
+  north_n85th_W: { wps: [[836, null, -8640], [-821, null, -8629]] },
 };
