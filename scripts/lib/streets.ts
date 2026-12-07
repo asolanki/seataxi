@@ -1348,14 +1348,15 @@ const COVER_SPAN_CUT = 1;
 
 /**
  * Streets over a covered freeway are decks. OSM tags I-5 under the Convention Center and Freeway
- * Park as tunnel=yes, layer -1, and the streets above as plain ground ways. sinkCoveredFreeway
- * cuts the freeway's ribbon down to the grade of its open ends, so a street carved into it would
- * meet the freeway at freeway level. Each stretch of a street whose ribbon lies over ground that
- * cut removed (`cut`, m per terrain cell), plus a margin, is split off as a bridge run; the deck
- * solve then carries it over the trench at street level. Run after sinkCoveredFreeway, before
+ * Park as tunnel=yes, layer -1, and the streets above as plain ground ways. Each stretch of a
+ * street whose ribbon lies over a covered freeway's, plus a margin, is split off as a bridge run.
+ * With `cut` (sinkCoveredFreeway's, m per terrain cell) only stretches over ground that cut removed
+ * are: over a real tunnel nothing is removed and the street stays a street, and the deck solve
+ * carries the rest over the trench at street level. Without it (the road-height solver) every
+ * stretch is, and the solve keeps each deck's clearance over the freeway under it. Run before
  * groundBridges and carving. Returns the spans made.
  */
-export function spanCovers(roads: Road[], cut: Float32Array): number {
+export function spanCovers(roads: Road[], cut?: Float32Array): number {
   const covers = roads.filter((r) => isTunnel(r.way.tags) && isDrivableCover(r.way.tags));
   if (!covers.length) return 0;
   const box = (pts: [number, number][], pad: number) => {
@@ -1432,8 +1433,9 @@ export function spanCovers(roads: Road[], cut: Float32Array): number {
       pts.push(at(s1));
       return pts;
     };
-    // Only stretches over ground the sink removed are decks.
+    // With the sink's cut, only stretches over ground it removed are decks.
     const runs = mergeGaps(merged).filter(([s0, s1]) => {
+      if (!cut) return true;
       for (let s = s0; s <= s1; s += 1) {
         const [x, z] = at(s);
         const [x2, z2] = at(Math.min(s1, s + 0.5));
@@ -1475,7 +1477,7 @@ const WALLED_PAD = CELL;
 const WALLED = /^(motorway|trunk)(_link)?$/;
 const flatPad = (road: Road) => (road.sidewalk === 0 && WALLED.test(road.way.tags.highway ?? '') ? WALLED_PAD : 0);
 /** No street is below the tide line: the bare-earth DEM calls the seawall and piers water. */
-const QUAY_LEVEL = 2.6;
+export const QUAY_LEVEL = 2.6;
 /** Masked 3x3 box-blur passes over street cells: σ ≈ CELL·√(2n/3) ≈ 11 m. */
 const SMOOTH_PASSES = 45;
 
@@ -1497,8 +1499,18 @@ export interface StreetField {
 const SDF_STEP = 0.05;
 const sdfByte = (d: number) => 128 + THREE.MathUtils.clamp(Math.round(d / SDF_STEP), -127, 127);
 
-/** `locked` cells (freeway lids, see structures.ts) keep their height: shoulders never ramp them down. */
-export function carveRoads(terrain: Float32Array, roads: Road[], locked?: Uint8Array, tunnels?: TunnelLine[]): StreetField {
+/**
+ * The road-height solver (heights-roads.ts), when carveRoads runs with it: given the terrain, the
+ * roads and the street cells, it sets every road's heights (decks final) and returns the street
+ * surface at every street cell (a copy of the terrain elsewhere).
+ */
+export type RoadSolver = (terrain: Float32Array, roads: Road[], cells: readonly number[]) => Float32Array;
+
+/**
+ * `locked` cells (freeway lids, see structures.ts) keep their height: shoulders never ramp them down.
+ * With `solver`, the street surface and the decks come from it instead of the blur and the deck passes.
+ */
+export function carveRoads(terrain: Float32Array, roads: Road[], locked?: Uint8Array, tunnels?: TunnelLine[], solver?: RoadSolver): StreetField {
   const N = terrain.length;
   const edge = new Float32Array(N).fill(Infinity); // meters beyond the nearest street's outer (sidewalk) edge
   const flat = new Float32Array(N).fill(Infinity); // meters beyond the flattened surface: `edge`, less a walled road's pad
@@ -1553,11 +1565,11 @@ export function carveRoads(terrain: Float32Array, roads: Road[], locked?: Uint8A
     } else if (flat[k] <= SHOULDER) shoulder.push(k);
   }
 
-  // Masked blur of the street surface.
-  let a = terrain.slice();
-  for (const k of cells) a[k] = Math.max(a[k], QUAY_LEVEL);
-  let b = a.slice();
-  for (let pass = 0; pass < SMOOTH_PASSES; pass++) {
+  // Masked blur of the street surface, or the solved roads'.
+  let a: Float32Array = solver ? solver(terrain, roads, cells) : terrain.slice();
+  if (!solver) for (const k of cells) a[k] = Math.max(a[k], QUAY_LEVEL);
+  let b: Float32Array = a.slice();
+  for (let pass = 0; pass < (solver ? 0 : SMOOTH_PASSES); pass++) {
     for (const k of cells) {
       const c = k % COLS;
       let sum = 0;
@@ -1612,19 +1624,23 @@ export function carveRoads(terrain: Float32Array, roads: Road[], locked?: Uint8A
   for (const road of roads) if (!road.bridge) road.heights = road.pts.map(([x, z]) => sampleGrid(terrain, x, z));
   // The mouths blendTunnelMouths eases a landing deck into (the same open, non-lid tubes).
   const mouths = new Set((tunnels ?? []).filter((t) => !t.lid && t.pts.length >= 3).flatMap((t) => [t.pts[0], t.pts[t.pts.length - 1]].map(([x, z]) => endKey(x, z))));
-  solveBridges(roads, terrain, street, mouths);
+  if (solver) cutUnderDecks(roads.filter((r) => r.bridge), terrain, street);
+  else solveBridges(roads, terrain, street, mouths);
   if (tunnels?.length) blendTunnelMouths(terrain, roads, street, tunnels);
-  // The ground roads as the decks were solved against them, before the underpasses regrade them.
-  const asSolved = new Map(roads.filter((r) => !r.bridge).map((r) => [r, r.heights]));
-  openUnderpasses(roads, terrain, locked);
-  landOnStreets(roads, terrain, street);
-  const alongside = alignAlongside(roads, terrain, street, asSolved);
-  console.log(`freeway decks alongside: ${alongside.decks} decks laid on their neighbours' asphalt where the ribbons overlap (${alongside.ground} on the freeway they merge into), largest move ${alongside.moved.toFixed(2)} m${alongside.at ? ` @ ${alongside.at}` : ''}`);
-  // Last, once every deck height is final: lay crossing decks on one plane per junction.
-  const junctions = fitDeckJunctions(roads);
-  if (junctions.touched.length) cutUnderDecks(junctions.touched, terrain, street);
-  console.log(junctions.summary);
-  const trimmed = trimDeckLaps(roads);
+  if (!solver) {
+    // The ground roads as the decks were solved against them, before the underpasses regrade them.
+    const asSolved = new Map(roads.filter((r) => !r.bridge).map((r) => [r, r.heights]));
+    openUnderpasses(roads, terrain, locked);
+    landOnStreets(roads, terrain, street);
+    const alongside = alignAlongside(roads, terrain, street, asSolved);
+    console.log(`freeway decks alongside: ${alongside.decks} decks laid on their neighbours' asphalt where the ribbons overlap (${alongside.ground} on the freeway they merge into), largest move ${alongside.moved.toFixed(2)} m${alongside.at ? ` @ ${alongside.at}` : ''}`);
+    // Last, once every deck height is final: lay crossing decks on one plane per junction (the
+    // solver lays them before the street cells, which meet their planes).
+    const junctions = fitDeckJunctions(roads);
+    if (junctions.touched.length) cutUnderDecks(junctions.touched, terrain, street);
+    console.log(junctions.summary);
+  }
+  const trimmed = trimDeckLaps(roads, !!solver);
   console.log(`deck laps: ${trimmed.decks} decks trimmed back off a lower deck beside them (${trimmed.stations} stations)`);
   const ledges = auditDeckLedges(roads);
   console.log(ledges.summary);
@@ -1750,12 +1766,15 @@ function directions(pts: [number, number][]): [number, number][] {
 /**
  * Run before carving: OSM bridges whose straight deck would never clear the ground under it
  * (or would sink into it), over no other street, become ground streets — carved and painted
- * like one. Returns how many. A lattice square's build grounds only a bridge standing alone: one that
+ * like one. A lattice square's build grounds only a bridge standing alone: one that
  * meets another bridge is a piece of a structure (a ramp leaving a viaduct), and a grounded
  * piece is a street the structure's deck lands on, which pulled the Spokane Street Viaduct down
- * to SoDo's streets at every ramp.
+ * to SoDo's streets at every ramp. With `stackOnLower` (the road-height solver), a bridge whose
+ * roadway lies over a deck of a lower OSM layer stays a deck: OSM stacks it on that structure
+ * (I-90's layer-2 ramp over the layer-1 one at the I-5 interchange), and as a street it would sit
+ * under the deck it is drawn over. Returns how many.
  */
-export function groundBridges(roads: Road[], terrain: Float32Array): number {
+export function groundBridges(roads: Road[], terrain: Float32Array, stackOnLower = false): number {
   const ground = groundEnds(roads, terrain);
   const index = new SegmentIndex();
   for (const r of roads) index.add(r);
@@ -1763,6 +1782,34 @@ export function groundBridges(roads: Road[], terrain: Float32Array): number {
   const ends = solveEnds(bridges, terrain, (k) => ground.get(k));
   const endRuns = new Map<string, number>();
   for (const br of bridges) for (const atStart of [true, false]) endRuns.set(deckKey(br, atStart), (endRuns.get(deckKey(br, atStart)) ?? 0) + 1);
+  const layerOf = (r: Road) => parseInt(r.way.tags.layer ?? '0', 10) || 0;
+  const boxes = new Map(bridges.map((r) => {
+    const xs = r.pts.map(([x]) => x);
+    const zs = r.pts.map(([, z]) => z);
+    const pad = r.width / 2;
+    return [r, [Math.min(...xs) - pad, Math.min(...zs) - pad, Math.max(...xs) + pad, Math.max(...zs) + pad]] as const;
+  }));
+  /** Does station i of `br`, away from its ends, lie on the roadway of a deck of a lower OSM layer? */
+  const stacked = (br: Road) => {
+    const [ax0, az0, ax1, az1] = boxes.get(br)!;
+    const last = br.pts.length - 1;
+    return bridges.some((o) => {
+      if (o === br || o.way.id === br.way.id || layerOf(o) >= layerOf(br)) return false;
+      const [bx0, bz0, bx1, bz1] = boxes.get(o)!;
+      if (bx0 > ax1 || bx1 < ax0 || bz0 > az1 || bz1 < az0) return false;
+      return br.pts.some(([x, z], i) => {
+        if (i * PROFILE_STEP <= 8 || (last - i) * PROFILE_STEP <= 8) return false;
+        for (let j = 1; j < o.pts.length; j++) {
+          const [px, pz] = o.pts[j - 1];
+          const vx = o.pts[j][0] - px;
+          const vz = o.pts[j][1] - pz;
+          const t = THREE.MathUtils.clamp(((x - px) * vx + (z - pz) * vz) / (vx * vx + vz * vz || 1), 0, 1);
+          if (Math.hypot(x - px - vx * t, z - pz - vz * t) <= o.width / 2) return true;
+        }
+        return false;
+      });
+    });
+  };
   let n = 0;
   for (const br of bridges) {
     // A structure solved metro-wide was grounded, or not, by that solve.
@@ -1797,7 +1844,7 @@ export function groundBridges(roads: Road[], terrain: Float32Array): number {
         }
       }
     });
-    if (lift < GROUNDED_BRIDGE && !over) {
+    if (lift < GROUNDED_BRIDGE && !over && !(stackOnLower && stacked(br))) {
       br.bridge = false;
       n++;
     }
@@ -1986,6 +2033,32 @@ function inheritFloors(at: Map<string, { road: Road; atStart: boolean }[]>, terr
 /** …and every other span takes its published clearance at a gentle bridge approach, not a step. */
 const WATER_EDGE_GRADE = 0.1;
 const HIGH_BRIDGE_GRADE = 0.08;
+
+/**
+ * For the road-height solver (heights-roads.ts): each deck's lowest top at each station (its
+ * water floor, -Infinity where it is over land) and the steepest grade it climbs at: a water
+ * crossing's approach grade, else OVERPASS_GRADE.
+ */
+export function deckFloors(roads: Road[], terrain: Float32Array): Map<Road, { floor: Float64Array; grade: number }> {
+  const bridges = roads.filter((r) => r.bridge && r.pts.length >= 2);
+  const at = new Map<string, { road: Road; atStart: boolean }[]>();
+  for (const road of bridges) {
+    for (const atStart of [true, false]) {
+      const k = deckKey(road, atStart);
+      const list = at.get(k);
+      if (list) list.push({ road, atStart });
+      else at.set(k, [{ road, atStart }]);
+    }
+  }
+  inheritFloors(at, terrain);
+  return new Map(
+    bridges.map((road) => {
+      const floor = Float64Array.from(road.pts, ([x, z]) => (overWater(terrain, road, x, z) ? deckOverWater(road, [x, z]) : -Infinity));
+      const wet = floor.some((f) => f > -Infinity);
+      return [road, { floor, grade: isHighDeck(road) ? HIGH_BRIDGE_GRADE : wet ? WATER_EDGE_GRADE : OVERPASS_GRADE }];
+    }),
+  );
+}
 /**
  * The express deck tracks the mainline while the two are this close in plan. Wider than the 8 m
  * OSM offset but not so wide that it reaches across the approaches, where the decks diverge and
@@ -3848,12 +3921,31 @@ function crossingReach(a: [number, number], wa: number, b: [number, number], wb:
  * Find every deck junction among the city decks, fit its plane and lay every arm on it. Returns
  * the junctions (laid or refused) and the decks whose heights or crossfall changed, which the
  * caller cuts the ground from under again.
+ *
+ * With `ontoGround` (the road-height solver, whose street cells are laid from the ground roads'
+ * heights after this), an arm whose deck lands inside the junction carries on along the street it
+ * lands on, which is fitted and laid on the plane too: Madison St's deck east of 7th Ave ends 7 m
+ * from the node, inside 7th Ave's ribbon, and the plane fitted to the deck alone stood 7th Ave's
+ * edge 0.3 m over Madison's lanes beyond it.
  */
-export function fitDeckJunctions(roads: Road[]): { junctions: DeckJunction[]; touched: Road[]; summary: string } {
+export function fitDeckJunctions(roads: Road[], ontoGround = false): { junctions: DeckJunction[]; touched: Road[]; summary: string } {
   const decks = roads.filter((r) => isCityDeck(r) && !PINNED.has(r.way.id));
   type End = { road: Road; i: number; step: 1 | -1 };
   const ends: End[] = [];
   for (const road of decks) ends.push({ road, i: 0, step: 1 }, { road, i: road.pts.length - 1, step: -1 });
+  /** The ground streets' ends by point, for `ontoGround`. */
+  const landingStreets = new Map<string, End[]>();
+  if (ontoGround) {
+    for (const road of roads) {
+      if (road.bridge || road.pts.length < 2 || road.heights.length !== road.pts.length) continue;
+      for (const e of [{ road, i: 0, step: 1 }, { road, i: road.pts.length - 1, step: -1 }] as End[]) {
+        const key = endKey(...road.pts[e.i]);
+        const list = landingStreets.get(key);
+        if (list) list.push(e);
+        else landingStreets.set(key, [e]);
+      }
+    }
+  }
   const cell = (v: number) => Math.floor(v / 8);
   const endGrid = new Map<string, number[]>();
   ends.forEach((e, k) => {
@@ -3954,8 +4046,8 @@ export function fitDeckJunctions(roads: Road[]): { junctions: DeckJunction[]; to
     }
   }
 
-  /** The stations along an arm out to `limit` metres, across the plain two-way joints of its road. */
-  const walk = (arm: JunctionArm, limit: number) => {
+  /** The stations along an arm out to `limit` metres, across the plain two-way joints of its road (with `onto`, onto the street it lands on). */
+  const walk = (arm: JunctionArm, limit: number, onto: boolean) => {
     const stations: { road: Road; i: number; s: number }[] = [];
     let { road, i, step } = arm;
     let s = 0;
@@ -3964,11 +4056,19 @@ export function fitDeckJunctions(roads: Road[]): { junctions: DeckJunction[]; to
       const j = i + step;
       if (j < 0 || j >= road.pts.length) {
         // The road's own end: carry on into the next way when this is a plain joint, stop at a
-        // junction node of its own, and fade out at a landing.
+        // junction node of its own, and fade out at a landing (with `ontoGround`, carry on along
+        // the street it lands on: its own way's ground run, or the only street there).
         if (nodeEnds.get(road)?.has(i)) return { stations, ended: null as number | null };
         const [x, z] = road.pts[i];
         const others = endsNear(x, z, 0.6).filter((k) => ends[k].road !== road);
-        if (others.length === 0) return { stations, ended: s as number | null };
+        if (others.length === 0) {
+          const streets = onto ? (landingStreets.get(endKey(x, z)) ?? []).filter((e) => e.road !== road) : [];
+          const next = streets.find((e) => e.road.way.id === road.way.id) ?? (streets.length === 1 ? streets[0] : undefined);
+          if (!next) return { stations, ended: s as number | null };
+          ({ road, i, step } = next);
+          stations.push({ road, i, s });
+          continue;
+        }
         if (others.length > 1 || nodeEnds.get(ends[others[0]].road)?.has(ends[others[0]].i)) return { stations, ended: null as number | null };
         ({ road, i, step } = ends[others[0]]);
         stations.push({ road, i, s });
@@ -3986,53 +4086,62 @@ export function fitDeckJunctions(roads: Road[]): { junctions: DeckJunction[]; to
   for (const j of junctions) {
     if (j.skipped) continue;
     // The plane through the node, by weighted least squares over every arm's own profile. A
-    // ridge term keeps a road with no cross road to pin it level across its width.
-    let sxx = 0;
-    let sxz = 0;
-    let szz = 0;
-    let sxh = 0;
-    let szh = 0;
-    let sw = 0;
-    for (const arm of j.arms) {
-      for (const { road, i, s } of walk(arm, j.zone + JUNCTION_FIT_MARGIN).stations) {
-        if (s < 1) continue;
-        const dx = road.pts[i][0] - j.x;
-        const dz = road.pts[i][1] - j.z;
-        const dh = road.heights[i] - j.h;
-        const w = 1 / (1 + (s / 15) ** 2);
-        sxx += w * dx * dx;
-        sxz += w * dx * dz;
-        szz += w * dz * dz;
-        sxh += w * dx * dh;
-        szh += w * dz * dh;
-        sw += w;
+    // ridge term keeps a road with no cross road to pin it level across its width. With
+    // `ontoGround`, first with the streets the arms land on; a plane they hold too far off (a
+    // landing street falling away down a hill within the zone) is fitted to the decks alone.
+    let onto = false;
+    for (const tryOnto of ontoGround ? [true, false] : [false]) {
+      onto = tryOnto;
+      j.skipped = null;
+      let sxx = 0;
+      let sxz = 0;
+      let szz = 0;
+      let sxh = 0;
+      let szh = 0;
+      let sw = 0;
+      for (const arm of j.arms) {
+        for (const { road, i, s } of walk(arm, j.zone + JUNCTION_FIT_MARGIN, onto).stations) {
+          if (s < 1) continue;
+          const dx = road.pts[i][0] - j.x;
+          const dz = road.pts[i][1] - j.z;
+          const dh = road.heights[i] - j.h;
+          const w = 1 / (1 + (s / 15) ** 2);
+          sxx += w * dx * dx;
+          sxz += w * dx * dz;
+          szz += w * dz * dz;
+          sxh += w * dx * dh;
+          szh += w * dz * dh;
+          sw += w;
+        }
       }
+      const ridge = 0.05 * sw;
+      const det = (sxx + ridge) * (szz + ridge) - sxz * sxz;
+      if (!(det > 1e-9)) {
+        j.skipped = 'no profile to fit';
+        continue;
+      }
+      j.gx = ((szz + ridge) * sxh - sxz * szh) / det;
+      j.gz = ((sxx + ridge) * szh - sxz * sxh) / det;
+      if (Math.hypot(j.gx, j.gz) > JUNCTION_GRADE) {
+        j.skipped = `plane too steep (${(Math.hypot(j.gx, j.gz) * 100).toFixed(0)}%)`;
+        continue;
+      }
+      let off = 0;
+      for (const arm of j.arms) {
+        for (const { road, i, s } of walk(arm, j.zone, onto).stations) {
+          if (s <= j.zone) off = Math.max(off, Math.abs(j.h + j.gx * (road.pts[i][0] - j.x) + j.gz * (road.pts[i][1] - j.z) - road.heights[i]));
+        }
+      }
+      if (off > (j.arms.every((a) => a.road.overCover) ? JUNCTION_RESIDUAL_COVER : JUNCTION_RESIDUAL)) {
+        j.skipped = `plane ${off.toFixed(2)} m off a deck`;
+        continue;
+      }
+      break;
     }
-    const ridge = 0.05 * sw;
-    const det = (sxx + ridge) * (szz + ridge) - sxz * sxz;
-    if (!(det > 1e-9)) {
-      j.skipped = 'no profile to fit';
-      continue;
-    }
-    j.gx = ((szz + ridge) * sxh - sxz * szh) / det;
-    j.gz = ((sxx + ridge) * szh - sxz * sxh) / det;
-    if (Math.hypot(j.gx, j.gz) > JUNCTION_GRADE) {
-      j.skipped = `plane too steep (${(Math.hypot(j.gx, j.gz) * 100).toFixed(0)}%)`;
-      continue;
-    }
+    if (j.skipped) continue;
     const planeAt = (x: number, z: number) => j.h + j.gx * (x - j.x) + j.gz * (z - j.z);
-    let off = 0;
     for (const arm of j.arms) {
-      for (const { road, i, s } of walk(arm, j.zone).stations) {
-        if (s <= j.zone) off = Math.max(off, Math.abs(planeAt(road.pts[i][0], road.pts[i][1]) - road.heights[i]));
-      }
-    }
-    if (off > (j.arms.every((a) => a.road.overCover) ? JUNCTION_RESIDUAL_COVER : JUNCTION_RESIDUAL)) {
-      j.skipped = `plane ${off.toFixed(2)} m off a deck`;
-      continue;
-    }
-    for (const arm of j.arms) {
-      const { stations, ended } = walk(arm, j.zone + JUNCTION_BLEND);
+      const { stations, ended } = walk(arm, j.zone + JUNCTION_BLEND, onto);
       // Where the zone ends the plane may stand off the deck's own profile; that leftover eases
       // out over the blend, so the correction is bounded by the plane's misfit at the zone's edge.
       let edge = 0;
@@ -4056,11 +4165,14 @@ export function fitDeckJunctions(roads: Road[]): { junctions: DeckJunction[]; to
         const b = road.pts[Math.min(road.pts.length - 1, i + 1)];
         const len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
         const crossfall = (j.gx * -(b[1] - a[1]) + j.gz * (b[0] - a[0])) / len;
-        const bank = road.bank ?? (road.bank = new Array<number>(road.pts.length).fill(0));
         const was = road.heights[i];
         road.heights[i] = inside ? was + w * (planeAt(x, z) - was) : was + w * edge;
-        bank[i] = bank[i] * (1 - w) + w * crossfall;
         j.moved = Math.max(j.moved, Math.abs(road.heights[i] - was));
+        // A street carried on to (`ontoGround`) takes the plane's height along its centreline; the
+        // junction's decks lay the cells across it.
+        if (!road.bridge) continue;
+        const bank = road.bank ?? (road.bank = new Array<number>(road.pts.length).fill(0));
+        bank[i] = bank[i] * (1 - w) + w * crossfall;
         j.crossfall = Math.max(j.crossfall, Math.abs(bank[i]));
         touched.add(road);
       }
@@ -4891,8 +5003,9 @@ export class SegmentIndex {
   private readonly cells = new Map<string, number[]>();
   private readonly segs: { x1: number; z1: number; x2: number; z2: number; half: number; way: number; h1: number; h2: number; layer: number }[] = [];
 
-  add(road: Road) {
-    if (road.bridge) return;
+  /** A ground road's segments; with `decks`, a deck's too (an index of the roadways props must stay out of). */
+  add(road: Road, decks = false) {
+    if (road.bridge && !decks) return;
     const layer = parseInt(road.way.tags.layer ?? '0', 10);
     for (let i = 1; i < road.pts.length; i += 4) {
       const [x1, z1] = road.pts[i - 1];
@@ -4912,9 +5025,10 @@ export class SegmentIndex {
 
   /**
    * How far (m) the point clears the edge of the nearest road that isn't `way` (-1: any road).
-   * With `across` (a unit direction), only roads that cross it count, not ones running alongside.
+   * With `across` (a unit direction), only roads that cross it count, not ones running alongside;
+   * with `level`, only roads whose surface there is within `level.reach` of `level.y`.
    */
-  clearance(x: number, z: number, way: number, across?: [number, number]): number {
+  clearance(x: number, z: number, way: number, across?: [number, number], level?: { y: number; reach: number }): number {
     let best = Infinity;
     const cx = Math.floor(x / this.cellSize);
     const cz = Math.floor(z / this.cellSize);
@@ -4928,6 +5042,7 @@ export class SegmentIndex {
           const vz = s.z2 - s.z1;
           const len2 = vx * vx + vz * vz || 1;
           const t = THREE.MathUtils.clamp(((x - s.x1) * vx + (z - s.z1) * vz) / len2, 0, 1);
+          if (level && !(Math.abs(s.h1 + (s.h2 - s.h1) * t - level.y) <= level.reach)) continue;
           const d = Math.hypot(x - (s.x1 + vx * t), z - (s.z1 + vz * t)) - s.half;
           if (d < best) best = d;
         }
@@ -5094,6 +5209,15 @@ function onDeck(road: Road, i: number, t: number, lateral: number): boolean {
   return lateral <= plus[i - 1] + (plus[i] - plus[i - 1]) * t && -lateral <= minus[i - 1] + (minus[i] - minus[i - 1]) * t;
 }
 
+/** Where (x, z) projects onto a road's segment i (pts[i-1] to pts[i]): 0 at its start, 1 at its end. */
+function alongSegment(road: Road, i: number, x: number, z: number): number {
+  const [ax, az] = road.pts[i - 1];
+  const [bx, bz] = road.pts[i];
+  const vx = bx - ax;
+  const vz = bz - az;
+  return ((x - ax) * vx + (z - az) * vz) / (vx * vx + vz * vz || 1);
+}
+
 /** A deck this far (m) or more above a deck it overlaps at one level stands a ledge in that deck's lanes. */
 const LAP_TRIM_STEP = 0.15;
 /** Lateral sampling (m) for where a deck's edge starts to lie over a lower deck. */
@@ -5116,15 +5240,18 @@ const LAP_TRIM_KEEP = 3;
  * over the first half of the off-ramp diverging beneath it, and a car on the ramp rode up onto
  * the mainline's edge and off it. Freeway decks stacked over lanes that do not branch off them
  * there (I-5's express lanes) keep their width.
+ *
+ * With `outsideBends` (the road-height solver), a point past a segment's joint counts only on the
+ * outside of the bend; the old deck chain keeps the wider test its decks were laid against.
  */
-export function trimDeckLaps(roads: Road[]): { decks: number; stations: number } {
-  const city = trimLaps(roads.filter(isCityDeck), OVERLAP_OPEN_LEVEL, false);
-  const freeway = trimLaps(roads.filter(isFreewayDeck), UNDERPASS_HEADROOM, true);
+export function trimDeckLaps(roads: Road[], outsideBends = false): { decks: number; stations: number } {
+  const city = trimLaps(roads.filter(isCityDeck), OVERLAP_OPEN_LEVEL, false, outsideBends);
+  const freeway = trimLaps(roads.filter(isFreewayDeck), UNDERPASS_HEADROOM, true, outsideBends);
   return { decks: city.decks + freeway.decks, stations: city.stations + freeway.stations };
 }
 
 /** trimDeckLaps over one set of decks, against lower decks of the set within `level` (m) — with `gore`, only those sharing an end node. */
-function trimLaps(decks: Road[], level: number, gore: boolean): { decks: number; stations: number } {
+function trimLaps(decks: Road[], level: number, gore: boolean, outsideBends: boolean): { decks: number; stations: number } {
   const cover = new DeckCover(decks);
   const atEnd = new Map<string, Road[]>();
   for (const r of decks) {
@@ -5155,7 +5282,7 @@ function trimLaps(decks: Road[], level: number, gore: boolean): { decks: number;
       const [x, z] = road.pts[i];
       const bank = road.bank?.[i] ?? 0;
       const overLower = (o: number) =>
-        cover.lapping(x + nx * o, z + nz * o, road.heights[i] + bank * o, road, true, level).some((hit) => hit.rise <= -LAP_TRIM_STEP && (!gore || branches.has(hit.road)));
+        cover.lapping(x + nx * o, z + nz * o, road.heights[i] + bank * o, road, outsideBends ? 'outside' : 'joint', level).some((hit) => hit.rise <= -LAP_TRIM_STEP && (!gore || branches.has(hit.road)));
       // Both edges over the lower deck: this deck crosses it, which is the junction plane's to settle.
       const lapPlus = overLower(half);
       const lapMinus = overLower(-half);
@@ -5263,9 +5390,10 @@ class DeckCover {
   /**
    * Every other deck's ribbon the point lies on within `level` (m) of height h, with how far its
    * surface stands off h (`rise`: above h is positive). `bends` also counts the outside of a
-   * ribbon's bends, which a point sampled square off one segment never reaches.
+   * ribbon's bends, which a point sampled square off one segment never reaches: 'joint' any point
+   * past a segment's joint, 'outside' only one beyond both segments there.
    */
-  lapping(x: number, z: number, h: number, self: Road, bends = false, level = OVERLAP_OPEN_LEVEL): { road: Road; diff: number; rise: number }[] {
+  lapping(x: number, z: number, h: number, self: Road, bends: false | 'joint' | 'outside' = false, level = OVERLAP_OPEN_LEVEL): { road: Road; diff: number; rise: number }[] {
     const same = this.continuations(self);
     const out: { road: Road; diff: number; rise: number }[] = [];
     for (const { road, i } of this.cells.get((Math.floor(x / 16) + 4096) * 8192 + Math.floor(z / 16) + 4096) ?? []) {
@@ -5278,9 +5406,13 @@ class DeckCover {
       const len = Math.sqrt(len2);
       const t = ((x - ax) * vx + (z - az) * vz) / len2;
       // With `bends`, past a segment's end too where it bends into the next one: the ribbon turns
-      // round the joint, and a point outside the bend lies beyond both segments. A way's own first
-      // and last stations end it square.
-      if (bends ? (t < 0 && i === 1) || (t > 1 && i === road.pts.length - 1) : t < 0 || t > 1) continue;
+      // round the joint, and a point outside the bend lies beyond both segments. With 'outside', a
+      // point past the joint but alongside the next segment is that segment's to judge (read at
+      // this one's end height it was a ledge that is not there, trimming Pike St's deck where
+      // Hubbell Pl meets it). A way's own first and last stations end it square.
+      const first = i === 1 || (bends === 'outside' && alongSegment(road, i - 1, x, z) <= 1);
+      const last = i === road.pts.length - 1 || (bends === 'outside' && alongSegment(road, i + 1, x, z) >= 0);
+      if (bends ? (t < 0 && first) || (t > 1 && last) : t < 0 || t > 1) continue;
       const tc = Math.min(1, Math.max(0, t));
       const ox = x - ax - vx * tc;
       const oz = z - az - vz * tc;
@@ -6455,12 +6587,18 @@ export interface SignData { x: number; y: number; z: number; blades: { text: str
 /**
  * Posts (signs, signals, lamps, hydrants, bins) only ever stand on a sidewalk: clear of
  * every roadway, but within reach of one. Anything that fails this is moved or dropped —
- * a pole in the lane is a wall for a car at 80 mph.
+ * a pole in the lane is a wall for a car at 80 mph. With `decks` (an index of the decks) and the
+ * post's height, a deck whose roadway is at the post's level is a roadway too: a street span laid
+ * over a freeway lid, a ramp stretch lifted beside the freeway, a bridge's end on the street.
  */
-export function onSidewalk(index: SegmentIndex, x: number, z: number): boolean {
+export function onSidewalk(index: SegmentIndex, x: number, z: number, decks?: SegmentIndex, y = 0): boolean {
   const c = index.clearance(x, z, -1);
-  return c > 0.6 && c < 4.5;
+  return c > CURB_CLEAR && c < 4.5 && !(decks && decks.clearance(x, z, -1, undefined, { y, reach: POST_LEVEL }) <= CURB_CLEAR);
 }
+/** A post stands at least this far (m) outside a roadway's edge… */
+const CURB_CLEAR = 0.6;
+/** …of a deck whose surface is within this (m) of the post's foot (world:check's props LEVEL). */
+const POST_LEVEL = 1.5;
 
 interface Junction {
   x: number;
@@ -6548,6 +6686,11 @@ export function placeFurniture(
 ): Furniture {
   const junctions = findJunctions(roads, nodes);
   const near = (list: { x: number; z: number }[], x: number, z: number, r: number) => list.some((p) => Math.hypot(p.x - x, p.z - z) < r);
+  const decks = new SegmentIndex();
+  for (const road of roads) if (road.bridge) decks.add(road, true);
+  // A post stands at the ground's height, a lamp along a road at the road's (where the road meets a
+  // deck's landing the ground beside it may be cut away under the deck, which then read as over it).
+  const walk = (x: number, z: number, y = sampleGrid(terrain, x, z)) => onSidewalk(index, x, z, decks, y);
 
   // Street-name signs: one post per named intersection, on the first corner that's a sidewalk.
   const signs: SignData[] = [];
@@ -6557,7 +6700,7 @@ export function placeFurniture(
     const key = j.streets.map((s) => s.road.name).sort().join('|');
     // Divided streets meet at several nodes; one sign per intersection is enough.
     if (signed.some((p) => p.key === key && Math.hypot(p.x - j.x, p.z - j.z) < 40)) continue;
-    const spot = corners(j, 1.6).find(([x, z]) => onSidewalk(index, x, z));
+    const spot = corners(j, 1.6).find(([x, z]) => walk(x, z));
     if (!spot) continue;
     signs.push({
       x: spot[0], y: sampleGrid(terrain, spot[0], spot[1]), z: spot[1],
@@ -6579,7 +6722,7 @@ export function placeFurniture(
     signalled.push({ x: p[0], z: p[1] });
     const spots = corners(j, 1.0);
     for (const pair of [[0, 3], [1, 2]]) {
-      const ok = pair.map((i) => spots[i]).filter(([x, z]) => onSidewalk(index, x, z));
+      const ok = pair.map((i) => spots[i]).filter(([x, z]) => walk(x, z));
       if (!ok.length) continue;
       for (const [x, z] of ok) signals.push({ x, y: sampleGrid(terrain, x, z), z, r: Math.atan2(-(j.z - z), j.x - x) });
       break;
@@ -6606,7 +6749,7 @@ export function placeFurniture(
       const off = road.width / 2 + 0.7;
       const x = bx + nx * off * side;
       const z = bz + nz * off * side;
-      if (onSidewalk(index, x, z) && !near(lamps, x, z, 14)) lamps.push({ x, y: road.heights[i], z, r: Math.atan2(-nx * side, -nz * side) });
+      if (walk(x, z, road.heights[i]) && !near(lamps, x, z, 14)) lamps.push({ x, y: road.heights[i], z, r: Math.atan2(-nx * side, -nz * side) });
     }
   }
   // Freeway shoulder lights: the region puts a cobra head just inside the jersey wall every
@@ -6641,7 +6784,7 @@ export function placeFurniture(
   for (const [id, tags] of surveyed ? [] : nodeTags) {
     if (tags.highway !== 'street_lamp') continue;
     const p = nodes.get(id);
-    if (!p || !onSidewalk(index, p[0], p[1]) || near(lamps, p[0], p[1], 12)) continue;
+    if (!p || !walk(p[0], p[1]) || near(lamps, p[0], p[1], 12)) continue;
     lamps.push({ x: p[0], y: sampleGrid(terrain, p[0], p[1]), z: p[1], r: hash01Local(id) * Math.PI * 2 });
   }
 
@@ -6652,13 +6795,13 @@ export function placeFurniture(
   for (const [id, j] of junctions) {
     if (j.streets.some((st) => st.road.rank < 2) || near(done, j.x, j.z, 30)) continue;
     done.push({ x: j.x, z: j.z });
-    const spots = corners(j, 0.9).filter(([x, z]) => onSidewalk(index, x, z));
+    const spots = corners(j, 0.9).filter(([x, z]) => walk(x, z));
     const h = hash01Local(id);
     if (spots[0] && h < 0.7) {
       const [a] = j.streets;
       const x = spots[0][0] + a.dx * 2.2;
       const z = spots[0][1] + a.dz * 2.2;
-      if (onSidewalk(index, x, z)) hydrants.push({ x, y: sampleGrid(terrain, x, z), z, r: h * 6 });
+      if (walk(x, z)) hydrants.push({ x, y: sampleGrid(terrain, x, z), z, r: h * 6 });
     }
     if (!surveyed && spots[1] && h > 0.25) bins.push({ x: spots[1][0], y: sampleGrid(terrain, spots[1][0], spots[1][1]), z: spots[1][1], r: h * 9 });
   }

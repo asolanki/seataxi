@@ -770,13 +770,13 @@ export function buildingHeight(f: Footprint, area: number, district: District, f
   let top = walls;
   if (shape !== 'flat') {
     // A tagged or measured height already includes the roof; levels (and guesses) carry it on top.
-    if (includesRoof) roofHeight = Math.min(roofHeight, Math.max(0, walls - minHeight - (canopy ? 0.6 : 1)));
+    if (includesRoof) roofHeight = Math.min(roofHeight, Math.max(0, walls - minHeight - (canopy ? CANOPY_SLAB : 1)));
     else top += roofHeight;
     if (roofHeight < 0.3) shape = 'flat';
   }
   const roof: Roof = { shape, height: shape === 'flat' ? 0 : roofHeight, frame };
   // Canopies (building=roof) are a slab overhead, not a solid block: cars drive under them.
-  if (canopy) return { top, base: Math.max(minHeight, top - roof.height - 0.6), estimated: tagged === null, roof, source };
+  if (canopy) return { top, base: Math.max(minHeight, top - roof.height - CANOPY_SLAB), estimated: tagged === null, roof, source };
   return { top, base: minHeight, estimated, roof, source };
 }
 
@@ -1141,6 +1141,9 @@ function lowestGround(f: Footprint, terrain: Float32Array): number {
   return low;
 }
 
+/** A canopy's slab under its roof (m). */
+const CANOPY_SLAB = 0.6;
+
 /**
  * Resolve footprints to solids. Simple 3D Buildings: an outline with parts is drawn by its parts,
  * unless they leave much of it uncovered (a cathedral mapped with only its towers as parts).
@@ -1335,7 +1338,11 @@ export function planSolids(
     // Overhead: keep any street under it clear. Grounded: down to the lowest ground under it, and
     // where a street runs under, the walls open over it and a ceiling closes the passage.
     const bottom = overhead ? Math.max(base ?? -Infinity, ceiling) : lowestGround(d.f, terrain) - GROUND_SINK;
-    if (top <= bottom + 0.6) continue;
+    // No thicker than a canopy's slab: a sliver, or squeezed out under a street's clearance. A flat
+    // canopy (no posts) is exactly that thick: compared as `top <= bottom + 0.6`, whether it was
+    // built turned on the rounding of its ground height, so about half of them stood, floating, and
+    // which half shifted with any change to the terrain. The slack drops every one alike.
+    if (top - bottom <= CANOPY_SLAB + 1e-6) continue;
     solids.push({
       f: d.f, district: d.district, area: d.area, ref: d.ref, height: d.height, bottom, top, estimated: d.estimated, source: d.source,
       overhead, passage: overhead ? null : streets, ceiling, underParts: d.underParts, roof: d.roof, summit: true,
