@@ -27,7 +27,7 @@
     "road-underwater": { "minor": 0, "major": 0, "severe": 0 },
     "water-open": { "minor": 0, "major": 0, "severe": 0 },
     "seam-ground": { "minor": 1, "major": 0, "severe": 0 },
-    "seam-road": { "minor": 0, "major": 0, "severe": 5 },
+    "seam-road": { "minor": 0, "major": 0, "severe": 1 },
     "seam-step": { "minor": 0, "major": 0, "severe": 0 },
     "seam-prop": { "minor": 0, "major": 0, "severe": 0 }
   },
@@ -2563,10 +2563,6 @@
     "walk-on-freeway major 944,-7242",
     "walk-on-freeway major -972,-7029",
     "seam-ground minor 2000,-6142",
-    "seam-road severe 1999,-6283",
-    "seam-road severe 2000,-6197",
-    "seam-road severe -1706,-6493",
-    "seam-road severe -1,-9043",
     "seam-road severe 298,-8497"
   ]
 }

@@ -1,6 +1,6 @@
 /**
- * The street network, its tables and the local route graph stream in 2 km districts (the metro
- * build's cells, 4x4 stream tiles each). Each district blob carries the roads that pass within 60 m
+ * The street network, its tables and the local route graph stream in 2 km districts (the
+ * lattice's squares, 4x4 stream tiles each). Each district blob carries the roads that pass within 60 m
  * of it with their lookup, traffic and street-life tables, and its share of the route graph, all
  * built at map build time (scripts/lib/tables.ts, src/tables.ts). Consumers read the loaded
  * districts' tables in place: a road by its global id (`roadRef`), a junction or walking node in

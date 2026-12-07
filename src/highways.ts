@@ -181,7 +181,7 @@ const postMaterial = () => new THREE.MeshLambertMaterial({ color: '#9aa0a6', sid
 
 /**
  * A draw unit's material: vertex colours, flat-shaded unless the layer ships normals, dequantized
- * in the shader; with `test` (holeTest of a metro join's cell squares) it discards its fragments there.
+ * in the shader; with `test` (holeTest of a joined map's lattice squares) it discards its fragments there.
  */
 function layerMaterial(layer: PackedLayerMeta, gradient: THREE.Texture, test: string | null): THREE.Material {
   // three honours flatShading on any lit material; MeshToonMaterial's parameter type omits it.
@@ -272,8 +272,8 @@ const BLOCKS_PER_STEP = 256;
  * barriers, the ground beside them, the stadiums), a mesh per draw unit, box colliders for far
  * buildings beside the roads, signs and lamps. `steps` does the work a collider or a unit at a
  * time, so the caller spreads it over frames; the colliders come first, since they carry the
- * freeways out of the core. In a metro join, `holes` are the cells' squares (MapMeta.farHoles):
- * the cells draw and collide there, so the region leaves out its collider triangles, units,
+ * freeways out of the core. In a joined map, `holes` are the lattice squares (MapMeta.farHoles):
+ * the squares draw and collide there, so the region leaves out its collider triangles, units,
  * signs, lamps and blocks inside them and discards its fragments there, to the pixel.
  */
 export function createRegion(
