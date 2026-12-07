@@ -48,6 +48,7 @@ import { loadFacades, splitOutlines } from './lib/facades.ts';
 import { buildLandmarks, LANDMARK_BUILDING_NAMES, northSites, PARK_LANDMARK_WAYS, RESERVOIR_WAY, type ParkLandmarks, type PikeCorner, type PoolRing } from './lib/landmarks.ts';
 import { trollReady } from './lib/troll.ts';
 import { dicksAprons, dicksLotMarks, dicksSites } from './lib/dicks.ts';
+import { starbucksArt, STARBUCKS_WAY } from './lib/starbucks.ts';
 import { buildRoutes, poiSigns } from './lib/routes.ts';
 import { buildParks } from './lib/parks.ts';
 import { Prop } from './lib/parktypes.ts';
@@ -1132,7 +1133,9 @@ async function main() {
     new Set(fronts.frontages.map((f) => f.run.host)), wallColoursOf(fronts.frontages, looks.records),
   );
   const glyphAtlas = buildGlyphAtlas();
-  const kit = drawStorefronts(buildings.mesh, fronts.frontages, looks.records, glyphAtlas, terrain, buildings.hosts, buildings.grounds, builtUp([...outlines, ...parts]));
+  // Traced art on the hand-built landmarks (the Starbucks Center's Sirens) is paged with the storefronts'.
+  const landmarkArt = starbucksArt(outlines.find((o) => o.id === STARBUCKS_WAY)?.outer ?? null);
+  const kit = drawStorefronts(buildings.mesh, fronts.frontages, looks.records, glyphAtlas, terrain, buildings.hosts, buildings.grounds, builtUp([...outlines, ...parts]), landmarkArt);
   // Lettering rides in the tile holding the middle of its line; traced fields in their tile's art page.
   const artPages = pageArt(buildings.mesh, kit.layers, kit.artVerts, tileKey);
   const tileRuns = new Map<string, LetterRun[]>();

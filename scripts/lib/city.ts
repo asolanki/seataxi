@@ -18,7 +18,7 @@ import { ARENA, blockText, inArea, LANDMARK_CLEARINGS, LANDMARK_WAYS, MASSINGS, 
 import { downtownStructures, TOWER_WAYS, type Piece, type PieceFacade } from './downtown.ts';
 import { poiSigns } from './routes.ts';
 import { speciesOf } from './species.ts';
-import { drawFacade, type FacadeAssignment, type FacadeGround } from './facades.ts';
+import { drawFacade, recordedWall, type FacadeAssignment, type FacadeGround } from './facades.ts';
 import { alongStart, type Road } from './streets.ts';
 import { CELL_TREE_KEEP, OWNER } from './lattice.ts';
 
@@ -2182,7 +2182,8 @@ function loftPiece(mesh: MeshData, p: Piece, street: number, seed: number, terra
   const top = sections[sections.length - 1].y;
   const w = facadeW(PIECE_FACADE[p.facade], Math.max(0, top - street));
   const wall = new THREE.Color(p.wall);
-  // u: meters along the first section's perimeter, so mullions run on round every face.
+  // u: meters along the first section's perimeter, so mullions run on round every face; a recorded
+  // wall instead starts each face at its own fitted window bays.
   const first = sections[0].ring;
   const along = [0];
   for (let i = 0; i < first.length; i++) {
@@ -2190,16 +2191,23 @@ function loftPiece(mesh: MeshData, p: Piece, street: number, seed: number, terra
     const [bx, bz] = first[(i + 1) % first.length];
     along.push(along[i] + Math.hypot(bx - ax, bz - az));
   }
+  const faces = first.map((_, i) => {
+    if (!p.walls) return { u0: along[i], u1: along[i + 1], seed, w };
+    const len = along[i + 1] - along[i];
+    const r = recordedWall(len, p.walls);
+    return { u0: r.u0, u1: r.u0 + len, seed: r.seed, w: r.w };
+  });
   for (let k = 1; k < sections.length; k++) {
     const lo = sections[k - 1];
     const hi = sections[k];
     for (let i = 0; i < first.length; i++) {
       const j = (i + 1) % first.length;
+      const f = faces[i];
       mesh.quad(
-        mesh.vert(lo.ring[i][0], lo.y, lo.ring[i][1], wall, along[i], lo.y - street, seed, w),
-        mesh.vert(lo.ring[j][0], lo.y, lo.ring[j][1], wall, along[i + 1], lo.y - street, seed, w),
-        mesh.vert(hi.ring[j][0], hi.y, hi.ring[j][1], wall, along[i + 1], hi.y - street, seed, w),
-        mesh.vert(hi.ring[i][0], hi.y, hi.ring[i][1], wall, along[i], hi.y - street, seed, w),
+        mesh.vert(lo.ring[i][0], lo.y, lo.ring[i][1], wall, f.u0, lo.y - street, f.seed, f.w),
+        mesh.vert(lo.ring[j][0], lo.y, lo.ring[j][1], wall, f.u1, lo.y - street, f.seed, f.w),
+        mesh.vert(hi.ring[j][0], hi.y, hi.ring[j][1], wall, f.u1, hi.y - street, f.seed, f.w),
+        mesh.vert(hi.ring[i][0], hi.y, hi.ring[i][1], wall, f.u0, hi.y - street, f.seed, f.w),
       );
     }
   }

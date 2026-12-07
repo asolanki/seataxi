@@ -2,7 +2,8 @@
  * Downtown's signature buildings, hand-built where OSM's stacked building:parts can't carry the
  * shape: Columbia Center's three concave lobes, Rainier Square Tower's sloping skirt, the Smith
  * Tower's terracotta shaft and pyramid, 1201 Third Avenue's crown, and the Public Market Center
- * sign and clock in red neon at the foot of Pike Street.
+ * sign and clock in red neon at the foot of Pike Street; SoDo's Starbucks Center is described in
+ * starbucks.ts and drawn with them.
  *
  * Each is described here as lofted pieces in world meters (x, z as projected; y is NAVD88
  * elevation, the game's own vertical datum) and drawn by city.ts into the building mesh, so they
@@ -13,8 +14,10 @@
  */
 import * as THREE from 'three';
 import { dicksStructures, DICKS_WAYS } from './dicks.ts';
+import type { RecordedWalls } from './facades.ts';
 import { glyphRuns } from './landmarks.ts';
 import { project, signedArea, type Ring } from './mapdata.ts';
+import { starbucksCenter, STARBUCKS_WAY } from './starbucks.ts';
 
 /** How a piece's walls are shaded (city.ts maps these to its Facade kinds). */
 export type PieceFacade = 'punched' | 'curtain' | 'plain' | 'diagrid' | 'neon';
@@ -28,6 +31,8 @@ export interface Piece {
   roof?: string;
   /** A shaft standing on the street: its first section is carried down to the ground (its own y is ignored). */
   grounded?: boolean;
+  /** Walls in a recorded material with its window grid, floors counted from the structure's street (facades.ts), instead of `facade`'s. */
+  walls?: RecordedWalls;
 }
 
 export interface Structure {
@@ -49,9 +54,9 @@ const SMITH = { shaft: 418140386, dome: 418140384, spire: 418140385 };
 /** 1201 Third: the shaft, crown and spire parts and the two crossed arm parts OSM stacks on the shaft. */
 const THIRD_1201 = { shaft: 331322649, crown: 331322650, spire: 331324934, armsEW: 331424981, armsNS: 488923802 };
 
-/** OSM ways the hand-built structures replace: the towers' parts and the Dick's buildings. */
+/** OSM ways the hand-built structures replace: the towers' parts, the Dick's buildings and the Starbucks Center. */
 export const TOWER_WAYS = new Set([
-  ...Object.values(COLUMBIA), ...RAINIER_SQUARE_SLABS, ...Object.values(SMITH), ...Object.values(THIRD_1201), ...DICKS_WAYS,
+  ...Object.values(COLUMBIA), ...RAINIER_SQUARE_SLABS, ...Object.values(SMITH), ...Object.values(THIRD_1201), ...DICKS_WAYS, STARBUCKS_WAY,
 ]);
 
 // ---------- ring helpers ----------
@@ -357,10 +362,11 @@ function marketSign(ground: (x: number, z: number) => number): Structure {
 
 /**
  * The hand-built structures, those whose OSM ways are present (a tower missing its ways is
- * skipped), and the three Dick's Drive-Ins (dicks.ts), which wind their own sections.
+ * skipped), the Starbucks Center (starbucks.ts), and the three Dick's Drive-Ins (dicks.ts), which
+ * wind their own sections.
  */
 export function downtownStructures(find: (id: number) => Ring | null, ground: (x: number, z: number) => number): Structure[] {
-  const built = [columbiaCenter(find), rainierSquare(find), smithTower(find), thirdAvenue1201(find), marketSign(ground)].filter((t): t is Structure => !!t);
+  const built = [columbiaCenter(find), rainierSquare(find), smithTower(find), thirdAvenue1201(find), marketSign(ground), starbucksCenter(find)].filter((t): t is Structure => !!t);
   // Wind every section like the extruder's walls (negative area), so faces point outward.
   for (const t of built) {
     for (const p of t.pieces) {
