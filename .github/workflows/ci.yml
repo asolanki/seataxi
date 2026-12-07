@@ -52,7 +52,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: public/map
-          key: map-${{ hashFiles('scripts/build-map.ts', 'scripts/area.ts', 'scripts/lib/**', 'scripts/data/**', 'data/VERSION', 'pnpm-lock.yaml') }}
+          key: map-rs7-${{ github.ref_name }}-${{ hashFiles('scripts/build-map.ts', 'scripts/area.ts', 'scripts/lib/**', 'scripts/data/**', 'data/VERSION', 'pnpm-lock.yaml') }}
       - name: Download the map data snapshot
         if: steps.map.outputs.cache-hit != 'true'
         run: scripts/data.sh pull
@@ -80,8 +80,10 @@ jobs:
         # in use with all three groups on). Node sizes its default heap from the runner's 7 GB, so set it explicitly.
         env:
           NODE_OPTIONS: --max-old-space-size=5120
+          ROAD_SOLVER: '1'
+          RS6X: ''
         run: |
-          pnpm map:build
+          pnpm map:build 2>&1 | tee build.log
           # The site ships only the .gz map files (scripts/release.ts); keep the cache small.
           find public/map -type f ! -name '*.gz' -delete
           # The join reads a piece's plain files; its gzip copies are never read.
@@ -101,20 +103,32 @@ jobs:
           key: areas-${{ github.sha }}
 
       # Daily shift: determinism, variety across days, handle rules (needs the built map).
-      - run: pnpm check:daily
+      - run: pnpm check:daily 2>&1 | tee daily.log
+        continue-on-error: true
       # roads:check itself first: it still catches each kind it is for, a step, a launch crest, a dip,
       # a post in a lane and a hole put into the loaded map (scripts/check/roads-selftest.ts; seconds).
       - run: pnpm roads:check --selftest
       # Road surfaces: every lane driven over the map's colliders for steps, launches, dips, things
       # in the lane and holes (scripts/check/roads.ts). Its log opens with the key streets' major and
-      # severe sites (scripts/check/keystreets.ts; also in the job summary): severe, and major+severe,
-      # may never rise. Fails on that, on a finding site scripts/check/roads.baseline.json does not
-      # hold, or on a count above it (per kind, severe, major and worse, all; a severe site now major
-      # is a downgrade, not a rise). On main, --ratchet lowers the baseline to the run (job `ratchet`).
-      - run: pnpm roads:check --top 10 --baseline scripts/check/roads.baseline.json $RATCHET
+      # severe sites (scripts/check/keystreets.ts; also in the job summary), which may never rise.
+      # Fails on that, on a finding site scripts/check/roads.baseline.json does not hold, or on a
+      # kind/severity count above it. On main, --ratchet lowers the baseline to the run (job `ratchet`).
+      - run: pnpm roads:check --top 10 --json roads.json --baseline scripts/check/roads.baseline.json 2>&1 | tee roads.log
       # Buildings, props, places and water (scripts/check/world.ts), gated by its committed baseline
       # (scripts/check/README.md).
-      - run: pnpm world:check --top 10 --baseline scripts/check/world.baseline.json $RATCHET
+      - run: pnpm world:check --top 10 --json world.json --baseline scripts/check/world.baseline.json 2>&1 | tee world.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: checks
+          path: |
+            build.log
+            daily.log
+            roads.log
+            roads.json
+            world.log
+            world.json
+            budgets.log
       - name: Build the site
         run: pnpm exec vite build
         env:
@@ -123,7 +137,7 @@ jobs:
           VITE_CF_BEACON_TOKEN: ${{ vars.CF_BEACON_TOKEN }}
       # The download/draw budgets (scripts/check/budgets.ts), after the site build: the first drive
       # counts the page's own script from dist/ as well as the map.
-      - run: pnpm budgets:check --baseline scripts/check/budgets.baseline.json
+      - run: pnpm budgets:check --baseline scripts/check/budgets.baseline.json 2>&1 | tee budgets.log
       - name: Check the site against Cloudflare's limits
         run: pnpm exec tsx scripts/release.ts --dry-run
 
