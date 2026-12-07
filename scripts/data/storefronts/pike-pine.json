@@ -1157,7 +1157,7 @@
       "name": "35th North",
       "checked": "2026-12-06",
       "signs": [
-        {"kind": "fascia", "lines": [{"text": "35th NORTH", "style": "display", "colour": "#ffffff", "size": 0.34}], "board": "#2c5aa0", "height": 0.7, "at": 0.5, "src": "mly-746778174522977", "date": "2025-07-14", "basis": "photo"}
+        {"kind": "fascia", "lines": [{"text": "35th NORTH", "style": "display", "colour": "#ffffff", "size": 0.5}], "board": "#2c5aa0", "height": 0.75, "at": 0.5, "src": "mly-746778174522977", "date": "2025-07-14", "basis": "photo", "width": 4.3, "sized": "photo"}
       ],
       "storefront": {"glazing": 0.8, "door": 0.85, "frame": "#f0f0f0", "bulkhead": {"material": "panel", "colour": "#2c4fa3", "height": 0.45}, "src": "mly-746778174522977", "date": "2025-07-14"},
       "upper": {"material": "red brick", "colour": "#9a4a3a", "src": "mly-746778174522977", "date": "2025-07-14"},
@@ -1187,7 +1187,7 @@
       "name": "Retrofit Home",
       "checked": "2026-12-06",
       "signs": [
-        {"kind": "box", "lines": [{"text": "retrofit", "style": "display", "colour": "#ffffff", "size": 0.38}], "board": "#4c9a3c", "lit": true, "at": 0.3, "src": "mly-954681231772157", "date": "2018-04-19", "basis": "photo"}
+        {"kind": "box", "lines": [{"text": "retrofit", "style": "display", "colour": "#ffffff", "size": 0.4}], "board": "#4c9a3c", "lit": true, "at": 0.3, "src": "mly-954681231772157", "date": "2018-04-19", "basis": "photo", "width": 2.6, "height": 0.7, "sized": "photo"}
       ],
       "storefront": {"glazing": 0.79, "door": 0.85, "frame": "#f2f0ea", "src": "mly-3901915703287301", "date": "2025-07-14"},
       "upper": {"material": "glass and metal panels", "colour": "#37412c", "src": "mly-3901915703287301", "date": "2025-07-14"},
@@ -1989,7 +1989,8 @@
       "name": "Blick",
       "checked": "2026-12-06",
       "signs": [
-        {"kind": "fascia", "lines": [{"text": "BLICK", "style": "sans", "colour": "#ffffff", "size": 0.42, "tracking": 0.06}], "board": "#c8102e", "width": 2.4, "height": 0.7, "at": 0.15, "src": "mly-1733693223906266", "date": "2025-07-11", "basis": "photo"}
+        {"kind": "fascia", "lines": [{"text": "BLICK", "style": "sans", "colour": "#ffffff", "size": 0.42, "tracking": 0.06}], "board": "#c8102e", "width": 2.4, "height": 0.7, "at": 0.15, "src": "mly-1733693223906266", "date": "2025-07-11", "basis": "photo", "y": 3.75, "sized": "photo"},
+        {"kind": "fascia", "board": "#c8102e", "width": 13.0, "height": 0.3, "y": 3.4, "at": 0.5, "sized": "photo", "src": "mly-1733693223906266", "date": "2025-07-11", "basis": "photo"}
       ],
       "storefront": {"glazing": 0.87, "door": 0.15, "frame": "#1b1b1b", "src": "mly-1733693223906266", "date": "2025-07-11"},
       "upper": {"material": "glass and metal panels", "colour": "#232b26", "src": "mly-1733693223906266", "date": "2025-07-11"},
@@ -2024,7 +2025,7 @@
       "name": "One Medical",
       "checked": "2026-12-06",
       "signs": [
-        {"kind": "channel", "lines": [{"text": "one medical", "style": "sans", "colour": "#ffffff", "size": 0.3}], "lit": true, "depth": 0.06, "at": 0.2, "src": "mly-1523793511564505", "date": "2024-08-26", "basis": "photo"}
+        {"kind": "channel", "lines": [{"text": "one medical", "style": "sans", "colour": "#ffffff", "size": 0.62}], "lit": true, "depth": 0.06, "at": 0.2, "src": "mly-1523793511564505", "date": "2024-08-26", "basis": "photo", "width": 5.7, "sized": "photo"}
       ],
       "awning": {"type": "fixed", "colour": "#1e1d1d", "src": "mly-1523793511564505", "date": "2024-08-26"},
       "storefront": {"glazing": 0.79, "door": 0.5, "frame": "#1b1b1b", "src": "mly-1523793511564505", "date": "2024-08-26"},
@@ -2070,9 +2071,9 @@
       "name": "Seattle Central College Bookstore",
       "checked": "2026-12-06",
       "signs": [
-        {"kind": "channel", "lines": [{"text": "Seattle Central Community College Bookstore", "style": "serif", "colour": "#b4573a", "size": 0.22}], "depth": 0.04, "y": 3.6, "src": "mly-502943919026860", "date": "2024-08-26", "basis": "photo"}
+        {"kind": "channel", "lines": [{"text": "Seattle Central Community College Bookstore", "style": "serif", "colour": "#b4573a", "size": 0.32}], "depth": 0.04, "src": "mly-502943919026860", "date": "2024-08-26", "basis": "photo", "mount": "awning", "width": 7.5, "sized": "photo"}
       ],
-      "awning": {"type": "fixed", "colour": "#2a2a2a", "src": "mly-502943919026860", "date": "2024-08-26"},
+      "awning": {"type": "canopy", "colour": "#6e5f57", "depth": 2.5, "height": 0.9, "src": "mly-502943919026860", "date": "2024-08-26"},
       "storefront": {"glazing": 0.72, "door": 0.5, "frame": "#1b1b1b", "bulkhead": {"material": "panel", "colour": "#1b1b1b", "height": 0.45}, "src": "mly-502943919026860", "date": "2024-08-26"},
       "upper": {"material": "stucco", "colour": "#81716c", "src": "mly-502943919026860", "date": "2024-08-26"},
       "notes": "Read from Mapillary image 502943919026860 (2024-08-26)."
@@ -2092,7 +2093,7 @@
       "name": "Capitol Hill Dental Group",
       "checked": "2026-12-06",
       "signs": [
-        {"kind": "channel", "lines": [{"text": "CAPITOL HILL DENTAL GROUP", "style": "sans", "colour": "#ffffff", "size": 0.14, "tracking": 0.08}], "lit": true, "depth": 0.05, "at": 0.85, "src": "mly-1268535294242360", "date": "2024-08-11", "basis": "photo"}
+        {"kind": "channel", "lines": [{"text": "CAPITOL HILL DENTAL GROUP", "style": "sans", "colour": "#ffffff", "size": 0.14, "tracking": 0.08}], "lit": true, "depth": 0.05, "at": 0.85, "src": "mly-1268535294242360", "date": "2024-08-11", "basis": "photo", "width": 1.8, "sized": "photo"}
       ],
       "storefront": {"glazing": 0.77, "door": 0.85, "frame": "#1b1b1b", "src": "mly-1268535294242360", "date": "2024-08-11"},
       "upper": {"material": "glass and metal panels", "colour": "#373d3c", "src": "mly-1268535294242360", "date": "2024-08-11"},
@@ -2113,7 +2114,7 @@
       "name": "Seattle's Capitol Hill Dentist",
       "checked": "2026-12-06",
       "signs": [
-        {"kind": "blade", "lines": [{"text": "Dentist", "style": "serif", "colour": "#ffffff", "size": 0.16}], "board": "#16181a", "width": 0.6, "height": 0.9, "at": 0.1, "src": "mly-581414511710161", "date": "2025-07-11", "basis": "photo"}
+        {"kind": "blade", "lines": [{"text": "Dentist", "style": "serif", "colour": "#ffffff", "size": 0.16}], "board": "#16181a", "width": 0.6, "height": 0.9, "at": 0.1, "src": "mly-581414511710161", "date": "2025-07-11", "basis": "photo", "y": 3.4, "sized": "photo"}
       ],
       "storefront": {"glazing": 0.87, "door": 0.15, "frame": "#8a8a86", "bulkhead": {"material": "panel", "colour": "#8a8a86", "height": 0.45}, "src": "mly-581414511710161", "date": "2025-07-11"},
       "upper": {"material": "stucco", "colour": "#736b5a", "src": "mly-581414511710161", "date": "2025-07-11"},
@@ -2188,7 +2189,7 @@
       "name": "Carmelo’s Tacos",
       "checked": "2026-12-06",
       "signs": [
-        {"kind": "box", "lines": [{"text": "CARMELO'S", "style": "display", "colour": "#c6e03a", "size": 0.42, "tracking": 0.04}], "board": "#1d2a1f", "lit": true, "frame": "#16181a", "at": 0.12, "src": "mly-1464696241645499", "date": "2025-07-11", "basis": "photo"},
+        {"kind": "box", "lines": [{"text": "CARMELO'S", "style": "display", "colour": "#c6e03a", "size": 0.34, "tracking": 0.04}], "board": "#1d2a1f", "lit": true, "frame": "#16181a", "at": 0.12, "src": "mly-1464696241645499", "date": "2025-07-11", "basis": "photo", "width": 2.3, "height": 0.6, "y": 3.6, "sized": "photo"},
         {"kind": "neon", "lines": [{"text": "OPEN", "style": "script", "colour": "#ff3b4a", "size": 0.14}], "mount": "window", "at": 0.6, "src": "mly-1464696241645499", "date": "2025-07-11", "basis": "photo"}
       ],
       "awning": {"type": "fixed", "colour": "#1e1b17", "src": "mly-1464696241645499", "date": "2025-07-11"},
@@ -2200,9 +2201,9 @@
       "name": "Metro by T-Mobile",
       "checked": "2026-12-06",
       "signs": [
-        {"kind": "channel", "lines": [{"text": "metro", "style": "sans", "colour": "#ffffff", "size": 0.42}, {"text": "by T-Mobile", "style": "sans", "colour": "#e20074", "size": 0.14}], "lit": true, "depth": 0.08, "at": 0.45, "src": "mly-772912082215080", "date": "2025-09-26", "basis": "photo"}
+        {"kind": "channel", "lines": [{"text": "metro", "style": "sans", "colour": "#ffffff", "size": 0.45}, {"text": "by T-Mobile", "style": "sans", "colour": "#e20074", "size": 0.15}], "lit": true, "depth": 0.08, "at": 0.45, "src": "mly-772912082215080", "date": "2025-09-26", "basis": "photo", "mount": "awning", "width": 3.6, "sized": "photo"}
       ],
-      "awning": {"type": "fixed", "colour": "#1f5fa8", "src": "mly-772912082215080", "date": "2025-09-26"},
+      "awning": {"type": "fixed", "colour": "#1f5fa8", "height": 0.9, "src": "mly-772912082215080", "date": "2025-09-26"},
       "storefront": {"glazing": 0.77, "door": 0.85, "frame": "#f2f0ea", "src": "mly-772912082215080", "date": "2025-09-26"},
       "upper": {"material": "siding", "colour": "#324732", "src": "mly-772912082215080", "date": "2025-09-26"},
       "notes": "Read from Mapillary image 772912082215080 (2025-09-26)."
@@ -2211,7 +2212,7 @@
       "name": "Phoenix Comics & Games",
       "checked": "2026-12-06",
       "signs": [
-        {"kind": "blade", "lines": [{"text": "PHOENIX", "style": "display", "colour": "#f2c230", "size": 0.2}, {"text": "COMICS & GAMES", "style": "sans", "colour": "#ffffff", "size": 0.1}], "board": "#16181a", "lit": true, "width": 1.0, "height": 1.1, "at": 0.75, "src": "mly-729527473441768", "date": "2025-09-26", "basis": "photo"}
+        {"kind": "blade", "lines": [{"text": "PHOENIX", "style": "display", "colour": "#f2c230", "size": 0.2}, {"text": "COMICS & GAMES", "style": "sans", "colour": "#ffffff", "size": 0.1}], "board": "#16181a", "lit": true, "width": 1.0, "height": 1.1, "at": 0.75, "src": "mly-729527473441768", "date": "2025-09-26", "basis": "photo", "y": 3.0, "sized": "photo"}
       ],
       "awning": {"type": "retractable", "colour": "#c04a3a", "src": "mly-729527473441768", "date": "2025-09-26"},
       "storefront": {"glazing": 0.71, "door": 0.15, "frame": "#1b1b1b", "src": "mly-729527473441768", "date": "2025-09-26"},
@@ -2240,7 +2241,7 @@
       "name": "Kitanda",
       "checked": "2026-12-06",
       "signs": [
-        {"kind": "fascia", "lines": [{"text": "Kitanda", "style": "display", "colour": "#f5c400", "size": 0.5}], "board": "#1f3b2d", "lit": true, "height": 0.8, "at": 0.45, "src": "mly-1127440605627772", "date": "2025-09-26", "basis": "photo"},
+        {"kind": "fascia", "lines": [{"text": "Kitanda", "style": "display", "colour": "#f5c400", "size": 0.5}], "board": "#1f3b2d", "lit": true, "height": 0.8, "at": 0.45, "src": "mly-1127440605627772", "date": "2025-09-26", "basis": "photo", "sized": "photo"},
         {"kind": "fascia", "lines": [{"text": "Açaí · Coffee", "style": "sans", "colour": "#f2ead7", "size": 0.12}], "board": "#2d4a35", "height": 0.4, "y": 3.0, "at": 0.6, "src": "mly-1127440605627772", "date": "2025-09-26", "basis": "photo"}
       ],
       "awning": {"type": "fixed", "colour": "#6a5440", "src": "mly-1127440605627772", "date": "2025-09-26"},
@@ -2252,7 +2253,7 @@
       "name": "Hi Tea Cafe",
       "checked": "2026-12-06",
       "signs": [
-        {"kind": "fascia", "lines": [{"text": "Hi Tea Café", "style": "script", "colour": "#e3c26a", "size": 0.42}], "board": "#16181a", "height": 0.8, "at": 0.45, "lamps": "#ffd9a0", "src": "mly-2033264730843035", "date": "2025-09-26", "basis": "photo"},
+        {"kind": "fascia", "lines": [{"text": "Hi Tea Café", "style": "script", "colour": "#e3c26a", "size": 0.42}], "board": "#16181a", "height": 0.8, "at": 0.45, "lamps": "#ffd9a0", "src": "mly-2033264730843035", "date": "2025-09-26", "basis": "photo", "sized": "photo"},
         {"kind": "neon", "lines": [{"text": "OPEN", "style": "sans", "colour": "#ff3b4a", "size": 0.12}], "mount": "window", "at": 0.8, "src": "mly-2033264730843035", "date": "2025-09-26", "basis": "photo"}
       ],
       "storefront": {"glazing": 0.79, "door": 0.85, "frame": "#f2f0ea", "src": "mly-2033264730843035", "date": "2025-09-26"},
@@ -2274,9 +2275,9 @@
       "name": "Blade & Timber",
       "checked": "2026-12-06",
       "signs": [
-        {"kind": "blade", "lines": [{"text": "BLADE & TIMBER", "style": "slab", "colour": "#ffffff", "size": 0.13}, {"text": "AXE THROWING", "style": "sans", "colour": "#ffffff", "size": 0.07}], "board": "#1d3a5c", "width": 1.3, "height": 0.8, "at": 0.2, "src": "mly-1716423285729332", "date": "2025-09-26", "basis": "photo"},
+        {"kind": "blade", "lines": [{"text": "BLADE & TIMBER", "style": "slab", "colour": "#ffffff", "size": 0.13}, {"text": "AXE THROWING", "style": "sans", "colour": "#ffffff", "size": 0.07}], "board": "#1d3a5c", "width": 1.3, "height": 0.8, "at": 0.2, "src": "mly-1716423285729332", "date": "2025-09-26", "basis": "photo", "sized": "photo"},
         {"kind": "window", "lines": [{"text": "AXE THROWING", "style": "slab", "colour": "#ffffff", "size": 0.12}], "board": "#e8601c", "width": 0.75, "height": 0.5, "at": 0.35, "y": 2.2, "src": "mly-1716423285729332", "date": "2025-09-26", "basis": "photo"},
-        {"kind": "box", "lines": [{"text": "COLD", "style": "slab", "colour": "#ffffff", "size": 0.2}, {"text": "BEER", "style": "slab", "colour": "#ffffff", "size": 0.2}], "board": "#e8601c", "lit": true, "at": 0.8, "y": 2.0, "src": "mly-1716423285729332", "date": "2025-09-26", "basis": "photo"}
+        {"kind": "box", "lines": [{"text": "COLD", "style": "slab", "colour": "#ffffff", "size": 0.2}, {"text": "BEER", "style": "slab", "colour": "#ffffff", "size": 0.2}], "board": "#e8601c", "lit": true, "at": 0.8, "y": 2.0, "src": "mly-1716423285729332", "date": "2025-09-26", "basis": "photo", "sized": "photo"}
       ],
       "storefront": {"glazing": 0.84, "door": 0.5, "frame": "#1b1b1b", "bulkhead": {"material": "panel", "colour": "#1b1b1b", "height": 0.45}, "src": "mly-1716423285729332", "date": "2025-09-26"},
       "upper": {"material": "stucco", "colour": "#54414b", "src": "mly-1716423285729332", "date": "2025-09-26"},
@@ -2330,7 +2331,7 @@
       "name": "Post Pike Bar & Cafe",
       "checked": "2026-12-06",
       "signs": [
-        {"kind": "blade", "lines": [{"text": "POST", "style": "display", "colour": "#f5c400", "size": 0.26}, {"text": "PIKE", "style": "display", "colour": "#f5c400", "size": 0.26}], "board": "#c8202a", "lit": true, "tube": "#2fd1c4", "width": 1.2, "height": 1.2, "at": 0.5, "src": "mly-2289148791535975", "date": "2025-09-26", "basis": "photo"}
+        {"kind": "blade", "lines": [{"text": "POST", "style": "display", "colour": "#f5c400", "size": 0.26}, {"text": "PIKE", "style": "display", "colour": "#f5c400", "size": 0.26}], "board": "#c8202a", "lit": true, "tube": "#2fd1c4", "width": 1.2, "height": 1.2, "at": 0.5, "src": "mly-2289148791535975", "date": "2025-09-26", "basis": "photo", "y": 3.6, "sized": "photo"}
       ],
       "awning": {"type": "fixed", "colour": "#3c3d2b", "src": "mly-1518726702642418", "date": "2025-09-26"},
       "storefront": {"glazing": 0.68, "door": 0.85, "frame": "#1b1b1b", "bulkhead": {"material": "panel", "colour": "#1b1b1b", "height": 0.45}, "src": "mly-1518726702642418", "date": "2025-09-26"},
@@ -2439,7 +2440,7 @@
       "name": "8to8 Dental",
       "checked": "2026-12-06",
       "signs": [
-        {"kind": "channel", "lines": [{"text": "8to8 DENTAL", "style": "sans", "colour": "#ffffff", "size": 0.4}], "lit": true, "depth": 0.08, "at": 0.3, "src": "mly-998586424939983", "date": "2024-08-11", "basis": "photo"}
+        {"kind": "channel", "lines": [{"text": "8to8 DENTAL", "style": "sans", "colour": "#ffffff", "size": 0.4}], "lit": true, "depth": 0.08, "at": 0.3, "src": "mly-998586424939983", "date": "2024-08-11", "basis": "photo", "sized": "photo"}
       ],
       "awning": {"type": "fixed", "colour": "#3a3a3a", "src": "mly-998586424939983", "date": "2024-08-11"},
       "storefront": {"glazing": 0.85, "door": 0.15, "frame": "#1b1b1b", "bulkhead": {"material": "panel", "colour": "#1b1b1b", "height": 0.45}, "src": "mly-998586424939983", "date": "2024-08-11"},
@@ -2471,9 +2472,9 @@
       "name": "Bank of America",
       "checked": "2026-12-06",
       "signs": [
-        {"kind": "channel", "lines": [{"text": "Bank of America", "style": "sans", "colour": "#012169", "size": 0.32}], "lit": true, "depth": 0.08, "y": 3.9, "at": 0.3, "src": "mly-1809787383152177", "date": "2024-08-11", "basis": "photo"}
+        {"kind": "channel", "lines": [{"text": "Bank of America", "style": "sans", "colour": "#012169", "size": 0.36}], "lit": true, "depth": 0.08, "y": 3.9, "at": 0.3, "src": "mly-1809787383152177", "date": "2024-08-11", "basis": "photo", "width": 3.6, "sized": "photo"}
       ],
-      "awning": {"type": "fixed", "colour": "#3a3a3a", "src": "mly-1809787383152177", "date": "2024-08-11"},
+      "awning": {"type": "canopy", "colour": "#3a3a3a", "depth": 2.4, "height": 0.35, "src": "mly-1809787383152177", "date": "2024-08-11"},
       "storefront": {"glazing": 0.86, "door": 0.15, "frame": "#1b1b1b", "src": "mly-1809787383152177", "date": "2024-08-11"},
       "upper": {"material": "stone", "colour": "#878a88", "src": "mly-1809787383152177", "date": "2024-08-11"},
       "notes": "Read from Mapillary image 1809787383152177 (2024-08-11)."
@@ -2495,7 +2496,7 @@
       "upper": {"material": "red brick", "colour": "#8a3a2e", "src": "mly-24955107470750968", "date": "2025-09-26"},
       "notes": "Read from Mapillary image 24955107470750968 (2025-09-26).",
       "signs": [
-        {"kind": "blade", "lines": [{"text": "J's", "style": "script", "colour": "#ffffff", "size": 0.4}], "board": "#c8202a", "tube": "#ffffff", "lit": true, "width": 0.9, "height": 0.9, "at": 0.95, "src": "mly-24955107470750968", "date": "2025-09-26", "basis": "photo"},
+        {"kind": "blade", "lines": [{"text": "J's", "style": "script", "colour": "#ffffff", "size": 0.6}], "board": "#c8202a", "tube": "#ffffff", "lit": "bright", "width": 1.4, "height": 1.4, "at": 0.95, "src": "mly-24955107470750968", "date": "2025-09-26", "basis": "photo", "y": 3.6, "sized": "photo"},
         {"kind": "window", "lines": [{"text": "EVOLUTION", "style": "display", "colour": "#e3c26a", "size": 0.4, "tracking": 0.3}], "at": 0.55, "y": 1.6, "src": "mly-24955107470750968", "date": "2025-09-26", "basis": "photo"},
         {"kind": "neon", "lines": [{"text": "DRAG", "style": "script", "colour": "#c46bff", "size": 0.18}], "mount": "window", "at": 0.8, "y": 2.7, "src": "mly-24955107470750968", "date": "2025-09-26", "basis": "photo"}
       ]
@@ -2504,7 +2505,7 @@
       "name": "Chase",
       "checked": "2026-12-06",
       "signs": [
-        {"kind": "channel", "lines": [{"text": "CHASE", "style": "sans", "colour": "#ffffff", "size": 0.62, "tracking": 0.04}], "lit": true, "depth": 0.1, "at": 0.55, "src": "mly-2071322416664146", "date": "2024-08-11", "basis": "photo"}
+        {"kind": "channel", "lines": [{"text": "CHASE", "style": "sans", "colour": "#ffffff", "size": 0.9, "tracking": 0.04}], "lit": true, "depth": 0.1, "at": 0.55, "src": "mly-2071322416664146", "date": "2024-08-11", "basis": "photo", "width": 5.0, "y": 4.4, "sized": "photo"}
       ],
       "storefront": {"glazing": 0.35, "door": 0.15, "frame": "#1b1b1b", "bulkhead": {"material": "panel", "colour": "#1b1b1b", "height": 0.85}, "src": "mly-2071322416664146", "date": "2024-08-11"},
       "upper": {"material": "brown brick", "colour": "#5a5351", "src": "mly-2071322416664146", "date": "2024-08-11"},
@@ -2514,7 +2515,7 @@
       "name": "Magpie Thrift",
       "checked": "2026-12-06",
       "signs": [
-        {"kind": "fascia", "lines": [{"text": "MAGPIE", "style": "display", "colour": "#16181a", "size": 0.42}, {"text": "THRIFT STORE", "style": "sans", "colour": "#16181a", "size": 0.14}], "board": "#f2f0ea", "width": 2.3, "height": 0.95, "at": 0.2, "src": "mly-1317853286409129", "date": "2025-09-26", "basis": "photo"}
+        {"kind": "fascia", "lines": [{"text": "MAGPIE", "style": "display", "colour": "#16181a", "size": 0.42}, {"text": "THRIFT STORE", "style": "sans", "colour": "#16181a", "size": 0.14}], "board": "#f2f0ea", "width": 2.3, "height": 0.95, "at": 0.2, "src": "mly-1317853286409129", "date": "2025-09-26", "basis": "photo", "sized": "photo"}
       ],
       "storefront": {"glazing": 0.71, "door": 0.5, "frame": "#5e3e2a", "bulkhead": {"material": "panel", "colour": "#5e3e2a", "height": 0.45}, "src": "mly-1317853286409129", "date": "2025-09-26"},
       "upper": {"material": "siding", "colour": "#2c2b27", "src": "mly-1317853286409129", "date": "2025-09-26"},
@@ -2554,7 +2555,7 @@
       "name": "Crossroads Trading Co",
       "checked": "2026-12-06",
       "signs": [
-        {"kind": "channel", "lines": [{"text": "CROSSROADS TRADING", "style": "serif", "colour": "#ffffff", "size": 0.3, "tracking": 0.12}], "lit": true, "depth": 0.05, "at": 0.6, "src": "mly-633228323120253", "date": "2025-07-15", "basis": "photo"},
+        {"kind": "channel", "lines": [{"text": "CROSSROADS TRADING", "style": "serif", "colour": "#ffffff", "size": 0.35, "tracking": 0.12}], "lit": true, "depth": 0.05, "at": 0.6, "src": "mly-633228323120253", "date": "2025-07-15", "basis": "photo", "sized": "photo"},
         {"kind": "wall", "lines": [{"text": "WOMEN'S · MEN'S", "style": "sans", "colour": "#ffffff", "size": 0.12, "tracking": 0.25}], "at": 0.6, "y": 3.3, "src": "mly-633228323120253", "date": "2025-07-15", "basis": "photo"}
       ],
       "awning": {"type": "fixed", "colour": "#2f372b", "src": "mly-633228323120253", "date": "2025-07-15"},
@@ -2566,7 +2567,7 @@
       "name": "Mattress Firm",
       "checked": "2026-12-06",
       "signs": [
-        {"kind": "channel", "lines": [{"text": "MATTRESSFIRM", "style": "display", "colour": "#d6001c", "size": 0.55}], "lit": true, "depth": 0.12, "at": 0.45, "src": "mly-1789170321975769", "date": "2025-07-21", "basis": "photo"}
+        {"kind": "channel", "lines": [{"text": "MATTRESSFIRM", "style": "display", "colour": "#d6001c", "size": 0.8}], "lit": true, "depth": 0.12, "at": 0.45, "src": "mly-1789170321975769", "date": "2025-07-21", "basis": "photo", "width": 7.0, "sized": "photo"}
       ],
       "awning": {"type": "fixed", "colour": "#1f5fb0", "src": "mly-1789170321975769", "date": "2025-07-21"},
       "storefront": {"glazing": 0.81, "door": 0.85, "frame": "#1b1b1b", "bulkhead": {"material": "panel", "colour": "#1b1b1b", "height": 0.45}, "src": "mly-1789170321975769", "date": "2025-07-21"},
@@ -2646,7 +2647,7 @@
       "name": "Hardware",
       "checked": "2026-12-06",
       "signs": [
-        {"kind": "channel", "lines": [{"text": "HARDWARE", "style": "sans", "colour": "#e9e9e6", "size": 0.42, "tracking": 0.06}], "depth": 0.05, "at": 0.4, "src": "mly-1030114659332984", "date": "2025-07-15", "basis": "photo"}
+        {"kind": "channel", "lines": [{"text": "HARDWARE", "style": "sans", "colour": "#e9e9e6", "size": 0.42, "tracking": 0.06}], "depth": 0.05, "at": 0.4, "src": "mly-1030114659332984", "date": "2025-07-15", "basis": "photo", "width": 3.1, "sized": "photo"}
       ],
       "awning": {"type": "fixed", "colour": "#635d5b", "src": "mly-1030114659332984", "date": "2025-07-15"},
       "storefront": {"glazing": 0.71, "door": 0.15, "frame": "#1b1b1b", "src": "mly-1030114659332984", "date": "2025-07-15"},
@@ -2656,7 +2657,7 @@
       "name": "Capitale",
       "checked": "2026-12-06",
       "signs": [
-        {"kind": "fascia", "lines": [{"text": "CAPITALE", "style": "serif", "colour": "#ffffff", "size": 0.36, "tracking": 0.06}, {"text": "PIZZERIA", "style": "sans", "colour": "#d8342c", "size": 0.1, "tracking": 0.4}], "board": "#1d2f5a", "height": 0.85, "at": 0.5, "src": "mly-1443786436768557", "date": "2025-07-21", "basis": "photo"}
+        {"kind": "fascia", "lines": [{"text": "CAPITALE", "style": "serif", "colour": "#ffffff", "size": 0.45, "tracking": 0.06}, {"text": "PIZZERIA", "style": "sans", "colour": "#d8342c", "size": 0.1, "tracking": 0.4}], "board": "#1d2f5a", "height": 0.85, "at": 0.5, "src": "mly-1443786436768557", "date": "2025-07-21", "basis": "photo", "width": 3.2, "sized": "photo"}
       ],
       "awning": {"type": "fixed", "colour": "#1e364c", "src": "mly-1443786436768557", "date": "2025-07-21"},
       "storefront": {"glazing": 0.76, "door": 0.85, "frame": "#1b1b1b", "bulkhead": {"material": "panel", "colour": "#1b1b1b", "height": 0.45}, "src": "mly-1443786436768557", "date": "2025-07-21"},

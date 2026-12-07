@@ -245,7 +245,7 @@ const FACADE_GLSL = /* glsl */ `
   } else if (kind > 12.5) {
     // ---- storefront lettering, traced sign art and sign board faces (kind 13). w's high bits are flags:
     // 1 neon ink, 2 lit from behind, 4 a board face (solid, its vertex colour), 8 traced art (the tile's
-    // art page; else the glyph atlas). Glyphs and art are cut out of their quad by the signed distance
+    // art page; else the glyph atlas), 16 a bright lit face. Glyphs and art are cut out of their quad by the signed distance
     // field, antialiased through alpha to coverage, so they sit on any board, wall or glass ----
     float flags = wallH;
     float neonInk = mod(flags, 2.0);
@@ -265,7 +265,10 @@ const FACADE_GLSL = /* glsl */ `
       if (diffuseColor.a < 0.01) discard;
       neon = neonInk;
     }
-    selfLit = litFace * 0.6;
+    // A lit face glows faintly by day and, after dark, brighter than the shop windows; a bright one
+    // (flag 16) as strongly as neon.
+    float bright = mod(floor(flags / 16.0), 2.0);
+    selfLit = litFace * mix(0.9, 1.5, bright);
     wash = (1.0 - neonInk) * SIGN_WASH;
   } else if (kind > 11.5) {
     // ---- storefront kit glazing (kind 12): frame in the vertex colour, mullions, a transom bar and the door;

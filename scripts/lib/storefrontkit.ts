@@ -46,15 +46,25 @@ export interface SignRecord extends Sourced {
   lines?: LetterLine[];
   /** Board or wall colour behind the lettering. */
   board?: string;
-  /** Lit from inside: the whole face glows after dark (lightboxes, marquees). */
-  lit?: boolean;
+  /**
+   * Lit from inside: the whole face glows after dark (lightboxes, marquees, lit channel faces);
+   * `bright` where the night photo shows it outshining the shop windows (a strong lightbox, a sign
+   * read from blocks away).
+   */
+  lit?: boolean | 'bright';
   /** Centre along the tenant's share, 0 = its left end seen from the street; default the middle. */
   at?: number;
-  /** Board width along the wall (blade: out from the wall) and height, m; default fitted to the lettering or the art. */
+  /** Board width along the wall (blade: out from the wall) and height, m; default the kind's real size (SIGN_SIZES). */
   width?: number;
   height?: number;
   /** Bottom edge above the sidewalk, m. */
   y?: number;
+  /**
+   * How `width`, `height`, `y` and the lines' sizes were measured: `photo` (scaled off the photo `src`
+   * against the storefront in it: its door, 2.1 m, or its glass head), `site` (the business's own
+   * dimensions). Unmeasured sizes are the record's reading of the photo, or the kind's real size.
+   */
+  sized?: 'photo' | 'site';
   /** Neon tube outline round the board. */
   tube?: string;
   /** Channel letters: how far the letters stand off the wall (their returns), m; default 0.08. */
@@ -65,8 +75,8 @@ export interface SignRecord extends Sourced {
   frame?: string;
   /** Gooseneck lamps over a painted board, the colour they glow after dark. */
   lamps?: string;
-  /** Neon: hung inside the shop window rather than on the wall over it. */
-  mount?: 'window';
+  /** `window`: neon hung inside the shop window rather than on the wall over it. `awning`: any kind, lettered on the awning's front (valance or canopy fascia). */
+  mount?: 'window' | 'awning';
   /** What the sign was read from: the street photo, or (sign unreadable or blocked) the business's own branding. */
   basis?: 'photo' | 'brand';
   /** The sign itself, traced: vector pieces in metres on its face, y down from the face's top-left (storefrontart.ts). */
@@ -77,13 +87,20 @@ export interface SignRecord extends Sourced {
   artFrom?: { src: string; corners: [number, number][] };
 }
 export interface AwningRecord extends Sourced {
-  type: 'none' | 'fixed' | 'retractable';
+  /** `canopy`: a flat projecting canopy with a tall fascia (a corner bank's, a college bookstore's). */
+  type: 'none' | 'fixed' | 'retractable' | 'canopy';
   colour?: string;
   stripe?: string;
   valance?: LetterLine;
   /** Span along the share, fractions from its left end. */
   from?: number;
   to?: number;
+  /** How far it reaches out from the wall, m; default by type (AWNING_SHAPES). */
+  depth?: number;
+  /** Its valance's (a canopy's fascia's) height, m; at least as tall as the lettering on it. */
+  height?: number;
+  /** Bottom of the valance above the sidewalk, m. */
+  y?: number;
 }
 export interface ShopfrontRecord extends Sourced {
   /** Glass share of the frontage width, 0..1. */
@@ -181,7 +198,13 @@ export function loadZones(): Looks {
       r.signs?.forEach((s, i) => {
         sourced(`sign ${i}`, s);
         if (!SIGN_KINDS.includes(s.kind)) problems.push(`${where}: sign ${i} kind ${s.kind}`);
-        if (!s.lines?.length && !s.art?.length) problems.push(`${where}: sign ${i} has neither lines nor art`);
+        // A plain board (a shop's coloured band under its lettering) needs its own size and colour.
+        const plain = (s.kind === 'fascia' || s.kind === 'box') && s.board && s.width && s.height;
+        if (!s.lines?.length && !s.art?.length && !plain) problems.push(`${where}: sign ${i} has neither lines nor art (nor a board's colour and size)`);
+        if (s.sized !== undefined && s.sized !== 'photo' && s.sized !== 'site') problems.push(`${where}: sign ${i} sized ${s.sized}`);
+        if (s.mount !== undefined && s.mount !== 'window' && s.mount !== 'awning') problems.push(`${where}: sign ${i} mount ${s.mount}`);
+        if (s.mount === 'awning' && (!r.awning || r.awning.type === 'none')) problems.push(`${where}: sign ${i} is lettered on an awning the record does not have`);
+        if (s.lit !== undefined && typeof s.lit !== 'boolean' && s.lit !== 'bright') problems.push(`${where}: sign ${i} lit ${s.lit}`);
         colour(`sign ${i} board`, s.board);
         colour(`sign ${i} tube`, s.tube);
         colour(`sign ${i} raceway`, s.raceway);
@@ -208,6 +231,7 @@ export function loadZones(): Looks {
         colour('awning', r.awning.colour);
         colour('awning stripe', r.awning.stripe);
         if (r.awning.valance) line('valance', r.awning.valance);
+        if (!(r.awning.type in AWNING_SHAPES) && r.awning.type !== 'none') problems.push(`${where}: awning type ${r.awning.type}`);
       }
       if (r.storefront) {
         sourced('storefront', r.storefront);
@@ -270,6 +294,8 @@ const LIT_FACE = 2;
 const BOARD_FACE = 4;
 /** Traced art: the field comes from the tile's art page, not the glyph atlas. */
 const ART = 8;
+/** A lit face that glows brighter after dark (`lit: 'bright'`); bit 7 of a packed run's kind byte. */
+const BRIGHT = 16;
 
 /** One line of lettering as it rides in its tile (src/lettering.ts makes the quads). */
 export interface LetterRun {
@@ -300,7 +326,7 @@ export interface PackedRuns {
   line: Uint16Array;
   /** Per line: ink sRGB. */
   ink: Uint8Array;
-  /** Per line: flags | style index << 4. */
+  /** Per line: flags (low four bits) | style index << 4 | 128 for a bright lit face. */
   kind: Uint8Array;
   /** Per glyph: atlas character index, advance in 1/ADVANCE_UNITS em. */
   glyph: Uint8Array;
@@ -324,7 +350,7 @@ export function packRuns(runs: LetterRun[]): PackedRuns {
     out.line.set([Math.round((turn - Math.floor(turn)) * 65536) & 65535, Math.round(r.em * 1000), r.glyphs.length], i * 3);
     const ink = parseInt(r.ink.slice(1), 16);
     out.ink.set([(ink >> 16) & 255, (ink >> 8) & 255, ink & 255], i * 3);
-    out.kind[i] = r.flags | (LETTER_STYLES.indexOf(r.style) << 4);
+    out.kind[i] = (r.flags & 15) | (LETTER_STYLES.indexOf(r.style) << 4) | (r.flags & BRIGHT ? 128 : 0);
     r.glyphs.forEach((c, k) => {
       if (r.advances[k] > 255) throw new Error(`lettering: an advance of ${r.advances[k]} in ${r.style} overflows a byte`);
       out.glyph[g++] = c;
@@ -408,6 +434,34 @@ const MIN_BLADE_CAP = 0.2;
 /** Smallest cap height (m) a line is drawn at: lines that fit their sign only smaller (a sliver of frontage) are left off. */
 const MIN_LEGIBLE_CAP = 0.06;
 const TUBE_WIDTH = 0.025;
+
+/**
+ * A sign's real size by kind, for what its record does not measure (m): `cap`, its main line's cap
+ * height; `height`, a board's least height; `reach`, how far a blade stands out from the wall; `lift`,
+ * its bottom over the shop glass. Caps, board heights and the blade's reach: medians of the pilot's
+ * signs measured off their photos (`sized: 'photo'` in pike-pine.json: 6 fascia boards, 3 lightboxes,
+ * 10 channel signs, 5 blades). The pilot measured no wall, neon, window or marquee sign, nor where
+ * signs sit over the glass: those are the kit's earlier sizes.
+ */
+export const SIGN_SIZES: Record<SignKind, { cap: number; height?: number; reach?: number; lift: number }> = {
+  fascia: { cap: 0.43, height: 0.8, lift: 0.12 },
+  box: { cap: 0.34, height: 0.65, lift: 0.12 },
+  channel: { cap: 0.4, lift: 0.12 },
+  wall: { cap: 0.34, lift: 0.12 },
+  neon: { cap: 0.34, lift: 0.12 },
+  window: { cap: 0.18, lift: 0 },
+  blade: { cap: 0.2, height: 1.1, reach: 1.2, lift: 0.2 },
+  marquee: { cap: 0.34, lift: 0.12 },
+};
+
+/** An awning's shape by type (m): how far it reaches out, how far its slope drops, its valance's height. */
+const AWNING_SHAPES: Record<Exclude<AwningRecord['type'], 'none'>, { depth: number; drop: number; valance: number }> = {
+  fixed: { depth: 1.4, drop: 0.6, valance: 0.4 },
+  retractable: { depth: 1.4, drop: 0.45, valance: 0.28 },
+  canopy: { depth: 2.2, drop: 0, valance: 0.5 },
+};
+/** Lowest an awning's valance hangs over the sidewalk, m (a walker's head room with a margin). */
+const AWNING_CLEARANCE = 2.6;
 
 /** A local frame on one frontage: along-wall right `d`, outward `n`, sidewalk `g`. */
 interface Frame { ax: number; az: number; dx: number; dz: number; nx: number; nz: number; g: number; t0: number; t1: number }
@@ -579,18 +633,20 @@ class Kit {
 
 /**
  * Cap heights of a sign's lines: the main line raised to `floor` if it is smaller, then all scaled
- * down together so the widest fits `maxWidth`. Null when the main line would end up under
- * MIN_LEGIBLE_CAP (or the room is nil): the sign goes without lettering rather than a sliver or a
- * negative size, which the tile's em field would wrap into tens of metres.
+ * down together so the widest fits `maxWidth` and the stack (1.55 caps a line) `maxHeight`. Null
+ * when the main line would end up under MIN_LEGIBLE_CAP (or the room is nil): the sign goes without
+ * lettering rather than a sliver or a negative size, which the tile's em field would wrap into tens
+ * of metres.
  */
-function fitLines(kit: Kit, lines: LetterLine[], maxWidth: number, fallbackSize: number, floor = 0): number[] | null {
+function fitLines(kit: Kit, lines: LetterLine[], maxWidth: number, fallbackSize: number, floor = 0, maxHeight = Infinity): number[] | null {
   if (!lines.length) return [];
   let sizes = lines.map((l) => l.size ?? fallbackSize);
   const main = Math.max(...sizes);
   // A size read from the photo is the sign's real size: only unsized lettering is raised to the floor.
   if (main < floor && lines.every((l) => l.size === undefined)) sizes = sizes.map((s) => (s * floor) / main);
   const widest = Math.max(...lines.map((l, i) => kit.lineWidth(l, sizes[i])));
-  const k = widest > maxWidth ? maxWidth / widest : 1;
+  const tall = sizes.reduce((a, s) => a + s * 1.55, 0);
+  const k = Math.min(1, maxWidth / widest, maxHeight / tall);
   const fitted = sizes.map((s) => s * k);
   return Math.max(...fitted) >= MIN_LEGIBLE_CAP ? fitted : null;
 }
@@ -708,6 +764,8 @@ export function drawStorefronts(
   let drawn = 0;
   let recorded = 0;
   let traced = 0;
+  // Signs lettered on a recorded facade's own awnings, by awning (drawn with it, after the frontages).
+  const facadeLettering = new Map<object, AwningSign[]>();
   mesh.visualOnly(() => {
     for (const fr of frontages) {
       const host = hosts.get(fr.run.host);
@@ -726,21 +784,24 @@ export function drawStorefronts(
       if (host.top - g < 3) continue;
       const f: Frame = { ax: run.ax, az: run.az, dx: run.dx, dz: run.dz, nx, nz, g, t0: fr.t0, t1: fr.t1 };
       const r = records[fr.business.key];
-      drawFrontage(kit, f, fr, r, looks.get(fr)!, host.top - g, grounds.get(fr.run.host));
+      drawFrontage(kit, f, fr, r, looks.get(fr)!, host.top - g, grounds.get(fr.run.host), facadeLettering);
       drawn++;
       if (r) recorded++;
       if (r?.signs?.some((s) => s.art?.length)) traced++;
     }
     for (const ground of grounds.values()) {
       for (const a of ground.awnings ?? []) {
-        drawAwning(kit, { ax: a.ax, az: a.az, dx: a.dx, dz: a.dz, nx: -a.dz, nz: a.dx, g: a.g, t0: a.t0, t1: a.t1 }, a.awning, a.t0, a.t1, ground.head);
+        drawAwning(kit, { ax: a.ax, az: a.az, dx: a.dx, dz: a.dz, nx: -a.dz, nz: a.dx, g: a.g, t0: a.t0, t1: a.t1 }, a.awning, a.t0, a.t1, ground.head, facadeLettering.get(a));
       }
     }
   });
   return { drawn, recorded, traced, quads: kit.quads, runs: kit.runs, layers: kit.layers, artVerts: kit.artVerts };
 }
 
-function drawFrontage(kit: Kit, f: Frame, fr: Frontage, r: StorefrontRecord | undefined, look: Look, wallHeight: number, ground?: FacadeGround) {
+function drawFrontage(
+  kit: Kit, f: Frame, fr: Frontage, r: StorefrontRecord | undefined, look: Look, wallHeight: number, ground: FacadeGround | undefined,
+  facadeLettering: Map<object, AwningSign[]>,
+) {
   const share = f.t1 - f.t0;
   const at = (x: number) => f.t0 + share * x;
   const sf = ground ? undefined : r?.storefront;
@@ -788,10 +849,30 @@ function drawFrontage(kit: Kit, f: Frame, fr: Frontage, r: StorefrontRecord | un
   // built by hand, like a theatre's marquee), or derived (looksOf). On a recorded facade an unsized
   // wall sign's letters fill about half its sign band, as Broadway's shop signs do.
   const cap = ground ? THREE.MathUtils.clamp((ground.band - ground.head) * 0.45, MIN_CAP, 0.6) : MIN_CAP;
-  for (const s of look.signs) drawSign(kit, f, s, at(s.at ?? 0.5), head, wallHeight, share, cap);
-
   const awning = r?.awning ?? look.awning;
-  if (awning && awning.type !== 'none' && !ground?.awnings) drawAwning(kit, f, awning, at(awning.from ?? 0.04), at(awning.to ?? 0.96), head);
+  const ownAwning = awning && awning.type !== 'none' && !ground?.awnings ? awning : undefined;
+  const onAwning: AwningSign[] = [];
+  for (const s of look.signs) {
+    const t = at(s.at ?? 0.5);
+    if (s.mount === 'awning') {
+      // Lettered on the awning: the record's own, or the facade's awning spanning the sign on this wall.
+      if (ownAwning) { onAwning.push({ s, t }); continue; }
+      const x = f.ax + f.dx * t;
+      const z = f.az + f.dz * t;
+      const fa = ground?.awnings?.find((a) => {
+        const along = (x - a.ax) * a.dx + (z - a.az) * a.dz;
+        return a.dx * f.dx + a.dz * f.dz > 0.99 && Math.abs((x - a.ax) * a.dz - (z - a.az) * a.dx) < 0.5 && along > a.t0 && along < a.t1;
+      });
+      if (fa) {
+        const list = facadeLettering.get(fa) ?? [];
+        list.push({ s, t: (x - fa.ax) * fa.dx + (z - fa.az) * fa.dz });
+        facadeLettering.set(fa, list);
+        continue;
+      }
+    }
+    drawSign(kit, f, s, t, head, wallHeight, share, cap);
+  }
+  if (ownAwning) drawAwning(kit, f, ownAwning, at(ownAwning.from ?? 0.04), at(ownAwning.to ?? 0.96), head, onAwning);
   for (const e of r?.extras ?? []) {
     const t0 = at(e.from ?? 0.05);
     const t1 = at(e.to ?? 0.95);
@@ -814,19 +895,22 @@ function drawSign(kit: Kit, f: Frame, s: SignRecord, t: number, head: number, wa
   const g = f.g;
   const art = s.art?.length ? s.art : null;
   const [artW, artH] = art ? artSize(art) : [0, 0];
-  const flags = s.lit ? LIT_FACE : 0;
+  const flags = s.lit ? LIT_FACE | (s.lit === 'bright' ? BRIGHT : 0) : 0;
   // Lines with no legible fit are left off; a sign left with neither lines nor art is not drawn.
   const signLines = s.lines ?? [];
   if (s.kind === 'blade') {
-    // Projecting from the wall, lettered on both faces; never lower than a box truck.
+    // Projecting from the wall, lettered on both faces; never lower than a box truck. Unmeasured, it
+    // reaches out a blade's real reach (or as far as its lettering needs, up to 1.6 m) and is about
+    // as tall as it reaches.
+    const real = SIGN_SIZES.blade;
     const maxW = s.width ?? (art ? artW : 1.6);
-    const sizes = fitLines(kit, signLines, maxW - 0.2, 0.32, MIN_BLADE_CAP) ?? [];
+    const sizes = fitLines(kit, signLines, maxW - 0.2, real.cap, MIN_BLADE_CAP, s.height === undefined ? Infinity : s.height - 0.1) ?? [];
     const lines = sizes.length ? signLines : [];
     if (!lines.length && !art) return;
     const textH = sizes.reduce((a, x) => a + x * 1.55, 0);
-    const width = s.width ?? (art ? artW : Math.max(...lines.map((l, i) => kit.lineWidth(l, sizes[i]))) + 0.3);
-    const height = s.height ?? (art ? artH : textH + 0.3);
-    const y0 = g + Math.max(3.0, Math.min(s.y ?? head + 0.2, wallHeight - height - 0.3));
+    const width = s.width ?? (art ? artW : Math.min(1.6, Math.max(real.reach!, Math.max(...lines.map((l, i) => kit.lineWidth(l, sizes[i]))) + 0.3)));
+    const height = s.height ?? (art ? artH : Math.max(textH + 0.3, Math.min(real.height!, width)));
+    const y0 = g + Math.max(3.0, Math.min(s.y ?? head + real.lift, wallHeight - height - 0.3));
     const o0 = 0.3;
     const o1 = o0 + width;
     // The board in the wall's own frame: its faces look along ±d.
@@ -867,15 +951,20 @@ function drawSign(kit: Kit, f: Frame, s: SignRecord, t: number, head: number, wa
   // (wall) or neon on it; vinyl on the glass and neon hung behind it (window).
   const window = s.kind === 'window' || (s.kind === 'neon' && s.mount === 'window');
   const boardless = s.kind === 'channel' || s.kind === 'wall' || s.kind === 'neon' || s.kind === 'window';
+  const real = SIGN_SIZES[window ? 'window' : s.kind];
   const maxW = Math.min(s.width ?? share - 0.4, share - 0.2);
-  const sizes = fitLines(kit, signLines, maxW - (boardless ? 0 : 0.3), window ? 0.18 : 0.34, window ? 0 : minCap) ?? [];
+  const margin = boardless ? 0 : 0.12;
+  const sizes = fitLines(kit, signLines, maxW - (boardless ? 0 : 0.3), real.cap, window ? 0 : minCap, s.height === undefined ? Infinity : s.height - margin) ?? [];
   const lines = sizes.length ? signLines : [];
-  if (!lines.length && !art) return;
+  // A plain board (a shop's coloured band) needs its record's size.
+  if (!lines.length && !art && (boardless || !s.board || !s.width || !s.height)) return;
   const textH = sizes.reduce((a, x) => a + x * 1.55, 0);
   const width = s.width ?? (art ? artW : Math.min(share - 0.2, Math.max(...lines.map((l, i) => kit.lineWidth(l, sizes[i]))) + (boardless ? 0 : 0.4)));
-  const height = s.height ?? (art ? artH : textH + (boardless ? 0 : 0.25));
+  // An unmeasured board is at least its kind's real height (a lightbox cabinet, a fascia board).
+  const unsized = signLines.every((l) => l.size === undefined);
+  const height = s.height ?? (art ? artH : Math.max(textH + (boardless ? 0 : 0.25), !boardless && unsized ? real.height ?? 0 : 0));
   // A sign may stand up past a low building's parapet, as Big Mario's box does.
-  const y0 = g + Math.min(s.y ?? (window ? head - height - 0.3 : head + 0.12), wallHeight + 0.8 - height);
+  const y0 = g + Math.min(s.y ?? (window ? head - height - 0.3 : head + real.lift), wallHeight + 0.8 - height);
   const half = width / 2;
   const tc = THREE.MathUtils.clamp(t, f.t0 + half + 0.05, f.t1 - half - 0.05);
   let face = 0.1;
@@ -949,42 +1038,62 @@ function drawSign(kit: Kit, f: Frame, s: SignRecord, t: number, head: number, wa
   }
 }
 
-const AWNING_DEPTH = 1.4;
+/** A sign lettered on an awning's front, at `t` along its frame. */
+interface AwningSign { s: SignRecord; t: number }
 
-function drawAwning(kit: Kit, f: Frame, a: AwningRecord, t0: number, t1: number, head: number) {
+/**
+ * An awning, or a canopy (a flat slab whose fascia is its valance), and the signs lettered on its
+ * front: its valance grows to hold them, and hangs no lower than AWNING_CLEARANCE.
+ */
+function drawAwning(kit: Kit, f: Frame, a: AwningRecord, t0: number, t1: number, head: number, signs: AwningSign[] = []) {
   const g = f.g;
+  const type = a.type === 'none' ? 'fixed' : a.type;
+  const { depth: shapeDepth, drop, valance } = AWNING_SHAPES[type];
+  const depth = a.depth ?? shapeDepth;
+  const lettering = Math.max(0, ...signs.map(({ s }) => s.height ?? (s.lines ?? []).reduce((h, l) => h + (l.size ?? SIGN_SIZES[s.kind].cap) * 1.55, 0.12)));
+  const valH = Math.max(a.height ?? valance, lettering);
+  const yOut = g + (a.y !== undefined ? a.y + valH : Math.max(head + 0.15 - drop, 3.0, AWNING_CLEARANCE + valH));
+  const yIn = yOut + drop;
   const colour = colourOf(a.colour ?? '#6b2a2a');
-  const retract = a.type === 'retractable';
-  const drop = retract ? 0.45 : 0.6;
-  const valH = retract ? 0.28 : 0.4;
-  const yIn = g + Math.max(head + 0.15, 3.0 + drop);
-  const yOut = yIn - drop;
-  const stripes = a.stripe ? Math.max(1, Math.round((t1 - t0) / 0.32)) : 1;
-  const stripe = a.stripe ? colourOf(a.stripe) : colour;
   const m = kit.mesh;
   const kind = Facade.Plain + 16;
-  const at = (t: number, o: number, y: number, c: THREE.Color) => m.vert(f.ax + f.dx * t + f.nx * o, y, f.az + f.dz * t + f.nz * o, c, 0, 0, 0, kind);
-  for (let i = 0; i < stripes; i++) {
-    const s0 = t0 + ((t1 - t0) * i) / stripes;
-    const s1 = t0 + ((t1 - t0) * (i + 1)) / stripes;
-    const c = i % 2 ? stripe : colour;
-    m.quad(at(s0, 0.05, yIn, c), at(s1, 0.05, yIn, c), at(s1, AWNING_DEPTH, yOut, c), at(s0, AWNING_DEPTH, yOut, c));
-    const v = c.clone().multiplyScalar(0.85);
-    m.quad(at(s0, AWNING_DEPTH, yOut - valH, v), at(s1, AWNING_DEPTH, yOut - valH, v), at(s1, AWNING_DEPTH, yOut, v), at(s0, AWNING_DEPTH, yOut, v));
-    kit.quads += 2;
-  }
-  if (!retract) {
-    // A fixed awning's cheeks close its ends.
-    for (const t of [t0, t1]) {
-      m.quad(at(t, 0.05, yIn, colour), at(t, AWNING_DEPTH, yOut, colour), at(t, AWNING_DEPTH, yOut - valH, colour), at(t, 0.05, yOut - valH, colour));
-      kit.quads++;
+  if (type === 'canopy') {
+    kit.box(f, t0, t1, yOut - valH, yOut, 0.05, depth, colour, kind);
+  } else {
+    const stripes = a.stripe ? Math.max(1, Math.round((t1 - t0) / 0.32)) : 1;
+    const stripe = a.stripe ? colourOf(a.stripe) : colour;
+    const at = (t: number, o: number, y: number, c: THREE.Color) => m.vert(f.ax + f.dx * t + f.nx * o, y, f.az + f.dz * t + f.nz * o, c, 0, 0, 0, kind);
+    for (let i = 0; i < stripes; i++) {
+      const s0 = t0 + ((t1 - t0) * i) / stripes;
+      const s1 = t0 + ((t1 - t0) * (i + 1)) / stripes;
+      const c = i % 2 ? stripe : colour;
+      m.quad(at(s0, 0.05, yIn, c), at(s1, 0.05, yIn, c), at(s1, depth, yOut, c), at(s0, depth, yOut, c));
+      const v = c.clone().multiplyScalar(0.85);
+      m.quad(at(s0, depth, yOut - valH, v), at(s1, depth, yOut - valH, v), at(s1, depth, yOut, v), at(s0, depth, yOut, v));
+      kit.quads += 2;
+    }
+    if (type === 'fixed') {
+      // A fixed awning's cheeks close its ends.
+      for (const t of [t0, t1]) {
+        m.quad(at(t, 0.05, yIn, colour), at(t, depth, yOut, colour), at(t, depth, yOut - valH, colour), at(t, 0.05, yOut - valH, colour));
+        kit.quads++;
+      }
     }
   }
   if (a.valance) {
     const size = Math.min(valH * 0.55, a.valance.size ?? valH * 0.55);
     const sizes = fitLines(kit, [a.valance], t1 - t0 - 0.2, size);
-    if (!sizes) return;
-    const tc = (t0 + t1) / 2;
-    kit.line(a.valance, sizes[0], f.ax + f.dx * tc + f.nx * (AWNING_DEPTH + 0.03), yOut - valH / 2, f.az + f.dz * tc + f.nz * (AWNING_DEPTH + 0.03), f.nx, f.nz, 0);
+    if (sizes) {
+      const tc = (t0 + t1) / 2;
+      kit.line(a.valance, sizes[0], f.ax + f.dx * tc + f.nx * (depth + 0.03), yOut - valH / 2, f.az + f.dz * tc + f.nz * (depth + 0.03), f.nx, f.nz, 0);
+    }
+  }
+  // Signs on its front, drawn as on a wall stood out to the valance's face, centred in its height.
+  const out = depth - WALL_LIFT + 0.01;
+  const front: Frame = { ...f, ax: f.ax + f.nx * out, az: f.az + f.nz * out, t0, t1 };
+  for (const { s, t } of signs) {
+    const room = valH - 0.06;
+    const h = Math.min(s.height ?? room, room);
+    drawSign(kit, front, { ...s, mount: undefined, height: h, y: yOut - g - valH / 2 - h / 2 }, t, head, Infinity, t1 - t0, 0);
   }
 }

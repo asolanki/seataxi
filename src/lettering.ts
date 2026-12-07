@@ -44,7 +44,7 @@ export function decodeLetters(opened: OpenedTile, glyphs: GlyphAtlasMeta): MeshT
   // Count the drawn glyphs (spaces only advance).
   let quads = 0;
   for (let i = 0, g = 0; i < view.lines; i++) {
-    const boxes = boxesOf[kind[i] >> 4];
+    const boxes = boxesOf[(kind[i] >> 4) & 7];
     for (let k = 0; k < line[i * 3 + 2]; k++, g += 2) if (boxes[glyph[g] * 6 + 2] > 0) quads++;
   }
   const pos = new Float32Array(quads * 12);
@@ -53,7 +53,7 @@ export function decodeLetters(opened: OpenedTile, glyphs: GlyphAtlasMeta): MeshT
   const idx = quads * 4 > 65535 ? new Uint32Array(quads * 6) : new Uint16Array(quads * 6);
   let q = 0;
   for (let i = 0, g = 0; i < view.lines; i++) {
-    const boxes = boxesOf[kind[i] >> 4];
+    const boxes = boxesOf[(kind[i] >> 4) & 7];
     const turn = (line[i * 3] / 65536) * 2 * Math.PI;
     // Text runs to the right as seen facing it: right = (fz, -fx) for facing (fx, fz).
     const rx = Math.cos(turn);
@@ -63,7 +63,8 @@ export function decodeLetters(opened: OpenedTile, glyphs: GlyphAtlasMeta): MeshT
     const ox = origin[i * 3];
     const oy = origin[i * 3 + 1];
     const oz = origin[i * 3 + 2];
-    const w = LETTERING + 16 * (kind[i] & 15);
+    // Flags: the low four bits, and bit 7 (a bright lit face) as flag 16.
+    const w = LETTERING + 16 * ((kind[i] & 15) | ((kind[i] & 128) >> 3));
     let pen = 0;
     for (let k = 0; k < line[i * 3 + 2]; k++, g += 2) {
       const b = glyph[g] * 6;
