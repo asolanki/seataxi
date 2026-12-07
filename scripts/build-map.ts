@@ -1001,7 +1001,12 @@ async function main() {
   }
   const grounded = groundBridges(roads, terrain, solver);
   const rough = roadRoughness(roads, terrain);
+  const rsBare = process.env.RS_DUMP ? terrain.slice() : null;
   const streetField = carveRoads(terrain, roads, lids.locked, lids.tubes, solver ? solvedStreets : undefined);
+  if (rsBare) {
+    const { writeFileSync } = await import('node:fs');
+    writeFileSync(process.env.RS_DUMP!, JSON.stringify(roads.map((r) => ({ id: r.way.id, name: r.name, hw: r.way.tags.highway, bridge: r.bridge, overCover: !!r.overCover, layer: r.layer, tunnel: r.way.tags.tunnel ?? null, covered: r.way.tags.covered ?? null, width: r.width, pts: r.pts.map(([x, z]) => [+x.toFixed(2), +z.toFixed(2)]), h: r.heights.map((h) => +h.toFixed(2)), g: r.pts.map(([x, z]) => +sampleGrid(rsBare, x, z).toFixed(2)) }))));
+  }
   console.log(`street surface roughness: natural ${rough} → carved ${roadRoughness(roads, terrain)}`);
   console.log(`roads: ${roads.length} ways (${roads.filter((r) => r.bridge).length} bridges, ${grounded} OSM bridges on the ground, ${coverSpans} street spans over covered freeway), ${parks.length} parks`);
   // A long-structure solve (CellPlan.solve) wants its structures' solved decks only.
