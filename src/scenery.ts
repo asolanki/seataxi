@@ -39,9 +39,10 @@ interface TemplateDraw {
   range: number;
   /** Trees: their merged draws (what the camera sees), fine, coarse and far. */
   merged: [Merged, Merged | null, Merged | null] | null;
-  /** Kits: the batch of their material, and the template's geometry in it. */
+  /** Kits: the batch of their material, and the template's geometry in it and in the shadow batch (-1: never casts). */
   batch: Batch | null;
   geometry: number;
+  shadow: number;
 }
 
 /**
@@ -63,10 +64,13 @@ interface Merged {
 /**
  * Every kit template of one material (street furniture, park kits, posts) in one batched draw:
  * a run's instances are added as its block comes into range and shown while it is in view, so
- * thirty-odd kits cost one draw call instead of one each.
+ * thirty-odd kits cost one draw call instead of one each. The shadow batch is the same for the
+ * shadow map: every kit of the casting cells, all shown, in one shadow-only draw.
  */
 interface Batch {
   material: THREE.Material;
+  /** Drawn only into the shadow map (SHADOW_ONLY), every instance shown. */
+  shadow: boolean;
   mesh: THREE.BatchedMesh | null;
   /** Instance ids a run out of range gave back (hidden), reused before the batch grows. */
   free: number[];
@@ -88,13 +92,14 @@ interface Run {
   state: number;
   /** The merged draw holding a tree run while its block is shown. */
   merged: Merged | null;
-  /** A kit run's instance ids in its batch while its block is in range. */
+  /** A kit run's instance ids in its batch while it draws: a block's in its material's batch while in range, a cell's in the shadow batch while it casts. */
   ids: Int32Array | null;
   /** In the camera's frustum at the last cull. */
   seen: boolean;
   /**
-   * A cell run's shadow-map draw (on SHADOW_ONLY, culled by three against the shadow camera), shown
-   * while the cell casts; null for blocks and for templates that never cast.
+   * A cell's tree or post run's shadow-map draw (on SHADOW_ONLY, culled by three against the
+   * shadow camera), in the group while the cell casts; null for blocks, kits (they cast through the
+   * shadow batch) and templates that never cast.
    */
   caster: THREE.InstancedMesh | null;
   /** In the camera's draws: a block's run. A cell's runs only cast. */
@@ -124,7 +129,8 @@ const _matrix = new THREE.Matrix4();
  * first block that changed) only when its set of blocks in view changes; every kit of one
  * material is one batched draw, its blocks' instances shown and hidden as they come into view.
  * Each block's bounds are tested against the camera's frustum here. Casting cells keep one
- * shadow-only mesh per template, which three culls against the shadow camera.
+ * shadow-only mesh per tree template, in the scene only while they cast, and their kits join one
+ * shadow-only batch.
  */
 export class Scenery {
   readonly group = new THREE.Group();
@@ -136,6 +142,8 @@ export class Scenery {
   private readonly byTile = new Map<string, Cell[]>();
   private readonly merged: Merged[] = [];
   private readonly batches: Partial<Record<TemplateKind, Batch>> = {};
+  /** Every casting cell's kits, for the shadow map. */
+  private shadowBatch: Batch | null = null;
   /** Kit runs in range: the ones culled against the frustum. */
   private readonly batched = new Set<Run>();
   /** A kit run came into range since the last cull. */
@@ -216,7 +224,7 @@ export class Scenery {
         for (const draw of draws) {
           if (draw.template.kind === 'glow') continue;
           const run = this.run(draw, runMatrix, runColor, count, bounds, false);
-          run.caster = this.caster(run);
+          if (!draw.batch) run.caster = this.caster(run);
           cell.runs.push(run);
         }
         for (const b of this.split(cell, group, runMatrix, runColor, count)) {
@@ -370,8 +378,10 @@ export class Scenery {
   private templateDraw(template: Template, tinted: boolean, range: number): TemplateDraw {
     const material = this.materials[template.kind];
     if (!template.coarse) {
-      const batch = (this.batches[template.kind] ??= { material, mesh: null, free: [], vertices: BATCH_VERTICES, indices: BATCH_VERTICES * 2 });
-      return { template, coloured: tinted, range, merged: null, batch, geometry: this.addGeometry(batch, template.fine) };
+      const batch = (this.batches[template.kind] ??= this.batch(material, false));
+      // Luminaire glass never casts.
+      const shadow = template.kind === 'glow' ? -1 : this.addGeometry((this.shadowBatch ??= this.batch(material, true)), template.fine);
+      return { template, coloured: tinted, range, merged: null, batch, geometry: this.addGeometry(batch, template.fine), shadow };
     }
     const merged = (geometry: THREE.BufferGeometry): Merged => {
       const draw: Merged = { geometry, material, coloured: tinted, runs: [], total: 0, mesh: null, dirty: false };
@@ -379,12 +389,16 @@ export class Scenery {
       return draw;
     };
     return {
-      template, coloured: tinted, range, batch: null, geometry: -1,
+      template, coloured: tinted, range, batch: null, geometry: -1, shadow: -1,
       merged: [merged(template.fine), merged(template.coarse), template.far ? merged(template.far) : null],
     };
   }
 
-  /** A kit's geometry in its batch, the batch made or grown to hold it. */
+  private batch(material: THREE.Material, shadow: boolean): Batch {
+    return { material, shadow, mesh: null, free: [], vertices: BATCH_VERTICES, indices: BATCH_VERTICES * 2 };
+  }
+
+  /** A kit's geometry in a batch, the batch made or grown to hold it. */
   private addGeometry(batch: Batch, geometry: THREE.BufferGeometry): number {
     const vertices = geometry.getAttribute('position').count, indices = geometry.index!.count;
     let mesh = batch.mesh;
@@ -396,8 +410,9 @@ export class Scenery {
       mesh.perObjectFrustumCulled = false;
       mesh.sortObjects = false;
       mesh.frustumCulled = false;
-      mesh.castShadow = false;
-      mesh.receiveShadow = true;
+      mesh.castShadow = batch.shadow;
+      mesh.receiveShadow = !batch.shadow;
+      if (batch.shadow) mesh.layers.set(SHADOW_ONLY);
       mesh.matrixAutoUpdate = false;
       this.group.add(mesh);
     }
@@ -432,20 +447,29 @@ export class Scenery {
     this.slack = slack - BAND_EPSILON;
   }
 
-  /** Move a run to the camera draws of its new state, and show its caster while it casts. */
+  /** Move a run to the camera draws of its new state, and into the shadow map while it casts. */
   private move(run: Run, state: number) {
     if (run.state === state) return;
     run.state = state;
     const { template, merged, batch } = run.draw;
     const coarse = (state & (COARSE | FAR)) !== 0 && !!template.coarse;
+    const casts = state !== HIDDEN && (state & CAST) !== 0;
     if (run.caster) {
-      run.caster.visible = state !== HIDDEN && (state & CAST) !== 0;
+      // In the group only while it casts: hidden, it would still cost the scene walks every frame.
+      if (casts !== (run.caster.parent === this.group)) {
+        if (casts) this.group.add(run.caster);
+        else this.group.remove(run.caster);
+      }
       run.caster.geometry = coarse ? template.coarse! : template.fine;
     }
-    if (!run.camera) return;
+    if (!run.camera) {
+      if (batch && !casts) this.release(run, this.shadowBatch!);
+      else if (batch && !run.ids) this.allocate(run, this.shadowBatch!, run.draw.shadow);
+      return;
+    }
     if (batch) {
       if (state === HIDDEN) this.release(run, batch);
-      else if (!run.ids) this.allocate(run, batch);
+      else if (!run.ids) this.allocate(run, batch, run.draw.geometry);
       return;
     }
     const next = state === HIDDEN ? null : merged![!coarse ? 0 : (state & FAR) && merged![2] ? 2 : 1];
@@ -464,27 +488,31 @@ export class Scenery {
     this.dirty = true;
   }
 
-  /** A kit run comes into range: its instances join the batch, hidden until the next cull sees them. */
-  private allocate(run: Run, batch: Batch) {
+  /**
+   * A kit run comes into range or starts casting: its instances join the batch, a camera batch's
+   * hidden until the next cull sees them.
+   */
+  private allocate(run: Run, batch: Batch, geometry: number) {
     const mesh = batch.mesh!;
     const room = mesh.maxInstanceCount - mesh.instanceCount + batch.free.length;
     if (room < run.count) mesh.setInstanceCount(mesh.maxInstanceCount * 2 + run.count);
     const ids = new Int32Array(run.count);
     for (let i = 0; i < run.count; i++) {
       const reused = batch.free.pop();
-      const id = reused ?? mesh.addInstance(run.draw.geometry);
-      if (reused !== undefined) mesh.setGeometryIdAt(id, run.draw.geometry);
+      const id = reused ?? mesh.addInstance(geometry);
+      if (reused !== undefined) mesh.setGeometryIdAt(id, geometry);
       mesh.setMatrixAt(id, _matrix.fromArray(run.matrix, i * 16));
-      mesh.setVisibleAt(id, false);
+      mesh.setVisibleAt(id, batch.shadow);
       ids[i] = id;
     }
     run.ids = ids;
+    if (batch.shadow) return;
     run.seen = false;
     this.batched.add(run);
     this.batchDirty = true;
   }
 
-  /** A kit run leaves range: its instances are hidden and their ids kept for the next run (deleting them would re-sort the batch's free list per add). */
+  /** A kit run leaves range or stops casting: its instances are hidden and their ids kept for the next run (deleting them would re-sort the batch's free list per add). */
   private release(run: Run, batch: Batch) {
     if (!run.ids) return;
     for (const id of run.ids) {
@@ -496,7 +524,7 @@ export class Scenery {
     this.batched.delete(run);
   }
 
-  /** A cell's shadow-map draw of one template: its instances as they are, culled by three. */
+  /** A cell's shadow-map draw of one template: its instances as they are, culled by three; in the group while the cell casts. */
   private caster(run: Run): THREE.InstancedMesh {
     const mesh = new THREE.InstancedMesh(run.draw.template.fine, this.materials[run.draw.template.kind], 0);
     mesh.instanceMatrix = new THREE.InstancedBufferAttribute(run.matrix, 16);
@@ -507,8 +535,6 @@ export class Scenery {
     mesh.castShadow = true;
     mesh.matrixAutoUpdate = false;
     mesh.layers.set(SHADOW_ONLY);
-    mesh.visible = false;
-    this.group.add(mesh);
     return mesh;
   }
 
