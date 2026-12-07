@@ -9,11 +9,12 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { PlacedSign } from '../lib/storefrontkit.ts';
 import type { TileMesh } from './loadmap.ts';
-import { decodeLetterLines, signStreets } from './world-buildings.ts';
+import type { GlyphAtlasMeta } from '../../src/lettering.ts';
+import { decodeLetterLines, lineText, signStreets } from './world-buildings.ts';
 import { tileScenery, type Canopy } from './world-props.ts';
 import type { Finding, World } from './worldgeo.ts';
 
-export const SIGN_KINDS = ['sign-missing', 'sign-off-street', 'sign-in-facade', 'sign-behind-awning', 'sign-hidden', 'tree-hidden'] as const;
+export const SIGN_KINDS = ['sign-missing', 'sign-off-street', 'sign-overlap', 'sign-in-facade', 'sign-behind-awning', 'sign-hidden', 'tree-hidden'] as const;
 
 const PLACED = 'storefront-signs.json';
 /** Eye height over the ground (m). */
@@ -48,6 +49,9 @@ const CELL = 4;
 
 type Cause = 'facade' | 'awning' | 'building';
 
+/** Text as the glyph atlas letters it, for comparing: capitals and digits, accents off. */
+const fold = (t: string) => t.normalize('NFD').toUpperCase().replace(/[^A-Z0-9]/g, '');
+
 export function checkSigns(world: World): Finding[] {
   const { map, terrain } = world;
   if (!existsSync(join(map.dir, PLACED)) && !existsSync(join(map.dir, `${PLACED}.gz`))) {
@@ -65,6 +69,8 @@ export function checkSigns(world: World): Finding[] {
     found.push({ section: 'signs', kind, severity, name: `${p.name} "${p.text}"${p.sign < 0 ? ' (valance)' : ''}`, x: p.face?.x ?? p.x, y: p.face?.y, z: p.face?.z ?? p.z, value, unit, detail: `${p.kind}: ${detail}` });
 
   for (const p of signs) if (p.why) push(p, 'sign-missing', 'major', 1, '', `not drawn: ${p.why}`);
+  const texts = new Map<string, string>();
+  for (const p of placed) texts.set(p.key, (texts.get(p.key) ?? '') + '|' + fold(p.text));
   const drawn = signs.filter((p) => p.face);
   if (!drawn.length) return found;
 
@@ -80,7 +86,9 @@ export function checkSigns(world: World): Finding[] {
   }
   const scene = new Occluders(wanted);
   const crowns: Canopy[] = [];
-  const letters: { x: number; y: number; z: number; fx: number; fz: number }[] = [];
+  /** Lettering runs' middles (with their text) and lettered mesh faces' middles. */
+  const letters: { x: number; y: number; z: number; fx: number; fz: number; text?: string }[] = [];
+  const glyphs = map.meta.glyphs as GlyphAtlasMeta;
   const near = (t: { x: number; z: number }) => drawn.some((p) => Math.max(Math.abs(p.face!.x - Math.min(Math.max(p.face!.x, t.x), t.x + size)), Math.abs(p.face!.z - Math.min(Math.max(p.face!.z, t.z), t.z + size))) < reach);
   for (const meta of map.meta.tiles.list) {
     if (!near(meta)) continue;
@@ -92,7 +100,7 @@ export function checkSigns(world: World): Finding[] {
     crowns.push(...tileScenery(tile).canopies);
     for (const line of decodeLetterLines(tile)) {
       const half = (line.width * line.em) / 2;
-      letters.push({ x: line.x + line.fz * half, y: line.y + line.em * 0.3, z: line.z - line.fx * half, fx: line.fx, fz: line.fz });
+      letters.push({ x: line.x + line.fz * half, y: line.y + line.em * 0.3, z: line.z - line.fx * half, fx: line.fx, fz: line.fz, text: lineText(glyphs, line) });
     }
   }
   const crownCells = new Map<number, number[]>();
@@ -152,10 +160,23 @@ export function checkSigns(world: World): Finding[] {
       return along <= f.w / 2 + FOUND && Math.abs(dy) <= f.h / 2 + FOUND && off <= (f.half ?? 0) + FOUND && (f.both || Math.abs(l.fx * f.fx + l.fz * f.fz) > 0.7);
     };
     let shown = false;
-    for (let dz = -1; dz <= 1 && !shown; dz++) for (let dx = -1; dx <= 1 && !shown; dx++) {
-      shown = (letterCells.get(cellKey(Math.floor(f.x / CELL) + dx, Math.floor(f.z / CELL) + dz)) ?? []).some((i) => isOwn(letters[i]));
+    let other = '';
+    // Its business's own text, folded as the glyph atlas folds it: a line of it (laid a word or a letter to a line) is its own.
+    const own = texts.get(p.key)!;
+    for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+      for (const i of letterCells.get(cellKey(Math.floor(f.x / CELL) + dx, Math.floor(f.z / CELL) + dz)) ?? []) {
+        const l = letters[i];
+        if (!isOwn(l)) continue;
+        shown = true;
+        if (l.text === undefined || !fold(l.text) || own.includes(fold(l.text))) continue;
+        // Across the face itself, not beside it.
+        const dx = l.x - f.x, dy = l.y - f.y, dz = l.z - f.z;
+        if (Math.abs(dx * f.rx + dz * f.rz) < f.w / 2 - 0.05 && Math.abs(dy) < f.h / 2 - 0.05) other = l.text;
+      }
     }
     if (!shown) { push(p, 'sign-missing', 'major', 1, '', 'drawn by the build, but no lettering or board of it is in its tile'); continue; }
+    // Another sign's lettering across its face (a plaque on a plaque, a blade through a box).
+    if (other && p.text !== 'art') { push(p, 'sign-overlap', 'major', 1, '', `"${other}" is lettered across its face`); continue; }
 
     // ---- its wall faces a street
     let street = false;
