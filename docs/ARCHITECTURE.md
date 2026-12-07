@@ -27,6 +27,7 @@ A browser driving game over a toon-shaded Seattle: three.js r187, Rapier 0.21 (W
 | `glyphs.bin` | storefront glyph atlas | [src/materials.ts](../src/materials.ts) `bindGlyphAtlas`, [src/lettering.ts](../src/lettering.ts) |
 | `region.bin`, `region.json`, `far.bin` | deferred highway region (with colliders; its props and collider boxes in `region.json`) and low-detail surroundings, meshopt-packed ([scripts/lib/meshpack.ts](../scripts/lib/meshpack.ts)) | [src/highways.ts](../src/highways.ts), [src/farfield.ts](../src/farfield.ts), [src/meshpack.ts](../src/meshpack.ts) |
 | `named-streets.bin` | streets storefronts front on; checks only, never loaded by the game | [scripts/check/world-buildings.ts](../scripts/check/world-buildings.ts) |
+| `storefront-signs.json` | every storefront record's sign as the build drew it, or why not; checks only, never loaded by the game | [scripts/check/world-signs.ts](../scripts/check/world-signs.ts), [scripts/storefront-shots.ts](../scripts/storefront-shots.ts) |
 
 ## Runtime (`src/`)
 

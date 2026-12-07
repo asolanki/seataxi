@@ -1575,7 +1575,9 @@ async function main() {
   await writeFile(new URL('named-streets.bin', OUT_DIR), namedBytes);
   await writeFile(new URL('named-streets.bin.gz', OUT_DIR), gzipSync(namedBytes, { level: 9 }));
   // Every recorded storefront sign as drawn, or why it was not, for world:check's signs section; the game never loads it.
-  const unplaced = fronts.unmatched.flatMap(({ business: b, reason }) => (looks.records[b.key]?.signs ?? []).map((s, i): PlacedSign => ({
+  // (The matcher also lists a business that fronts another street than its own as unmatched: it has a frontage.)
+  const fronted = new Set(fronts.frontages.map((f) => f.business.key));
+  const unplaced = fronts.unmatched.filter(({ business: b }) => !fronted.has(b.key)).flatMap(({ business: b, reason }) => (looks.records[b.key]?.signs ?? []).map((s, i): PlacedSign => ({
     key: b.key, name: b.name, sign: i, kind: s.kind, text: s.lines?.map((l) => l.text).join(' / ') || 'art', x: b.x, z: b.z, nx: 0, nz: 0, why: `on no frontage: ${reason}`,
   })));
   const placedBytes = new TextEncoder().encode(JSON.stringify([...kit.placed, ...unplaced], (_, v) => (typeof v === 'number' ? Math.round(v * 1000) / 1000 : v)));

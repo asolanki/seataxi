@@ -9,14 +9,17 @@
  *     --street 'Broadway:1600-1899' --street 'Broadway East:100-699' [--keys n1,w2] [--browser …]
  *
  * Writes <out>/<key>-day.png, <key>-night.png and <out>/shots.json (each business's sign, the
- * viewpoint chosen and how much of the sign it sees). A business already shot is skipped.
+ * viewpoint chosen and how much of the sign it sees). A business already shot is skipped. A recorded
+ * sign is aimed at where the map build drew it (the map's storefront-signs.json), else where its
+ * record puts it.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
+import { gunzipSync } from 'node:zlib';
 import { browserUrl, Cdp, sleep } from './cdp.ts';
 import { collectFootprints } from './lib/city.ts';
 import { loadOsm } from './lib/mapdata.ts';
-import { loadZones, looksOf, matchOverrides, SIGN_SIZES, type SignRecord } from './lib/storefrontkit.ts';
+import { loadZones, looksOf, matchOverrides, SIGN_SIZES, type PlacedSign, type SignRecord } from './lib/storefrontkit.ts';
 import { builtUp, collectBusinesses, frontageHosts, matchFrontages, namedStreets, streetKey } from './lib/storefronts.ts';
 
 const { values } = parseArgs({
@@ -59,7 +62,13 @@ interface Target {
   /** The storefront's centre along the wall, from the sign's wall point. */
   mid: number;
   photo: string | null;
+  /** The sign's face as the map build drew it. */
+  face?: PlacedSign['face'];
 }
+// Where the build drew each recorded sign (absent from maps built before it was written).
+const placedRes = await fetch(new URL('map/storefront-signs.json.gz', values.url));
+const placed = new Map<string, PlacedSign>();
+if (placedRes.ok) for (const p of JSON.parse(gunzipSync(Buffer.from(await placedRes.arrayBuffer())).toString()) as PlacedSign[]) placed.set(`${p.key}/${p.sign}`, p);
 const targets: Target[] = picked.map((f) => {
   const look = signLooks.get(f)!;
   const r = looks.records[f.business.key];
@@ -83,10 +92,11 @@ const targets: Target[] = picked.map((f) => {
   const out = blade ? 0.3 + width / 2 : !s || s.mount === 'awning' ? 1.4 : 0.1;
   const src = s?.src ?? r?.storefront?.src;
   const mly = src ? sourceOf.get(src)?.mapillary : undefined;
+  const face = placed.get(`${f.business.key}/${s ? (f.secondary ? 0 : look.signs.indexOf(s)) : -1}`)?.face;
   return {
     key: f.business.key, name: f.business.name, addr: `${f.business.number} ${f.business.street}`, secondary: f.secondary, share, kind,
     wx: run.ax + run.dx * t, wz: run.az + run.dz * t, nx: -run.dz, nz: run.dx, dx: run.dx, dz: run.dz,
-    out, up, width, top: up + height / 2, mid: f.t0 + share / 2 - t, photo: mly ?? null,
+    out, up, width: face ? face.w : width, top: up + height / 2, mid: f.t0 + share / 2 - t, photo: mly ?? null, face,
   };
 });
 console.log(`${targets.length} businesses`);
@@ -127,7 +137,7 @@ const PICK = `(t) => {
   const hits = [];
   const h = (x, z) => g.world.terrain.heightAt(x, z);
   const ground = h(t.wx + t.nx * 1.2, t.wz + t.nz * 1.2);
-  const S = new THREE.Vector3(t.wx + t.nx * t.out, ground + t.up, t.wz + t.nz * t.out);
+  const S = t.face ? new THREE.Vector3(t.face.x, t.face.y, t.face.z) : new THREE.Vector3(t.wx + t.nx * t.out, ground + t.up, t.wz + t.nz * t.out);
   const blade = t.kind === 'blade';
   // Points on the sign: its middle and either end (a blade: its top and bottom).
   const pts = blade
@@ -191,6 +201,7 @@ for (const t of targets) {
     g.setFreeCam([${t.wx + t.nx * 10}, h(${t.wx}, ${t.wz}) + 1.6, ${t.wz + t.nz * 10}], [${t.wx}, h(${t.wx}, ${t.wz}) + 3, ${t.wz}]); g.setTimeOfDay(0); })()`);
   await settle();
   const res = JSON.parse(await tab.eval<string>(`(${PICK})(${JSON.stringify(t)})`)) as { meshes: number; best: { score: number; clear: number; d: number; a: number; eye: [number, number, number] } | null; ground: number; sign: [number, number, number] };
+  if (t.face) t.top = t.face.y + t.face.h / 2 - res.ground;
   // No spot sees the sign: square on, 10 m out, as the sign is.
   const eye = res.best?.eye ?? [t.wx + t.nx * 10, res.ground + 1.6, t.wz + t.nz * 10];
   const [sx, sy, sz] = res.sign;
