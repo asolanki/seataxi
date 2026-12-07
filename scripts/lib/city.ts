@@ -11,15 +11,16 @@ import * as THREE from 'three';
 import { BuildingUse, RoofKind, type BuildingRecord } from './buildingdata.ts';
 import { houseRidge, roofFromPhoto, wallFromRecord } from './buildinglook.ts';
 import {
-  CELL, COLS, hash01, MeshData, mulberry32, pointInRing, ringBounds, ROWS, sampleGrid, SEABED, signedArea, wayRing, X0, Z0,
+  CELL, COLS, hash01, MeshData, mulberry32, pointInRing, project, ringBounds, ROWS, sampleGrid, SEABED, signedArea, wayRing, X0, Z0,
   type OsmData, type OsmRelation, type OsmWay, type Ring, type Tags,
 } from './mapdata.ts';
-import { ARENA, blockText, LANDMARK_CLEARINGS, LANDMARK_WAYS, MASSINGS, SPHERES, type Massing } from './landmarks.ts';
+import { ARENA, blockText, inArea, LANDMARK_CLEARINGS, LANDMARK_WAYS, MASSINGS, SPHERES, type Massing } from './landmarks.ts';
 import { downtownStructures, TOWER_WAYS, type Piece, type PieceFacade } from './downtown.ts';
 import { poiSigns } from './routes.ts';
 import { speciesOf } from './species.ts';
 import { drawFacade, type FacadeAssignment, type FacadeGround } from './facades.ts';
-import type { Road } from './streets.ts';
+import { alongStart, type Road } from './streets.ts';
+import { CELL_TREE_KEEP, OWNER } from './lattice.ts';
 
 /** Hand-built massings by the OSM way they stand in for. */
 const MASSING = new Map(MASSINGS.map((m) => [m.way, m]));
@@ -1441,8 +1442,11 @@ export function buildBuildings(
       });
     }
   }
-  amazonSpheres(mesh, parts, terrain);
-  climatePledgeArena(mesh, parts, terrain);
+  // The hand-built glass landmarks stand only in a build whose bounds hold their site; a lattice
+  // square's build elsewhere skips them. Inside the bounds a missing OSM part still throws: that
+  // is a broken fetch, not a smaller map.
+  if (inArea(...project(...SPHERES.site))) amazonSpheres(mesh, parts, terrain);
+  if (inArea(...project(...ARENA.site))) climatePledgeArena(mesh, parts, terrain);
   downtownLandmarks(mesh, outlines, parts, terrain);
   return {
     mesh,
@@ -2460,6 +2464,12 @@ const MAPPED_TREE_CLEARANCE = 14;
  */
 const MAX_TREES = 52000;
 /**
+ * A lattice square's build (lattice.ts OWNER) keeps a fixed fraction of each tree bucket (fixed,
+ * yard, canopy, general; CELL_TREE_KEEP) instead of deriving it from its own count, and draws each
+ * candidate from its own positional generator in placeTrees. Null: the core, as always.
+ */
+const TREE_KEEP: readonly number[] | null = OWNER ? CELL_TREE_KEEP : null;
+/**
  * Mapped, street and yard trees get this much of the budget; the rest belongs to the named
  * parks. Street trees in the house blocks are denser than on the arterials, and the yards pass
  * is new: Seattle's leafiest blocks (Madrona, Queen Anne, Wallingford, the U District) read by
@@ -2571,7 +2581,14 @@ export function placeTrees(
 ): Tree[] {
   const { nodes, nodeTags } = osm;
   const trees: Tree[] = [];
-  const rnd = mulberry32(424242);
+  // A lattice square's build (TREE_KEEP): each candidate draws from its own
+  // generator seeded by where it stands, so whether a tree grows no longer depends on every
+  // candidate scanned before it, and a square and its neighbour's halo plant the same trees.
+  // The core runs one stream through the whole scan, as it always has.
+  let rnd = mulberry32(424242);
+  const reseed = (a: number, b: number, salt: number) => {
+    if (TREE_KEEP) rnd = mulberry32(Math.imul(a, 73856093) ^ Math.imul(b, 19349663) ^ Math.imul(salt, 83492791));
+  };
   // A street tree in front of a shop board hides the shop's name (Madrona Arms' board sat
   // behind a maple). Keep the 4 m in front of every sign clear; the boards are the retail read.
   const signPoints = poiSigns(osm);
@@ -2655,7 +2672,10 @@ export function placeTrees(
 
   for (const road of roads) {
     if (road.bridge || road.rank < 2 || road.rank > 4 || !road.name) continue;
-    let travelled = 0;
+    // A lattice square's build counts from the way's first node and numbers stations along the whole
+    // way (alongStart); today's map starts each clipped run at 0.
+    const at = alongStart(road, 12);
+    let travelled = at.travelled;
     for (let i = 1; i < road.pts.length; i++) {
       const [ax, az] = road.pts[i - 1];
       const [bx, bz] = road.pts[i];
@@ -2668,6 +2688,7 @@ export function placeTrees(
       if (road.sidewalk === 0) continue;
       const off = road.width / 2 + Math.min(1.3, road.sidewalk * 0.4);
       for (const side of [1, -1]) {
+        reseed(road.way.id, (i + at.base) * 2 + (side > 0 ? 1 : 0), 1);
         // ~1 street tree per 60 m per side on the arterials: OSM splits a street into many short
         // ways and each run used to restart the metre count, so the old 1-in-3 dice planted a
         // tree at almost every way joint and spent the whole city canopy budget on curbs. House
@@ -2677,7 +2698,7 @@ export function placeTrees(
         const z = bz + dx * off * side + dz * along;
         const yard = land.score(x, z) >= LAND_HOUSE_SHARE;
         if (rnd() > (yard ? 0.5 : 0.22)) continue;
-        push(x, z, road.way.id * 31 + i * 2 + side, 0.06, Math.atan2(dx, dz), yard ? 1.1 : 1);
+        push(x, z, road.way.id * 31 + (i + at.base) * 2 + side, 0.06, Math.atan2(dx, dz), yard ? 1.1 : 1);
       }
     }
   }
@@ -2713,6 +2734,7 @@ export function placeTrees(
         if (c < 0 || r < 0 || c >= COLS || r >= ROWS || !pointInRing(x, z, ring)) continue;
         const k = r * COLS + c;
         const keep = (cover[k] === Cover.Paved ? 0 : cover[k] === Cover.Wooded ? 0.55 : cover[k] === Cover.Lawn ? 0.22 : 0.35) * style.scale;
+        reseed(Math.round(x * 4), Math.round(z * 4), 2);
         if (rnd() > keep || nearMapped(x, z)) continue;
         push(x, z, Math.round(x * 11 + z * 7 + 3), style.conifer, undefined, 1.15, canopy, style);
       }
@@ -2724,6 +2746,7 @@ export function placeTrees(
   for (let r = 0; r < ROWS; r += 3) {
     for (let c = 0; c < COLS; c += 3) {
       const k = r * COLS + c;
+      reseed(Math.round(X0 / CELL) + c, Math.round(Z0 / CELL) + r, 3);
       if (ground[k] !== GROUND_PARK || cover[k] !== Cover.None || rnd() > 0.3) continue;
       const x = X0 + (c + (rnd() - 0.5) * 3) * CELL;
       const z = Z0 + (r + (rnd() - 0.5) * 3) * CELL;
@@ -2743,6 +2766,7 @@ export function placeTrees(
   for (let r = 0; r < ROWS; r += YARD_STEP) {
     for (let c = 0; c < COLS; c += YARD_STEP) {
       const k = r * COLS + c;
+      reseed(Math.round(X0 / CELL) + c, Math.round(Z0 / CELL) + r, 4);
       if (ground[k] !== GROUND_LAWN || rnd() > 0.3) continue;
       const x = X0 + (c + (rnd() - 0.5) * YARD_STEP) * CELL;
       const z = Z0 + (r + (rnd() - 0.5) * YARD_STEP) * CELL;
@@ -2759,6 +2783,7 @@ export function placeTrees(
     for (let c = 0; c < COLS; c += step) {
       const k = r * COLS + c;
       const keep = cover[k] === Cover.Paved ? 0 : cover[k] === Cover.Lawn ? 0.1 : 0.62;
+      reseed(Math.round(X0 / CELL) + c, Math.round(Z0 / CELL) + r, 5);
       if (ground[k] !== GROUND_PARK || rnd() > keep) continue;
       const x = X0 + (c + (rnd() - 0.5) * step) * CELL;
       const z = Z0 + (r + (rnd() - 0.5) * step) * CELL;
@@ -2772,14 +2797,17 @@ export function placeTrees(
   // Spend the budget in priority order: mapped/street trees, the house-block yards, then the
   // targeted park canopy, then the generic scatter. A random thinning keeps the geographic
   // spread when a bucket overflows.
-  const capList = (list: Tree[], room: number): Tree[] => {
-    if (list.length <= room) return list;
-    const keep = room / list.length;
+  // TREE_KEEP replaces each budget's room/total with a fixed fraction: the whole-map total
+  // is not something one cell can know. TREE_KEEP_LOG=1 prints today's four fractions.
+  const capList = (list: Tree[], room: number, bucket: number): Tree[] => {
+    const keep = TREE_KEEP ? TREE_KEEP[bucket] : list.length <= room ? 1 : room / list.length;
+    if (process.env.TREE_KEEP_LOG) console.log(`trees keep: bucket ${bucket} ${keep.toFixed(6)} of ${list.length} (room ${room})`);
+    if (keep >= 1) return list;
     return list.filter((t) => hash01(Math.round(t.x * 31 + t.z * 17)) < keep);
   };
-  const keptFixed = capList(trees, FIXED_TREE_CAP);
-  const keptYard = capList(yards, YARD_TREE_CAP);
-  const keptCanopy = capList(canopy, Math.max(0, MAX_TREES - keptFixed.length - keptYard.length));
-  const keptGeneral = capList(general, Math.max(0, MAX_TREES - keptFixed.length - keptYard.length - keptCanopy.length));
+  const keptFixed = capList(trees, FIXED_TREE_CAP, 0);
+  const keptYard = capList(yards, YARD_TREE_CAP, 1);
+  const keptCanopy = capList(canopy, Math.max(0, MAX_TREES - keptFixed.length - keptYard.length), 2);
+  const keptGeneral = capList(general, Math.max(0, MAX_TREES - keptFixed.length - keptYard.length - keptCanopy.length), 3);
   return [...keptFixed, ...keptYard, ...keptCanopy, ...keptGeneral];
 }

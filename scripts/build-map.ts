@@ -28,17 +28,20 @@
  * Coordinates: meters, origin pinned at the original city centre, +x east, +z south, +y up (NAVD88).
  * Run: pnpm map:build (after scripts/data.sh pull; it refuses a data/cache that is not data/VERSION's snapshot)
  */
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { gzipSync } from 'node:zlib';
 import * as THREE from 'three';
 import { existsSync } from 'node:fs';
-import { assertPinnedData, CACHE_DIR, OUT_DIR } from './area.ts';
+import { pathToFileURL } from 'node:url';
+import { assertPinnedData, BUILD_CELL, CACHE_DIR, MAP_AREAS, OUT_DIR, type CellId } from './area.ts';
+import { buildPieces } from './lib/cellplan.ts';
+import { inRect, joinGraphs, joinLakes, joinRaster, readCellPiece, type Grid, type Overview } from './lib/join.ts';
 import {
-  buildTerrain, CELL, COLS, DEPTH, LAKE_LEVEL, lakeLevelRings, MeshData, pointInRing, project, rawDem, ringBounds, ringMask, ROWS, sampleGrid, SEABED, waterHoles, WIDTH, wayRing, X0, X1, Z0, Z1, loadOsm,
-  type Ring,
+  buildTerrain, CELL, COLS, DEPTH, LAKE_LEVEL, MeshData, pointInRing, project, rawDem, ringBounds, ringMask, ROWS, sampleGrid, SEABED, signedArea, UPLAND_LAKE_DEPTH, uplandLakes, waterHoles, waterLevelRings, WIDTH, wayRing, X0, X1, Z0, Z1, loadOsm,
+  type Ring, type UplandLake,
 } from './lib/mapdata.ts';
 import { BUILDINGS_FILE, BuildingIndex, decodeBuildings, ringCentroid } from './lib/buildingdata.ts';
-import { buildCoreFreewayBarriers, buildEdgeBarricades, buildRoads, buildStreetMesh, carveRoads, closeSidewalks, exportStreets, freewayRoads, groundBridges, moveRoadbeds, parkRings, placeFurniture, roadRoughness, SegmentIndex, sinkCoveredFreeway, spanCovers, surfaceOf, type Road } from './lib/streets.ts';
+import { buildCoreFreewayBarriers, buildEdgeBarricades, buildRoads, buildStreetMesh, carveRoads, closeSidewalks, exportStreets, freewayRoads, groundBridges, metroDecks, moveRoadbeds, parkRings, placeFurniture, roadRoughness, SegmentIndex, sinkCoveredFreeway, spanCovers, surfaceOf, type Road } from './lib/streets.ts';
 import { buildPassages, buildPiers, buildPortals, buildTrusses, buildTubes, raiseLids } from './lib/structures.ts';
 import { buildBuildings, collectFootprints, footprintRaster, NEIGHBORHOODS, placeTrees, residentialLand, SHOPFRONT_AREA, StreetPoints, type ResidentialLand } from './lib/city.ts';
 import { loadFacades, splitOutlines } from './lib/facades.ts';
@@ -56,7 +59,7 @@ import { buildVectorChunks, type VectorField, type VectorMapInput } from './lib/
 import { buildSignAtlas, type SignAtlas } from './lib/signatlas.ts';
 import { buildGlyphAtlas } from './lib/glyphatlas.ts';
 import { drawStorefronts, loadZones, lookCredit, matchOverrides, packRuns, pageArt, wallColoursOf, type ArtPage, type LetterRun, type PlacedSign } from './lib/storefrontkit.ts';
-import { builtUp, collectBusinesses, frontageHosts, matchFrontages, namedStreets, packNamedStreets } from './lib/storefronts.ts';
+import { builtUp, collectBusinesses, frontageHosts, matchFrontages, namedStreets, packNamedStreets, unpackNamedStreets } from './lib/storefronts.ts';
 import { placeSitters } from './lib/sitters.ts';
 import { buildStadiums, onStadiumSite, type StadiumBuild } from './lib/stadiums.ts';
 import { meshEncoderReady, packMeshLayer, type SectionSink } from './lib/meshpack.ts';
@@ -65,10 +68,10 @@ import { buildCollision, COLLISION_BUILDING, COLLISION_GROUND, COLLISION_ROAD, C
 import { auditGrades } from './lib/grades.ts';
 import type { SignData, StreetNetwork } from './lib/streets.ts';
 import type { Tree } from './lib/city.ts';
-import { BinWriter, container, MAP_BUILD, packBits, packDeltas, stamped, type Section } from './lib/binpack.ts';
+import { BinWriter, container, MAP_BUILD, packBits, packDeltas, restamped, stamped, type Section } from './lib/binpack.ts';
 import { packLakes } from './lib/districts.ts';
 import { packOverview, writeDistricts } from './lib/mapindex.ts';
-import { cellOf, METRO_X0, METRO_Z0 } from './lib/lattice.ts';
+import { cellOf, cellSpawn, JOINED_HEIGHT_RANGE, METRO_X0, METRO_Z0, OPEN_EDGES, OWNER, owns } from './lib/lattice.ts';
 import { DISTRICT_SIZE, RESIDENT_RADIUS, STREAM_TILE } from '../src/streamconfig.ts';
 import { seatRegionI90 } from './lib/i90cut.ts';
 import { bakeScenery, packScenery, type SceneryCell, type SceneryTileView } from './lib/scenery.ts';
@@ -153,6 +156,41 @@ function classifyGround(parks: Ring[], terrain: Float32Array, lid: Uint8Array, l
     }
   }
   return cls;
+}
+
+const UPLAND_WATER = new THREE.Color('#3f7d86');
+/** Longest edge (m) of a water-sheet triangle: stream tiles take a triangle by its centroid. */
+const SHEET_EDGE = 64;
+
+/**
+ * An upland lake's water (mapdata.ts uplandLakes): its shoreline and islands triangulated flat at
+ * the lake's level, long triangles halved until they fit SHEET_EDGE so each stays in the tiles
+ * around it, in the street-marks layer (no collider, no shadow).
+ */
+function waterSheet(mesh: MeshData, lake: UplandLake) {
+  const contour = (signedArea(lake.ring) < 0 ? lake.ring : lake.ring.slice().reverse()).map(([x, z]) => new THREE.Vector2(x, z));
+  const holes = lake.holes.map((h) => h.map(([x, z]) => new THREE.Vector2(x, z)));
+  const emit = (a: THREE.Vector2, b: THREE.Vector2, c: THREE.Vector2) => {
+    const ab = a.distanceTo(b);
+    const bc = b.distanceTo(c);
+    const ca = c.distanceTo(a);
+    const longest = Math.max(ab, bc, ca);
+    if (longest > SHEET_EDGE) {
+      // Halve the longest edge: the two halves share the midpoint, so the sheet stays watertight.
+      if (longest === ab) { const m = a.clone().lerp(b, 0.5); emit(a, m, c); emit(m, b, c); }
+      else if (longest === bc) { const m = b.clone().lerp(c, 0.5); emit(a, b, m); emit(a, m, c); }
+      else { const m = c.clone().lerp(a, 0.5); emit(a, b, m); emit(m, b, c); }
+      return;
+    }
+    const v = [a, b, c].map((p) => mesh.vert(p.x, lake.level, p.y, UPLAND_WATER));
+    // Facing up: a second, flipped copy z-fights it and the marks material is two-sided anyway.
+    const up = (b.y - a.y) * (c.x - a.x) - (b.x - a.x) * (c.y - a.y) > 0;
+    mesh.tri(v[0], up ? v[1] : v[2], up ? v[2] : v[1]);
+  };
+  // triangulateShape drops a closing point that repeats the first, so index the rings after it.
+  const tris = THREE.ShapeUtils.triangulateShape(contour, holes);
+  const points = [contour, ...holes].flat();
+  for (const [a, b, c] of tris) emit(points[a], points[b], points[c]);
 }
 
 /** Mark every 2 m cell whose centre lies inside a water ring: trunks never stand in a pond. */
@@ -854,28 +892,49 @@ function packTile(
   return { payload: stamped(container(header, writer)), collisionBytes, letterBytes };
 }
 
+/** Lattice squares built at once beside the core's own build (each about 1.3 GB at peak, the core 3 GB). */
+const PIECE_JOBS = 1;
+
 async function main() {
   assertPinnedData();
   const t0 = performance.now();
+  // A joined map (scripts/area.ts MAP_AREAS lists lattice squares): their pieces build in their own
+  // processes beside the core's (scripts/lib/cellplan.ts, cached by their inputs) and join with it
+  // in the output section.
+  if (!BUILD_CELL && MAP_AREAS[0] !== 'core') throw new Error(`scripts/area.ts MAP_AREAS must start with the core (got ${MAP_AREAS.join(', ')})`);
+  const piecesReady = BUILD_CELL ? Promise.resolve([]) : buildPieces(MAP_AREAS.filter((a): a is CellId => a !== 'core'), PIECE_JOBS);
+  // Awaited in the output section; a failing piece must not surface first as an unhandled rejection.
+  piecesReady.catch(() => {});
   const osm = await loadOsm();
   const terrain = await buildTerrain();
   console.log(`terrain: ${COLS}x${ROWS} @ ${CELL} m (${WIDTH.toFixed(0)} x ${DEPTH.toFixed(0)} m) in ${((performance.now() - t0) / 1000).toFixed(1)}s`);
 
   // Lake Union and the Ship Canal are hydro-flattened in 3DEP at ~5 m, so without this they read
   // as land. Drop their cells to the bay floor and give the runtime the polygons; it raises a
-  // second water surface over them at LAKE_LEVEL.
-  const lakes = lakeLevelRings(osm, terrain);
+  // second water surface over them at LAKE_LEVEL. The tidal Duwamish, flattened at ~1.6 m, is the
+  // sea's: its cells drop to the bed too, under the bay's own surface.
+  const { lakes, tidal } = waterLevelRings(osm, terrain);
   const lakeCells = ringMask(lakes);
+  const tidalCells = ringMask(tidal);
   // Islands and marsh inside a lake are inner rings of its multipolygon: their terrain stays, and
   // the lake plane covers only the part of them that really lies below the surface.
   const lakeHoles = ringMask(waterHoles(osm));
   let lakeArea = 0;
+  let tidalArea = 0;
   for (let k = 0; k < terrain.length; k++) {
-    if (!lakeCells[k] || lakeHoles[k]) continue;
+    if (lakeHoles[k] || !(lakeCells[k] || tidalCells[k])) continue;
     terrain[k] = SEABED;
-    lakeArea++;
+    if (lakeCells[k]) lakeArea++;
+    else tidalArea++;
   }
   console.log(`lakes: ${lakes.length} lake-level polygons, ${lakeArea} cells dropped to the lake bed`);
+  if (tidal.length) console.log(`tidal water: ${tidal.length} polygons at sea level, ${tidalArea} cells dropped to the sea bed`);
+  // Lakes above lake level (Green Lake) are hydro-flattened at their own surface, well above the
+  // runtime's lake plane: each gets a water sheet at its level (waterSheet, with the markings) and
+  // the terrain under it drops UPLAND_LAKE_DEPTH, so the sheet never fights the flat DEM.
+  const upland = uplandLakes(osm, terrain);
+  for (const lake of upland) for (const k of lake.cells) terrain[k] = Math.min(terrain[k], lake.level - UPLAND_LAKE_DEPTH);
+  if (upland.length) console.log(`upland lakes: ${upland.map((l) => `${l.name || 'unnamed'} at ${l.level.toFixed(2)} m over ${l.cells.length} cells`).join(', ')}`);
 
   const byId = new Map(osm.ways.map((w) => [w.id, w]));
   const parks = parkRings(osm.ways, osm.relations, byId, osm.nodes);
@@ -894,8 +953,18 @@ async function main() {
   const streetField = carveRoads(terrain, roads, lids.locked, lids.tubes);
   console.log(`street surface roughness: natural ${rough} → carved ${roadRoughness(roads, terrain)}`);
   console.log(`roads: ${roads.length} ways (${roads.filter((r) => r.bridge).length} bridges, ${grounded} OSM bridges on the ground, ${coverSpans} street spans over covered freeway), ${parks.length} parks`);
+  // A long-structure solve (CellPlan.solve) wants its structures' solved decks only.
+  if (BUILD_CELL?.solve) {
+    const ways = new Set(BUILD_CELL.solve.ways);
+    const decks = metroDecks(roads, ways);
+    await mkdir(OUT_DIR, { recursive: true });
+    await writeFile(new URL('decks.json', OUT_DIR), JSON.stringify(decks));
+    console.log(`metro decks: ${Object.keys(decks).length} of ${ways.size} ways solved (${Object.values(decks).filter((d) => d === 'ground').length} grounded)`);
+    return;
+  }
 
   const marks = new MeshData();
+  for (const lake of upland) waterSheet(marks, lake);
   const decks = new MeshData();
   // I-5 and its ramps: the walls and markings that must continue the region's at E Roanoke.
   const freeways = freewayRoads(roads);
@@ -908,8 +977,10 @@ async function main() {
       `core freeway lane audit: ${Object.entries(barrierAudit.counts).map(([k, v]) => `${k} ${v}`).join(', ') || 'clear'} ` +
       `(${barrierAudit.left} live-lane barrier triangles)${barrierAudit.samples.length ? ` — ${barrierAudit.samples.join(' | ')}` : ''}`,
   );
-  // Where no region continues past the map (north and west today), roads end at a barricade.
-  console.log(`map-edge barricades: ${buildEdgeBarricades(roads, decks)}`);
+  // Where no region continues past the map (north and west today), roads end at a barricade; in a
+  // lattice square's build, where they cross a side of the square with no map beyond it (CellPlan.edges).
+  const edgeBarricades = buildEdgeBarricades(roads, decks);
+  console.log(`map-edge barricades: ${edgeBarricades.ends}${OPEN_EDGES.length ? `, ${edgeBarricades.sides} where roads cross the cell's open sides` : ''}`);
   const streetIndex = new SegmentIndex();
   for (const r of roads) streetIndex.add(r);
   const portalCount = buildPortals(lids.portals, terrain, decks);
@@ -931,7 +1002,7 @@ async function main() {
   // pool curb across it would be both invisible and wrong.
   const poolRings: PoolRing[] = osm.ways
     .filter((w) => w.tags.natural === 'water' && w.tags.water !== 'canal' && w.tags.waterway !== 'canal'
-      && w.nodes[0] === w.nodes[w.nodes.length - 1])
+      && w.nodes[0] === w.nodes[w.nodes.length - 1] && !upland.some((l) => l.way === w.id))
     .map((w) => ({
       ring: w.nodes.slice(0, -1).map((id) => osm.nodes.get(id)).filter((p): p is [number, number] => !!p),
       reservoir: w.id === RESERVOIR_WAY,
@@ -989,8 +1060,9 @@ async function main() {
   const land = residentialLand(osm, outlines);
   // Measured heights, roof shapes and colours (MAP_FETCH=buildings pnpm map:fetch), keyed by the
   // footprint's centroid; without the file every building keeps its tags and estimates.
-  const measuredFile = new URL(BUILDINGS_FILE, CACHE_DIR);
-  const measured = existsSync(measuredFile) ? new BuildingIndex(decodeBuildings(await readFile(measuredFile)).records, project) : null;
+  // A lattice square reads its own (CellPlan.buildings, data/cache/areas/buildings/<id>.bin).
+  const measuredFile = BUILD_CELL ? (BUILD_CELL.buildings ? pathToFileURL(BUILD_CELL.buildings) : null) : new URL(BUILDINGS_FILE, CACHE_DIR);
+  const measured = measuredFile && existsSync(measuredFile) ? new BuildingIndex(decodeBuildings(await readFile(measuredFile)).records, project) : null;
   let matched = 0;
   if (measured) {
     for (const f of outlines) {
@@ -1062,7 +1134,8 @@ async function main() {
   const houseboats = buildHouseboats(floating, marks);
   if (floating.length) console.log(`floating homes: ${houseboats} structures at the lake surface (${floating.filter((f) => !!f.tags.building).length} houseboats)`);
 
-  const pike = pikeCorner(roads, osm.nodes);
+  // A lattice square's build (lattice.ts OWNER) has no Pike Place corner; it spawns in its own square.
+  const pike = OWNER ? null : pikeCorner(roads, osm.nodes);
   const monorailLines = osm.ways
     .filter((w) => w.tags.railway === 'monorail')
     .map((w) => w.nodes.map((id) => osm.nodes.get(id)).filter((p): p is [number, number] => !!p));
@@ -1120,9 +1193,10 @@ async function main() {
   }
   // The highway region outside AREA: roads, bridges, the tunnel, the lakes and their ground.
   // Built before the far field so far buildings inside REGION can stand on the region ground.
-  const regionReady = existsSync(new URL('region-osm.json', CACHE_DIR)) && existsSync(new URL('region-dem.json', CACHE_DIR));
+  // A lattice square's build skips both: they are passes over the core's map edge, not square work.
+  const regionReady = !OWNER && existsSync(new URL('region-osm.json', CACHE_DIR)) && existsSync(new URL('region-dem.json', CACHE_DIR));
   const region: RegionBuild | null = regionReady ? await buildRegion(terrain, roads, lakes, ground) : null;
-  console.log(region ? region.summary : 'region: SKIPPED, its data is not fetched (MAP_FETCH=region pnpm map:fetch)');
+  console.log(region ? region.summary : OWNER ? 'region: skipped (lattice square)' : 'region: SKIPPED, its data is not fetched (MAP_FETCH=region pnpm map:fetch)');
   // Lumen Field and T-Mobile Park stand in the core now, on its terrain and beside its streets,
   // but stay one deferred region layer: they draw to 8 km like the far masses around them, where
   // core tiles only draw near the taxi. The core building pass skipped the OSM blocks on their sites.
@@ -1133,9 +1207,9 @@ async function main() {
   const i90 = region ? seatRegionI90(terrain, region.roads, roads) : null;
   for (const line of i90?.lines ?? []) console.log(line);
   // Low-detail land and building masses around the playable map, so no direction shows open sea.
-  const farReady = FAR_CACHE_FILES.every((f) => existsSync(new URL(f, CACHE_DIR)));
+  const farReady = !OWNER && FAR_CACHE_FILES.every((f) => existsSync(new URL(f, CACHE_DIR)));
   const far = farReady ? await buildFarField(terrain, ground, region ?? undefined, measured ?? undefined) : null;
-  console.log(far ? far.summary : 'far field: SKIPPED, its data is not fetched (MAP_FETCH=far pnpm map:fetch)');
+  console.log(far ? far.summary : OWNER ? 'far field: skipped (lattice square)' : 'far field: SKIPPED, its data is not fetched (MAP_FETCH=far pnpm map:fetch)');
   const occupied = footprintRaster([...outlines, ...parts], true);
   for (const { ring } of poolRings) blockRing(occupied, ring);
   if (i90) for (let k = 0; k < occupied.length; k++) occupied[k] |= i90.ribbon[k];
@@ -1199,6 +1273,12 @@ async function main() {
     if (h < y0) y0 = h;
     if (h > y1) y1 = h;
   }
+  // The pieces of a joined map (the lattice squares, and the core beside them) share one fixed
+  // scale (lattice.ts JOINED_HEIGHT_RANGE) so their tiles decode together.
+  if (BUILD_CELL || MAP_AREAS.length > 1) {
+    if (y0 < JOINED_HEIGHT_RANGE.y0 || y1 > JOINED_HEIGHT_RANGE.y1) throw new Error(`terrain ${y0.toFixed(1)}..${y1.toFixed(1)} m is outside JOINED_HEIGHT_RANGE`);
+    ({ y0, y1 } = JOINED_HEIGHT_RANGE);
+  }
   const yScale = y1 > y0 ? (y1 - y0) / 65535 : 1;
   const heights = new Uint16Array(terrain.length);
   for (let i = 0; i < terrain.length; i++) heights[i] = Math.round((terrain[i] - y0) / yScale);
@@ -1234,7 +1314,38 @@ async function main() {
       shore[r * SCOLS + c] = v < 0 ? 0 : v > 255 ? 255 : v;
     }
   }
-  const { coarseBytes } = packOverview(core, { coarse, ground: coarseGround, shore });
+  // A joined map: the lattice squares' pieces, and the overview rasters over the 2 m grid that
+  // holds them all and the core, each sample from the piece that owns its point.
+  const cellPieces = await Promise.all((await piecesReady).map((p) => readCellPiece(p.id, p.dir, p.owner)));
+  const cellAt = (x: number, z: number) => cellPieces.find((p) => inRect(p.owner, x, z));
+  const coreOverview: Overview = {
+    grid: { cols: COLS, rows: ROWS, cell: CELL, x0: X0, z0: Z0 },
+    coarse: { cols: CCOLS, rows: CROWS, values: coarse },
+    ground: { cols: GCOLS, rows: GROWS, values: coarseGround },
+    shore: { cols: SCOLS, rows: SROWS, values: shore },
+  };
+  let overview = coreOverview;
+  if (cellPieces.length) {
+    for (const p of cellPieces) {
+      if ((p.join.grid.x0 - X0) % COARSE_CELL || (p.join.grid.z0 - Z0) % COARSE_CELL) throw new Error(`${p.id}: grid origin off the core's ${COARSE_CELL} m overview lattice (lattice.ts GRID_LATTICE)`);
+      if (p.meta.terrain.y0 !== y0 || p.meta.terrain.yScale !== yScale) throw new Error(`${p.id}: height quantization differs from the core's (lattice.ts JOINED_HEIGHT_RANGE)`);
+    }
+    const grids = [coreOverview.grid, ...cellPieces.map((p) => p.join.grid)];
+    const gx0 = Math.min(...grids.map((g) => g.x0));
+    const gz0 = Math.min(...grids.map((g) => g.z0));
+    const gx1 = Math.max(...grids.map((g) => g.x0 + (g.cols - 1) * CELL));
+    const gz1 = Math.max(...grids.map((g) => g.z0 + (g.rows - 1) * CELL));
+    const joined: Grid = { cols: (gx1 - gx0) / CELL + 1, rows: (gz1 - gz0) / CELL + 1, cell: CELL, x0: gx0, z0: gz0 };
+    const source = (x: number, z: number) => cellAt(x, z) ?? { overview: coreOverview };
+    overview = {
+      grid: joined,
+      coarse: joinRaster(joined, COARSE_CELL, 2, source, (o) => o.coarse, (n) => new Uint16Array(n)),
+      ground: joinRaster(joined, GROUND_CELL, 1, source, (o) => o.ground, (n) => new Uint8Array(n)),
+      shore: joinRaster(joined, SHORE_CELL, 1, source, (o) => o.shore, (n) => new Uint8Array(n)),
+    };
+    console.log(`areas: ${cellPieces.map((p) => p.id).join(' ')} joined with the core on a ${joined.cols}x${joined.rows} grid from ${gx0},${gz0}`);
+  }
+  const { coarseBytes } = packOverview(core, { coarse: overview.coarse.values, ground: overview.ground.values, shore: overview.shore.values });
   // Building footprints ride in each stream tile (the encampments); the maps draw the vector chunks.
   // ---------- deferred far field: own file, fetched after the first frame ----------
   // Both deferred files are draw units of meshopt-encoded streams (scripts/lib/meshpack.ts).
@@ -1300,7 +1411,9 @@ async function main() {
   const corePieces = new Map(coreCollision.pieces.map((piece) => [piece.key, piece]));
 
 
-  const spawn = spawnPoint(roads, pike);
+  const spawn = pike
+    ? spawnPoint(roads, pike)
+    : cellSpawn(OWNER!, roads.filter((r) => r.rank >= 1 && !r.bridge && r.way.tags.highway !== 'pedestrian').map((r) => r.pts));
   // The region's roads are not in `roads` (they are built and packed separately); the route graph
   // reads them so the freeways, ramps and exit stubs join the city at the 11 joinCore ends.
   const routes = buildRoutes(roads, osm, spawn, region?.roads ?? []);
@@ -1322,9 +1435,11 @@ async function main() {
   }
 
   // Sidewalks on a freeway's shoulder, at a jersey wall or deck edge, or on water: nobody walks them.
+  // Lake-level and tidal water stand on their dropped beds; an upland lake's bed sits under its own level.
   const lakeBounds = lakes.map((ring) => ({ ring, ...ringBounds(ring) }));
   const walks = closeSidewalks(roads, terrain, freeways, (x, z, h) => h < MAP_WATER_LEVEL
-    || (h < LAKE_LEVEL && lakeBounds.some((l) => x >= l.minX && x <= l.maxX && z >= l.minZ && z <= l.maxZ && pointInRing(x, z, l.ring))));
+    || (h < LAKE_LEVEL && lakeBounds.some((l) => x >= l.minX && x <= l.maxX && z >= l.minZ && z <= l.maxZ && pointInRing(x, z, l.ring)))
+    || upland.some((l) => h < l.level && pointInRing(x, z, l.ring)));
   console.log(
     `sidewalks: ${walks.closed} of ${walks.sides} street sides lose a stretch (${Math.round(walks.length)} m: freeway ${walks.by.freeway}, deck ${walks.by.deck}, water ${walks.by.water} sides)` +
       `${walks.where.length ? ` — ${walks.where.slice(0, 8).join(' | ')}` : ''}`,
@@ -1332,19 +1447,82 @@ async function main() {
   if (process.env.SIDEWALK_AUDIT) for (const line of walks.where) console.log(`closed sidewalk: ${line}`);
 
   // ---------- districts: the street network and the route graph, cut into 2 km cells ----------
-  const streets = region ? mergeStreets(exportStreets(roads), region.streets) : exportStreets(roads);
-  const districts = await writeDistricts(new URL('districts/', OUT_DIR), core, routes.graph, routes.places, { streets, signals, terrain: { cols: COLS, rows: ROWS, cell: CELL, x0: X0, z0: Z0 } });
+  // A lattice square's build exports only the streets it owns (by their first point; lattice.ts
+  // `owns`, always true for the core); the joined map's build joins the pieces' graphs and redoes this.
+  const ownStreets = exportStreets(roads.filter((r) => !r.pts.length || owns(r.pts[0][0], r.pts[0][1])));
+  const coreStreets = region ? mergeStreets(ownStreets, region.streets) : ownStreets;
+  // A joined map's streets, signal poles and route graph: each piece's own, the core's outside the
+  // squares (a street by its first point), the graphs joined across the piece lines (join.ts).
+  let streets = coreStreets;
+  let mapSignals: { x: number; z: number }[] = signals;
+  let graph = routes.graph;
+  let places = routes.places;
+  if (cellPieces.length) {
+    const coreOwns = (x: number, z: number) => !cellAt(x, z);
+    const names = [...coreStreets.names];
+    const roadsOut = coreStreets.roads.filter((r) => !r.p.length || coreOwns(r.p[0], r.p[1]));
+    mapSignals = signals.filter((p) => coreOwns(p.x, p.z));
+    for (const p of cellPieces) {
+      const offset = names.length;
+      names.push(...p.join.streets.names);
+      for (const r of p.join.streets.roads) if (!r.p.length || inRect(p.owner, r.p[0], r.p[1])) roadsOut.push(r.n < 0 ? r : { ...r, n: r.n + offset });
+      for (const [x, z] of p.join.signals) if (inRect(p.owner, x, z)) mapSignals.push({ x, z });
+    }
+    streets = { names, roads: roadsOut };
+    const joined = joinGraphs([
+      { owns: coreOwns, graph: routes.graph, places: routes.places },
+      ...cellPieces.map((p) => ({ owns: (x: number, z: number) => inRect(p.owner, x, z), graph: p.join.graph, places: p.join.places })),
+    ], spawn);
+    ({ graph, places } = joined);
+    const a = joined.audit;
+    console.log(
+      `areas: route graph ${a.kept}/${a.nodes} nodes reachable, ${a.edges} edges (${a.crossing} cross a piece line, ${a.snapped} landed by position, ` +
+        `${a.unresolved.length} unresolved${a.unresolved.length ? ` at ${a.unresolved.slice(0, 8).join(' ')}` : ''}); ${places.length} places (${a.movedPlaces} moved onto the joined graph, ${a.lostPlaces} lost)`,
+    );
+  }
+  const grids = [coreOverview.grid, ...cellPieces.map((p) => ({ cols: (p.owner.x1 - p.owner.x0) / CELL + 1, rows: (p.owner.z1 - p.owner.z0) / CELL + 1, cell: CELL, x0: p.owner.x0, z0: p.owner.z0 }))];
+  const districts = await writeDistricts(new URL('districts/', OUT_DIR), core, graph, places, { streets, signals: mapSignals, grids });
   console.log(districts.summary);
   const districtList = districts.meta.list;
+  // A lattice square's build also writes what the join needs to redo the split and the overview
+  // over the joined map: the pre-split graph, places, streets and signal poles, and the overview
+  // rasters on this build's grid.
+  if (BUILD_CELL) {
+    const join = new BinWriter();
+    const header = {
+      grid: { x0: X0, z0: Z0, cols: COLS, rows: ROWS, cell: CELL },
+      coarse: { cols: CCOLS, rows: CROWS, view: join.add('coarse', coarse) },
+      ground: { cols: GCOLS, rows: GROWS, view: join.add('ground', coarseGround) },
+      shore: { cols: SCOLS, rows: SROWS, view: join.add('shore', shore) },
+      graph: routes.graph,
+      places: routes.places,
+      streets,
+      signals: signals.map((s) => [Math.round(s.x * 100) / 100, Math.round(s.z * 100) / 100]),
+      lakes: [...lakes, ...(region?.lakes ?? [])],
+    };
+    await mkdir(OUT_DIR, { recursive: true });
+    await writeFile(new URL('join.bin', OUT_DIR), container(header, join));
+  }
 
   // The scenery, placed once here: each 300 m prop cell rides in the stream tile that holds its
-  // centre. Posts are Float32 x, y, z, yaw, as the runtime's tables carried them (`+ 0` turns -0
-  // into 0, as the JSON the page used to read did).
-  const posts = (list: { x: number; y: number; z: number; r: number }[]) => Float32Array.from(list.flatMap((p) => [p.x + 0, p.y + 0, p.z + 0, p.r + 0]));
-  const scenery = bakeScenery(trees, { lamps: posts(lamps), signals: posts(signals), hydrants: posts(hydrants), bins: posts(bins) }, parkProps, STREAM_TILE);
+  // centre. A lattice square's build places only what stands in its own square, and a prop cell
+  // the square cuts rides in an owned tile (bakeScenery's `owner`); its neighbour places the rest.
+  // Posts are Float32 x, y, z, yaw, as the runtime's tables carried them (`+ 0` turns -0 into 0,
+  // as the JSON the page used to read did).
+  const posts = (list: { x: number; y: number; z: number; r: number }[]) =>
+    Float32Array.from(list.filter((p) => owns(p.x, p.z)).flatMap((p) => [p.x + 0, p.y + 0, p.z + 0, p.r + 0]));
+  const ownParkProps: number[] = [];
+  for (let k = 0; k + 5 < parkProps.length; k += 6) if (owns(parkProps[k + 1], parkProps[k + 3])) ownParkProps.push(...parkProps.slice(k, k + 6));
+  const scenery = bakeScenery(
+    trees.filter((t) => owns(t.x, t.z)),
+    { lamps: posts(lamps), signals: posts(signals), hydrants: posts(hydrants), bins: posts(bins) },
+    ownParkProps,
+    STREAM_TILE,
+    OWNER,
+  );
   // The encampments, in every sweep state, on the streets this build exports.
   const encampments = placeEncampments({
-    streets,
+    streets: coreStreets,
     footprints: footprintCells,
     terrain: { cols: COLS, rows: ROWS, cell: CELL, x0: X0, z0: Z0 },
     // Bilinear on the quantized 2 m grid, as a resident stream tile answers heightAt.
@@ -1413,7 +1591,9 @@ async function main() {
   }
   for (const key of corePieces.keys()) cells.add(key);
   for (const key of [...tileRuns.keys(), ...artPages.keys(), ...scenery.keys()]) cells.add(key);
-  const cellsSorted = [...cells].map((key) => key.split(',').map(Number)).sort((a, b) => a[1] - b[1] || a[0] - b[0]);
+  // A lattice square's build writes only its own 4x4 tiles (props included: each stands in its tile);
+  // the halo's tiles belong to its neighbours.
+  const cellsSorted = [...cells].map((key) => key.split(',').map(Number)).filter(([i, j]) => owns(i * STREAM_TILE, j * STREAM_TILE)).sort((a, b) => a[1] - b[1] || a[0] - b[0]);
   const tileList: { id: string; x: number; z: number; bytes: number; terrain?: { x: number; z: number; cols: number; rows: number } }[] = [];
   let tileGzTotal = 0;
   let tileTerrainRaw = 0;
@@ -1428,6 +1608,8 @@ async function main() {
   const water = waterTable(terrain, [{ level: MAP_WATER_LEVEL, rings: [] }, { level: LAKE_LEVEL, rings: allLakes }]);
   console.log(`water table: ${water.cells.reduce((n, v) => n + (v ? 1 : 0), 0)} wet 2 m cells at ${water.levels.join(', ')} m`);
   for (const [i, j] of cellsSorted) {
+    // A joined map's lattice squares bring their own tiles (below).
+    if (cellAt((i + 0.5) * STREAM_TILE, (j + 0.5) * STREAM_TILE)) continue;
     const id = `x${i}z${j}`;
     const runs = tileRuns.get(`${i},${j}`);
     const art = artPages.get(`${i},${j}`);
@@ -1455,31 +1637,68 @@ async function main() {
     tileList.push({ id, x: i * STREAM_TILE, z: j * STREAM_TILE, bytes: gz.length, ...(terrain ? { terrain } : {}) });
     tileGzTotal += gz.length;
   }
+  // The squares' tiles, from their pieces (each wrote only the tiles in its square), as this build's.
+  for (const p of cellPieces) {
+    for (const t of p.meta.tiles.list) {
+      const payload = restamped(await readFile(new URL(`tiles/${t.id}.bin`, p.dir)));
+      const gz = gzipSync(payload, { level: 9 });
+      await writeFile(new URL(`${t.id}.bin`, tileDir), payload);
+      await writeFile(new URL(`${t.id}.bin.gz`, tileDir), gz);
+      tileList.push({ ...t, bytes: gz.length });
+      tileGzTotal += gz.length;
+    }
+  }
+  if (cellPieces.length) tileList.sort((a, b) => a.z - b.z || a.x - b.x);
   console.log(`tile LOD within ${TILE_LOD_ERROR} m: ${[...tileLodTriangles].map(([name, t]) => `${name} keeps ${Math.round((100 * t.lod) / t.full)}% of ${(t.full / 1000).toFixed(0)}k triangles`).join(', ')}`);
   console.log(`storefront lettering in tiles: ${(letterRaw / 1024).toFixed(0)} KB raw, ${(letterGz / 1024).toFixed(0)} KB gzip; art pages ${(artGz / 1024).toFixed(0)} KB gzip; ${letterTiles.join('; ')}`);
 
   // Lake Union and Portage Bay from the core, then Lake Washington, the ship canal and the cut,
   // packed into map.bin as integers.
-  const lakeRings = packLakes(allLakes, core);
+  const lakeRings = packLakes(cellPieces.length ? joinLakes([allLakes, ...cellPieces.map((p) => p.join.lakes)]) : allLakes, core);
   const coreBytes = stamped(core.buffer());
   const farBytes = stamped(farBin.buffer());
   const regionBytes = stamped(regionBin.buffer());
   // The region's sparse props and collider boxes ride with region.bin, fetched after the first frame.
   const regionExtra = region ? { build: MAP_BUILD, signs: region.signs, lamps: region.lamps, blocks: far ? farBlocksClearOfRoads(far.blocks, region.roads) : [] } : null;
   // The minimap's and full map's vector data, in 2 km chunks fetched as the views need them.
-  const vector = buildVectorChunks(vectorInput(terrain, ground, footprintCells, region, streets), { size: DISTRICT_SIZE, x0: METRO_X0, z0: METRO_Z0 });
+  const vector = buildVectorChunks(vectorInput(terrain, ground, footprintCells, region, coreStreets), { size: DISTRICT_SIZE, x0: METRO_X0, z0: METRO_Z0 });
+  // A joined map's vector chunks and sign atlases (both on the district lattice): the core's outside
+  // the squares, each square's own from its piece (which also drew the chunks its halo reaches), as this build's.
+  const squareOf = (i: number, j: number) => cellAt(METRO_X0 + (i + 0.5) * DISTRICT_SIZE, METRO_Z0 + (j + 0.5) * DISTRICT_SIZE);
+  const vectorChunks = cellPieces.length ? vector.chunks.filter((c) => !squareOf(c.i, c.j)) : vector.chunks;
+  const atlasFiles = [...signAtlases].map(([id, a]) => ({ id, bytes: a.bytes, gzip: a.gzip }));
+  if (cellPieces.length) {
+    const own = (p: (typeof cellPieces)[number], i: number, j: number) => squareOf(i, j) === p;
+    for (let k = atlasFiles.length - 1; k >= 0; k--) {
+      const [i, j] = atlasFiles[k].id.slice(1).split('_').map(Number);
+      if (squareOf(i, j)) atlasFiles.splice(k, 1);
+    }
+    for (const p of cellPieces) {
+      for (const c of p.meta.vector.list) {
+        if (!own(p, c.i, c.j)) continue;
+        const bytes = restamped(await readFile(new URL(`vector/${c.id}.bin`, p.dir)));
+        vectorChunks.push({ id: c.id, i: c.i, j: c.j, bytes, gzip: gzipSync(bytes, { level: 9 }) });
+      }
+      for (const f of await readdir(new URL('signs/', p.dir))) {
+        const m = /^d(\d+)_(\d+)\.bin$/.exec(f);
+        if (!m || !own(p, Number(m[1]), Number(m[2]))) continue;
+        const bytes = restamped(await readFile(new URL(`signs/${f}`, p.dir)));
+        atlasFiles.push({ id: f.slice(0, -4), bytes, gzip: gzipSync(bytes, { level: 9 }) });
+      }
+    }
+  }
   const meta = {
     // Every file this build writes ends in this id (src/binview.ts stampOf); the page refuses to mix builds.
     build: MAP_BUILD,
-    terrain: { cols: COLS, rows: ROWS, cell: CELL, x0: X0, z0: Z0, y0, yScale },
+    terrain: { ...overview.grid, y0, yScale },
     // The whole-map overview grids in map.bin, all on world axes: coarse heights for unloaded
     // tiles and the height fallback, ground class for their colours, shore heights for the water
     // away from the taxi. Each grid's samples sit at x0 + c * cell.
     // Coarse heights are `y0 + q * yScale` on a COARSE_STEP-times coarser step than the 2 m grid.
-    coarse: { cols: CCOLS, rows: CROWS, cell: COARSE_CELL, x0: X0, z0: Z0, yScale: yScale * COARSE_STEP },
-    ground: { cols: GCOLS, rows: GROWS, cell: GROUND_CELL, x0: X0, z0: Z0 },
+    coarse: { cols: overview.coarse.cols, rows: overview.coarse.rows, cell: COARSE_CELL, x0: overview.grid.x0, z0: overview.grid.z0, yScale: yScale * COARSE_STEP },
+    ground: { cols: overview.ground.cols, rows: overview.ground.rows, cell: GROUND_CELL, x0: overview.grid.x0, z0: overview.grid.z0 },
     shore: { base: SHORE_BASE, step: SHORE_STEP },
-    shoreGrid: { cols: SCOLS, rows: SROWS, cell: SHORE_CELL, x0: X0, z0: Z0 },
+    shoreGrid: { cols: overview.shore.cols, rows: overview.shore.rows, cell: SHORE_CELL, x0: overview.grid.x0, z0: overview.grid.z0 },
     bytes: coreBytes.length,
     // Lake planes' rings (decoded into `lakes` by the page); every lake plane is flat.
     lakeRings,
@@ -1505,12 +1724,13 @@ async function main() {
         }
         return b;
       },
-      { x0: X0, z0: Z0, x1: X0 + (COLS - 1) * CELL, z1: Z0 + (ROWS - 1) * CELL },
+      { x0: overview.grid.x0, z0: overview.grid.z0, x1: overview.grid.x0 + (overview.grid.cols - 1) * CELL, z1: overview.grid.z0 + (overview.grid.rows - 1) * CELL },
     ),
-    vector: { size: DISTRICT_SIZE, x0: METRO_X0, z0: METRO_Z0, list: vector.chunks.map(({ id, i, j, gzip }) => ({ id, i, j, bytes: gzip.length })) },
+    vector: { size: DISTRICT_SIZE, x0: METRO_X0, z0: METRO_Z0, list: vectorChunks.map(({ id, i, j, gzip }) => ({ id, i, j, bytes: gzip.length })) },
     // The storefront glyph atlas (glyphs.bin): where each character's field sits, per sign font.
     glyphs: glyphAtlas.meta,
-    sitters: sitters.spots,
+    // People on the pilot blocks' sidewalks (8 numbers a spot), but not where a square stands in for the core.
+    sitters: cellPieces.length ? Array.from({ length: sitters.spots.length / 8 }, (_, k) => sitters.spots.slice(k * 8, k * 8 + 8)).filter((spot) => !cellAt(spot[0], spot[2])).flat() : sitters.spots,
     encampments,
     neighborhoods: NEIGHBORHOODS,
     monorail: landmarks.monorail,
@@ -1518,6 +1738,8 @@ async function main() {
     dicks: dicksSites(),
     // The deferred highway region's geometry layers and collision mesh; its props follow in region.json.
     region: region ? { layers: regionLayers, collision: regionCollisionTable } : null,
+    // A joined map's squares: the far field and the highway region step aside there (src/farfield.ts, src/highways.ts).
+    ...(cellPieces.length ? { farHoles: cellPieces.map((p) => p.owner) } : {}),
     // Building heights, roofs and colours (buildings.bin): USGS 3DEP lidar and USDA NAIP are public
     // domain; King County lets its assessor data be copied and redistributed but not sold.
     attribution: `© OpenStreetMap contributors (ODbL) · Elevation: USGS 3DEP${measured ? ' · Buildings: USGS 3DEP lidar, USDA NAIP, King County Assessor' : ''}${lookCredit(looks.zones)}`,
@@ -1555,24 +1777,32 @@ async function main() {
   }
   // Whole-map files older builds wrote; the vector map, sign atlases and lookup tables now stream.
   for (const name of ['vector.bin', 'vector.bin.gz', 'signs.bin', 'signs.bin.gz', 'tables.bin', 'tables.bin.gz']) await rm(new URL(name, OUT_DIR), { force: true });
-  for (const chunk of vector.chunks) {
+  for (const chunk of vectorChunks) {
     await writeFile(new URL(`vector/${chunk.id}.bin`, OUT_DIR), chunk.bytes);
     await writeFile(new URL(`vector/${chunk.id}.bin.gz`, OUT_DIR), chunk.gzip);
   }
   console.log(vector.summary);
   let signGz = 0;
   let signMax = 0;
-  for (const [id, atlas] of signAtlases) {
+  for (const { id, ...atlas } of atlasFiles) {
     await writeFile(new URL(`signs/${id}.bin`, OUT_DIR), atlas.bytes);
     await writeFile(new URL(`signs/${id}.bin.gz`, OUT_DIR), atlas.gzip);
     signGz += atlas.gzip.length;
     signMax = Math.max(signMax, atlas.gzip.length);
   }
-  console.log(`sign atlases: ${signAtlases.size} districts, ${(signGz / 1e6).toFixed(2)} MB gzip total (largest ${(signMax / 1e3).toFixed(0)} KB), ${new Set(signs.flatMap((s) => s.blades.map((b) => b.text))).size} distinct blade texts`);
+  console.log(`sign atlases: ${atlasFiles.length} districts, ${(signGz / 1e6).toFixed(2)} MB gzip total (largest ${(signMax / 1e3).toFixed(0)} KB), ${new Set(signs.flatMap((s) => s.blades.map((b) => b.text))).size} distinct blade texts`);
   await writeFile(new URL('glyphs.bin', OUT_DIR), glyphAtlas.bytes);
   await writeFile(new URL('glyphs.bin.gz', OUT_DIR), glyphAtlas.gzip);
   // The streets the storefront matcher fronts buildings on, for world:check's letters-off-street; the game never loads it.
-  const namedBytes = packNamedStreets(shopStreets);
+  // A joined map's: the core's and every square's (their storefronts front on their own streets).
+  const named = [...shopStreets];
+  for (const p of cellPieces) {
+    const file = await readFile(new URL('named-streets.bin', p.dir));
+    for (const pts of unpackNamedStreets(file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength) as ArrayBuffer)) {
+      named.push({ name: '', pts: Array.from({ length: pts.length / 2 }, (_, k): [number, number] => [pts[k * 2], pts[k * 2 + 1]]) });
+    }
+  }
+  const namedBytes = packNamedStreets(named);
   await writeFile(new URL('named-streets.bin', OUT_DIR), namedBytes);
   await writeFile(new URL('named-streets.bin.gz', OUT_DIR), gzipSync(namedBytes, { level: 9 }));
   // Every recorded storefront sign as drawn, or why it was not, for world:check's signs section; the game never loads it.
@@ -1643,7 +1873,7 @@ async function main() {
   );
   console.log(`deferred: far.bin ${mb(farGz.length)} MB gzip, region.bin ${mb(regionGz.length)} MB gzip (fetched after the near ring)`);
   // Neither the vector map nor the sign atlases load at boot: their chunks follow the views and the tiles.
-  const vectorGz = vector.chunks.reduce((n, c) => n + c.gzip.length, 0);
+  const vectorGz = vectorChunks.reduce((n, c) => n + c.gzip.length, 0);
   console.log(`streamed, not at boot: vector chunks ${mb(vectorGz)} MB gzip (${(vectorGz / 1e3 / areaKm2).toFixed(2)} KB/km² of today's grid), sign atlases ${mb(signGz)} MB gzip`);
   const collisionLine = (build: CollisionBuild, bytes: number) =>
     `${(build.sourceTriangles / 1000).toFixed(0)}k drawn tris -> ${(build.triangles / 1000).toFixed(0)}k in ${build.pieces.reduce((n, p) => n + p.colliders.length, 0)} colliders`
