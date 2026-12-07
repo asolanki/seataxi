@@ -164,7 +164,33 @@ export function buildHero(zones: HeroZone[], ctx: { osm: OsmData; byId: Map<numb
     };
   };
 
+  /** The OSM nodes and ways a zone's items name, and how many of them this build's OSM holds. */
+  const refs = (zone: HeroZone) => {
+    let named = 0;
+    let held = 0;
+    const node = (p: Point | undefined) => {
+      if (typeof p !== 'string') return;
+      named++;
+      if (osm.nodes.has(Number(p.replace(/^n/, '')))) held++;
+    };
+    for (const item of zone.items) {
+      node(item.at);
+      node(item.face);
+      for (const p of item.line ?? []) node(p);
+      if (item.wall) {
+        named++;
+        if (byId.has(Number(item.wall.replace(/^w/, '')))) held++;
+      }
+    }
+    return { named, held };
+  };
+
   for (const zone of zones) {
+    // A lattice square's build (scripts/lib/cellplan.ts) reads only its own square's OSM: a zone
+    // none of whose nodes and ways it holds stands in another piece, and that piece draws it. A
+    // zone with some of them missing is a broken record and still throws below.
+    const { named, held } = refs(zone);
+    if (named > 0 && held === 0) continue;
     if (zone.historic) historic.push(zone.historic.ring.map(([lat, lon]) => project(lon, lat)));
     for (const item of zone.items) {
       const seed = [...item.id].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) >>> 0, 7);
