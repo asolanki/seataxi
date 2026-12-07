@@ -41,7 +41,7 @@ export const DISTRICT_SECTIONS = [
 
 export type DistrictSection = (typeof DISTRICT_SECTIONS)[number];
 
-/** Seconds in one signal cycle; a junction's offset into it hashes its first road end (Traffic). */
+/** Seconds in one signal cycle; a junction's offset into it hashes its index in the whole-map junction graph (Traffic). */
 export const LIGHT_CYCLE = 24;
 
 /**

@@ -176,8 +176,6 @@ interface TrafficGraph {
   escape: Uint8Array;
   nodeX: number[];
   nodeZ: number[];
-  /** Per node: the first road end merged into it (road * 2 + end), which keys its signal phase. */
-  seed: number[];
   signal: Uint8Array;
   ref: Float32Array;
   links: { road: number; i0: number; dir: number; s: number }[][];
@@ -242,7 +240,6 @@ function trafficGraph(input: TablesInput): TrafficGraph {
 
   const nodeX: number[] = [];
   const nodeZ: number[] = [];
-  const seed: number[] = [];
   const nodeLinks: { road: number; i0: number; dir: number; dx: number; dz: number; s: number }[][] = [];
   const addLink = (node: number, road: number, i0: number, dir: number, s: number) => {
     const p = roads[road].p;
@@ -255,7 +252,7 @@ function trafficGraph(input: TablesInput): TrafficGraph {
     nodeLinks[node].push({ road, i0, dir, dx: dx / len, dz: dz / len, s });
   };
   const cells = new Map<number, number[]>();
-  const findNode = (x: number, z: number, first: number) => {
+  const findNode = (x: number, z: number) => {
     const cx = Math.floor(x / NODE_CELL);
     const cz = Math.floor(z / NODE_CELL);
     let best = -1;
@@ -276,7 +273,6 @@ function trafficGraph(input: TablesInput): TrafficGraph {
     if (best >= 0) return best;
     const id = nodeX.push(x) - 1;
     nodeZ.push(z);
-    seed.push(first);
     push(cells, (cx + 4096) * 8192 + cz + 4096, id);
     return id;
   };
@@ -286,7 +282,7 @@ function trafficGraph(input: TablesInput): TrafficGraph {
     const p = roads[r].p;
     for (let e = 0; e < 2; e++) {
       const j = e === 0 ? 0 : p.length - 2;
-      endNode[r * 2 + e] = findNode(p[j], p[j + 1], r * 2 + e);
+      endNode[r * 2 + e] = findNode(p[j], p[j + 1]);
     }
   }
   const nodes = nodeX.length;
@@ -442,7 +438,7 @@ function trafficGraph(input: TablesInput): TrafficGraph {
     }
     if (signalNear(poles, nodeX[i], nodeZ[i])) signal[i] = 1;
   }
-  return { limit, freeway, eligible, endNode, closedEnd, escape, nodeX, nodeZ, seed, signal, ref, links: nodeLinks };
+  return { limit, freeway, eligible, endNode, closedEnd, escape, nodeX, nodeZ, signal, ref, links: nodeLinks };
 }
 
 /** StreetLife's whole-map walking graph (src/streetlife.ts used to build it over the loaded roads). */
@@ -698,7 +694,8 @@ export function writeDistrictTables(out: BinWriter, tables: MapTables, plan: Dis
     return tg.links[node];
   });
   out.add('traffic.signal', Uint8Array.from(owned, (node) => tg.signal[node]));
-  out.addPacked('traffic.seed', Uint32Array.from(owned, (node) => tg.seed[node]));
+  // A junction's signal phase is keyed by its index in this whole-map graph, as the page always numbered it.
+  out.addPacked('traffic.seed', Uint32Array.from(owned));
   out.addPacked('traffic.linkFirst', linkFirst);
   out.addPlanes('traffic.linkRoad', ids(links.map((l) => localOf(l.road, 'a junction link'))));
   out.addPlanes('traffic.linkI0', ids(links.map((l) => l.i0)));
