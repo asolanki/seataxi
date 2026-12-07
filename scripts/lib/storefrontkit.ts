@@ -466,6 +466,8 @@ const AWNING_CLEARANCE = 2.6;
 /** A wall sign over an awning is seen over its front edge from this far out (m: across a two-lane street) at eye height (m). */
 const SIGHT = 15;
 const EYE_HEIGHT = 1.6;
+/** An upstairs or basement tenant's plaque by its door: its bottom over the sidewalk (m). */
+const PLAQUE_Y = 2.3;
 /** Lettering on the glass under an awning is read from this far out (m: the sidewalk's far side). */
 const NEAR = 8;
 
@@ -519,6 +521,22 @@ class Kit {
 
   private p(f: Frame, t: number, out: number, y: number): [number, number, number] {
     return [f.ax + f.dx * t + f.nx * out, y, f.az + f.dz * t + f.nz * out];
+  }
+
+  /** Signs drawn flat on each wall line (t along it, heights), so a plaque keeps clear of them. */
+  private readonly claimed = new Map<string, [number, number, number, number][]>();
+  private wallKey = (f: Frame) => `${f.ax.toFixed(2)},${f.az.toFixed(2)},${f.dx.toFixed(3)},${f.dz.toFixed(3)}`;
+
+  claim(f: Frame, t0: number, t1: number, y0: number, y1: number) {
+    const key = this.wallKey(f);
+    const list = this.claimed.get(key);
+    if (list) list.push([t0, t1, y0, y1]);
+    else this.claimed.set(key, [[t0, t1, y0, y1]]);
+  }
+
+  /** Whether a sign already drawn on this wall line overlaps the rectangle (with a 5 cm margin). */
+  covered(f: Frame, t0: number, t1: number, y0: number, y1: number) {
+    return (this.claimed.get(this.wallKey(f)) ?? []).some(([a, b, c, d]) => a < t1 + 0.05 && b > t0 - 0.05 && c < y1 + 0.05 && d > y0 - 0.05);
   }
 
   /** A recorded sign of `fr` about to be drawn at `t` along its frame. */
@@ -845,12 +863,12 @@ export function drawStorefronts(
       const r = records[fr.business.key];
       if (!host || host.skip) { missAll(kit, fr, r, looks.get(fr)!, host ? 'its building bridges a street' : 'its building is not drawn'); continue; }
       const { run } = fr;
-      // A street passing under the building (its passage): no shopfront where the wall opens over it.
+      // A street passing under the building (its passage): no shopfront where the wall mostly opens over it.
       const passage = host.passage;
       if (passage) {
-        let over = false;
-        for (let t = fr.t0; t <= fr.t1 && !over; t += 1) over = passageLintel(run.ax + run.dx * t, run.az + run.dz * t, passage) !== null;
-        if (over) { missAll(kit, fr, r, looks.get(fr)!, 'its wall opens over a street passing under the building'); continue; }
+        let over = 0, n = 0;
+        for (let t = fr.t0 + 0.5; t < fr.t1; t += 1, n++) if (passageLintel(run.ax + run.dx * t, run.az + run.dz * t, passage) !== null) over++;
+        if (over * 2 > n) { missAll(kit, fr, r, looks.get(fr)!, 'its wall opens over a street passing under the building'); continue; }
       }
       const nx = -run.dz;
       const nz = run.dx;
@@ -874,6 +892,8 @@ export function drawStorefronts(
       const signs = facadeLettering.get(a) ?? [];
       return { a, signs, shape: awningShape(a.awning, a.g, ground.head, signs) };
     }));
+    // Upstairs and basement tenants' plaques last, so they keep clear of every sign on their wall.
+    plans.sort((a, b) => +a.fr.secondary - +b.fr.secondary);
     for (const plan of plans) {
       const { f } = plan;
       // What hangs in front of this frontage's wall: its own awning, and the facade's awnings on this wall.
@@ -1008,9 +1028,15 @@ function drawFrontage(kit: Kit, plan: Plan, covers: Cover[]) {
     lines = fit.lines;
     const h = sizes.reduce((s, x) => s + x * 1.6, 0.16);
     const w = Math.max(...lines.map((l, i) => kit.lineWidth(l, sizes[i]))) + 0.2;
-    kit.box(f, t - w / 2, t + w / 2, g + 2.3, g + 2.3 + h, WALL_LIFT, 0.09, colourOf(board), undefined, { flags: 0, ends: false });
-    kit.placeSign({ x: f.ax + f.dx * t + f.nx * 0.1, y: g + 2.3 + h / 2, z: f.az + f.dz * t + f.nz * 0.1, rx: f.dx, rz: f.dz, fx: f.nx, fz: f.nz, w, h });
-    let y = g + 2.3 + h - 0.08;
+    // Beside the door, clear of the signs already on the wall: several upstairs tenants of one door
+    // stack their plaques down it (a directory), then up.
+    const step = h + 0.06;
+    const tries = [0, -1, -2, 1, 2, 3, 4].map((k) => g + PLAQUE_Y + k * step).filter((y) => y >= g + 0.9);
+    const y0 = tries.find((y) => !kit.covered(f, t - w / 2, t + w / 2, y, y + h)) ?? tries[0];
+    kit.box(f, t - w / 2, t + w / 2, y0, y0 + h, WALL_LIFT, 0.09, colourOf(board), undefined, { flags: 0, ends: false });
+    kit.claim(f, t - w / 2, t + w / 2, y0, y0 + h);
+    kit.placeSign({ x: f.ax + f.dx * t + f.nx * 0.1, y: y0 + h / 2, z: f.az + f.dz * t + f.nz * 0.1, rx: f.dx, rz: f.dz, fx: f.nx, fz: f.nz, w, h });
+    let y = y0 + h - 0.08;
     lines.forEach((l, i) => {
       y -= sizes[i] * 0.8;
       kit.line(l, sizes[i], f.ax + f.dx * t + f.nx * 0.1, y, f.az + f.dz * t + f.nz * 0.1, f.nx, f.nz, 0);
@@ -1124,6 +1150,7 @@ function drawSign(kit: Kit, f: Frame, s: SignRecord, t: number, head: number, wa
         kit.box(f, tt - 0.015, tt + 0.015, y0 + height - 0.1, y0 + height - 0.06, o0 + 0.06, o1 - 0.06, tube, Facade.Neon);
       }
     }
+    kit.claim(f, t - 0.1, t + 0.1, y0, y0 + height + 0.4);
     kit.placeSign({ x: f.ax + f.dx * t + f.nx * oc, y: y0 + height / 2, z: f.az + f.dz * t + f.nz * oc, rx: f.nx, rz: f.nz, fx: f.dx, fz: f.dz, w: width, h: height, half: 0.06, both: true });
     return;
   }
@@ -1225,6 +1252,7 @@ function drawSign(kit: Kit, f: Frame, s: SignRecord, t: number, head: number, wa
   }
   const cx = f.ax + f.dx * tc + f.nx * face;
   const cz = f.az + f.dz * tc + f.nz * face;
+  kit.claim(f, tc - half, tc + half, y0, y0 + height);
   kit.placeSign({ x: cx, y: y0 + height / 2, z: cz, rx: f.dx, rz: f.dz, fx: f.nx, fz: f.nz, w: width, h: height });
   if (art) {
     // Right as seen from the street is d; the art's origin is the sign face's top-left.
