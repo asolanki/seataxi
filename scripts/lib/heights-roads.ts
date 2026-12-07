@@ -663,13 +663,12 @@ export function solveRoadHeights<R extends NetRoad>(roads: R[], input: NetworkIn
           if (weight > 0) soft({ p, i }, hit.ref, SHARE_WEIGHT * weight);
           continue;
         }
-        if (joined < JOINED_FAR) {
-          if (atJoin > 0) soft({ p, i }, hit.ref, SHARE_WEIGHT * atJoin);
-          continue;
-        }
-        // Decks alongside at one level whose roadways lap are one surface there.
-        if (road.bridge && other.bridge && alongside && levels[p] === levels[q]) {
-          const weight = 1 - smoothstep(-0.5, 0.5, edgeGap);
+        // Decks alongside at one level whose roadways lap are one surface there, near a join or
+        // not: Montlake Blvd's carriageways over the SR 520 lid meet at both ends, and between the
+        // joins' reach their lapping lanes stood 0.5 m apart, a ledge across the left lane.
+        const lapping = road.bridge && other.bridge && alongside && levels[p] === levels[q] ? 1 - smoothstep(-0.5, 0.5, edgeGap) : 0;
+        if (joined < JOINED_FAR || lapping > 0) {
+          const weight = Math.max(atJoin, lapping);
           if (weight > 0) soft({ p, i }, hit.ref, SHARE_WEIGHT * weight);
           continue;
         }
