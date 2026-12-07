@@ -260,7 +260,7 @@ export function deriveLook(input: LookInput, signText: string, attempt = 0): Loo
       const ink = brand?.ink ?? pick(luminance(board) < 0.3 ? LIGHT_INKS : DARK_INKS);
       const height = Math.min(1.3, Math.max(0.45, band * between(0.5, 0.85)));
       const width = Math.max(1, Math.min(share - 0.3, share * between(0.55, 0.95)));
-      signs.push({ kind: 'fascia', board, at, width, height, lines: [line(ink, height * between(0.4, 0.56))], ...(rand() < 0.4 ? { lamps: LAMP_GLOW } : {}), ...sourced });
+      signs.push({ kind: 'fascia', board, at, width, height, lines: [line(ink, height * between(0.4, 0.56))], ...(rand() < 0.3 ? { lamps: LAMP_GLOW } : {}), ...sourced });
       break;
     }
     case 'lightbox': {
@@ -326,9 +326,9 @@ export function deriveLook(input: LookInput, signText: string, attempt = 0): Loo
   }
   // A second sign on some fronts: the name on the door glass, a small blade, or a neon OPEN.
   const second = rand();
-  if (signs[0]?.kind !== 'window' && second < 0.22) {
+  if (signs[0]?.kind !== 'window' && second < 0.15) {
     signs.push({ kind: 'window', at: input.door, y: 1.55, lines: [{ text: signText, style, colour: pick(VINYLS), size: between(0.07, 0.11) }], ...sourced });
-  } else if (signs[0]?.kind !== 'blade' && second < 0.34 && share > 4 && bladeAt !== undefined) {
+  } else if (signs[0]?.kind !== 'blade' && second < 0.25 && share > 4 && bladeAt !== undefined) {
     const board = pick(DARK_BOARDS);
     signs.push({ kind: 'blade', board, at: bladeAt / share, width: 0.7, lit: rand() < 0.5, lines: [{ text, style, colour: pick(LIGHT_INKS), size: 0.14 }], ...sourced });
   } else if ((category === 'food' || category === 'drink' || category === 'cafe' || category === 'grocery') && second > 0.8) {

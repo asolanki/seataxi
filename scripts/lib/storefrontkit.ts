@@ -831,13 +831,11 @@ function drawSign(kit: Kit, f: Frame, s: SignRecord, t: number, head: number, wa
     const o1 = o0 + width;
     // The board in the wall's own frame: its faces look along ±d.
     if (s.board || !art) kit.box(f, t - 0.06, t + 0.06, y0, y0 + height, o0, o1, colourOf(s.board ?? FALLBACK_BOARD), undefined, { flags, ends: true });
-    // The bracket: an arm over the board from the wall, the board hung from it on two rods, and a
-    // knee brace from the wall above to the arm.
+    // The bracket: an arm along the board's top from the wall, and a knee brace from the wall above to it.
     const iron = colourOf('#2b2b2b');
     const top = y0 + height;
-    kit.box(f, t - 0.025, t + 0.025, top + 0.1, top + 0.15, 0.02, o1 + 0.08, iron);
-    for (const o of [o0 + 0.1, o1 - 0.1]) kit.box(f, t - 0.012, t + 0.012, top, top + 0.1, o - 0.012, o + 0.012, iron);
-    kit.bar(f, t, 0.02, top + 0.45, (o0 + o1) / 2, top + 0.13, 0.035, iron);
+    kit.box(f, t - 0.025, t + 0.025, top, top + 0.05, 0.02, o1 + 0.08, iron);
+    kit.bar(f, t, 0.02, top + 0.4, (o0 + o1) / 2, top + 0.04, 0.035, iron);
     const oc = (o0 + o1) / 2;
     for (const side of [1, -1]) {
       const fx = f.dx * side;
@@ -881,22 +879,23 @@ function drawSign(kit: Kit, f: Frame, s: SignRecord, t: number, head: number, wa
   const half = width / 2;
   const tc = THREE.MathUtils.clamp(t, f.t0 + half + 0.05, f.t1 - half - 0.05);
   let face = 0.1;
-  let returns = 0;
+  let returns = false;
   if (!boardless) {
     const depth = s.kind === 'box' || s.kind === 'marquee' ? 0.25 : 0.08;
     kit.box(f, tc - half, tc + half, y0, y0 + height, WALL_LIFT, WALL_LIFT + depth, colourOf(s.board ?? FALLBACK_BOARD), undefined, { flags, ends: false });
     face = WALL_LIFT + depth + 0.03;
     if (s.frame) {
-      // A cabinet's rim, standing a little proud of its face.
+      // A cabinet's rim round its face.
       const rim = colourOf(s.frame);
       const e = 0.05;
-      kit.box(f, tc - half, tc + half, y0 + height - e, y0 + height, WALL_LIFT, face, rim);
-      kit.box(f, tc - half, tc + half, y0, y0 + e, WALL_LIFT, face, rim);
-      kit.box(f, tc - half, tc - half + e, y0 + e, y0 + height - e, WALL_LIFT, face, rim);
-      kit.box(f, tc + half - e, tc + half, y0 + e, y0 + height - e, WALL_LIFT, face, rim);
+      const o = face - 0.025;
+      kit.panel(f, tc - half, tc + half, y0 + height - e, y0 + height, o, rim, Facade.Plain + 16);
+      kit.panel(f, tc - half, tc + half, y0, y0 + e, o, rim, Facade.Plain + 16);
+      kit.panel(f, tc - half, tc - half + e, y0 + e, y0 + height - e, o, rim, Facade.Plain + 16);
+      kit.panel(f, tc + half - e, tc + half, y0 + e, y0 + height - e, o, rim, Facade.Plain + 16);
     }
     if (s.lamps && y0 + height + 0.5 < g + wallHeight) {
-      // Gooseneck lamps over a painted board: an arm out from the wall, a shade, and its lamp.
+      // Gooseneck lamps over a painted board: an arm out from the wall and its lamp head, lit after dark.
       const iron = colourOf('#24272a');
       const glow = colourOf(s.lamps);
       const n = Math.max(2, Math.round(width / 1.6));
@@ -904,8 +903,7 @@ function drawSign(kit: Kit, f: Frame, s: SignRecord, t: number, head: number, wa
       for (let i = 0; i < n; i++) {
         const lt = tc - half + (width * (i + 0.5)) / n;
         kit.bar(f, lt, WALL_LIFT, ly - 0.2, 0.52, ly + 0.08, 0.03, iron);
-        kit.box(f, lt - 0.09, lt + 0.09, ly + 0.02, ly + 0.12, 0.44, 0.64, iron);
-        kit.box(f, lt - 0.07, lt + 0.07, ly, ly + 0.02, 0.46, 0.62, glow, Facade.Neon);
+        kit.box(f, lt - 0.08, lt + 0.08, ly, ly + 0.1, 0.44, 0.64, glow, Facade.Neon);
       }
     }
   } else if (window || s.kind === 'neon') {
@@ -925,7 +923,7 @@ function drawSign(kit: Kit, f: Frame, s: SignRecord, t: number, head: number, wa
     }
     const depth = s.depth ?? 0.08;
     face = base + depth;
-    returns = depth > 0.07 ? 2 : 1;
+    returns = true;
   }
   const cx = f.ax + f.dx * tc + f.nx * face;
   const cz = f.az + f.dz * tc + f.nz * face;
@@ -937,13 +935,10 @@ function drawSign(kit: Kit, f: Frame, s: SignRecord, t: number, head: number, wa
   lines.forEach((l, i) => {
     y -= sizes[i] * 0.775;
     kit.line(s.kind === 'neon' ? { ...l, neon: true } : l, sizes[i], cx, y, cz, f.nx, f.nz, flags);
-    if (returns) {
-      const side = { ...l, neon: false, colour: `#${colourOf(l.colour).multiplyScalar(0.4).getHexString()}` };
-      const depth = s.depth ?? 0.08;
-      for (let k = 1; k <= returns; k++) {
-        const back = (depth * k) / returns - 0.004;
-        kit.line(side, sizes[i], cx - f.nx * back, y, cz - f.nz * back, f.nx, f.nz, 0);
-      }
+    // Returns show on letters big enough to read their depth: one run of the letters at the wall.
+    if (returns && sizes[i] >= 0.2) {
+      const back = (s.depth ?? 0.08) - 0.004;
+      kit.line({ ...l, neon: false, colour: `#${colourOf(l.colour).multiplyScalar(0.4).getHexString()}` }, sizes[i], cx - f.nx * back, y, cz - f.nz * back, f.nx, f.nz, 0);
     }
     y -= sizes[i] * 0.775;
   });
