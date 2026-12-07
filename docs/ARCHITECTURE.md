@@ -60,6 +60,8 @@ The `build` job in [.github/workflows/ci.yml](../.github/workflows/ci.yml) on ev
 - **Baselines only go down.** A check fails on a finding site its committed baseline doesn't hold (same kind, same or worse severity, within 8 m for roads, 25 m for the world) or a count above the baseline's ([baseline.ts](../scripts/check/baseline.ts)). A fix doesn't touch the baseline: main's CI ratchets it down after the merge. A PR that changes a check rewrites its baseline (`--write-baseline`). `budgets:check` (not ratcheted) also fails past hard limits (first drive 11.5 MB with the script, back to 11 once the script is split) or 5% over baseline.
 - **Separate checkouts.** Work in an `ovnfs` checkout of the repo (`ovnfs new --name <you> --rev origin/main`), never in the shared folder; PR into `main`.
 - **Build lock.** Map builds are serialized (they take minutes and about 2.4 GB): `until mkdir /tmp/seataxi-build.lock 2>/dev/null; do sleep 2; done; pnpm -s map:build; rmdir /tmp/seataxi-build.lock`, releasing it even on failure; a lock held on purpose carries an `OWNER` note inside. The build does not take it itself yet.
+- **No local map?** `pnpm dev:prodmap` serves the checkout with `/map` proxied to production's map, `PR_PREVIEW=<n> pnpm dev:prodmap` to PR #n's preview ([vite.prodmap.config.ts](../vite.prodmap.config.ts)).
+- **Wrangler** is a pinned devDependency (in the lockfile, so CI's deploy never fetches an unpinned tool while holding the Cloudflare token): `pnpm exec wrangler …`, as [scripts/release.ts](../scripts/release.ts) runs it.
 - **Commits** go through the agent's eval `commit` helper (`commit.draft()` then `.commit(subject, body)`), which commits only your own lines in a shared tree.
 
 ## Biggest modules
