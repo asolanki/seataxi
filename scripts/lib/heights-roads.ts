@@ -14,7 +14,7 @@
  */
 import { CELL, COLS, ROWS, X0, Z0, sampleGrid, smoothstep, type Tags } from './mapdata.ts';
 import { solveHeights, type Profile, type Ref, type Relation } from './heights.ts';
-import { deckFloors, fitDeckJunctions, isDrivableCover, isTunnel, QUAY_LEVEL, type Road } from './streets.ts';
+import { deckFloors, EDGE_REACH, fitDeckJunctions, isDrivableCover, isTunnel, QUAY_LEVEL, type Road } from './streets.ts';
 
 /** What the solve needs of a road: the core's streets.ts Road and the region's highways.ts RegRoad both are. */
 export interface NetRoad {
@@ -106,6 +106,14 @@ const DECK_SIDE = 1.5;
 /** What a metre of a landing left open costs (heights.ts penalties): a street end guessed onto a deck's side gives way first. */
 const LANDING_PENALTY = 1e3;
 const LOOSE_PENALTY = 10;
+/**
+ * A deck landing where its run line descends keeps above that line's landing height over its last
+ * this much (m), to within APPROACH_SLACK: otherwise the bend across its landing (onto a street
+ * that climbs on) bent the whole free deck into a sag under its landing that climbed back into it
+ * (the SR 520 ramp to Montlake Blvd, 1.8 m under its landing).
+ */
+const APPROACH = 60;
+const APPROACH_SLACK = 0.2;
 /** Two roads joined at a point share a level where their ribbons overlap this near (m) it, parting beyond… */
 const JOINED_NEAR = 20;
 const JOINED_FAR = 60;
@@ -351,12 +359,16 @@ export function solveRoadHeights<R extends NetRoad>(roads: R[], input: NetworkIn
   const t0 = performance.now();
   const floors = input.floors;
   const levels = roads.map(levelOf);
-  // First estimates, to tell which way two roads meet: ground roads (and street spans over a
-  // covered freeway) on the bare earth, decks and bores on the line of their run between the
-  // grounds it lands on, which is also what the solve pulls them toward.
+  // First estimates, to tell which way two roads meet: ground roads on the bare earth, decks and
+  // bores on the line of their run between the grounds it lands on, which is also what the solve
+  // pulls them toward. A street span over a covered freeway lies on the lid, which 3DEP strips:
+  // its bare earth is the trench wherever the lidar saw through (SR 520 under the Montlake lid,
+  // 6 m under Montlake Blvd), so its lid is the line of its run between the streets it joins, or
+  // the bare earth where that stands higher.
   const bare = roads.map((road) => road.pts.map((_, i) => groundUnder(input.ground, road, i)));
   const free = roads.map((road) => (road.bridge && !road.overCover) || isBore(road));
-  const estimate = runLines(roads, bare, free);
+  const lid = roads.map((road) => !!road.overCover);
+  const estimate = runLines(roads, bare, free.map((f, p) => f || lid[p]));
 
   const profiles: Profile[] = roads.map((road, p) => {
     const n = road.pts.length;
@@ -389,6 +401,7 @@ export function solveRoadHeights<R extends NetRoad>(roads: R[], input: NetworkIn
       // Too few stations spread along the road to fit a line (a short stub): the mean.
       return det > 1e-6 * w0 * w0 * sigma * sigma ? (g0 * w2 - g1 * w1) / det : g0 / w0;
     });
+    if (lid[p]) target.forEach((h, i) => (target[i] = Math.max(h, estimate[p][i])));
     const weight = new Float64Array(n).fill(free[p] ? DECK_WEIGHT : covered ? COVERED_WEIGHT : GROUND_WEIGHT);
     const profile: Profile = {
       s,
@@ -569,9 +582,37 @@ export function solveRoadHeights<R extends NetRoad>(roads: R[], input: NetworkIn
       }
     }
   });
+  // A landed deck's approach keeps above its landing where its run line descends to it, and no
+  // further under it than its run line where it climbs (APPROACH): against the landing as solved,
+  // since the run line pins a landing at the bare earth and the street there may stand higher.
+  roads.forEach((road, p) => {
+    if (!free[p] || !road.bridge) return;
+    const { s } = profiles[p];
+    const last = road.pts.length - 1;
+    for (const e of [0, 1] as const) {
+      if (!landed[p][e]) continue;
+      const end = e === 0 ? 0 : last;
+      for (let i = 0; i <= last; i++) {
+        if (i === end || Math.abs(s[i] - s[end]) > APPROACH) continue;
+        const lo = Math.min(0, estimate[p][i] - estimate[p][end]) - APPROACH_SLACK;
+        relations.push({ terms: [{ ref: { p, i }, c: 1 }, { ref: { p, i: end }, c: -1 }], lo, hi: Infinity });
+      }
+    }
+  });
 
   // Where one road's ribbon lies on another's.
   const isShipCanal = (r: NetRoad) => r.name.includes('Ship Canal Bridge');
+  /** The roads whose centrelines pass within END_SNAP of deck p's end e: they leave the junction it lands in. */
+  const leaving = new Map<number, Set<number>>();
+  const leavesLanding = (p: number, e: 0 | 1, q: number) => {
+    let near = leaving.get(2 * p + e);
+    if (!near) {
+      const [x, z] = roads[p].pts[e === 0 ? 0 : roads[p].pts.length - 1];
+      near = new Set(hash.nearest(x, z, p, () => END_SNAP).keys());
+      leaving.set(2 * p + e, near);
+    }
+    return near.has(q);
+  };
   roads.forEach((road, p) => {
     const s = profiles[p].s;
     road.pts.forEach(([x, z], i) => {
@@ -641,7 +682,10 @@ export function solveRoadHeights<R extends NetRoad>(roads: R[], input: NetworkIn
           continue;
         }
         // A road under a deck's landing (a freeway, the street a ramp lands beside) rides up onto
-        // it: the deck is at its level there, not over it.
+        // it: the deck is at its level there, not over it. So does any road leaving the junction
+        // the deck lands in, whatever the bare earth says of their levels: OSM drew Denny Way's deck
+        // over I-5 from a node 3 m short of Eastlake Ave's, where the express-lane ramp leaves, and
+        // keeping its clearance over that ramp stood the deck's landing 6 m over the junction.
         if (!isTunnel(roads[down].way.tags)) {
           const us = up === p ? s[i] : profiles[q].s[hit.ref.i] + (hit.ref.t ?? 0) * (profiles[q].s[hit.ref.i + 1] - profiles[q].s[hit.ref.i]);
           const ut = profiles[up].s[profiles[up].s.length - 1];
@@ -650,7 +694,8 @@ export function solveRoadHeights<R extends NetRoad>(roads: R[], input: NetworkIn
           // landing or not: OSM's bridge over a street the bare earth has at its own level (the I-90
           // ramps over 3rd Ave S) is a junction, as the old deck layout had it.
           const meets = step <= MEETS_LEVEL && !roads[up].overCover;
-          if (meets || (step <= RIDE_LEVEL && ((landed[up][0] && us < LANDING) || (landed[up][1] && ut - us < LANDING)))) {
+          const rides = (e: 0 | 1) => (e === 0 ? us : ut - us) < LANDING && landed[up][e] && (step <= RIDE_LEVEL || leavesLanding(up, e, down));
+          if (meets || rides(0) || rides(1)) {
             if (inside) soft(upRef, downRef, SHARE_WEIGHT);
             continue;
           }
@@ -830,10 +875,15 @@ export function solvedStreets(terrain: Float32Array, roads: Road[], cells: reado
   );
   for (const line of solve.violations) console.log(`road heights: limit not held: ${line}`);
   // A deck that ends in the air (at a tunnel mouth over the roads it crosses) is closed by a
-  // barricade (buildEdgeBarricades), not left as a drop.
+  // barricade (buildEdgeBarricades), not left as a drop. One the terrain grid's edge cut runs on in
+  // the map beyond (the region's SR 520 floating span, past the core's east edge): closing it stood
+  // a 1.55 m barricade across the bridge at the seam.
+  const x1 = X0 + (COLS - 1) * CELL;
+  const z1 = Z0 + (ROWS - 1) * CELL;
   for (const { road, end } of solve.loose) {
     if (!road.bridge) continue;
     const [x, z] = road.pts[end === 0 ? 0 : road.pts.length - 1];
+    if (Math.min(x - X0, x1 - x, z - Z0, z1 - z) < EDGE_REACH) continue;
     if (road.heights[end === 0 ? 0 : road.heights.length - 1] - sampleGrid(terrain, x, z) <= CLOSED_DROP) continue;
     road.closed ??= [false, false];
     road.closed[end] = true;
