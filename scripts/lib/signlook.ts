@@ -27,6 +27,8 @@ export interface LookInput {
   secondary: boolean;
   /** The host's recorded facade draws its own awnings: no derived awning. */
   facadeAwnings: boolean;
+  /** Whether a blade `m` metres from the share's left end has open air beside both its faces. */
+  bladeRoom: (m: number) => boolean;
 }
 
 export interface Look {
@@ -231,6 +233,10 @@ export function deriveLook(input: LookInput, signText: string, attempt = 0): Loo
   let type: Type = brand?.type ?? weighted(TYPES[category]);
   if (type === 'valance' && (input.facadeAwnings || (r?.awning && r.awning.type !== 'none'))) type = 'painted';
   if (type === 'marquee' && !/^(theatre|cinema)$/.test(input.kind)) type = 'blade';
+  // A blade hangs by one end of the share, the other, or the middle, wherever no building (a wall
+  // turning out at a corner, a neighbour standing forward, a canopy) stands beside its faces.
+  const bladeAt = [0.6, input.share - 0.6, input.share / 2].find((m) => m > 0.3 && m < input.share - 0.3 && input.bladeRoom(m));
+  if (type === 'blade' && bladeAt === undefined) type = 'painted';
   const style: LetterStyle = brand?.style ?? weighted(STYLES[category]);
   // Capitals more often than not, never for script; tracked out on some capital signs.
   const upper = brand?.upper ?? (style !== 'script' && rand() < (style === 'serif' ? 0.4 : 0.65));
@@ -280,7 +286,7 @@ export function deriveLook(input: LookInput, signText: string, attempt = 0): Loo
       const size = between(0.15, 0.24);
       const tube = (category === 'drink' || category === 'venue') && rand() < 0.4 ? pick(NEONS) : undefined;
       signs.push({
-        kind: 'blade', board, at: rand() < 0.5 ? 0.12 : 0.88, width: between(0.7, 1.25),
+        kind: 'blade', board, at: bladeAt! / share, width: between(0.7, 1.25),
         lit: !tube && rand() < 0.4, ...(tube ? { tube } : {}),
         lines: stacked.map((t) => ({ ...line(ink, size), text: t })), ...sourced,
       });
@@ -289,7 +295,7 @@ export function deriveLook(input: LookInput, signText: string, attempt = 0): Loo
     case 'window': {
       // Vinyl on the glass: the name at eye level, by the door or centred.
       const ink = pick(VINYLS);
-      signs.push({ kind: 'window', at: rand() < 0.5 ? input.door : at, lines: [line(ink, between(0.11, 0.2))], ...sourced });
+      signs.push({ kind: 'window', at: rand() < 0.5 ? input.door : at, y: between(1.7, 2.3), lines: [line(ink, between(0.11, 0.2))], ...sourced });
       break;
     }
     case 'wall': {
@@ -319,10 +325,10 @@ export function deriveLook(input: LookInput, signText: string, attempt = 0): Loo
   // A second sign on some fronts: the name on the door glass, a small blade, or a neon OPEN.
   const second = rand();
   if (signs[0]?.kind !== 'window' && second < 0.22) {
-    signs.push({ kind: 'window', at: input.door, lines: [{ text: signText, style, colour: pick(VINYLS), size: between(0.07, 0.11) }], ...sourced });
-  } else if (signs[0]?.kind !== 'blade' && second < 0.34 && share > 4) {
+    signs.push({ kind: 'window', at: input.door, y: 1.55, lines: [{ text: signText, style, colour: pick(VINYLS), size: between(0.07, 0.11) }], ...sourced });
+  } else if (signs[0]?.kind !== 'blade' && second < 0.34 && share > 4 && bladeAt !== undefined) {
     const board = pick(DARK_BOARDS);
-    signs.push({ kind: 'blade', board, at: 0.1, width: 0.7, lit: rand() < 0.5, lines: [{ text, style, colour: pick(LIGHT_INKS), size: 0.14 }], ...sourced });
+    signs.push({ kind: 'blade', board, at: bladeAt / share, width: 0.7, lit: rand() < 0.5, lines: [{ text, style, colour: pick(LIGHT_INKS), size: 0.14 }], ...sourced });
   } else if ((category === 'food' || category === 'drink' || category === 'cafe' || category === 'grocery') && second > 0.8) {
     signs.push({ kind: 'neon', mount: 'window', at: input.door < 0.5 ? 0.78 : 0.22, lines: [{ text: 'OPEN', style: pick(['script', 'sans'] as const), colour: pick(['#ff3b4a', '#41d9ff', '#ff5fd2']), size: 0.14, neon: true }], ...sourced });
   }

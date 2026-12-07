@@ -595,6 +595,9 @@ function fitLines(kit: Kit, lines: LetterLine[], maxWidth: number, fallbackSize:
   return Math.max(...fitted) >= MIN_LEGIBLE_CAP ? fitted : null;
 }
 
+/** A derived blade's least distance from any other blade, m. */
+const BLADE_GAP = 2.4;
+
 /** A host's sign band over its glass, m: its recorded facade's, else the kit's default. */
 const bandOf = (ground?: FacadeGround) => (ground ? ground.band - ground.head : 1.2);
 
@@ -603,7 +606,13 @@ const bandOf = (ground?: FacadeGround) => (ground ? ground.band - ground.head : 
  * from its category and known branding (signlook.ts). Walking each wall left to right, a derived
  * look is re-rolled while it repeats its left neighbour's template or a recorded right neighbour's.
  */
-export function looksOf(frontages: Frontage[], records: Record<string, StorefrontRecord>, grounds: Map<number, FacadeGround> = new Map()): Map<Frontage, Look> {
+export function looksOf(
+  frontages: Frontage[],
+  records: Record<string, StorefrontRecord>,
+  grounds: Map<number, FacadeGround> = new Map(),
+  /** Whether a point is inside a building (storefronts.ts builtUp): derived blades keep clear of them. */
+  built?: (x: number, z: number) => boolean,
+): Map<Frontage, Look> {
   const out = new Map<Frontage, Look>();
   const walls = new Map<string, Frontage[]>();
   for (const fr of frontages) {
@@ -617,6 +626,16 @@ export function looksOf(frontages: Frontage[], records: Record<string, Storefron
     if (r?.awning?.valance && r.awning.type !== 'none') return { signs: [], derived: false, template: templateOf([], r.awning) };
     return null;
   };
+  // Where blades hang (a point 0.9 m out from the wall), recorded ones first: a derived blade keeps
+  // BLADE_GAP from every other, or the two would touch and each would face into the other.
+  const bladeAt = (fr: Frontage, m: number): [number, number] => {
+    const t = fr.t0 + m;
+    return [fr.run.ax + fr.run.dx * t - fr.run.dz * 0.9, fr.run.az + fr.run.dz * t + fr.run.dx * 0.9];
+  };
+  const blades: [number, number][] = [];
+  for (const fr of frontages) {
+    for (const s of records[fr.business.key]?.signs ?? []) if (s.kind === 'blade') blades.push(bladeAt(fr, (fr.t1 - fr.t0) * (s.at ?? 0.5)));
+  }
   for (const list of walls.values()) {
     list.sort((a, b) => a.t0 - b.t0);
     list.forEach((fr, i) => {
@@ -629,11 +648,27 @@ export function looksOf(frontages: Frontage[], records: Record<string, Storefron
         key: fr.business.key, name: fr.business.name, kind: fr.business.kind, record: r, share,
         door: THREE.MathUtils.clamp((fr.door - fr.t0) / Math.max(share, 0.1), 0.1, 0.9), band: bandOf(ground),
         secondary: fr.secondary, facadeAwnings: !!ground?.awnings,
+        bladeRoom: (m) => {
+          const [x, z] = bladeAt(fr, m);
+          if (blades.some(([bx, bz]) => Math.abs(bx - x) < BLADE_GAP && Math.abs(bz - z) < BLADE_GAP && Math.hypot(bx - x, bz - z) < BLADE_GAP)) return false;
+          // Clear of every other shop's front (its awning or sign would sit beside the blade's face)...
+          for (const o of frontages) {
+            if (o === fr) continue;
+            const ox = o.run.ax + o.run.dx * o.t0, oz = o.run.az + o.run.dz * o.t0;
+            const len = o.t1 - o.t0;
+            if (Math.abs(ox - x) > len + 3 || Math.abs(oz - z) > len + 3) continue;
+            const t = THREE.MathUtils.clamp((x - ox) * o.run.dx + (z - oz) * o.run.dz, 0, len);
+            if (Math.hypot(ox + o.run.dx * t - x, oz + o.run.dz * t - z) < BLADE_GAP) return false;
+          }
+          // ...and of every building beside its faces, about its middle out from the wall.
+          return !built || [-1.6, -1, 1, 1.6].every((d) => !built(x + fr.run.dx * d, z + fr.run.dz * d));
+        },
       };
       const left = i > 0 ? out.get(list[i - 1])?.template : undefined;
       const right = i + 1 < list.length ? recordedLook(records[list[i + 1].business.key])?.template : undefined;
       let look = deriveLook(input, signName(fr.business.name));
       for (let attempt = 1; attempt < 8 && (look.template === left || look.template === right); attempt++) look = deriveLook(input, signName(fr.business.name), attempt);
+      for (const s of look.signs) if (s.kind === 'blade') blades.push(bladeAt(fr, share * (s.at ?? 0.5)));
       out.set(fr, look);
     });
   }
@@ -664,9 +699,10 @@ export function drawStorefronts(
   terrain: Float32Array,
   hosts: Map<number, HostInfo>,
   grounds: Map<number, FacadeGround> = new Map(),
+  built?: (x: number, z: number) => boolean,
 ): Drawn {
   const kit = new Kit(mesh, glyphs);
-  const looks = looksOf(frontages, records, grounds);
+  const looks = looksOf(frontages, records, grounds, built);
   let drawn = 0;
   let recorded = 0;
   let traced = 0;

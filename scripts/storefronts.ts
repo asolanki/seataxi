@@ -17,7 +17,7 @@ import { loadOsm } from './lib/mapdata.ts';
 import { parsePath } from './lib/storefrontart.ts';
 import { loadZones, looksOf, matchOverrides, type SignRecord, type Zone } from './lib/storefrontkit.ts';
 import type { Look } from './lib/signlook.ts';
-import { collectBusinesses, frontageHosts, matchFrontages, namedStreets, streetKey, type Business } from './lib/storefronts.ts';
+import { builtUp, collectBusinesses, frontageHosts, matchFrontages, namedStreets, streetKey, type Business } from './lib/storefronts.ts';
 
 const arg = (name: string) => {
   const i = process.argv.indexOf(name);
@@ -44,7 +44,7 @@ const { frontages, unmatched, skipped } = matchFrontages(businesses, frontageHos
 const own = (b: Business, street: string) => !b.street || streetKey(b.street) === street;
 const pct = (a: number, b: number) => `${a}/${b} (${((a / Math.max(1, b)) * 100).toFixed(0)}%)`;
 const byKey = new Map(businesses.map((b) => [b.key, b]));
-const lookMap = looksOf(frontages, looks.records);
+const lookMap = looksOf(frontages, looks.records, undefined, builtUp([...outlines, ...parts]));
 /** What a shown sign was read from: the street photo, the business's branding, or derived (signlook.ts). */
 const basisOf = (zone: Zone, l: Look, s: SignRecord) => {
   if (l.derived) return s.basis === 'brand' ? 'brand' : 'derived';
