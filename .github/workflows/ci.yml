@@ -114,6 +114,21 @@ jobs:
           url="https://pr-${PR}-seataxi.adarsh-solanki.workers.dev"
           body="**Preview:** ${url} (built from ${SHA::7}; add \`?debug\` for fly mode)"
           gh pr comment "$PR" --edit-last --body "$body" || gh pr comment "$PR" --body "$body"
+      # The preview in headless Chrome (scripts/smoke.ts): fails without a first frame, or on a console
+      # error, a page error, a failed request or a shader error; the screenshot is kept either way.
+      - name: Smoke-test the preview
+        id: smoke
+        if: github.event_name == 'pull_request'
+        timeout-minutes: 3
+        run: pnpm smoke --url "https://pr-${{ github.event.pull_request.number }}-seataxi.adarsh-solanki.workers.dev/" --shot smoke.png
+      - name: Keep the smoke screenshot
+        if: always() && steps.smoke.outcome != 'skipped'
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke
+          path: smoke.png
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Deploy to production
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
