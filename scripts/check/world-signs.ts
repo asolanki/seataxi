@@ -41,6 +41,8 @@ const OWN_AWNING = 4;
 const CROWN = 0.85;
 /** Lettering found this far around a face's rectangle (m) is its own. */
 const FOUND = 0.3;
+/** Another sign's lettering across a face, this far in front of it or behind (m), stands over it. */
+const OVERLAP = 0.5;
 /** Facade kinds (scripts/lib/city.ts Facade): structural walls, awnings and attachments, sign lettering faces. */
 const PUNCHED = 1, PLAIN = 5, LETTERING = 13;
 /** What a sight line passes: lettering, art and board faces, neon, shop glass. */
@@ -166,12 +168,13 @@ export function checkSigns(world: World): Finding[] {
     for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
       for (const i of letterCells.get(cellKey(Math.floor(f.x / CELL) + dx, Math.floor(f.z / CELL) + dz)) ?? []) {
         const l = letters[i];
-        if (!isOwn(l)) continue;
-        shown = true;
+        if (isOwn(l)) shown = true;
         if (l.text === undefined || !fold(l.text) || own.includes(fold(l.text))) continue;
-        // Across the face itself, not beside it.
+        // Across the face itself (not beside it), up to half a metre in front of it or behind: another
+        // sign's board standing over it.
         const dx = l.x - f.x, dy = l.y - f.y, dz = l.z - f.z;
-        if (Math.abs(dx * f.rx + dz * f.rz) < f.w / 2 - 0.05 && Math.abs(dy) < f.h / 2 - 0.05) other = l.text;
+        const facing = Math.abs(l.fx * f.fx + l.fz * f.fz) > 0.7;
+        if (facing && Math.abs(dx * f.rx + dz * f.rz) < f.w / 2 - 0.05 && Math.abs(dy) < f.h / 2 - 0.05 && Math.abs(dx * f.fx + dz * f.fz) < (f.half ?? 0) + OVERLAP) other = l.text;
       }
     }
     if (!shown) { push(p, 'sign-missing', 'major', 1, '', 'drawn by the build, but no lettering or board of it is in its tile'); continue; }
