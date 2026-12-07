@@ -82,9 +82,10 @@ jobs:
       - run: pnpm roads:check --selftest
       # Road surfaces: every lane driven over the map's colliders for steps, launches, dips, things
       # in the lane and holes (scripts/check/roads.ts). Its log opens with the key streets' major and
-      # severe sites (scripts/check/keystreets.ts; also in the job summary), which may never rise.
-      # Fails on that, on a finding site scripts/check/roads.baseline.json does not hold, or on a
-      # kind/severity count above it. On main, --ratchet lowers the baseline to the run (job `ratchet`).
+      # severe sites (scripts/check/keystreets.ts; also in the job summary): severe, and major+severe,
+      # may never rise. Fails on that, on a finding site scripts/check/roads.baseline.json does not
+      # hold, or on a count above it (per kind, severe, major and worse, all; a severe site now major
+      # is a downgrade, not a rise). On main, --ratchet lowers the baseline to the run (job `ratchet`).
       - run: pnpm roads:check --top 10 --baseline scripts/check/roads.baseline.json $RATCHET
       # Buildings, props, places and water (scripts/check/world.ts), gated by its committed baseline
       # (scripts/check/README.md).

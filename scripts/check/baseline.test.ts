@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { gate, newSites, type GateFinding, type Site } from './baseline.ts';
+import { countsOver, downgrades, gate, newSites, type Counts, type GateFinding, type Site } from './baseline.ts';
 
 const sites: Site[] = [
   { kind: 'step', severity: 'major', x: 100, z: 100 },
@@ -95,6 +95,62 @@ test('a group count may not rise, a group needs a baseline line, and the ratchet
     assert.equal(run('ratchet', { 'Pike St': { major: 0, severe: 0 } }), 0);
     const after = JSON.parse(readFileSync(path, 'utf8')) as { keyStreets: Record<string, { major: number }> };
     assert.equal(after.keyStreets['Pike St'].major, 0);
+  } finally {
+    console.log = log;
+  }
+});
+
+test('a finding at a lower severity than its baseline site is a downgrade, not a new site', () => {
+  const at500 = at('obstruction', 'major', 504, 497);
+  assert.deepEqual(newSites(sites, [at500], 8), []);
+  assert.deepEqual(downgrades(sites, [at500, at('step', 'major', 100, 100), at('obstruction', 'major', 520, 500)], 8), [at500]);
+});
+
+test('counts read from the worst severity down: a downgrade moves a count down a rank and passes', () => {
+  const row = (minor: number, major: number, severe: number) => ({ minor, major, severe });
+  const base: Counts = { 'on-sidewalk': row(0, 617, 100) };
+  const none: Counts = { 'on-sidewalk': row(0, 0, 0) };
+  // Three severe sites now major (and four more fixed): severe down, major up by exactly its downgrades.
+  assert.deepEqual(countsOver(base, { 'on-sidewalk': row(0, 620, 93) }, { 'on-sidewalk': row(0, 3, 0) }).over, []);
+  // The same counts with no downgrades: a severe fixed here does not pay for a major appearing there.
+  assert.equal(countsOver(base, { 'on-sidewalk': row(0, 620, 93) }, none).over.length, 1);
+  // Major and severe together above the baseline fails, downgrades or not.
+  assert.equal(countsOver(base, { 'on-sidewalk': row(0, 619, 99) }, { 'on-sidewalk': row(0, 1, 0) }).over.length, 1);
+  // A rise in severe fails even with fewer findings overall.
+  assert.equal(countsOver(base, { 'on-sidewalk': row(0, 600, 101) }, none).over.length, 1);
+});
+
+test('the gate passes a downgrade and the ratchet lowers the baseline to it', () => {
+  const path = join(mkdtempSync(join(tmpdir(), 'gate-')), 'b.json');
+  writeFileSync(path, JSON.stringify({ counts: { step: { minor: 0, major: 1, severe: 1 } }, findings: ['step major 100,100', 'step severe 300,300'] }));
+  const run = (mode: 'check' | 'ratchet', findings: GateFinding[]) => gate({ kinds: ['step'], radius: 8, line: () => '', mode, path, findings });
+  const log = console.log;
+  console.log = () => {};
+  try {
+    // A second major beside the known one while the severe site is fixed: not a downgrade.
+    assert.equal(run('check', [at('step', 'major', 100, 100), at('step', 'major', 106, 100)]), 1);
+    assert.equal(run('ratchet', [at('step', 'major', 100, 100), at('step', 'major', 302, 300)]), 0);
+    const after = JSON.parse(readFileSync(path, 'utf8')) as { counts: { step: { major: number; severe: number } }; findings: string[] };
+    assert.deepEqual(after.counts.step, { minor: 0, major: 2, severe: 0 });
+    // Downgraded, the site is major in the baseline now: severe there again is a new site.
+    assert.equal(run('check', [at('step', 'major', 100, 100), at('step', 'severe', 302, 300)]), 1);
+  } finally {
+    console.log = log;
+  }
+});
+
+test('a key street fails only when severe, or major and severe together, rise', () => {
+  const path = join(mkdtempSync(join(tmpdir(), 'gate-')), 'b.json');
+  writeFileSync(path, JSON.stringify({ counts: { step: { minor: 0, major: 0, severe: 0 } }, keyStreets: { 'Aurora Ave N': { major: 1, severe: 8 } }, findings: [] }));
+  const run = (major: number, severe: number) =>
+    gate({ kinds: ['step'], radius: 8, line: () => '', mode: 'check', path, findings: [], groups: { key: 'keyStreets', counts: { 'Aurora Ave N': { major, severe } } } });
+  const log = console.log;
+  console.log = () => {};
+  try {
+    assert.equal(run(3, 5), 0);
+    assert.equal(run(2, 7), 0);
+    assert.equal(run(0, 9), 1);
+    assert.equal(run(2, 8), 1);
   } finally {
     console.log = log;
   }

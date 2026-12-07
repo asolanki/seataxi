@@ -17,7 +17,8 @@ The budgets baseline is not ratcheted: its numbers move both ways within their 5
 - `pnpm roads:check`: the road-surface audit. See the header of `roads.ts`. Its report opens with the
   key streets (`keystreets.ts`: Pike, Pine, Broadway, Madison, Denny Way, Aurora, I-5, I-90, Mercer,
   Alaskan Way), whose major and severe sites are recorded per street in `roads.baseline.json`
-  (`keyStreets`) and may never rise. The target is zero. `--selftest` puts a step, a launch crest, a
+  (`keyStreets`): neither the severe count nor major and severe together may rise, so a severe site
+  that becomes major passes. The target is zero. `--selftest` puts a step, a launch crest, a
   dip, a post in a lane and a hole into the loaded map at a quiet street and fails unless each is
   caught (`roads-selftest.ts`); CI runs it after the audit.
 - `pnpm world:check`: buildings, props and people, places, water and storefront signs (below).
