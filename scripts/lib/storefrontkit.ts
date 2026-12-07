@@ -1031,8 +1031,8 @@ function drawFrontage(kit: Kit, plan: Plan, covers: Cover[]) {
     // A basement or upstairs door: a plaque beside it (the record's first sign's lettering and board).
     let lines = look.signs[0]?.lines ?? [{ text: signName(fr.business.name), style: 'sans' as const, colour: FALLBACK_INK }];
     const board = look.signs[0]?.board ?? FALLBACK_BOARD;
-    const t = (f.t0 + f.t1) / 2;
-    kit.current = look.derived || !look.signs.length ? null : kit.signRef(fr, f, 0, 'plaque', lines, t);
+    const door = (f.t0 + f.t1) / 2;
+    kit.current = look.derived || !look.signs.length ? null : kit.signRef(fr, f, 0, 'plaque', lines, door);
     const fit = fitLayout(kit, lines, Math.max(0.6, share - 0.3), 0.13, 0, Infinity, Infinity, false);
     if (!fit) { kit.missSign('no legible fit on its share'); return; }
     const { sizes } = fit;
@@ -1040,10 +1040,12 @@ function drawFrontage(kit: Kit, plan: Plan, covers: Cover[]) {
     const h = sizes.reduce((s, x) => s + x * 1.6, 0.16);
     const w = Math.max(...lines.map((l, i) => kit.lineWidth(l, sizes[i]))) + 0.2;
     // Beside the door, clear of the signs already on the wall: several upstairs tenants of one door
-    // stack their plaques down it (a directory), then up.
+    // stack their plaques down it (a directory), then up, then in columns either side.
     const step = h + 0.06;
-    const tries = [0, -1, -2, 1, 2, 3, 4].map((k) => g + PLAQUE_Y + k * step).filter((y) => y >= g + 0.9);
-    const y0 = tries.find((y) => !kit.covered(f, t - w / 2, t + w / 2, y, y + h)) ?? tries[0];
+    const ys = [0, -1, -2, 1, 2, 3].map((k) => g + PLAQUE_Y + k * step).filter((y) => y >= g + 0.9);
+    const ts = [0, -1, 1, -2, 2].map((k) => door + k * (w + 0.1)).filter((t) => f.len === undefined || (t - w / 2 >= 0 && t + w / 2 <= f.len));
+    const spots = ts.flatMap((t) => ys.map((y) => [t, y]));
+    const [t, y0] = spots.find(([t, y]) => !kit.covered(f, t - w / 2, t + w / 2, y, y + h)) ?? [door, ys[0]];
     kit.box(f, t - w / 2, t + w / 2, y0, y0 + h, WALL_LIFT, 0.09, colourOf(board), undefined, { flags: 0, ends: false });
     kit.claim(f, t - w / 2, t + w / 2, y0, y0 + h);
     kit.placeSign({ x: f.ax + f.dx * t + f.nx * 0.1, y: y0 + h / 2, z: f.az + f.dz * t + f.nz * 0.1, rx: f.dx, rz: f.dz, fx: f.nx, fz: f.nz, w, h });
