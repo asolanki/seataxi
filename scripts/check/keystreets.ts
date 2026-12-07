@@ -1,6 +1,7 @@
 // roads:check's key streets: the ones a driver crosses town on and notices first. Each one's major
-// and severe sites are recorded in roads.baseline.json ("keyStreets") and gated on their own: they
-// may never rise, and main's CI ratchets them down (scripts/check/baseline.ts). The target is zero.
+// and severe sites are recorded in roads.baseline.json ("keyStreets") and gated on their own: neither
+// the severe count nor major and severe together may rise (a severe site now major is a downgrade,
+// not a rise), and main's CI ratchets them down (scripts/check/baseline.ts). The target is zero.
 // A site belongs to the road its worst finding is on (roads.ts merges findings into sites), matched
 // by OSM name; unnamed ramps belong to no street.
 export const KEY_STREETS: readonly { name: string; roads: RegExp; why?: string }[] = [
