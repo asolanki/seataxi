@@ -14,7 +14,7 @@
  */
 import { CELL, COLS, ROWS, X0, Z0, sampleGrid, smoothstep, type Tags } from './mapdata.ts';
 import { solveHeights, type Profile, type Ref, type Relation } from './heights.ts';
-import { deckFloors, isDrivableCover, isTunnel, QUAY_LEVEL, type Road } from './streets.ts';
+import { deckFloors, fitDeckJunctions, isDrivableCover, isTunnel, QUAY_LEVEL, type Road } from './streets.ts';
 
 /** What the solve needs of a road: the core's streets.ts Road and the region's highways.ts RegRoad both are. */
 export interface NetRoad {
@@ -90,6 +90,8 @@ const LOOSE_END_WEIGHT = 1;
 const CLOSED_DROP = 0.5;
 /** Deck top over the roadway under it: 16 ft (4.9 m) of headroom plus the 1.3 m deck. */
 const CLEARANCE = 4.9 + 1.3;
+/** A deck whose run passes this near (m) the road under it meets it at grade. */
+const MEETS_LEVEL = 0.5;
 /** The Ship Canal Bridge's express deck rides one structure (8 m) under its mainline. */
 const SHIP_CANAL_STACK = 8;
 /** …wherever the two are this close in plan (m): OSM draws them about 8 m apart, side by side. */
@@ -235,6 +237,96 @@ const heightAt = (h: ArrayLike<number>[], ref: Ref) => {
   return t > 0 ? h[ref.p][ref.i] * (1 - t) + h[ref.p][ref.i + 1] * t : h[ref.p][ref.i];
 };
 
+/**
+ * Each road's first estimate: the bare earth under a ground road; under a deck or a bore (`free`),
+ * the line of its run between the grounds the run lands on. The free roads are one network joined
+ * where they share a point; a point a held road shares, or a run end that meets nothing (a tunnel
+ * mouth, the map's edge, a deck's side), is pinned at its ground, and every other joint takes the
+ * mean of its neighbours weighted by nearness (straight along each chain, a blend where ramps
+ * branch). The solve pulls a deck toward this line, not toward the ground under it: so weak a pull
+ * is nothing to a short deck, but a run long enough to bend cheaply sagged toward the ground
+ * (I-5's viaduct along Eastlake lay 9 to 15 m under its landings' line).
+ */
+function runLines(roads: NetRoad[], bare: number[][], free: boolean[]): number[][] {
+  const users = new Map<string, number[]>();
+  roads.forEach((road, p) => road.pts.forEach(([x, z]) => {
+    const key = pointKey(x, z);
+    const list = users.get(key);
+    if (list) list.push(p);
+    else users.set(key, [p]);
+  }));
+  const nodeOf = new Map<string, number>();
+  const value: number[] = [];
+  const pinned: boolean[] = [];
+  const links: [number, number][][] = [];
+  /** Each free road's joints: its ends and every station another road shares, with their nodes. */
+  const knots = roads.map(() => [] as { i: number; node: number }[]);
+  const arcs = roads.map((road, p) => (free[p] ? arcLengths(road.pts) : null));
+  roads.forEach((road, p) => {
+    const s = arcs[p];
+    if (!s) return;
+    const last = road.pts.length - 1;
+    road.pts.forEach(([x, z], i) => {
+      const key = pointKey(x, z);
+      const list = users.get(key)!;
+      if (i !== 0 && i !== last && list.every((q) => q === p)) return;
+      let node = nodeOf.get(key);
+      if (node === undefined) {
+        node = value.length;
+        nodeOf.set(key, node);
+        // A point a ground road holds is that road's ground.
+        const held = list.find((q) => !free[q]);
+        pinned.push(held !== undefined);
+        value.push(held !== undefined ? bare[held][roads[held].pts.findIndex((pt) => pointKey(pt[0], pt[1]) === key)] : bare[p][i]);
+        links.push([]);
+      }
+      const k = knots[p];
+      const prev = k[k.length - 1];
+      if (prev && prev.node !== node) {
+        const w = 1 / Math.max(0.1, s[i] - s[prev.i]);
+        links[prev.node].push([node, w]);
+        links[node].push([prev.node, w]);
+      }
+      k.push({ i, node });
+    });
+  });
+  links.forEach((list, n) => {
+    if (list.length <= 1) pinned[n] = true;
+  });
+  // Gauss-Seidel over the joints: a few thousand of them, chains of tens.
+  for (let iter = 0; iter < 20000; iter++) {
+    let change = 0;
+    for (let n = 0; n < value.length; n++) {
+      if (pinned[n]) continue;
+      let sw = 0;
+      let sv = 0;
+      for (const [m, w] of links[n]) {
+        sw += w;
+        sv += w * value[m];
+      }
+      const v = sv / sw;
+      change = Math.max(change, Math.abs(v - value[n]));
+      value[n] = v;
+    }
+    if (change < 1e-4) break;
+  }
+  const lines = roads.map((road, p) => (arcs[p] ? new Array<number>(road.pts.length) : bare[p]));
+  roads.forEach((_, p) => {
+    const s = arcs[p];
+    if (!s) return;
+    const k = knots[p];
+    // Every station lies between two knots (a road's ends are knots); a one-point road keeps its first.
+    lines[p].fill(value[k[0].node]);
+    for (let j = 1; j < k.length; j++) {
+      const a = k[j - 1];
+      const b = k[j];
+      const span = s[b.i] - s[a.i] || 1;
+      for (let i = a.i; i <= b.i; i++) lines[p][i] = value[a.node] + ((value[b.node] - value[a.node]) * (s[i] - s[a.i])) / span;
+    }
+  });
+  return lines;
+}
+
 export interface RoadSolve<R extends NetRoad = NetRoad> {
   profiles: number;
   stations: number;
@@ -260,15 +352,11 @@ export function solveRoadHeights<R extends NetRoad>(roads: R[], input: NetworkIn
   const floors = input.floors;
   const levels = roads.map(levelOf);
   // First estimates, to tell which way two roads meet: ground roads (and street spans over a
-  // covered freeway) on the bare earth, decks on a straight line between their ends' ground.
+  // covered freeway) on the bare earth, decks and bores on the line of their run between the
+  // grounds it lands on, which is also what the solve pulls them toward.
   const bare = roads.map((road) => road.pts.map((_, i) => groundUnder(input.ground, road, i)));
-  const estimate = roads.map((road, p) => {
-    const ground = bare[p];
-    if ((!road.bridge || road.overCover) && !isBore(road)) return ground;
-    const s = arcLengths(road.pts);
-    const total = s[s.length - 1] || 1;
-    return ground.map((_, i) => ground[0] + ((ground[ground.length - 1] - ground[0]) * s[i]) / total);
-  });
+  const free = roads.map((road) => (road.bridge && !road.overCover) || isBore(road));
+  const estimate = runLines(roads, bare, free);
 
   const profiles: Profile[] = roads.map((road, p) => {
     const n = road.pts.length;
@@ -278,10 +366,9 @@ export function solveRoadHeights<R extends NetRoad>(roads: R[], input: NetworkIn
     const covered = isTunnel(road.way.tags) && isDrivableCover(road.way.tags);
     // Decks and bores are held by their ends and the roads they meet, not by the ground under them.
     // A street span over a covered freeway is a street on its lid, which the bare earth holds.
-    const free = (road.bridge && !road.overCover) || isBore(road);
     const ground = bare[p];
     const sigma = SMOOTH[hw] ?? STREET_SMOOTH;
-    const target = Float64Array.from(s, (si) => {
+    const target = free[p] ? Float64Array.from(estimate[p]) : Float64Array.from(s, (si) => {
       // Weighted least squares of ground = a + b·(s - si); the target is a.
       let w0 = 0;
       let w1 = 0;
@@ -302,7 +389,7 @@ export function solveRoadHeights<R extends NetRoad>(roads: R[], input: NetworkIn
       // Too few stations spread along the road to fit a line (a short stub): the mean.
       return det > 1e-6 * w0 * w0 * sigma * sigma ? (g0 * w2 - g1 * w1) / det : g0 / w0;
     });
-    const weight = new Float64Array(n).fill(free ? DECK_WEIGHT : covered ? COVERED_WEIGHT : GROUND_WEIGHT);
+    const weight = new Float64Array(n).fill(free[p] ? DECK_WEIGHT : covered ? COVERED_WEIGHT : GROUND_WEIGHT);
     const profile: Profile = {
       s,
       target,
@@ -318,7 +405,7 @@ export function solveRoadHeights<R extends NetRoad>(roads: R[], input: NetworkIn
         profile.lower = deck.floor;
         profile.grade = Math.min(profile.grade!, deck.grade);
       }
-    } else if (!free) {
+    } else if (!free[p]) {
       profile.lower = new Float64Array(n).fill(input.quay ?? -Infinity);
       // A covered freeway's bare earth is no floor (Freeway Park's lid, the Convention Center's street): it can only go down from it.
       if (covered) profile.upper = target.slice();
@@ -558,8 +645,12 @@ export function solveRoadHeights<R extends NetRoad>(roads: R[], input: NetworkIn
         if (!isTunnel(roads[down].way.tags)) {
           const us = up === p ? s[i] : profiles[q].s[hit.ref.i] + (hit.ref.t ?? 0) * (profiles[q].s[hit.ref.i + 1] - profiles[q].s[hit.ref.i]);
           const ut = profiles[up].s[profiles[up].s.length - 1];
-          const kerb = Math.abs(heightAt(estimate, upRef) - heightAt(estimate, downRef)) <= RIDE_LEVEL;
-          if (kerb && ((landed[up][0] && us < LANDING) || (landed[up][1] && ut - us < LANDING))) {
+          const step = Math.abs(heightAt(estimate, upRef) - heightAt(estimate, downRef));
+          // A deck whose run passes within MEETS_LEVEL of the road under it meets that road there,
+          // landing or not: OSM's bridge over a street the bare earth has at its own level (the I-90
+          // ramps over 3rd Ave S) is a junction, as the old deck layout had it.
+          const meets = step <= MEETS_LEVEL && !roads[up].overCover;
+          if (meets || (step <= RIDE_LEVEL && ((landed[up][0] && us < LANDING) || (landed[up][1] && ut - us < LANDING)))) {
             if (inside) soft(upRef, downRef, SHARE_WEIGHT);
             continue;
           }
@@ -749,6 +840,9 @@ export function solvedStreets(terrain: Float32Array, roads: Road[], cells: reado
   }
   const lifted = liftOverLower(roads);
   console.log(`road heights: ${lifted.size} ground stretches over a lower road beside them made decks`);
+  // Crossing decks lie on one plane per junction before the street cells are laid, so the streets
+  // there meet the decks' final surface.
+  console.log(fitDeckJunctions(roads).summary);
   const N = terrain.length;
   const isCell = new Uint8Array(N);
   for (const k of cells) isCell[k] = 1;
@@ -844,6 +938,21 @@ export function solvedStreets(terrain: Float32Array, roads: Road[], cells: reado
     }
     const laid = terrain.slice();
     for (const k of cells) laid[k] = total[k] > 0 ? sum[k] / total[k] : Math.max(QUAY_LEVEL, terrain[k]);
+    // A deck at the street's level (a junction's crossing decks, a ramp on the street it lands on)
+    // lays the cells its roadway covers, so the street meets its surface, not a ledge at its edge
+    // (6th Ave's deck edge stood 0.3 m over Madison St's lanes). A lifted stretch's cells are the
+    // lower road's.
+    for (const deck of roads) {
+      if (!deck.bridge || lifted.has(deck) || deck.pts.length < 2) continue;
+      eachCell(deck, deck.width / 2, (k, _, i, t) => {
+        const [ax, az] = deck.pts[i - 1];
+        const [bx, bz] = deck.pts[i];
+        const lateral = ((X0 + (k % COLS) * CELL - ax) * (az - bz) + (Z0 + Math.floor(k / COLS) * CELL - az) * (bx - ax)) / (Math.hypot(bx - ax, bz - az) || 1);
+        const bank = deck.bank ? deck.bank[i - 1] + (deck.bank[i] - deck.bank[i - 1]) * t : 0;
+        const h = deck.heights[i - 1] + (deck.heights[i] - deck.heights[i - 1]) * t + bank * lateral;
+        if (Math.abs(h - laid[k]) <= BLEND_LEVEL) laid[k] = h;
+      });
+    }
     return laid;
   };
   /** `passes` of a 3x3 blur of `src` over the street cells, each among its neighbours within BLEND_LEVEL of it in `guide` (`src` itself if absent). */

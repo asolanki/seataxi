@@ -1500,11 +1500,12 @@ export function carveRoads(terrain: Float32Array, roads: Road[], locked?: Uint8A
     landOnStreets(roads, terrain, street);
     const alongside = alignAlongside(roads, terrain, street, asSolved);
     console.log(`freeway decks alongside: ${alongside.decks} decks laid on their neighbours' asphalt where the ribbons overlap (${alongside.ground} on the freeway they merge into), largest move ${alongside.moved.toFixed(2)} m${alongside.at ? ` @ ${alongside.at}` : ''}`);
+    // Last, once every deck height is final: lay crossing decks on one plane per junction (the
+    // solver lays them before the street cells, which meet their planes).
+    const junctions = fitDeckJunctions(roads);
+    if (junctions.touched.length) cutUnderDecks(junctions.touched, terrain, street);
+    console.log(junctions.summary);
   }
-  // Last, once every deck height is final: lay crossing decks on one plane per junction.
-  const junctions = fitDeckJunctions(roads);
-  if (junctions.touched.length) cutUnderDecks(junctions.touched, terrain, street);
-  console.log(junctions.summary);
   const trimmed = trimDeckLaps(roads);
   console.log(`deck laps: ${trimmed.decks} decks trimmed back off a lower deck beside them (${trimmed.stations} stations)`);
   const ledges = auditDeckLedges(roads);
@@ -4822,6 +4823,15 @@ function onDeck(road: Road, i: number, t: number, lateral: number): boolean {
   return lateral <= plus[i - 1] + (plus[i] - plus[i - 1]) * t && -lateral <= minus[i - 1] + (minus[i] - minus[i - 1]) * t;
 }
 
+/** Where (x, z) projects onto a road's segment i (pts[i-1] to pts[i]): 0 at its start, 1 at its end. */
+function alongSegment(road: Road, i: number, x: number, z: number): number {
+  const [ax, az] = road.pts[i - 1];
+  const [bx, bz] = road.pts[i];
+  const vx = bx - ax;
+  const vz = bz - az;
+  return ((x - ax) * vx + (z - az) * vz) / (vx * vx + vz * vz || 1);
+}
+
 /** A deck this far (m) or more above a deck it overlaps at one level stands a ledge in that deck's lanes. */
 const LAP_TRIM_STEP = 0.15;
 /** Lateral sampling (m) for where a deck's edge starts to lie over a lower deck. */
@@ -5004,9 +5014,11 @@ class DeckCover {
       const len = Math.sqrt(len2);
       const t = ((x - ax) * vx + (z - az) * vz) / len2;
       // With `bends`, past a segment's end too where it bends into the next one: the ribbon turns
-      // round the joint, and a point outside the bend lies beyond both segments. A way's own first
-      // and last stations end it square.
-      if (bends ? (t < 0 && i === 1) || (t > 1 && i === road.pts.length - 1) : t < 0 || t > 1) continue;
+      // round the joint, and a point outside the bend lies beyond both segments. A point past the
+      // joint but alongside the next segment is that segment's to judge (read at this one's end
+      // height it was a ledge that is not there, trimming Pike St's deck where Hubbell Pl meets it).
+      // A way's own first and last stations end it square.
+      if (bends ? (t < 0 && (i === 1 || alongSegment(road, i - 1, x, z) <= 1)) || (t > 1 && (i === road.pts.length - 1 || alongSegment(road, i + 1, x, z) >= 0)) : t < 0 || t > 1) continue;
       const tc = Math.min(1, Math.max(0, t));
       const ox = x - ax - vx * tc;
       const oz = z - az - vz * tc;
@@ -6206,7 +6218,9 @@ export function placeFurniture(
   const near = (list: { x: number; z: number }[], x: number, z: number, r: number) => list.some((p) => Math.hypot(p.x - x, p.z - z) < r);
   const decks = new SegmentIndex();
   for (const road of roads) if (road.bridge) decks.add(road, true);
-  const walk = (x: number, z: number) => onSidewalk(index, x, z, decks, sampleGrid(terrain, x, z));
+  // A post stands at the ground's height, a lamp along a road at the road's (where the road meets a
+  // deck's landing the ground beside it may be cut away under the deck, which then read as over it).
+  const walk = (x: number, z: number, y = sampleGrid(terrain, x, z)) => onSidewalk(index, x, z, decks, y);
 
   // Street-name signs: one post per named intersection, on the first corner that's a sidewalk.
   const signs: SignData[] = [];
@@ -6264,7 +6278,7 @@ export function placeFurniture(
       const off = road.width / 2 + 0.7;
       const x = bx + nx * off * side;
       const z = bz + nz * off * side;
-      if (walk(x, z) && !near(lamps, x, z, 14)) lamps.push({ x, y: road.heights[i], z, r: Math.atan2(-nx * side, -nz * side) });
+      if (walk(x, z, road.heights[i]) && !near(lamps, x, z, 14)) lamps.push({ x, y: road.heights[i], z, r: Math.atan2(-nx * side, -nz * side) });
     }
   }
   // Freeway shoulder lights: the region puts a cobra head just inside the jersey wall every
