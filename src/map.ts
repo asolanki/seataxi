@@ -10,13 +10,14 @@ import { createFarField, farStandIns } from './farfield';
 import { createRegion, regionStandIns, type RegionMeta } from './highways';
 import { meshDecoderReady, type PackedLayerMeta } from './meshpack';
 import {
-  decodeStreamTile, RESIDENT_RADIUS, StreamWorld, tileDistance,
+  decodeStreamTile, StreamWorld, tileDistance,
   type HeightSampler, type StreamStats, type StreamTileData, type StreamTileMeta,
 } from './streamtiles';
 import { Router, type Place, type RouteBackbone } from './routing';
 import { decodeBackbone, Districts, type DistrictMeta, type DistrictsMeta, type RouteMeta } from './districts';
 import { decodeDistrict, type DistrictTables } from './tables';
 import { decodeDeltas, decodeInt32, stampOf, viewOf, type BufferView } from './binview';
+import { RESIDENT_RADIUS } from './streamconfig';
 import type { VectorChunksMeta } from './minimap';
 
 /**

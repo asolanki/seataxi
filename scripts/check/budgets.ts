@@ -15,6 +15,7 @@ import type { GlyphAtlasMeta } from '../../src/lettering.ts';
 import { UNIT_BOUNDS, UNIT_WORDS, type PackedLayerMeta } from '../../src/meshpack.ts';
 import type { RenderTier } from '../../src/perf.ts';
 import { decodeBackbone } from '../../src/districts.ts';
+import { RESIDENT_RADIUS } from '../../src/streamconfig.ts';
 import { Router, type Place } from '../../src/routing.ts';
 import { sceneryTemplates, SCENERY_CELL, type SceneryView } from '../../src/scenerykit.ts';
 import { SPOTS, spotStart } from '../bench/spots.ts';
@@ -25,8 +26,6 @@ import { decodeLetterLines } from './world-buildings.ts';
 Object.assign(globalThis, { matchMedia: () => ({ matches: false }) });
 const { DESKTOP_TIER, PHONE_TIER } = await import('../../src/perf.ts');
 
-/** The spawn ring the first drive waits for (src/streamtiles.ts RESIDENT_RADIUS, which Node cannot import). */
-const RESIDENT_RADIUS = 800;
 /** The first drive's download (MB gzip). */
 const LIMITS: Record<string, number> = { 'first drive MB': 11 };
 /** The vertices a 16-bit index addresses: a mesh past it needs 32-bit indices. */

@@ -327,7 +327,7 @@ function triangulate(rings: Pt[][]): [Pt, Pt, Pt][] {
 interface MapRoad { cls: number; width: number; pts: Pt[] }
 
 /**
- * The vector map as 2 km chunks on the metro lattice (scripts/lib/metro.ts): each chunk is an
+ * The vector map as 2 km chunks on the district lattice (scripts/lib/lattice.ts): each chunk is an
  * SMV2 file of its own 4x4 tiles with its origin at the chunk's corner, holding the polygons
  * contoured there and every street segment whose midpoint lies inside it (a street crossing a
  * chunk line is cut into a run per chunk). Chunks with nothing in them are not written. The

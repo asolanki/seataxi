@@ -1,6 +1,6 @@
 # SeaTaxi architecture
 
-> In flux: streaming (`src/streamtiles.ts`, `src/map.ts`, the build's output section; StreamMain) and the road-height solver (`scripts/lib/streets.ts`, `scripts/lib/highways.ts`; RoadSolver) are being reworked, so those sections will change.
+> In flux: the road-height solver (`scripts/lib/streets.ts`, `scripts/lib/highways.ts`; RoadSolver) is being reworked, so that section will change.
 
 A browser driving game over a toon-shaded Seattle: three.js r187, Rapier 0.21 (WASM), Vite, TypeScript. The map is built offline into `public/map/` (gitignored); the page only decodes what the build wrote. Coordinates everywhere: metres, origin at the original city centre, +x east, +z south, +y up (NAVD88) ([scripts/build-map.ts](../scripts/build-map.ts) header).
 
@@ -13,28 +13,28 @@ A browser driving game over a toon-shaded Seattle: three.js r187, Rapier 0.21 (W
    - buildings with storefronts and lettering, sitters, houseboats, landmarks, parks ([city.ts](../scripts/lib/city.ts), [storefronts.ts](../scripts/lib/storefronts.ts), [storefrontkit.ts](../scripts/lib/storefrontkit.ts), [landmarks.ts](../scripts/lib/landmarks.ts), [parks.ts](../scripts/lib/parks.ts));
    - the highway region and far field outside the core ([highways.ts](../scripts/lib/highways.ts), [farfield.ts](../scripts/lib/farfield.ts)), stadiums, trees and street furniture;
    - a street-grade audit against the raw lidar, printed in every build log ([grades.ts](../scripts/lib/grades.ts));
-   - output: collision ([collision.ts](../scripts/lib/collision.ts)), route graph ([routes.ts](../scripts/lib/routes.ts)), lookup tables ([tables.ts](../scripts/lib/tables.ts)), scenery cells ([scenery.ts](../scripts/lib/scenery.ts)), water table ([watertable.ts](../scripts/lib/watertable.ts)), tiles, sizes.
-3. **Output** in `public/map/`, each file with a `.gz` sibling (the page fetches `.gz` first; the release ships only `.gz`):
+   - output: collision ([collision.ts](../scripts/lib/collision.ts)), route graph ([routes.ts](../scripts/lib/routes.ts)), lookup tables ([tables.ts](../scripts/lib/tables.ts)) cut into districts with the route backbone ([districts.ts](../scripts/lib/districts.ts), [mapindex.ts](../scripts/lib/mapindex.ts)), scenery cells ([scenery.ts](../scripts/lib/scenery.ts)), water table ([watertable.ts](../scripts/lib/watertable.ts)), tiles with their props, vector chunks and sign atlases, sizes (the build log's `bytes:` table lists every map.json key and map.bin section).
+3. **Output** in `public/map/`, each file with a `.gz` sibling (the page fetches `.gz` first; the release ships only `.gz`). The map streams in two units on fixed lattices ([src/streamconfig.ts](../src/streamconfig.ts)): 500 m **stream tiles** (what you see and collide with) and 2 km **districts** (street tables and the local route graph), laid on the district lattice of [scripts/lib/lattice.ts](../scripts/lib/lattice.ts) so a district's id never changes as the map grows. Today's map is one area, so a new area is more tiles and districts on the same lattice. Every file a build writes ends in a 16-byte stamp, `STMP` and the build id `map.json` carries as `build` ([src/binview.ts](../src/binview.ts) `stampOf`); the page refuses a file from another build and asks for a reload.
 
 | file | holds | read by |
 |---|---|---|
-| `map.json` | the index: grid layouts, buffer views, tile list, spawn, places, table layout, signs, sitters, encampments, neighbourhoods, monorail, Dick's sites, far/region layer tables, attribution | [src/map.ts](../src/map.ts) |
-| `map.bin` | whole-map rasters only: 8 m coarse terrain, 4 m ground class, 2 m shoreline heights | [src/map.ts](../src/map.ts), [src/water.ts](../src/water.ts) |
-| `tables.bin` | route graph, street polylines, traffic and street-life graphs, segment and prop grids, street props | [src/tables.ts](../src/tables.ts) |
-| `tiles/<id>.bin` | one 500 m stream tile: buildings, markings, decks, landmarks, their collision mesh, 2 m heights and ground class, street rasters, scenery instances, lettering runs, water marks | [src/streamtiles.ts](../src/streamtiles.ts) |
-| `vector.bin` | minimap and full map: water, parks, blocks, streets ([mapvector.ts](../scripts/lib/mapvector.ts)) | [src/vectormap.ts](../src/vectormap.ts), [src/mapgl.ts](../src/mapgl.ts) |
-| `signs.bin` | street-name blade atlas | [src/signs.ts](../src/signs.ts) |
+| `map.json` | the index: build id, grid layouts, buffer views, tile, district, vector-chunk lists, spawn, places, sitters, encampments, neighbourhoods, monorail, Dick's sites, far/region layer tables, attribution | [src/map.ts](../src/map.ts) |
+| `map.bin` | whole-map overview (8 m coarse terrain, 16 m ground class and shoreline heights), lake rings, and the route backbone: transit nodes (district edges and places), cross-district hops and each district's shortcut clique with exact seconds and metres | [src/map.ts](../src/map.ts), [src/districts.ts](../src/districts.ts), [src/water.ts](../src/water.ts) |
+| `districts/<id>.bin` | one 2 km district: the streets within 60 m of it, StreetLookup's grid, traffic and street-life graphs and spawn grids, its local route graph | [src/tables.ts](../src/tables.ts), [src/districts.ts](../src/districts.ts) |
+| `tiles/<id>.bin` | one 500 m stream tile: buildings, markings, decks, landmarks, their collision mesh, 2 m heights, ground class and building footprints, street rasters, scenery instances, the street props and street-name posts standing in it, lettering runs, water marks | [src/streamtiles.ts](../src/streamtiles.ts) |
+| `vector/<id>.bin` | one 2 km chunk of the minimap and full map: water, parks, blocks, streets ([mapvector.ts](../scripts/lib/mapvector.ts)) | [src/vectormap.ts](../src/vectormap.ts), [src/mapgl.ts](../src/mapgl.ts) |
+| `signs/<id>.bin` | one district's street-name blade atlas | [src/signs.ts](../src/signs.ts) |
 | `glyphs.bin` | storefront glyph atlas | [src/materials.ts](../src/materials.ts) `bindGlyphAtlas`, [src/lettering.ts](../src/lettering.ts) |
-| `region.bin`, `far.bin` | deferred highway region (with colliders) and low-detail surroundings, meshopt-packed ([scripts/lib/meshpack.ts](../scripts/lib/meshpack.ts)) | [src/highways.ts](../src/highways.ts), [src/farfield.ts](../src/farfield.ts), [src/meshpack.ts](../src/meshpack.ts) |
+| `region.bin`, `region.json`, `far.bin` | deferred highway region (with colliders; its props and collider boxes in `region.json`) and low-detail surroundings, meshopt-packed ([scripts/lib/meshpack.ts](../scripts/lib/meshpack.ts)) | [src/highways.ts](../src/highways.ts), [src/farfield.ts](../src/farfield.ts), [src/meshpack.ts](../src/meshpack.ts) |
 | `named-streets.bin` | streets storefronts front on; checks only, never loaded by the game | [scripts/check/world-buildings.ts](../scripts/check/world-buildings.ts) |
 
 ## Runtime (`src/`)
 
 [src/main.ts](../src/main.ts) is the entry: boot, the Rapier world (fixed 1/60 s step), the frame loop, the shift lifecycle and the HUD (markup in [index.html](../index.html)).
 
-- **Loading and streaming.** [loading.ts](../src/loading.ts) is the boot screen. [map.ts](../src/map.ts) `loadMap` fetches `map.json`, `map.bin`, `tables.bin` and the spawn ring (tiles within `RESIDENT_RADIUS` = 800 m) in parallel; `buildMap` builds the scene, then signs and glyphs arrive on their own; `loadFarField` fetches `region.bin` then `far.bin` once the near ring settles. [streamtiles.ts](../src/streamtiles.ts) `StreamWorld` owns resident tiles: per-tile heightfield colliders, 2 m terrain chunks, released behind the taxi. [scenery.ts](../src/scenery.ts), [lettering.ts](../src/lettering.ts), [waterline.ts](../src/waterline.ts) ride on the tiles.
+- **Loading and streaming.** [loading.ts](../src/loading.ts) is the boot screen. [map.ts](../src/map.ts) `loadMap` fetches `map.json`, `map.bin` and the spawn ring (tiles and districts within `RESIDENT_RADIUS` = 800 m) in parallel; `buildMap` builds the scene, then sign atlases, vector chunks and glyphs arrive as they are needed; `loadFarField` fetches `region.bin` then `far.bin` once the near ring settles. Every fetch goes through `fetchPacked`, which checks the build stamp. [streamtiles.ts](../src/streamtiles.ts) `StreamWorld` owns resident tiles: per-tile heightfield colliders, 2 m terrain chunks and props, released behind the taxi. [districts.ts](../src/districts.ts) `Districts` loads the districts within `DISTRICT_LOAD` of the stream focus, one attach step per frame, and drops them past `DISTRICT_UNLOAD` unless a route pins them. [scenery.ts](../src/scenery.ts), [lettering.ts](../src/lettering.ts), [waterline.ts](../src/waterline.ts) ride on the tiles.
 - **Physics and car.** [car.ts](../src/car.ts) `Car` is a raycast car (one rigid body, four spring rays, impulses at contacts). [input.ts](../src/input.ts), [camera.ts](../src/camera.ts), [surroundings.ts](../src/surroundings.ts) (walls and props felt beside the body), [breakaway.ts](../src/breakaway.ts) (knocked-over furniture), [override.ts](../src/override.ts) and [boostfx.ts](../src/boostfx.ts) (boost).
-- **Roads and street tables.** [tables.ts](../src/tables.ts) decodes `tables.bin`; [routing.ts](../src/routing.ts) `Router` routes on it; [streets.ts](../src/streets.ts) `StreetLookup` names the street, cross street and neighbourhood; [navigation.ts](../src/navigation.ts) draws the in-world guidance.
+- **Roads and street tables.** [tables.ts](../src/tables.ts) decodes a district; consumers read a road through `Districts.roadRef` by its global id. [routing.ts](../src/routing.ts) `Router` is two-level: the backbone from `map.bin` is always resident, each loaded district adds its local graph, and an unloaded district is crossed by its clique entry, so a route costs exactly what it would on the whole graph; `Router.ride` prices offers on the backbone alone, so fares never depend on what is loaded; [streets.ts](../src/streets.ts) `StreetLookup` names the street, cross street and neighbourhood; [navigation.ts](../src/navigation.ts) draws the in-world guidance.
 - **Traffic and street life.** [traffic.ts](../src/traffic.ts) `Traffic` (instanced cars on the street graph; the nearest dozen get kinematic bodies), [streetlife.ts](../src/streetlife.ts) `StreetLife` and [streetlife-rig.ts](../src/streetlife-rig.ts) (walkers, bikes, scooters, robots; no colliders), [sitters.ts](../src/sitters.ts), [encampments.ts](../src/encampments.ts), [monorail.ts](../src/monorail.ts), [ferries.ts](../src/ferries.ts).
 - **Fares, scoring, daily.** [fares.ts](../src/fares.ts) `FareGame` (pure shift state), [stunts.ts](../src/stunts.ts) (training-data bounties), [shortcut.ts](../src/shortcut.ts), [lore.ts](../src/lore.ts) (slots, scenarios, copy, career ladder), [daily.ts](../src/daily.ts) (seeded daily shift and the leaderboard client), [career.ts](../src/career.ts), [challenges.ts](../src/challenges.ts), [ghost.ts](../src/ghost.ts).
 - **HUD, menu, results.** [wallet.ts](../src/wallet.ts) (meter), [ledger.ts](../src/ledger.ts) (money feed), [minimap.ts](../src/minimap.ts) over [mapgl.ts](../src/mapgl.ts), [portraits.ts](../src/portraits.ts), [menu.ts](../src/menu.ts), [results.ts](../src/results.ts) `ResultsScreen`, [juice.ts](../src/juice.ts), [ui.ts](../src/ui.ts).
@@ -56,7 +56,7 @@ One job in [.github/workflows/ci.yml](../.github/workflows/ci.yml) on every PR a
 
 ## Conventions
 
-- **Build once.** Anything the client would otherwise compute at load (lookup tables and grids, atlases, collision meshes, LOD) is computed in the build and shipped in the map files for the page to view in place (see the [scripts/lib/tables.ts](../scripts/lib/tables.ts) header). Some constants both sides need are still copied, e.g. `RESIDENT_RADIUS` in build-map.ts, src/streamtiles.ts and scripts/check/budgets.ts: change every copy.
+- **Build once.** Anything the client would otherwise compute at load (lookup tables and grids, atlases, collision meshes, LOD) is computed in the build and shipped in the map files for the page to view in place (see the [scripts/lib/tables.ts](../scripts/lib/tables.ts) header). Numbers both sides need live in one import-free module ([src/streamconfig.ts](../src/streamconfig.ts): tile and district size, `RESIDENT_RADIUS`) or are exported by the runtime module that owns them (`MIN_SPEED` in src/routing.ts); some are still copied elsewhere (`WALK_EDGE_MIN`).
 - **Baselines only go down.** A check fails when a count rises above its committed baseline ([baseline.ts](../scripts/check/baseline.ts)); a fix lowers the numbers in the same PR (edit the line or `--write-baseline`). `budgets:check` also fails past hard limits (first drive 11 MB) or 5% over baseline.
 - **Separate checkouts.** Work in an `ovnfs` checkout of the repo (`ovnfs new --name <you> --rev origin/main`), never in the shared folder; PR into `main`.
 - **Build lock.** Map builds are serialized (they take minutes and about 2.4 GB): `until mkdir /tmp/seataxi-build.lock 2>/dev/null; do sleep 2; done; pnpm -s map:build; rmdir /tmp/seataxi-build.lock`, releasing it even on failure; a lock held on purpose carries an `OWNER` note inside. The build does not take it itself yet.
@@ -70,12 +70,12 @@ One job in [.github/workflows/ci.yml](../.github/workflows/ci.yml) on every PR a
 | [scripts/lib/highways.ts](../scripts/lib/highways.ts) | 4,288 | highway region and its own height solver |
 | [scripts/lib/landmarks.ts](../scripts/lib/landmarks.ts) | 2,735 | hand-built landmarks |
 | [scripts/lib/city.ts](../scripts/lib/city.ts) | 2,632 | buildings, trees, residential land |
-| [src/traffic.ts](../src/traffic.ts) | 1,989 | `Traffic` class from line 601 |
-| [src/streamtiles.ts](../src/streamtiles.ts) | 1,979 | tile decode and `StreamWorld` |
+| [src/streamtiles.ts](../src/streamtiles.ts) | 2,693 | tile decode and `StreamWorld` from line 1217 |
+| [src/traffic.ts](../src/traffic.ts) | 2,028 | `Traffic` class from line 603 |
 | [src/results.ts](../src/results.ts) | 1,901 | `ResultsScreen` from line 822 |
+| [scripts/build-map.ts](../scripts/build-map.ts) | 1,612 | `main()` from line 855 |
 | [src/lore.ts](../src/lore.ts) | 1,526 | game data and copy |
-| [scripts/build-map.ts](../scripts/build-map.ts) | 1,435 | `main()` is lines 784-1433 |
-| [src/main.ts](../src/main.ts) | 1,410 | entry, HUD, shift lifecycle |
+| [src/main.ts](../src/main.ts) | 1,442 | entry, HUD, shift lifecycle |
 | [src/car.ts](../src/car.ts) | 1,359 | `Car.step` from line 402 |
 | [src/streetlife.ts](../src/streetlife.ts) | 1,238 | |
 | [src/challenges.ts](../src/challenges.ts) | 1,205 | |

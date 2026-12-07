@@ -76,7 +76,7 @@ export interface Place {
 export type NodePos = readonly [number, number, number];
 
 /** The slowest a hop is costed at (m/s). */
-const MIN_SPEED = 3;
+export const MIN_SPEED = 3;
 
 /** Side (m) of the nearest-node grids' cells. */
 const CELL = 100;

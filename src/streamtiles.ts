@@ -324,8 +324,6 @@ export interface StreamMapMeta {
   glyphs: GlyphAtlasMeta;
 }
 
-/** Resident radius of the first drive, shared with the build log (`RESIDENT_RADIUS` there). */
-export const RESIDENT_RADIUS = 800;
 
 /** Tiles this close (to the tile's edge) stream in; at 150 mph the leading edge is ~35 s out. */
 export const LOAD_RADIUS = 2400;

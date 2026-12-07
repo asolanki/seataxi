@@ -1,5 +1,5 @@
 /**
- * Districts: the 2 km cells of the metro lattice (scripts/lib/metro.ts, 4x4 stream tiles each)
+ * Districts: the 2 km squares of the district lattice (scripts/lib/lattice.ts, 4x4 stream tiles each)
  * that carry the area-proportional street data the runtime streams instead of shipping in
  * map.json: the street network and its tables (scripts/lib/tables.ts) and the local route graph.
  *
@@ -9,17 +9,16 @@
  * (cheapest crossing through the district's own streets), so the runtime router (src/routing.ts)
  * finds exactly the whole-graph route whatever is loaded.
  */
-import { CELL_M, cellOf, METRO_COLS, METRO_ROWS, METRO_X0, METRO_Z0 } from './metro.ts';
+import { DISTRICT_SIZE } from '../../src/streamconfig.ts';
+import { cellOf, METRO_COLS, METRO_ROWS, METRO_X0, METRO_Z0 } from './lattice.ts';
 import { BinWriter, sectioned } from './binpack.ts';
 import { writeDistrictTables, type MapTables } from './tables.ts';
 import type { StreetNetwork } from './streets.ts';
 import { DISTRICT_SECTIONS } from '../../src/tables.ts';
-import type { Clique, Place, RouteBackbone, RouteGraphData, RouteOverlay } from '../../src/routing.ts';
+import { MIN_SPEED, type Clique, type Place, type RouteBackbone, type RouteGraphData, type RouteOverlay } from '../../src/routing.ts';
 
 /** A road joins every district its polyline passes within this of: lookups near an edge still see it. */
 const ROAD_MARGIN = 60;
-/** The slowest a hop is costed at (m/s); mirrors src/routing.ts. */
-const MIN_SPEED = 3;
 
 export interface DistrictPlan {
   size: number;
@@ -48,7 +47,7 @@ export function planDistricts(graph: RouteGraphData, streets: StreetNetwork): Di
   const list = [...keys.values()].sort((a, b) => a.j - b.j || a.i - b.i).map(({ i, j }) => ({ id: districtKey(i, j), i, j }));
   const index = new Map(list.map((d, k) => [d.id, k]));
   return {
-    size: CELL_M, x0: METRO_X0, z0: METRO_Z0, cols: METRO_COLS, rows: METRO_ROWS, list,
+    size: DISTRICT_SIZE, x0: METRO_X0, z0: METRO_Z0, cols: METRO_COLS, rows: METRO_ROWS, list,
     at(x, z) {
       const c = cellOf(x, z);
       return index.get(districtKey(c.i, c.j)) ?? -1;
