@@ -199,6 +199,13 @@ export interface StreetscapeInput {
   historic: [number, number][][];
   /** The hero records' kits (scripts/lib/hero.ts), [kind, x, y, z, yaw, variant] each: kept out of the lanes like the rest. */
   heroProps: number[];
+  /**
+   * Whether this build places what the data puts at (x, z) (scripts/lib/lattice.ts `owns`). Every
+   * item is decided by its data point, not by where the curb pushed it: two builds whose curbs push
+   * one item differently near a square's edge would otherwise both draw it. An owned item pushed
+   * across the edge is dropped by build-map's own placed-point filter (never drawn twice).
+   */
+  owns: (x: number, z: number) => boolean;
 }
 
 /** Place every street-level category the data has. */
@@ -215,9 +222,10 @@ export function buildStreetscape(input: StreetscapeInput): Streetscape {
    * Where a curbside item stands: the data point, or pushed back to `setback` behind the nearest
    * curb when the data puts it closer (our street widths are modelled, the inventory surveyed);
    * `face` is the yaw that points the kit's front (+z) at the street. Null when no spot clears
-   * every roadway (decks included) and building.
+   * every roadway (decks included) and building, or when another build owns the data point.
    */
   const spot = (x: number, z: number, setback: number, tall = ITEM_TALL) => {
+    if (!input.owns(x, z)) return null;
     const n = curbs.nearest(x, z);
     let px = x, pz = z;
     let face = 0, along = 0;
@@ -442,6 +450,7 @@ export function buildStreetscape(input: StreetscapeInput): Streetscape {
     let best: { x: number; z: number } | null = null;
     for (const s of signalNodes) if (Math.hypot(s.x - row.x, s.z - row.z) < 30 && (!best || Math.hypot(s.x - row.x, s.z - row.z) < Math.hypot(best.x - row.x, best.z - row.z))) best = s;
     const c = best ?? row;
+    if (!input.owns(c.x, c.z)) continue;
     if (near('pedSignals', c.x, c.z, 20)) continue;
     take('pedSignals', c.x, c.z);
     const arms = junctionArms(curbs, c.x, c.z);
@@ -473,6 +482,7 @@ export function buildStreetscape(input: StreetscapeInput): Streetscape {
       const e = wanted.get(ring[i]);
       if (!e) continue;
       wanted.delete(ring[i]);
+      if (!input.owns(e.x, e.z)) continue;
       const prev = osm.nodes.get(ring[(i + ring.length - 1) % ring.length]);
       const next = osm.nodes.get(ring[(i + 1) % ring.length]);
       if (!prev || !next) continue;
