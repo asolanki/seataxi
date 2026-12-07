@@ -24,7 +24,8 @@
  *              King County Assessor record (scripts/lib/buildingfetch.ts). Runs last: it measures
  *              the footprints of osm.json and far-buildings.json. BUILDINGS_ONLY=w,s,e,n limits it
  *              to footprints centred in that lon/lat box (to check a few blocks).
- * Run: pnpm map:fetch (MAP_FETCH=osm|dem|far|region|horizon|buildings fetches just one part)
+ *  - osm-street.json, city.json: street furniture, street trees, lights, crossings and stops (scripts/lib/streetdata.ts).
+ * Run: pnpm map:fetch (MAP_FETCH=osm|parks|street|dem|far|region|horizon|buildings fetches just one part)
  */
 import { existsSync, statSync } from 'node:fs';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
@@ -33,6 +34,7 @@ import { AREA, CACHE_DIR, REGION, REGION_EAST, REGION_RECTS, REGION_SOUTH } from
 import { FAR_AREA, FAR_BUILDING_REACH, FAR_DEM_RES, HORIZON_AREA, HORIZON_DEM_RES } from './lib/farfield.ts';
 import { fetchBuildings } from './lib/buildingfetch.ts';
 import { M_PER_DEG_LAT, M_PER_DEG_LON } from './lib/mapdata.ts';
+import { fetchCity, streetOsmQuery } from './lib/streetdata.ts';
 
 /**
  * The core DEM tile grid. The 3DEP export endpoint clamps oversized requests, and its
@@ -142,6 +144,18 @@ async function fetchParkDetails(): Promise<void> {
     `${count((el) => !!el.tags?.playground)} playground pieces, ` +
     `${count((el) => el.tags?.natural === 'tree_row')} tree rows`,
   );
+}
+
+/**
+ * Street-level detail (scripts/lib/streetdata.ts): the City's and County's asset inventories
+ * (street trees, streetlights, bike racks, benches, crosswalks, curb ramps, pay stations, litter
+ * cans, signals, bus stops, sidewalks) into city.json, and the OSM street furniture the core query
+ * leaves out into osm-street.json. Both go in the data snapshot.
+ */
+async function fetchStreet(): Promise<void> {
+  const elements = await fetchTiles('osm-street', AREA, CORE_OSM_TILES, streetOsmQuery);
+  console.log(elements ? `osm-street.json: ${elements.length} elements` : 'osm-street.json: cached');
+  await fetchCity(AREA);
 }
 
 /**
@@ -668,6 +682,7 @@ const which = process.env.MAP_FETCH;
 const overpassJobs = async () => {
   if (!which || which === 'osm') await withRetry('overpass', fetchOsm);
   if (!which || which === 'parks') await withRetry('overpass parks', fetchParkDetails);
+  if (!which || which === 'street') await fetchStreet();
   if (!which || which === 'far') await fetchFar();
   if (which === 'horizon') await fetchHorizon();
   if (!which || which === 'region') await fetchRegionOsm();
