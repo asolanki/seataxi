@@ -28,14 +28,14 @@
  * Coordinates: meters, origin pinned at the original city centre, +x east, +z south, +y up (NAVD88).
  * Run: pnpm map:build (after scripts/data.sh pull; it refuses a data/cache that is not data/VERSION's snapshot)
  */
-import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { gzipSync } from 'node:zlib';
 import * as THREE from 'three';
 import { existsSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { assertPinnedData, BUILD_CELL, CACHE_DIR, MAP_AREAS, OUT_DIR, type CellId } from './area.ts';
-import { buildPiecesApart } from './lib/cellplan.ts';
-import { cutStreets, inRect, joinGraphs, joinLakes, joinRaster, readCellPiece, type Grid, type Overview } from './lib/join.ts';
+import { buildPiecesApart, openEdges } from './lib/cellplan.ts';
+import { cutStreets, joinGraphs, joinLakes, joinRaster, mergeVectorChunks, readCellPiece, type Grid, type Overview } from './lib/join.ts';
 import {
   buildTerrain, CELL, COLS, DEPTH, LAKE_LEVEL, MeshData, pointInRing, project, rawDem, ringBounds, ringMask, ROWS, sampleGrid, SEABED, signedArea, UPLAND_LAKE_DEPTH, uplandLakes, waterHoles, waterLevelRings, WIDTH, wayRing, X0, X1, Z0, Z1, loadOsm,
   type Ring, type UplandLake,
@@ -71,7 +71,8 @@ import type { Tree } from './lib/city.ts';
 import { BinWriter, container, MAP_BUILD, packBits, packDeltas, restamped, stamped, type Section } from './lib/binpack.ts';
 import { packLakes } from './lib/districts.ts';
 import { packOverview, writeDistricts } from './lib/mapindex.ts';
-import { cellOf, cellSpawn, JOINED_HEIGHT_RANGE, METRO_X0, METRO_Z0, OPEN_EDGES, OWNER, owns } from './lib/lattice.ts';
+import { cellOf, cellSpawn, CORE_TILES, inCoreTile, JOINED_HEIGHT_RANGE, METRO_X0, METRO_Z0, OPEN_EDGES, OWNER, owns, squareAt } from './lib/lattice.ts';
+import { STAMP_BYTES } from '../src/binview.ts';
 import { DISTRICT_SIZE, RESIDENT_RADIUS, STREAM_TILE } from '../src/streamconfig.ts';
 import { seatRegionI90 } from './lib/i90cut.ts';
 import { bakeScenery, packScenery, type SceneryCell, type SceneryTileView } from './lib/scenery.ts';
@@ -1342,7 +1343,11 @@ async function main() {
   // A joined map: the lattice squares' pieces, and the overview rasters over the 2 m grid that
   // holds them all and the core, each sample from the piece that owns its point.
   const cellPieces = await Promise.all((await piecesReady).map((p) => readCellPiece(p.id, p.dir, p.owner)));
-  const cellAt = (x: number, z: number) => cellPieces.find((p) => inRect(p.owner, x, z));
+  // The piece that owns (x, z): a listed square's, less the core's own tiles (lattice.ts squareAt).
+  const cellAt = (x: number, z: number) => {
+    const id = squareAt(x, z);
+    return id ? cellPieces.find((p) => p.id === id) : undefined;
+  };
   const coreOverview: Overview = {
     grid: { cols: COLS, rows: ROWS, cell: CELL, x0: X0, z0: Z0 },
     coarse: { cols: CCOLS, rows: CROWS, values: coarse },
@@ -1491,12 +1496,12 @@ async function main() {
       const offset = names.length;
       names.push(...p.join.streets.names);
       for (const r of p.join.streets.roads) roadsOut.push(r.n < 0 ? r : { ...r, n: r.n + offset });
-      for (const [x, z] of p.join.signals) if (inRect(p.owner, x, z)) mapSignals.push({ x, z });
+      for (const [x, z] of p.join.signals) if (cellAt(x, z) === p) mapSignals.push({ x, z });
     }
     streets = { names, roads: roadsOut };
     const joined = joinGraphs([
       { owns: coreOwns, graph: routes.graph, places: routes.places },
-      ...cellPieces.map((p) => ({ owns: (x: number, z: number) => inRect(p.owner, x, z), graph: p.join.graph, places: p.join.places })),
+      ...cellPieces.map((p) => ({ owns: (x: number, z: number) => cellAt(x, z) === p, graph: p.join.graph, places: p.join.places })),
     ], spawn, (x, z) => !!cellAt(x, z) || (x >= X0 && x <= X1 && z >= Z0 && z <= Z1));
     ({ graph, places } = joined);
     const a = joined.audit;
@@ -1543,7 +1548,7 @@ async function main() {
     { lamps: posts(lamps), signals: posts(signals), hydrants: posts(hydrants), bins: posts(bins) },
     ownParkProps,
     STREAM_TILE,
-    OWNER,
+    owns,
   );
   // The encampments, in every sweep state, on the streets this build exports.
   const encampments = placeEncampments({
@@ -1598,10 +1603,14 @@ async function main() {
   for (const s of signs) propsAt(s.x, s.z).signs.push(s);
   // Street-name blades: one atlas per 2 km district (public/map/signs/<id>.bin), rasterised from
   // the texts of the signs standing in it; a tile's signs use the atlas of the district it lies in.
+  // A lattice square's atlas is its district's id and `-sq` with the signs of its own tiles only: a
+  // joined map keeps the core's atlas beside it where the district holds core tiles too.
+  const atlasId = (i: number, j: number) => (OWNER ? `d${i}_${j}-sq` : `d${i}_${j}`);
   const signGroups = new Map<string, string[]>();
   for (const s of signs) {
+    if (OWNER && !owns(s.x, s.z)) continue;
     const { i, j } = cellOf(s.x, s.z);
-    const id = `d${i}_${j}`;
+    const id = atlasId(i, j);
     const texts = signGroups.get(id) ?? [];
     texts.push(...s.blades.map((b) => b.text));
     signGroups.set(id, texts);
@@ -1610,8 +1619,9 @@ async function main() {
   for (const [key, bucket] of tileProps) {
     if (!bucket.signs.length) continue;
     const [i, j] = key.split(',').map(Number);
+    if (OWNER && !owns(i * STREAM_TILE, j * STREAM_TILE)) continue;
     const cell = cellOf((i + 0.5) * STREAM_TILE, (j + 0.5) * STREAM_TILE);
-    const id = `d${cell.i}_${cell.j}`;
+    const id = atlasId(cell.i, cell.j);
     bucket.signAtlas = { id, atlas: signAtlases.get(id)!.atlas };
   }
   for (const key of corePieces.keys()) cells.add(key);
@@ -1687,29 +1697,40 @@ async function main() {
   const regionExtra = region ? { build: MAP_BUILD, signs: region.signs, lamps: region.lamps, blocks: far ? farBlocksClearOfRoads(far.blocks, region.roads) : [] } : null;
   // The minimap's and full map's vector data, in 2 km chunks fetched as the views need them.
   const vector = buildVectorChunks(vectorInput(terrain, ground, footprintCells, region, coreStreets), { size: DISTRICT_SIZE, x0: METRO_X0, z0: METRO_Z0 });
-  // A joined map's vector chunks and sign atlases (both on the district lattice): the core's outside
-  // the squares, each square's own from its piece (which also drew the chunks its halo reaches), as this build's.
-  const squareOf = (i: number, j: number) => cellAt(METRO_X0 + (i + 0.5) * DISTRICT_SIZE, METRO_Z0 + (j + 0.5) * DISTRICT_SIZE);
-  const vectorChunks = cellPieces.length ? vector.chunks.filter((c) => !squareOf(c.i, c.j)) : vector.chunks;
-  const atlasFiles = [...signAtlases].map(([id, a]) => ({ id, bytes: a.bytes, gzip: a.gzip }));
-  if (cellPieces.length) {
-    const own = (p: (typeof cellPieces)[number], i: number, j: number) => squareOf(i, j) === p;
-    for (let k = atlasFiles.length - 1; k >= 0; k--) {
-      const [i, j] = atlasFiles[k].id.slice(1).split('_').map(Number);
-      if (squareOf(i, j)) atlasFiles.splice(k, 1);
+  // A joined map's vector chunks and sign atlases, one per 2 km district (the squares' own lattice):
+  // the core's where no square is listed, a listed square's from its piece, and both in a square that
+  // also holds core tiles (CORE_TILES): the chunk merged tile by tile and street by street, the core's
+  // atlas beside the piece's (`-sq`) one, each lettering its own tiles.
+  const pieceOf = (i: number, j: number) => cellPieces.find((p) => p.id === `d${i}_${j}`);
+  const holdsCore = (i: number, j: number) => {
+    const per = DISTRICT_SIZE / STREAM_TILE;
+    const ti = (METRO_X0 + i * DISTRICT_SIZE) / STREAM_TILE;
+    const tj = (METRO_Z0 + j * DISTRICT_SIZE) / STREAM_TILE;
+    return ti < CORE_TILES.i1 && ti + per > CORE_TILES.i0 && tj < CORE_TILES.j1 && tj + per > CORE_TILES.j0;
+  };
+  const vectorChunks = vector.chunks.filter((c) => !pieceOf(c.i, c.j));
+  const atlasFiles = [...signAtlases]
+    .filter(([id]) => {
+      const [i, j] = id.slice(1).split('_').map(Number);
+      return !pieceOf(i, j) || holdsCore(i, j);
+    })
+    .map(([id, a]) => ({ id, bytes: a.bytes, gzip: a.gzip }));
+  const unstamped = (bytes: Uint8Array) => bytes.subarray(0, bytes.length - STAMP_BYTES);
+  for (const p of cellPieces) {
+    const [i, j] = p.id.slice(1).split('_').map(Number);
+    const id = `v${i}_${j}`;
+    const own = p.meta.vector.list.some((c) => c.id === id) ? unstamped(await readFile(new URL(`vector/${id}.bin`, p.dir))) : null;
+    const core = holdsCore(i, j) ? vector.chunks.find((c) => c.id === id) : undefined;
+    // The piece also drew the core tiles of its square, from its own inputs: merged away there.
+    const merged = holdsCore(i, j) ? (own || core ? mergeVectorChunks(core ? unstamped(core.bytes) : null, own, inCoreTile) : null) : own;
+    if (merged) {
+      const bytes = stamped(merged);
+      vectorChunks.push({ id, i, j, bytes, gzip: gzipSync(bytes, { level: 9 }) });
     }
-    for (const p of cellPieces) {
-      for (const c of p.meta.vector.list) {
-        if (!own(p, c.i, c.j)) continue;
-        const bytes = restamped(await readFile(new URL(`vector/${c.id}.bin`, p.dir)));
-        vectorChunks.push({ id: c.id, i: c.i, j: c.j, bytes, gzip: gzipSync(bytes, { level: 9 }) });
-      }
-      for (const f of await readdir(new URL('signs/', p.dir))) {
-        const m = /^d(\d+)_(\d+)\.bin$/.exec(f);
-        if (!m || !own(p, Number(m[1]), Number(m[2]))) continue;
-        const bytes = restamped(await readFile(new URL(`signs/${f}`, p.dir)));
-        atlasFiles.push({ id: f.slice(0, -4), bytes, gzip: gzipSync(bytes, { level: 9 }) });
-      }
+    const atlas = new URL(`signs/${p.id}-sq.bin`, p.dir);
+    if (existsSync(atlas)) {
+      const bytes = restamped(await readFile(atlas));
+      atlasFiles.push({ id: `${p.id}-sq`, bytes, gzip: gzipSync(bytes, { level: 9 }) });
     }
   }
   const meta = {
@@ -1763,8 +1784,15 @@ async function main() {
     dicks: dicksSites(),
     // The deferred highway region's geometry layers and collision mesh; its props follow in region.json.
     region: region ? { layers: regionLayers, collision: regionCollisionTable } : null,
-    // A joined map's squares: the far field and the highway region step aside there (src/farfield.ts, src/highways.ts).
-    ...(cellPieces.length ? { farHoles: cellPieces.map((p) => p.owner) } : {}),
+    // A joined map's squares: the far field and the highway region step aside there (src/farfield.ts,
+    // src/highways.ts). And where it ends at a barricade (roads:check leaves those out): the core's
+    // open sides with no listed square beyond, and each square's own (CellPlan.edges).
+    ...(cellPieces.length
+      ? {
+          farHoles: cellPieces.map((p) => p.owner),
+          openEdges: [...openEdges({ x0: X0, z0: Z0, x1: X1, z1: Z1 }, cellPieces.map((p) => p.owner)), ...(await piecesReady).flatMap((p) => p.edges)],
+        }
+      : {}),
     // Building heights, roofs and colours (buildings.bin): USGS 3DEP lidar and USDA NAIP are public
     // domain; King County lets its assessor data be copied and redistributed but not sold.
     attribution: `© OpenStreetMap contributors (ODbL) · Elevation: USGS 3DEP${measured ? ' · Buildings: USGS 3DEP lidar, USDA NAIP, King County Assessor' : ''}${lookCredit(looks.zones)}`,

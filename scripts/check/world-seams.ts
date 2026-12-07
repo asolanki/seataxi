@@ -1,6 +1,6 @@
 // world:check seams: where the map's pieces meet. A joined map's lattice squares (map.json
-// `farHoles`, scripts/lib/join.ts) are each built alone and meet each other and the core along
-// their sides; the two sides of such a line must agree:
+// `farHoles`, scripts/lib/join.ts) are each built alone and meet each other and the core along tile
+// lines (their sides, and inside a square the core's own tiles); the two sides of such a line must agree:
 //   seam-ground  the two pieces' ground at the same point on the line (each tile's height crop
 //                carries the shared column), by how far apart;
 //   seam-road    a drivable street that runs up to the line with no street going on from there on
@@ -8,6 +8,7 @@
 //   seam-step    a street that does go on, by the height step between its two ends;
 //   seam-prop    a tree, lamp or other post standing twice, once from each side.
 // A map of the core alone has no such lines and no findings.
+import { inCoreTile } from '../lib/lattice.ts';
 import { drivableRoads, type MapTile } from './loadmap.ts';
 import { tileScenery, type Prop } from './world-props.ts';
 import { mergeNear, severityOf, type Finding, type World } from './worldgeo.ts';
@@ -42,37 +43,27 @@ interface Seam {
   high: MapTile;
 }
 
-/** Every stretch of every square's sides with a tile of another piece across it. */
+/**
+ * Every tile side with a tile of another piece across it. A tile's piece: the square (map.json
+ * `farHoles`) holding it, except the core's own tiles (lattice.ts CORE_TILES), which stay the core's.
+ */
 function seams(world: World): Seam[] {
   const { map } = world;
   const holes = map.meta.farHoles ?? [];
   if (!holes.length) return [];
   const size = map.meta.tiles.size;
   const byId = new Map(map.meta.tiles.list.map((t) => [`${t.x},${t.z}`, t]));
-  const pieceOf = (x: number, z: number) => holes.findIndex((h) => x >= h.x0 && x < h.x1 && z >= h.z0 && z < h.z1);
+  const pieceOf = (x: number, z: number) => (inCoreTile(x + 1, z + 1) ? -1 : holes.findIndex((h) => x >= h.x0 && x < h.x1 && z >= h.z0 && z < h.z1));
   const checked = new Set(world.tiles().map((t) => `${t.x},${t.z}`));
   const out: Seam[] = [];
-  const seen = new Set<string>();
-  for (const h of holes) {
-    const sides = [
-      { vertical: true, at: h.x0, from: h.z0, to: h.z1 },
-      { vertical: true, at: h.x1, from: h.z0, to: h.z1 },
-      { vertical: false, at: h.z0, from: h.x0, to: h.x1 },
-      { vertical: false, at: h.z1, from: h.x0, to: h.x1 },
-    ];
-    for (const side of sides) {
-      for (let s = side.from; s < side.to; s += size) {
-        const [lowX, lowZ] = side.vertical ? [side.at - size, s] : [s, side.at - size];
-        const [highX, highZ] = side.vertical ? [side.at, s] : [s, side.at];
-        const key = `${side.vertical},${side.at},${s}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        const low = byId.get(`${lowX},${lowZ}`);
-        const high = byId.get(`${highX},${highZ}`);
-        if (!low || !high || pieceOf(lowX + 1, lowZ + 1) === pieceOf(highX + 1, highZ + 1)) continue;
-        if (!checked.has(`${lowX},${lowZ}`) && !checked.has(`${highX},${highZ}`)) continue;
-        out.push({ vertical: side.vertical, at: side.at, from: s, to: s + size, low: map.tile(low), high: map.tile(high) });
-      }
+  for (const t of map.meta.tiles.list) {
+    for (const vertical of [true, false]) {
+      const [hx, hz] = vertical ? [t.x + size, t.z] : [t.x, t.z + size];
+      const high = byId.get(`${hx},${hz}`);
+      if (!high || pieceOf(t.x, t.z) === pieceOf(hx, hz)) continue;
+      if (!checked.has(`${t.x},${t.z}`) && !checked.has(`${hx},${hz}`)) continue;
+      const [at, from] = vertical ? [hx, t.z] : [hz, t.x];
+      out.push({ vertical, at, from, to: from + size, low: map.tile(t), high: map.tile(high) });
     }
   }
   return out;

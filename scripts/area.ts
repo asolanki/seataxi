@@ -147,14 +147,15 @@ export type CellId = `d${number}_${number}`;
 /**
  * The squares the map grows by beyond the core, in the groups they are turned on in. A square is
  * built whole from its own inputs (data/cache/areas/: the metro OSM extract, the 2 m metro DEM and
- * its measured buildings) and owns everything in it, the core's streets and buildings included
- * where the core's AREA reaches into it; the core keeps everything no listed square covers.
+ * its measured buildings) and owns its square less the core's own tiles (the 500 m tiles wholly
+ * inside CORE_AREA: scripts/lib/lattice.ts CORE_TILES), which keep the core's build; the core
+ * keeps everything no listed square owns. A group borders the core or a group before it.
  */
 export const CELL_GROUPS = {
-  /** Ballard, the Locks, Salmon Bay and the Ballard Bridge, Interbay and Phinney Ridge's west slope; Golden Gardens, Shilshole and Crown Hill to the north. */
-  ballard: ['d1_0', 'd2_0', 'd1_1', 'd2_1', 'd1_2', 'd2_2', 'd3_2', 'd2_3', 'd3_3'],
-  /** Green Lake, Licton Springs, Maple Leaf, Roosevelt and the Wallingford/Latona slope. */
-  north: ['d3_0', 'd4_0', 'd3_1', 'd4_1', 'd4_2'],
+  /** Green Lake, Licton Springs, Maple Leaf, Roosevelt, Phinney Ridge and Woodland Park, and the strip north of the core's N 50th St edge. */
+  north: ['d3_0', 'd4_0', 'd3_1', 'd4_1', 'd3_2', 'd4_2'],
+  /** Ballard, the Locks, Salmon Bay and the Ballard Bridge, Interbay and Magnolia's east slope; Golden Gardens, Shilshole and Crown Hill to the north. */
+  ballard: ['d1_0', 'd2_0', 'd1_1', 'd2_1', 'd1_2', 'd2_2', 'd2_3', 'd3_3'],
   /** The West Seattle Bridge, Harbor Island, the Duwamish and Delridge to the Junction. */
   westSeattle: ['d2_7', 'd3_7', 'd4_7', 'd2_8', 'd2_9'],
 } satisfies Record<string, CellId[]>;

@@ -1,8 +1,10 @@
 /**
  * Joining the map's pieces: the core, built in build-map.ts's own process, and the lattice
- * squares (scripts/lib/cellplan.ts), each built alone. Each square owns its 2 km square and the core
- * owns everything else, so every stream tile, vector chunk, sign atlas, route node, street and
- * signal pole comes from exactly one piece. What spans pieces is redone over the joined map: the
+ * squares (scripts/lib/cellplan.ts), each built alone. A listed square owns its 2 km square less the
+ * core's own tiles (the 500 m tiles wholly inside CORE_AREA, lattice.ts squareAt), and the core owns
+ * everything else, so every stream tile, route node, street and signal pole comes from exactly one
+ * piece. A square that holds core tiles shares its district's vector chunk (mergeVectorChunks) and
+ * lists its blade atlas beside the core's. What spans pieces is redone over the joined map: the
  * route graph (joinGraphs), the district split and backbone, and the overview rasters (every piece
  * samples them on the core's lattice: lattice.ts GRID_LATTICE).
  */
@@ -281,4 +283,133 @@ export function cutStreets(roads: StreetNetwork['roads'], owns: (x: number, z: n
     }
   }
   return out;
+}
+
+/** One SMV2 vector chunk (scripts/lib/mapvector.ts), parsed as far as a merge needs: roads decoded, tiles as raw byte ranges. */
+interface ParsedChunk {
+  x0: number;
+  z0: number;
+  tile: number;
+  cols: number;
+  rows: number;
+  roads: { cls: number; width: number; pts: [number, number][] }[];
+  /** Each tile's three layers as one byte range, row-major: self-contained (vertices count from the tile's corner). */
+  tiles: Uint8Array[];
+}
+
+function parseChunk(bytes: Uint8Array): ParsedChunk {
+  let at = 4;
+  if (String.fromCharCode(...bytes.subarray(0, 4)) !== 'SMV2') throw new Error('join: not an SMV2 vector chunk');
+  const u = () => {
+    let v = 0;
+    let scale = 1;
+    for (;;) {
+      const b = bytes[at++];
+      v += (b & 0x7f) * scale;
+      if (b < 0x80) return v;
+      scale *= 0x80;
+    }
+  };
+  const s = () => {
+    const v = u();
+    return v % 2 ? -(v + 1) / 2 : v / 2;
+  };
+  const x0 = s(), z0 = s(), tile = u(), cols = u(), rows = u();
+  const roads: ParsedChunk['roads'] = [];
+  for (let n = u(); n > 0; n--) {
+    const cls = u(), width = u();
+    const pts: [number, number][] = [];
+    let x = 0, z = 0;
+    for (let k = u(); k > 0; k--) {
+      x += s();
+      z += s();
+      pts.push([x0 + x, z0 + z]);
+    }
+    roads.push({ cls, width, pts });
+  }
+  const tiles: Uint8Array[] = [];
+  for (let t = 0; t < cols * rows; t++) {
+    const start = at;
+    for (let layer = 0; layer < 3; layer++) {
+      for (let n = u() * 2; n > 0; n--) u();
+      for (let n = u() * 3; n > 0; n--) u();
+    }
+    tiles.push(bytes.subarray(start, at));
+  }
+  return { x0, z0, tile, cols, rows, roads, tiles };
+}
+
+/**
+ * One district's vector chunk from two pieces' (unstamped SMV2, either missing): each 500 m tile's
+ * polygons from the piece that owns the tile (`firstOwns` at its corner, else `second`), and each
+ * street run cut to the segments whose middles the piece owns, merged into draw order (minor
+ * classes first, as rank ascending draws them). Null when nothing is left.
+ */
+export function mergeVectorChunks(first: Uint8Array | null, second: Uint8Array | null, firstOwns: (x: number, z: number) => boolean): Uint8Array | null {
+  const a = first ? parseChunk(first) : null;
+  const b = second ? parseChunk(second) : null;
+  const g = (a ?? b)!;
+  if (a && b && (a.x0 !== b.x0 || a.z0 !== b.z0 || a.tile !== b.tile || a.cols !== b.cols || a.rows !== b.rows)) throw new Error('join: vector chunks on different grids');
+  const out: number[] = [];
+  const u = (v: number) => {
+    while (v >= 0x80) {
+      out.push((v % 0x80) | 0x80);
+      v = Math.floor(v / 0x80);
+    }
+    out.push(v);
+  };
+  const s = (v: number) => u(v < 0 ? -2 * v - 1 : 2 * v);
+  const runs: (ParsedChunk['roads'][number] & { order: number })[] = [];
+  for (const [chunk, mine] of [[a, true], [b, false]] as const) {
+    if (!chunk) continue;
+    for (const road of chunk.roads) {
+      let run: [number, number][] = [];
+      const flush = () => {
+        if (run.length >= 2) runs.push({ cls: road.cls, width: road.width, pts: run, order: runs.length });
+        run = [];
+      };
+      for (let k = 1; k < road.pts.length; k++) {
+        const [ax, az] = road.pts[k - 1];
+        const [bx, bz] = road.pts[k];
+        if (firstOwns((ax + bx) / 2, (az + bz) / 2) !== mine) {
+          flush();
+          continue;
+        }
+        if (!run.length) run.push(road.pts[k - 1]);
+        run.push(road.pts[k]);
+      }
+      flush();
+    }
+  }
+  runs.sort((p, q) => q.cls - p.cls || p.order - q.order);
+  for (const ch of 'SMV2') out.push(ch.charCodeAt(0));
+  s(g.x0);
+  s(g.z0);
+  u(g.tile);
+  u(g.cols);
+  u(g.rows);
+  u(runs.length);
+  for (const road of runs) {
+    u(road.cls);
+    u(road.width);
+    u(road.pts.length);
+    let px = 0, pz = 0;
+    for (const [wx, wz] of road.pts) {
+      s(wx - g.x0 - px);
+      s(wz - g.z0 - pz);
+      px = wx - g.x0;
+      pz = wz - g.z0;
+    }
+  }
+  // An empty tile: three layers of no vertices and no triangles.
+  const none = new Uint8Array(6);
+  let filled = false;
+  for (let t = 0; t < g.cols * g.rows; t++) {
+    const tx = g.x0 + (t % g.cols) * g.tile;
+    const tz = g.z0 + Math.floor(t / g.cols) * g.tile;
+    const tile = (firstOwns(tx, tz) ? a : b)?.tiles[t] ?? none;
+    if (tile.length !== none.length || tile.some((v) => v)) filled = true;
+    for (const v of tile) out.push(v);
+  }
+  return runs.length || filled ? Uint8Array.from(out) : null;
 }

@@ -741,7 +741,7 @@ export interface Loaded {
   roads: Road[];
   ends: ReturnType<typeof continuations>;
   prober: Prober;
-  /** Within EDGE of the core terrain's edge, where findings are dropped. */
+  /** Within EDGE of where the map ends (the terrain's edge, or a joined map's open edges), where findings are dropped. */
   atEdge: (x: number, z: number) => boolean;
   loadMs: number;
 }
@@ -755,13 +755,18 @@ async function loadScan(dir: string): Promise<Loaded> {
   const loadMs = performance.now() - t0;
   const ends = continuations(roads);
   const prober = new Prober(world);
-  // The core's edge: the ground stops there, so roads leaving it are not checked across it.
+  // Where the map ends: the ground stops there, so roads leaving it are not checked across it. A
+  // joined map ends at its open edges (map.json `openEdges`, each a barricaded line), not at its
+  // terrain's edge: the core's old edge barricades stand there only where no square joins.
   const { x0, z0, cell, cols, rows } = map.meta.terrain;
   const x1 = x0 + (cols - 1) * cell, z1 = z0 + (rows - 1) * cell;
+  const open = map.meta.openEdges;
   const atEdge = (x: number, z: number) => {
     const inside = x > x0 && x < x1 && z > z0 && z < z1;
     const d = inside ? Math.min(x - x0, x1 - x, z - z0, z1 - z) : Math.max(x0 - x, x - x1, z0 - z, z - z1, 0);
-    return d < EDGE;
+    if (d < EDGE) return true;
+    // An axis-aligned stretch [ax, az]-[bx, bz]: the distance to its nearest point.
+    return !!open?.some(([ax, az, bx, bz]) => Math.hypot(x - Math.min(Math.max(x, ax), bx), z - Math.min(Math.max(z, az), bz)) < EDGE);
   };
   return { world, labels, roads, ends, prober, atEdge, loadMs };
 }
