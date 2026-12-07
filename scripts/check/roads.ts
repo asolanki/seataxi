@@ -9,7 +9,9 @@
 //
 // With --baseline it exits 1 on a finding site the baseline does not hold, or a kind/severity count
 // above the baseline's, printing what is new (scripts/check/baseline.ts). --write-baseline rewrites it;
-// --ratchet (main's CI) rewrites it when the gate passes and this whole-map run differs.
+// --ratchet (main's CI) rewrites it when the gate passes and this whole-map run differs. The report
+// opens with the key streets (scripts/check/keystreets.ts): each one's major and severe sites, gated
+// on their own against the baseline's "keyStreets" lines, which may never rise.
 // --trace prints the sampled surface heights of every track within r m of (x, z). A negative x needs
 // the = form: --near=-1009,-4419,30. Whole-map runs split the roads over --workers threads (default:
 // up to 4); the result does not depend on the count.
@@ -18,12 +20,13 @@
 // another road within LEVEL_REACH m runs more than LEVEL_GAP m above or below it all along that reach;
 // its major and severe ones within ZONE_JOIN m of each other form a zone, listed core first.
 import RAPIER from '@dimforge/rapier3d-compat';
-import { writeFileSync } from 'node:fs';
+import { appendFileSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { parseArgs } from 'node:util';
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
 import * as THREE from 'three';
-import { countFindings, gate, printCounts, SEVERITIES, type Severity } from './baseline.ts';
+import { baselineGroups, countFindings, gate, printCounts, SEVERITIES, type GroupCounts, type Severity } from './baseline.ts';
+import { KEY_STREETS } from './keystreets.ts';
 import { collisionWorld, drivableRoads, openMap, type MapRoad as Road } from './loadmap.ts';
 
 // src/car.ts pulls in src/perf.ts, which reads matchMedia at load: stub it before the import runs.
@@ -1020,6 +1023,27 @@ if (!isMainThread) {
   console.log(
     `roads:check ${args.map}${near ? ` near ${near.join(',')}` : ''}: ${sum('roads')} roads, ${sum('laneKm').toFixed(0)} lane-km, ${(sum('rays') / 1e6).toFixed(1)} M rays, ${parts} thread${parts > 1 ? 's' : ''}; load ${(Math.max(...scans.map((s) => s.loadMs)) / 1000).toFixed(1)} s, total ${((performance.now() - started) / 1000).toFixed(1)} s`,
   );
+  // The key streets first (scripts/check/keystreets.ts): major and severe sites per street, target zero.
+  const keyStreets: GroupCounts = {};
+  for (const s of KEY_STREETS) {
+    const on = findings.filter((f) => s.roads.test(f.road));
+    keyStreets[s.name] = { major: on.filter((f) => f.severity === 'major').length, severe: on.filter((f) => f.severity === 'severe').length };
+  }
+  const keyBase = args.baseline ? baselineGroups(args.baseline, 'keyStreets') : undefined;
+  const keyRows = Object.entries(keyStreets).map(([name, row]) => {
+    const was = keyBase?.[name];
+    return { name, row, was: was ? `${was.major}/${was.severe}` : '-' };
+  });
+  console.log(`\nkey streets (major/severe sites; never above the baseline, target 0/0):`);
+  console.log(`${'street'.padEnd(14)}${'major'.padStart(7)}${'severe'.padStart(8)}${'baseline'.padStart(10)}`);
+  for (const k of keyRows) console.log(`${k.name.padEnd(14)}${String(k.row.major).padStart(7)}${String(k.row.severe).padStart(8)}${k.was.padStart(10)}`);
+  const keySevere = findings.filter((f) => f.severity === 'severe' && KEY_STREETS.some((s) => s.roads.test(f.road)));
+  if (keySevere.length) console.log(`their severe sites${keySevere.length > 30 ? ' (worst 30)' : ''}:`);
+  for (const f of keySevere.slice(0, 30)) console.log(line(f));
+  if (process.env.GITHUB_STEP_SUMMARY) {
+    appendFileSync(process.env.GITHUB_STEP_SUMMARY, `### roads:check key streets (major/severe sites, target 0/0)\n\n| street | major | severe | baseline |\n|---|---:|---:|---:|\n${keyRows.map((k) => `| ${k.name} | ${k.row.major} | ${k.row.severe} | ${k.was} |`).join('\n')}\n\n`);
+  }
+  console.log('');
   printCounts(counts);
   const levels = levelZones(findings, scans);
   const { totals } = levels;
@@ -1053,6 +1077,7 @@ if (!isMainThread) {
       // The merge above folds a finding into a worse site within MERGE m: fixing that site uncovers it.
       absorbs: (site, f) => rank(site.severity as Severity) > rank(f.severity)
         || (site.severity === f.severity && order.indexOf(site.kind as Kind) < order.indexOf(f.kind)),
+      groups: { key: 'keyStreets', counts: keyStreets },
       line,
     });
   }

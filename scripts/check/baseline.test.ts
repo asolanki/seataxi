@@ -81,3 +81,21 @@ test('kinds a run does not measure keep their baseline counts and sites', () => 
     console.log = log;
   }
 });
+
+test('a group count may not rise, a group needs a baseline line, and the ratchet lowers groups', () => {
+  const path = join(mkdtempSync(join(tmpdir(), 'gate-')), 'b.json');
+  writeFileSync(path, JSON.stringify({ counts: { step: { minor: 0, major: 1, severe: 0 } }, keyStreets: { 'Pike St': { major: 1, severe: 0 } }, findings: ['step major 100,100'] }));
+  const run = (mode: 'check' | 'ratchet', counts: Record<string, { major: number; severe: number }>) =>
+    gate({ kinds: ['step'], radius: 8, line: () => '', mode, path, findings: [at('step', 'major', 100, 100)], groups: { key: 'keyStreets', counts } });
+  const log = console.log;
+  console.log = () => {};
+  try {
+    assert.equal(run('check', { 'Pike St': { major: 1, severe: 1 } }), 1);
+    assert.equal(run('check', { 'Pike St': { major: 1, severe: 0 }, 'Pine St': { major: 0, severe: 0 } }), 1);
+    assert.equal(run('ratchet', { 'Pike St': { major: 0, severe: 0 } }), 0);
+    const after = JSON.parse(readFileSync(path, 'utf8')) as { keyStreets: Record<string, { major: number }> };
+    assert.equal(after.keyStreets['Pike St'].major, 0);
+  } finally {
+    console.log = log;
+  }
+});
