@@ -32,7 +32,7 @@ case "${1:-}" in
     tag="data-$(date -u +%Y%m%d-%H%M)"
     tmp=$(mktemp -d)
     # Exactly what `pnpm map:build` reads; per-tile fetch fragments, data/cache/buildings/ (the
-    # building fetch's lidar/NAIP work files), data/cache/metro and data/cache/areas are left out.
+    # building fetch's lidar/NAIP work files) and data/cache/areas (the squares' asset, below) are left out.
     (cd data/cache && tar -czf "$tmp/$ASSET" \
       osm.json dem.json dem-??.tif \
       region-osm.json region-dem.json region-dem-??.tif \

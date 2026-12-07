@@ -1,6 +1,6 @@
 /**
- * The streamed map's index, written the same way by a whole-map build (scripts/build-map.ts) and
- * by a metro join of cell builds (scripts/metro-build.ts `assemble`): the whole-map overview
+ * The streamed map's index, written by the map build (scripts/build-map.ts), of the core alone or
+ * joined with lattice squares (scripts/area.ts MAP_AREAS): the whole-map overview
  * rasters and the route backbone in map.bin, and the 2 km district blobs (street tables, local
  * route graph) under districts/.
  */

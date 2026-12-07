@@ -2,8 +2,8 @@
  * The water a taxi can drive into, for the page's water sensor (src/waterline.ts). Water has no
  * collider: the bay and the lakes are drawn planes over a dropped bed. So the build marks every
  * 2 m cell where a water surface stands over the ground, from the same water the page draws, and
- * each stream tile carries its crop of the marks (build-map.ts packTile). The sensor reads the
- * tile under the taxi; a cell build of the streamed metro writes its tiles the same way.
+ * each stream tile carries its crop of the marks (build-map.ts packTile), a lattice square's as the
+ * core's. The sensor reads the tile under the taxi.
  */
 import { COLS, ROWS, ringMask, type Ring } from './mapdata.ts';
 
