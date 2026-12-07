@@ -9,9 +9,11 @@
 //   within `radius` m (nor, where the check merges nearby findings into one site, a baseline site
 //   that would have absorbed it: see `absorbs`). One fix can no longer hide one new defect.
 // - a count above its baseline's.
-// A fix lowers a count by editing its line, or the whole file is rewritten with --write-baseline
-// (a PR that changes a check itself rewrites its baseline this way, and says so).
-import { readFileSync, writeFileSync } from 'node:fs';
+// A PR that changes a check itself rewrites its baseline with --write-baseline, and says so. On main
+// CI runs the gate with --ratchet: when it passes and the run differs from the baseline (counts
+// lower, or sites re-measured), it rewrites the file and CI commits it to main (.github/workflows/
+// ci.yml, job `ratchet`), so counts only go down and no PR edits a baseline to lower it.
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 
 export const SEVERITIES = ['minor', 'major', 'severe'] as const;
 export type Severity = (typeof SEVERITIES)[number];
@@ -50,8 +52,39 @@ export function newSites<F extends GateFinding>(sites: readonly Site[], findings
     Math.hypot(b.x - f.x, b.z - f.z) <= radius && ((b.kind === f.kind && rank(b.severity) >= rank(f.severity)) || absorbs?.(b, f))));
 }
 
+interface Baseline {
+  counts: Counts;
+  findings: string[];
+}
+
 /**
- * Write the baseline, or check against it. `radius`: a finding within this many metres of a
+ * The baseline file for this run, one line per kind and per site. Kinds the run did not measure
+ * (world:check without the lidar records, or --only) keep their counts and sites from `carry`.
+ */
+function baselineOf(kinds: readonly string[], findings: readonly GateFinding[], carry?: Baseline): Baseline {
+  const counts = countFindings(kinds, findings);
+  const tags = findings.map(tag);
+  for (const [k, row] of Object.entries(carry?.counts ?? {})) {
+    if (kinds.includes(k)) continue;
+    counts[k] = row;
+    tags.push(...carry!.findings.filter((t) => t.startsWith(`${k} `)));
+  }
+  return { counts, findings: tags };
+}
+
+function serialize(b: Baseline) {
+  const rows = Object.entries(b.counts).map(([k, row]) => `    "${k}": { ${SEVERITIES.map((s) => `"${s}": ${row[s]}`).join(', ')} }`);
+  return `{\n  "counts": {\n${rows.join(',\n')}\n  },\n  "findings": [\n${b.findings.map((t) => `    "${t}"`).join(',\n')}\n  ]\n}\n`;
+}
+
+/** Same counts and the same sites, in any order. */
+const sameBaseline = (a: Baseline, b: Baseline) =>
+  JSON.stringify(Object.entries(a.counts).sort()) === JSON.stringify(Object.entries(b.counts).sort())
+  && JSON.stringify([...a.findings].sort()) === JSON.stringify([...b.findings].sort());
+
+/**
+ * Check against the baseline (`check`), write it (`write`), or check and, when the gate passes and
+ * this run differs, rewrite it (`ratchet`). `radius`: a finding within this many metres of a
  * baseline site of the same kind and the same or a worse severity is that site. `absorbs`: for a
  * check that merges the findings near a worse one into one site, whether a baseline site would have
  * taken this finding in (a fix there uncovers it; it was in the baseline all along). Returns the
@@ -59,7 +92,7 @@ export function newSites<F extends GateFinding>(sites: readonly Site[], findings
  */
 export function gate<F extends GateFinding>(opts: {
   path: string;
-  write: boolean;
+  mode: 'check' | 'write' | 'ratchet';
   kinds: readonly string[];
   findings: readonly F[];
   radius: number;
@@ -67,14 +100,14 @@ export function gate<F extends GateFinding>(opts: {
   line: (f: F) => string;
 }): number {
   const counts = countFindings(opts.kinds, opts.findings);
-  if (opts.write) {
-    const rows = Object.entries(counts).map(([k, row]) => `    "${k}": { ${SEVERITIES.map((s) => `"${s}": ${row[s]}`).join(', ')} }`);
-    const tags = opts.findings.map((f) => `    "${tag(f)}"`);
-    writeFileSync(opts.path, `{\n  "counts": {\n${rows.join(',\n')}\n  },\n  "findings": [\n${tags.join(',\n')}\n  ]\n}\n`);
+  const base = existsSync(opts.path) ? (JSON.parse(readFileSync(opts.path, 'utf8')) as Baseline) : undefined;
+  const next = baselineOf(opts.kinds, opts.findings, base);
+  if (opts.mode === 'write') {
+    writeFileSync(opts.path, serialize(next));
     console.log(`\nwrote ${opts.path}`);
     return 0;
   }
-  const base = JSON.parse(readFileSync(opts.path, 'utf8')) as { counts: Counts; findings: string[] };
+  if (!base) throw new Error(`no baseline at ${opts.path}: write one with --write-baseline`);
   const sites: Site[] = base.findings.map((s) => {
     const [kind, severity, at] = s.split(' ');
     const [x, z] = at.split(',').map(Number);
@@ -99,6 +132,10 @@ export function gate<F extends GateFinding>(opts: {
     console.log('\nFix them, or (a PR that changes the check itself) rewrite the baseline with --write-baseline and say why.');
     return 1;
   }
-  console.log(`\nwithin the baseline (${opts.path}): no new sites${under.length ? `; lower it: ${under.join('; ')}` : ''}`);
+  const lower = under.length ? `; lower: ${under.join('; ')}` : '';
+  if (opts.mode === 'ratchet' && !sameBaseline(base, next)) {
+    writeFileSync(opts.path, serialize(next));
+    console.log(`\nwithin the baseline (${opts.path}): no new sites${lower}; ratcheted it to this run`);
+  } else console.log(`\nwithin the baseline (${opts.path}): no new sites${lower}${lower && opts.mode === 'check' ? ' (main\'s CI lowers it after the merge)' : ''}`);
   return 0;
 }
