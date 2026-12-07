@@ -440,3 +440,28 @@ export async function buildPieces(cells: readonly CellId[], jobs: number): Promi
   await Promise.all(Array.from({ length: Math.max(1, jobs) }, worker));
   return cells.map((id) => pieces.find((p) => p.id === id)!);
 }
+
+/**
+ * buildPieces in a process of its own, for the joined map's build: the core's build beside it
+ * holds its event loop for minutes at a time, which would hold up each square's planning, its
+ * spawn and the piped output its build blocks on (CI: 17 min for 19 squares, against 8.5 for the
+ * core alone). The process writes straight to this one's stdout and hands the pieces back in a file.
+ */
+export async function buildPiecesApart(cells: readonly CellId[], jobs: number): Promise<Piece[]> {
+  if (!cells.length) return [];
+  await mkdir(AREAS_BUILD, { recursive: true });
+  await rm(PIECES_FILE, { force: true });
+  const child = spawn(process.execPath, ['--import', 'tsx', fileURLToPath(import.meta.url), String(jobs), ...cells], { cwd: fileURLToPath(REPO), env: process.env, stdio: 'inherit' });
+  const [code] = (await once(child, 'close')) as [number | null];
+  if (code !== 0) throw new Error(`the lattice squares' build (scripts/lib/cellplan.ts ${jobs} ${cells.join(' ')}) exited ${code}`);
+  return (JSON.parse(await readFile(PIECES_FILE, 'utf8')) as (Omit<Piece, 'dir'> & { dir: string })[]).map((p) => ({ ...p, dir: new URL(p.dir) }));
+}
+
+const PIECES_FILE = new URL('pieces.json', AREAS_BUILD);
+
+// `cellplan.ts <jobs> <id>...`: buildPiecesApart's process.
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const [jobs, ...cells] = process.argv.slice(2);
+  const pieces = await buildPieces(cells as CellId[], Number(jobs));
+  await writeFile(PIECES_FILE, JSON.stringify(pieces.map((p) => ({ ...p, dir: p.dir.href }))));
+}

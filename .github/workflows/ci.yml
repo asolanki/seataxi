@@ -76,7 +76,8 @@ jobs:
           fi
       - name: Build the map
         if: steps.map.outputs.cache-hit != 'true'
-        # Peak 2.4 GB locally; Node sizes its default heap from the runner's 7 GB, so set it explicitly.
+        # The core's process peaks near 3 GB, and the lattice squares build one at a time beside it (6.5 GB
+        # in use with all three groups on). Node sizes its default heap from the runner's 7 GB, so set it explicitly.
         env:
           NODE_OPTIONS: --max-old-space-size=5120
         run: |
