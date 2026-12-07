@@ -20,7 +20,7 @@ A browser driving game over a toon-shaded Seattle: three.js r187, Rapier 0.21 (W
 |---|---|---|
 | `map.json` | the index: build id, grid layouts, buffer views, tile, district, vector-chunk lists, spawn, places, sitters, encampments, neighbourhoods, monorail, Dick's sites, the Market's crowd lines, far/region layer tables, attribution | [src/map.ts](../src/map.ts) |
 | `map.bin` | whole-map overview (8 m coarse terrain, 16 m ground class and shoreline heights), lake rings, and the route backbone: transit nodes (district edges and places), cross-district hops and each district's shortcut clique with exact seconds and metres | [src/map.ts](../src/map.ts), [src/districts.ts](../src/districts.ts), [src/water.ts](../src/water.ts) |
-| `districts/<id>.bin` | one 2 km district: the streets within 60 m of it, StreetLookup's grid, traffic and street-life graphs (with each walked road's footfall) and spawn grids, its local route graph | [src/tables.ts](../src/tables.ts), [src/districts.ts](../src/districts.ts) |
+| `districts/<id>.bin` | one 2 km district: the streets within 60 m of it, StreetLookup's grid, traffic and street-life graphs (with each walked road's footfall and its shared streets) and spawn grids, its local route graph | [src/tables.ts](../src/tables.ts), [src/districts.ts](../src/districts.ts) |
 | `tiles/<id>.bin` | one 500 m stream tile: buildings, markings, decks, landmarks, their collision mesh, 2 m heights, ground class and building footprints, street rasters, scenery instances, the street props and street-name posts standing in it, lettering runs, water marks | [src/streamtiles.ts](../src/streamtiles.ts) |
 | `vector/<id>.bin` | one 2 km chunk of the minimap and full map: water, parks, blocks, streets ([mapvector.ts](../scripts/lib/mapvector.ts)) | [src/vectormap.ts](../src/vectormap.ts), [src/mapgl.ts](../src/mapgl.ts) |
 | `signs/<id>.bin` | one district's street-name blade atlas | [src/signs.ts](../src/signs.ts) |
@@ -76,9 +76,9 @@ The `build` job in [.github/workflows/ci.yml](../.github/workflows/ci.yml) on ev
 | [src/streamtiles.ts](../src/streamtiles.ts) | 2,693 | tile decode and `StreamWorld` from line 1217 |
 | [src/traffic.ts](../src/traffic.ts) | 2,028 | `Traffic` class from line 603 |
 | [src/results.ts](../src/results.ts) | 1,901 | `ResultsScreen` from line 822 |
+| [src/streetlife.ts](../src/streetlife.ts) | 1,623 | `StreetLife` class from line 368 |
 | [scripts/build-map.ts](../scripts/build-map.ts) | 1,612 | `main()` from line 855 |
 | [src/lore.ts](../src/lore.ts) | 1,526 | game data and copy |
 | [src/main.ts](../src/main.ts) | 1,442 | entry, HUD, shift lifecycle |
 | [src/car.ts](../src/car.ts) | 1,359 | `Car.step` from line 402 |
-| [src/streetlife.ts](../src/streetlife.ts) | 1,238 | |
 | [src/challenges.ts](../src/challenges.ts) | 1,205 | |

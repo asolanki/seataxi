@@ -56,7 +56,7 @@ const enum Look {
 
 const LABELS = ['pedestrian', 'scooter', 'cyclist', 'delivery robot'];
 /** Pool size per kind; mix counts are clamped to these (pedestrians also take a busy street's crowd and the stall lines). */
-const CAPACITY = [700, 60, 60, 40];
+const CAPACITY = [800, 60, 60, 40];
 const HUMAN_CAPACITY = CAPACITY[0] + CAPACITY[1] + CAPACITY[2];
 const VEHICLE_CAPACITY = CAPACITY[1] + CAPACITY[2] + CAPACITY[3];
 
@@ -87,7 +87,7 @@ const BUSY_PULL = 10;
 const CROWD_DENSITY = 0.12;
 const SHARED_GAIN = 5;
 const CROWD_EDGE = 0.25;
-const CROWD_MAX = 400;
+const CROWD_MAX = 480;
 /** At night the crowds thin to this share (the stall lines too), never to nobody. */
 const CROWD_NIGHT = 0.4;
 /** The busy streets around the taxi are re-measured this often (s). */
@@ -101,8 +101,8 @@ const BUSY_JAYWALK = 0.35;
 // ---- shared streets (LIFE_SHARED: living and pedestrian streets, busy alleys) ----
 /** Every few seconds (s) a walker there picks a new line across the street, and may drift over to the far side or stop. */
 const WANDER_TIME: [number, number] = [3, 9];
-const WANDER_CROSS = 0.3;
-const WANDER_STOP = 0.15;
+const WANDER_CROSS = 0.4;
+const WANDER_STOP = 0.12;
 /** Crossing a shared street keeps this share of walking pace: diagonally, not square to the kerb. */
 const SHARED_CROSS_FORWARD = 0.75;
 
