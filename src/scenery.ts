@@ -1,15 +1,15 @@
 import * as THREE from 'three';
 import { flatMaterial, instancedDepth } from './materials';
-import { coloured, PROP_RANGE, propRange, sceneryTemplates, SCENERY_BLOCK, SCENERY_CELL, type SceneryView, type Template, type TemplateKind } from './scenerykit';
-import { viewOf } from './binview';
+import { coloured, PROP_RANGE, propRange, sceneryInstances, sceneryTemplates, SCENERY_BLOCK, SCENERY_CELL, type SceneryView, type Template, type TemplateKind } from './scenerykit';
 
 /**
  * The shadow map only covers 240 m around the car, so a prop cell beyond this contributes no
  * shadow; switching its casters off saves a shadow draw and its instances every frame.
  */
 const PROP_SHADOW_RANGE = 240;
-/** Past this distance from a block's near edge the canopy swaps to its cheap silhouette (each tier sets its own: setTreeDetail). */
-const TREE_LOD_RANGE = 420;
+/** Where canopy leaves its full detail and where the coarse clusters give way to the far silhouettes (m from a block's near edge; each tier sets its own: setTreeDetail). */
+const TREE_LOD_RANGE = 200;
+const TREE_FAR_RANGE = 450;
 /** A kit batch's first capacity: instances, vertices and indices (it doubles as it fills). */
 const BATCH_INSTANCES = 4096;
 const BATCH_VERTICES = 32768;
@@ -19,7 +19,8 @@ const LAMP_GLOW_INTENSITY = 1.6;
 /** Distances are a few ulps off; a camera this close to a band edge re-checks every frame. */
 const BAND_EPSILON = 1e-6;
 
-/** A run's state bits: the canopy draws its silhouette, the props cast shadows. */
+/** A run's state bits: the canopy draws its coarse clusters or its far silhouette, the props cast shadows. */
+const FAR = 4;
 const COARSE = 2;
 const CAST = 1;
 /** Out of range: the run's instances are in no draw. */
@@ -83,7 +84,7 @@ interface Run {
   count: number;
   /** Bounds of every instance of the group in the block (shared by the group's templates). */
   sphere: THREE.Sphere;
-  /** HIDDEN, or COARSE | CAST bits. */
+  /** HIDDEN, or COARSE or FAR | CAST bits. */
   state: number;
   /** The merged draw holding a tree run while its block is shown. */
   merged: Merged | null;
@@ -141,9 +142,9 @@ export class Scenery {
   private batchDirty = false;
   /** Props farther than this from the taxi stop casting shadows (the shadow box is smaller on phones). */
   private shadowRange = PROP_SHADOW_RANGE;
-  /** Where canopy leaves its full detail, and whether past it the tier draws the far silhouettes. */
+  /** Where canopy leaves its full detail, and where past that the far silhouettes take over from the coarse clusters. */
   private treeRange = TREE_LOD_RANGE;
-  private treeFar = false;
+  private treeFar = TREE_FAR_RANGE;
   /** Per group: its templates' reach (m) from an instance's origin at scale 1. */
   private readonly reaches = new Map<number, number>();
   /** Where the cells were last placed, and how far the camera may move from there before any block changes band. */
@@ -173,9 +174,9 @@ export class Scenery {
   }
 
   /**
-   * Add a stream tile's cells. Its scenery sections are copied out of the tile buffer (a few
-   * tens of KB) and kept, each run ordered by block in place: the camera draws copy them again
-   * as blocks come into view. New blocks draw fine and new cells cast until the next update
+   * Add a stream tile's cells. Its poses become instance matrices (a few hundred KB) kept for
+   * the tile's life, each run ordered by block in place: the camera draws copy them again as
+   * blocks come into view. New blocks draw fine and new cells cast until the next update
    * places them.
    */
   add(tile: string, bin: ArrayBuffer, base: number, view: SceneryView) {
@@ -186,9 +187,7 @@ export class Scenery {
         if ('shadow' in o && o.shadow instanceof THREE.LightShadow) o.shadow.camera.layers.enable(SHADOW_ONLY);
       });
     }
-    const own = (b: SceneryView['matrix']) => viewOf<Float32Array>(bin.slice(base + b.offset, base + b.offset + b.length * 4), { ...b, offset: 0 });
-    const matrix = own(view.matrix);
-    const color = view.color ? own(view.color) : null;
+    const { matrix, color } = sceneryInstances(bin, base, view);
     let m = 0;
     let c = 0;
     const cells: Cell[] = [];
@@ -349,13 +348,11 @@ export class Scenery {
   }
 
   /**
-   * Where canopy leaves its full detail (m from a block's near edge), and whether past it this
-   * tier draws the far silhouettes rather than the coarse ones.
+   * Where canopy leaves its full detail and where the far silhouettes take over from the coarse
+   * clusters (m from a block's near edge; far <= range skips the coarse band).
    */
-  setTreeDetail(range: number, far: boolean) {
+  setTreeDetail(range: number, far: number) {
     if (range === this.treeRange && far === this.treeFar) return;
-    // Off every draw, so the next placement puts each block's trees in the new band's draws.
-    if (far !== this.treeFar) for (const cell of this.cells) for (const run of cell.runs) this.move(run, HIDDEN);
     this.treeRange = range;
     this.treeFar = far;
     this.slack = -1;
@@ -413,8 +410,8 @@ export class Scenery {
         continue;
       }
       const near = Math.hypot(Math.max(Math.abs(cell.x - x) - cell.half, 0), Math.max(Math.abs(cell.z - z) - cell.half, 0));
-      const band = (near > this.treeRange ? COARSE : 0) | (near < this.shadowRange ? CAST : 0);
-      slack = Math.min(slack, PROP_RANGE - centre, Math.abs(near - this.treeRange), Math.abs(near - this.shadowRange));
+      const band = (near > this.treeFar ? FAR : near > this.treeRange ? COARSE : 0) | (near < this.shadowRange ? CAST : 0);
+      slack = Math.min(slack, PROP_RANGE - centre, Math.abs(near - this.treeRange), Math.abs(near - this.treeFar), Math.abs(near - this.shadowRange));
       for (const run of cell.runs) {
         const range = run.draw.range;
         if (range < PROP_RANGE) slack = Math.min(slack, Math.abs(near - range));
@@ -431,7 +428,7 @@ export class Scenery {
     if (run.state === state) return;
     run.state = state;
     const { template, merged, batch } = run.draw;
-    const coarse = (state & COARSE) !== 0 && !!template.coarse;
+    const coarse = (state & (COARSE | FAR)) !== 0 && !!template.coarse;
     if (run.caster) {
       run.caster.visible = state !== HIDDEN && (state & CAST) !== 0;
       run.caster.geometry = coarse ? template.coarse! : template.fine;
@@ -442,7 +439,7 @@ export class Scenery {
       else if (!run.ids) this.allocate(run, batch);
       return;
     }
-    const next = state === HIDDEN ? null : merged![coarse ? (this.treeFar && merged![2] ? 2 : 1) : 0];
+    const next = state === HIDDEN ? null : merged![!coarse ? 0 : (state & FAR) && merged![2] ? 2 : 1];
     if (run.merged === next) return;
     if (run.merged) {
       run.merged.runs.splice(run.merged.runs.indexOf(run), 1);

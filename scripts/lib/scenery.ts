@@ -1,15 +1,17 @@
 import * as THREE from 'three';
 import { parkPropKey, parkPropScale } from '../../src/parkprops.ts';
 import { streetPropKey } from '../../src/streetprops.ts';
-import { coloured, Group, SCENERY_CELL, sceneryTemplates, type SceneryCellView } from '../../src/scenerykit.ts';
+import { coloured, Group, poseMatrix, SCENERY_BLOCK, SCENERY_CELL, sceneryTemplates, type SceneryCellView } from '../../src/scenerykit.ts';
 import type { BinWriter, Section } from './binpack.ts';
 import type { Tree } from './city.ts';
 
 /**
  * The scenery's placement, done once here instead of on every load: every tree, street post and
- * park kit becomes an instance matrix (and, for canopies, a colour) of its group in its 300 m prop
- * cell. The runtime hands the arrays to the GPU as they are. Trees come exact to the centimetre and
- * the thousandth (tables.bin asserts it), posts as tables.bin's Float32 values.
+ * park kit becomes an instance pose (origin to the centimetre, yaw in 65536ths of a turn, scale
+ * per axis in thousandths) and, for canopies, an sRGB colour, of its group in its 300 m prop cell,
+ * ordered by the runtime's SCENERY_BLOCK blocks. The runtime turns poses into instance matrices
+ * (src/scenerykit.ts sceneryInstances). Trees come exact to the centimetre and the thousandth
+ * (tables.bin asserts it).
  */
 
 /** Posts are x, y, z, yaw per item, as tables.bin stores them. */
@@ -23,14 +25,25 @@ export interface ScenePosts {
 interface CellBuild {
   i: number;
   j: number;
-  /** Group id -> instance matrices (and colours) in placement order. */
-  groups: Map<number, { matrices: number[]; colors: number[] }>;
+  /** Group id -> instance poses (x, y, z cm, yaw, sx, sy, sz thousandths: POSE each) and sRGB colour bytes, in placement order. */
+  groups: Map<number, { poses: number[]; colors: number[] }>;
+}
+
+/** Numbers per instance in a pose list: x, y, z (cm), yaw (65536ths of a turn), scale x, y, z (thousandths). */
+const POSE = 7;
+
+/** One group's instances in a cell: poses (POSE numbers each) and colour bytes (3 each, coloured groups). */
+export interface SceneryRun {
+  group: number;
+  poses: Int32Array;
+  colors: Uint8Array | null;
+  sphere: [number, number, number, number];
 }
 
 export interface SceneryCell {
   x: number;
   z: number;
-  groups: { group: number; matrices: Float32Array; colors: Float32Array | null; sphere: [number, number, number, number] }[];
+  groups: SceneryRun[];
 }
 
 /** November in Seattle: evergreens stay dark, a share of the street maples have turned. */
@@ -57,19 +70,26 @@ export function bakeScenery(trees: Tree[], props: ScenePosts, parkProps: number[
     if (!cell) cells.set(key, (cell = { i, j, groups: new Map() }));
     return cell;
   };
-  const up = new THREE.Vector3(0, 1, 0);
-  const q = new THREE.Quaternion();
-  const v = new THREE.Vector3();
   const one = new THREE.Vector3(1, 1, 1);
-  const m = new THREE.Matrix4();
   const scale = new THREE.Vector3();
+  const rgb = { r: 0, g: 0, b: 0 };
+  const turn = Math.PI * 2;
+  const thousandths = (v: number) => {
+    const q = Math.round(v * 1000);
+    if (q <= 0 || q > 0xffff) throw new Error(`scenery: scale ${v} outside the pose format's (0, 65.535]`);
+    return q;
+  };
+  const byte = (v: number) => Math.min(255, Math.max(0, Math.round(v * 255)));
   const place = (group: number, x: number, y: number, z: number, r: number, s: THREE.Vector3, color?: THREE.Color) => {
     const cell = cellAt(x, z);
     let list = cell.groups.get(group);
-    if (!list) cell.groups.set(group, (list = { matrices: [], colors: [] }));
-    m.compose(v.set(x, y, z), q.setFromAxisAngle(up, r), s);
-    list.matrices.push(...m.elements);
-    if (color) list.colors.push(color.r, color.g, color.b);
+    if (!list) cell.groups.set(group, (list = { poses: [], colors: [] }));
+    const yaw = Math.round((((r / turn) % 1) + 1) % 1 * 65536) & 0xffff;
+    list.poses.push(Math.round(x * 100), Math.round(y * 100), Math.round(z * 100), yaw, thousandths(s.x), thousandths(s.y), thousandths(s.z));
+    if (color) {
+      color.getRGB(rgb, THREE.SRGBColorSpace);
+      list.colors.push(byte(rgb.r), byte(rgb.g), byte(rgb.b));
+    }
   };
 
   const tint = new THREE.Color();
@@ -115,14 +135,17 @@ export function bakeScenery(trees: Tree[], props: ScenePosts, parkProps: number[
 
   // Bounds per group, as InstancedMesh would compute them from the full-detail templates.
   const spheres = new Map<number, THREE.Sphere[]>();
-  const sphereOf = (group: number, matrices: Float32Array): [number, number, number, number] => {
+  const m = new THREE.Matrix4();
+  const e = new Float32Array(16);
+  const sphereOf = (group: number, poses: Int32Array): [number, number, number, number] => {
     let bounds = spheres.get(group);
     if (!bounds) spheres.set(group, (bounds = sceneryTemplates(group).map((t) => (t.fine.computeBoundingSphere(), t.fine.boundingSphere!))));
     const out = new THREE.Sphere();
     const one = new THREE.Sphere();
     out.makeEmpty();
-    for (let k = 0; k < matrices.length; k += 16) {
-      m.fromArray(matrices, k);
+    for (let k = 0; k < poses.length; k += POSE) {
+      poseMatrix(e, 0, poses[k] / 100, poses[k + 1] / 100, poses[k + 2] / 100, poses[k + 3], poses[k + 4] / 1000, poses[k + 5] / 1000, poses[k + 6] / 1000);
+      m.fromArray(e);
       for (const b of bounds) out.union(one.copy(b).applyMatrix4(m));
     }
     // Centimetres, rounded outwards: plenty for frustum culling.
@@ -135,9 +158,23 @@ export function bakeScenery(trees: Tree[], props: ScenePosts, parkProps: number[
   for (const cell of order) {
     const x = (cell.i + 0.5) * SCENERY_CELL, z = (cell.j + 0.5) * SCENERY_CELL;
     const key = `${Math.floor(x / tileSize)},${Math.floor(z / tileSize)}`;
-    const groups = [...cell.groups].sort((a, b) => a[0] - b[0]).map(([group, list]) => {
-      const matrices = new Float32Array(list.matrices);
-      return { group, matrices, colors: list.colors.length ? new Float32Array(list.colors) : null, sphere: sphereOf(group, matrices) };
+    const groups = [...cell.groups].sort((a, b) => a[0] - b[0]).map(([group, list]): SceneryRun => {
+      // By block, as the runtime draws them (src/scenery.ts split), placement order within one.
+      const x0 = cell.i * SCENERY_CELL, z0 = cell.j * SCENERY_CELL, side = Math.ceil(SCENERY_CELL / SCENERY_BLOCK);
+      const blockOf = (k: number) => {
+        const bx = Math.min(side - 1, Math.max(0, Math.floor((list.poses[k * POSE] / 100 - x0) / SCENERY_BLOCK)));
+        const bz = Math.min(side - 1, Math.max(0, Math.floor((list.poses[k * POSE + 2] / 100 - z0) / SCENERY_BLOCK)));
+        return bz * side + bx;
+      };
+      const count = list.poses.length / POSE;
+      const order = Array.from({ length: count }, (_, k) => k).sort((a, b) => blockOf(a) - blockOf(b) || a - b);
+      const poses = new Int32Array(count * POSE);
+      const colors = list.colors.length ? new Uint8Array(count * 3) : null;
+      order.forEach((k, at) => {
+        for (let n = 0; n < POSE; n++) poses[at * POSE + n] = list.poses[k * POSE + n];
+        if (colors) for (let n = 0; n < 3; n++) colors[at * 3 + n] = list.colors[k * 3 + n];
+      });
+      return { group, poses, colors, sphere: sphereOf(group, poses) };
     });
     let tile = byTile.get(key);
     if (!tile) byTile.set(key, (tile = []));
@@ -147,37 +184,39 @@ export function bakeScenery(trees: Tree[], props: ScenePosts, parkProps: number[
 }
 
 /** A tile header's `scenery` (src/scenerykit.ts SceneryView). */
-export interface SceneryTileView { matrix: Section; color?: Section; cells: SceneryCellView[] }
+export interface SceneryTileView { x: Section; y: Section; z: Section; yaw: Section; scale: Section; color?: Section; cells: SceneryCellView[] }
+
+/** The number of instances in a run. */
+export const runCount = (run: SceneryRun) => run.poses.length / POSE;
 
 /** Write a stream tile's scenery sections; the view goes in the tile header. */
 export function packScenery(cells: SceneryCell[], writer: BinWriter): SceneryTileView {
-  const matrices: Float32Array[] = [];
-  const colors: Float32Array[] = [];
-  const views: SceneryCellView[] = [];
-  for (const cell of cells) {
-    views.push({
-      x: cell.x,
-      z: cell.z,
-      groups: cell.groups.map(({ group, matrices: list, colors: tints, sphere }) => {
-        matrices.push(list);
-        if (coloured(group)) colors.push(tints!);
-        return { group, count: list.length / 16, sphere };
-      }),
-    });
-  }
-  const join = (parts: Float32Array[]) => {
-    const out = new Float32Array(parts.reduce((n, p) => n + p.length, 0));
-    let at = 0;
-    for (const p of parts) {
-      out.set(p, at);
-      at += p.length;
+  const runs = cells.flatMap((cell) => cell.groups);
+  const n = runs.reduce((sum, run) => sum + runCount(run), 0);
+  const x = new Int32Array(n), y = new Int32Array(n), z = new Int32Array(n);
+  const yaw = new Uint16Array(n), scale = new Uint16Array(n * 3);
+  const color: number[] = [];
+  let at = 0;
+  for (const run of runs) {
+    const { poses, colors } = run;
+    for (let k = 0; k < poses.length; k += POSE, at++) {
+      x[at] = poses[k];
+      y[at] = poses[k + 1];
+      z[at] = poses[k + 2];
+      yaw[at] = poses[k + 3];
+      scale[at * 3] = poses[k + 4];
+      scale[at * 3 + 1] = poses[k + 5];
+      scale[at * 3 + 2] = poses[k + 6];
     }
-    return out;
-  };
-  const color = join(colors);
+    if (coloured(run.group)) for (const b of colors!) color.push(b);
+  }
   return {
-    matrix: writer.add('scenery.matrix', join(matrices)),
-    ...(color.length ? { color: writer.add('scenery.color', color) } : {}),
-    cells: views,
+    x: writer.addPacked('scenery.x', x),
+    y: writer.addPacked('scenery.y', y),
+    z: writer.addPacked('scenery.z', z),
+    yaw: writer.addPlanes('scenery.yaw', yaw),
+    scale: writer.addPlanes('scenery.scale', scale),
+    ...(color.length ? { color: writer.add('scenery.color', Uint8Array.from(color)) } : {}),
+    cells: cells.map((cell) => ({ x: cell.x, z: cell.z, groups: cell.groups.map((run) => ({ group: run.group, count: runCount(run), sphere: run.sphere })) })),
   };
 }

@@ -2,14 +2,14 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { parkPropParts, type PropPart } from './parkprops';
 import { streetPropParts } from './streetprops';
-import type { BufferView } from './binview';
+import { decodeInt32, decodePlanes, viewOf, type BufferView } from './binview';
 
 /**
  * The scenery's shared vocabulary: the map build (scripts/lib/scenery.ts) places every tree, street
- * post and park kit as an instance matrix of one of these groups, per 300 m prop cell, inside the
- * stream tile that holds the cell's centre; the runtime (src/scenery.ts) uploads those matrices as
- * they are and draws each group's templates instanced. Keep this file free of DOM and renderer
- * state: the build imports it.
+ * post and park kit as an instance (an origin, a yaw and a scale per axis) of one of these groups,
+ * per 300 m prop cell, inside the stream tile that holds the cell's centre; the runtime
+ * (src/scenery.ts) turns them into instance matrices (sceneryInstances) and draws each group's
+ * templates instanced. Keep this file free of DOM and renderer state: the build imports it.
  */
 
 /** Prop cells are this many metres square: the unit the build bakes and a stream tile carries, each shadowed as one. */
@@ -40,10 +40,10 @@ export const enum Group {
   Street = 128,
 }
 
-/** Groups whose instances carry a colour (Float32 RGB, linear), in the tile's `color` section. */
+/** Groups whose instances carry a colour (sRGB bytes in the tile's `color` section, linear RGB once loaded). */
 export const coloured = (group: number) => group === Group.Fir || group === Group.Leafy;
 
-/** One group's instances in a cell: `count` matrices (and colours) in tile order, plus their bounds. */
+/** One group's instances in a cell: `count` poses (and colours) in tile order, plus their bounds. */
 export interface SceneryGroupView {
   group: number;
   count: number;
@@ -58,11 +58,52 @@ export interface SceneryCellView {
   groups: SceneryGroupView[];
 }
 
-/** A stream tile's scenery: matrices (16 floats each) and colours (3 floats) back to back, cell by cell. */
+/**
+ * A stream tile's scenery, cell by cell and group by group in tile order: per instance its origin
+ * in centimetres (`x`, `y`, `z`: Int32 delta byte-planes), its yaw (`yaw`: Uint16, a turn in 65536
+ * steps, byte-planed) and its scale along x, y and z (`scale`: Uint16 thousandths, three each,
+ * byte-planed); coloured groups' tints as sRGB bytes (`color`, three each).
+ */
 export interface SceneryView {
-  matrix: BufferView;
+  x: BufferView;
+  y: BufferView;
+  z: BufferView;
+  yaw: BufferView;
+  scale: BufferView;
   color?: BufferView;
   cells: SceneryCellView[];
+}
+
+/** sRGB byte to linear (the working colour space the build's tints were made in). */
+const LINEAR = Float32Array.from({ length: 256 }, (_, i) => new THREE.Color().setRGB(i / 255, 0, 0, THREE.SRGBColorSpace).r);
+
+/**
+ * Write one instance's matrix at `out[at]`: origin (m), yaw about +y (a turn in 65536 steps) and
+ * scale per axis. The build bounds its instances with this, so bounds and draws agree.
+ */
+export function poseMatrix(out: Float32Array, at: number, x: number, y: number, z: number, yaw: number, sx: number, sy: number, sz: number) {
+  const r = (yaw / 65536) * Math.PI * 2, c = Math.cos(r), s = Math.sin(r);
+  out[at] = sx * c;
+  out[at + 2] = -sx * s;
+  out[at + 5] = sy;
+  out[at + 8] = sz * s;
+  out[at + 10] = sz * c;
+  out[at + 12] = x;
+  out[at + 13] = y;
+  out[at + 14] = z;
+  out[at + 15] = 1;
+}
+
+/** A tile's scenery instances as matrices (16 floats each) and coloured groups' tints (linear RGB, 3 each). */
+export function sceneryInstances(bin: ArrayBuffer, base: number, view: SceneryView): { matrix: Float32Array; color: Float32Array | null } {
+  const x = decodeInt32(bin, view.x, base), y = decodeInt32(bin, view.y, base), z = decodeInt32(bin, view.z, base);
+  const yaw = decodePlanes(bin, view.yaw, base), scale = decodePlanes(bin, view.scale, base);
+  const matrix = new Float32Array(x.length * 16);
+  for (let i = 0; i < x.length; i++) {
+    poseMatrix(matrix, i * 16, x[i] / 100, y[i] / 100, z[i] / 100, yaw[i], scale[i * 3] / 1000, scale[i * 3 + 1] / 1000, scale[i * 3 + 2] / 1000);
+  }
+  const bytes = view.color ? viewOf<Uint8Array>(bin, view.color, base) : null;
+  return { matrix, color: bytes ? Float32Array.from(bytes, (b) => LINEAR[b]) : null };
 }
 
 /**
@@ -75,9 +116,9 @@ export type TemplateKind = 'trunk' | 'canopy' | 'cast' | 'glow';
 export interface Template {
   kind: TemplateKind;
   fine: THREE.BufferGeometry;
-  /** Trees only: the cheap silhouette past the LOD range, sharing the instance transforms. */
+  /** Trees only: the coarse clusters past the tier's full-detail range, sharing the instance transforms. */
   coarse?: THREE.BufferGeometry;
-  /** Trees only: the cheapest one, which a tier that counts triangles draws there instead (src/perf.ts canopyFar). */
+  /** Trees only: the cheapest silhouette (one lump, one cone), past the tier's far range (src/perf.ts canopyFar). */
   far?: THREE.BufferGeometry;
 }
 

@@ -19,8 +19,7 @@ import type { RenderTier } from '../../src/perf.ts';
 import { decodeBackbone } from '../../src/districts.ts';
 import { RESIDENT_RADIUS } from '../../src/streamconfig.ts';
 import { Router, type Place } from '../../src/routing.ts';
-import { PROP_RANGE, propRange, sceneryTemplates, SCENERY_BLOCK, SCENERY_CELL, type SceneryView } from '../../src/scenerykit.ts';
-import { viewOf } from '../../src/binview.ts';
+import { PROP_RANGE, propRange, sceneryInstances, sceneryTemplates, SCENERY_BLOCK, SCENERY_CELL, type SceneryView } from '../../src/scenerykit.ts';
 import { SPOTS, spotStart } from '../bench/spots.ts';
 import { openMap, terrainGrid, type MapTile } from './loadmap.ts';
 import { decodeLetterLines } from './world-buildings.ts';
@@ -147,7 +146,7 @@ function tileStat(tile: MapTile): TileStat {
   // The runtime's blocks (src/scenery.ts split): each cell's instances by the SCENERY_BLOCK square their origin is in.
   const blocks: TileStat['blocks'] = [];
   if (view) {
-    const matrix = viewOf<Float32Array>(tile.buffer, view.matrix, tile.base);
+    const { matrix } = sceneryInstances(tile.buffer, tile.base, view);
     const side = Math.ceil(SCENERY_CELL / SCENERY_BLOCK);
     let m = 0;
     for (const c of view.cells) {
@@ -236,14 +235,14 @@ for (const [name, spot] of Object.entries(SPOTS)) {
         residentTris += t.terrain.cols * t.terrain.rows * 2;
       }
     }
-    // Scenery: every block in range (each kit to its own range), canopy coarse or far past the
-    // tier's canopy range; one draw per canopy template and LOD in use, one per kit batch.
+    // Scenery: every block in range (each kit to its own range), canopy coarse past the tier's
+    // canopy range and far past its far range; one draw per canopy template and LOD in use, one per kit batch.
     const draws = new Set<string>();
     for (const t of resident) {
       for (const b of t.blocks) {
         if (Math.hypot(b.x - x, b.z - z) >= PROP_RANGE) continue;
         const near = Math.hypot(Math.max(Math.abs(b.x - x) - SCENERY_BLOCK / 2, 0), Math.max(Math.abs(b.z - z) - SCENERY_BLOCK / 2, 0));
-        const lod = near > tier.canopyRange ? (tier.canopyFar ? 2 : 1) : 0;
+        const lod = near > tier.canopyFar ? 2 : near > tier.canopyRange ? 1 : 0;
         for (const g of b.groups) {
           if (near >= propRange(g.group)) continue;
           const kits = batchesOf(g.group);

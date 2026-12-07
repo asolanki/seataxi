@@ -18,9 +18,9 @@
  * binary with a small JSON header. Each tile carries its collision mesh separately from what it
  * draws (scripts/lib/collision.ts: buildings, decks and landmarks welded and simplified, drawn-only
  * detail left out), its own 2 m heights (with a one-cell halo), ground class, the street-field
- * and surface-kind raster crops for its terrain chunk, and the instance matrices of the trees,
+ * and surface-kind raster crops for its terrain chunk, and the instance poses of the trees,
  * street furniture and park kits of the 300 m prop cells centred in it (scripts/lib/scenery.ts),
- * which the page uploads as they are. The runtime builds a
+ * which the page turns into instance matrices. The runtime builds a
  * heightfield collider per resident tile, fetches the spawn ring before the first frame, then
  * streams by distance and releases tiles behind the taxi, so the first drive stays small as the
  * city grows.
@@ -71,7 +71,7 @@ import { packOverview, writeDistricts } from './lib/mapindex.ts';
 import { cellOf, METRO_X0, METRO_Z0 } from './lib/lattice.ts';
 import { DISTRICT_SIZE, RESIDENT_RADIUS, STREAM_TILE } from '../src/streamconfig.ts';
 import { seatRegionI90 } from './lib/i90cut.ts';
-import { bakeScenery, packScenery, type SceneryCell, type SceneryTileView } from './lib/scenery.ts';
+import { bakeScenery, packScenery, runCount, type SceneryCell, type SceneryTileView } from './lib/scenery.ts';
 import { placeEncampments } from './lib/encampments.ts';
 import { FeatureLog } from './lib/fidelity.ts';
 import { loadStreetData } from './lib/streetdata.ts';
@@ -286,7 +286,7 @@ interface TileHeader {
   letters?: { lines: number; origin: Section; line: Section; ink: Section; kind: Section; glyph: Section };
   /** The tile's traced-sign fields, one byte per texel (storefrontkit.ts pageArt). */
   art?: Section & { width: number; height: number };
-  /** Instance matrices and colours of the prop cells centred in the tile (scripts/lib/scenery.ts). */
+  /** Instance poses and colours of the prop cells centred in the tile (scripts/lib/scenery.ts). */
   scenery?: SceneryTileView;
 }
 
@@ -1386,7 +1386,7 @@ async function main() {
       return (a * (1 - tx) + b * tx) * (1 - tz) + (d * (1 - tx) + e * tx) * tz;
     },
   });
-  const sceneryInstances = [...scenery.values()].flat().reduce((n, cell) => n + cell.groups.reduce((m, g) => m + g.matrices.length / 16, 0), 0);
+  const sceneryInstances = [...scenery.values()].flat().reduce((n, cell) => n + cell.groups.reduce((m, g) => m + runCount(g), 0), 0);
   console.log(`scenery: ${sceneryInstances} instances in ${[...scenery.values()].flat().length} prop cells over ${scenery.size} tiles; encampments: ${encampments.sites.map((site) => site.states.map((state) => state.items.length).join('/')).join(', ')} items per sweep state`);
   // ---------- streamed core city: one small binary per 500 m tile ----------
   const tileDir = new URL('tiles/', OUT_DIR);

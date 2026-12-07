@@ -13,7 +13,7 @@ import { StreetSigns, type SignAtlasRef, type SignData } from './signs';
  * scripts/build-map.ts) carrying its buildings, street markings, decks and landmarks, the
  * collision mesh built for its buildings, decks and landmarks (scripts/lib/collision.ts), the
  * street-surface rasters the terrain shader samples, its own 2 m heights, ground class and
- * building footprints, its storefront lettering and traced-sign page, the instance matrices of
+ * building footprints, its storefront lettering and traced-sign page, the instance poses of
  * the scenery cells centred in it (src/scenery.ts), and the props standing in it as points:
  * trees and street furniture (Surroundings' colliders) and street-name signs (StreetSigns).
  *

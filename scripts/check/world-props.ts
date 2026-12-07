@@ -3,8 +3,7 @@
 // freeway's shoulder. Reads the tiles' baked scenery, map.json's signs, sitters and encampments,
 // and tables.bin's walking graph (scripts/check/loadmap.ts).
 import type { CampMap } from '../../src/encampments.ts';
-import { Group, sceneryTemplates, type SceneryView } from '../../src/scenerykit.ts';
-import { viewOf } from '../../src/binview.ts';
+import { Group, sceneryInstances, sceneryTemplates, type SceneryView } from '../../src/scenerykit.ts';
 import type { MapTile } from './loadmap.ts';
 import { mergeNear, SegmentGrid, severityOf, TileSurfaces, type Finding, type World } from './worldgeo.ts';
 
@@ -65,7 +64,7 @@ export function tileScenery(tile: MapTile): { props: Prop[]; canopies: Canopy[] 
   const props: Prop[] = [];
   const canopies: Canopy[] = [];
   if (!view) return { props, canopies };
-  const matrix = viewOf<Float32Array>(tile.buffer, view.matrix, tile.base);
+  const { matrix } = sceneryInstances(tile.buffer, tile.base, view);
   let m = 0;
   for (const cell of view.cells) {
     for (const { group, count } of cell.groups) {

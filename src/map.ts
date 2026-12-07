@@ -142,9 +142,9 @@ export interface WorldBudget {
   terrainLodScale: number;
   /** How far from the taxi (m) trees and street furniture still cast shadows. */
   propShadowRange: number;
-  /** Where canopy leaves its full detail (m), and whether past it the far silhouettes draw (src/scenery.ts setTreeDetail). */
+  /** Where canopy leaves its full detail and where the far silhouettes take over (m; src/scenery.ts setTreeDetail). */
   canopyRange: number;
-  canopyFar: boolean;
+  canopyFar: number;
 }
 
 export interface MapRuntime {
