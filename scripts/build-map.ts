@@ -1129,7 +1129,7 @@ async function main() {
   // The highway region outside AREA: roads, bridges, the tunnel, the lakes and their ground.
   // Built before the far field so far buildings inside REGION can stand on the region ground.
   const regionReady = existsSync(new URL('region-osm.json', CACHE_DIR)) && existsSync(new URL('region-dem.json', CACHE_DIR));
-  const region: RegionBuild | null = regionReady ? await buildRegion(terrain, roads, lakes, ground, process.env.ROAD_SOLVER === '1') : null;
+  const region: RegionBuild | null = regionReady ? await buildRegion(terrain, roads, lakes, ground) : null;
   console.log(region ? region.summary : 'region: SKIPPED, its data is not fetched (MAP_FETCH=region pnpm map:fetch)');
   // Lumen Field and T-Mobile Park stand in the core now, on its terrain and beside its streets,
   // but stay one deferred region layer: they draw to 8 km like the far masses around them, where

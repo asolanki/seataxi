@@ -1631,7 +1631,9 @@ function directions(pts: [number, number][]): [number, number][] {
 /**
  * Run before carving: OSM bridges whose straight deck would never clear the ground under it
  * (or would sink into it), over no other street, become ground streets — carved and painted
- * like one. Returns how many.
+ * like one. A bridge whose roadway lies over a deck of a lower OSM layer stays a deck: OSM stacks
+ * it on that structure (I-90's layer-2 ramp over the layer-1 one at the I-5 interchange), and as
+ * a street it would sit under the deck it is drawn over. Returns how many.
  */
 export function groundBridges(roads: Road[], terrain: Float32Array): number {
   const ground = groundEnds(roads, terrain);
@@ -1639,6 +1641,34 @@ export function groundBridges(roads: Road[], terrain: Float32Array): number {
   for (const r of roads) index.add(r);
   const bridges = roads.filter((r) => r.bridge);
   const ends = solveEnds(bridges, terrain, (k) => ground.get(k));
+  const layerOf = (r: Road) => parseInt(r.way.tags.layer ?? '0', 10) || 0;
+  const boxes = new Map(bridges.map((r) => {
+    const xs = r.pts.map(([x]) => x);
+    const zs = r.pts.map(([, z]) => z);
+    const pad = r.width / 2;
+    return [r, [Math.min(...xs) - pad, Math.min(...zs) - pad, Math.max(...xs) + pad, Math.max(...zs) + pad]] as const;
+  }));
+  /** Does station i of `br`, away from its ends, lie on the roadway of a deck of a lower OSM layer? */
+  const stacked = (br: Road) => {
+    const [ax0, az0, ax1, az1] = boxes.get(br)!;
+    const last = br.pts.length - 1;
+    return bridges.some((o) => {
+      if (o === br || o.way.id === br.way.id || layerOf(o) >= layerOf(br)) return false;
+      const [bx0, bz0, bx1, bz1] = boxes.get(o)!;
+      if (bx0 > ax1 || bx1 < ax0 || bz0 > az1 || bz1 < az0) return false;
+      return br.pts.some(([x, z], i) => {
+        if (i * PROFILE_STEP <= 8 || (last - i) * PROFILE_STEP <= 8) return false;
+        for (let j = 1; j < o.pts.length; j++) {
+          const [px, pz] = o.pts[j - 1];
+          const vx = o.pts[j][0] - px;
+          const vz = o.pts[j][1] - pz;
+          const t = THREE.MathUtils.clamp(((x - px) * vx + (z - pz) * vz) / (vx * vx + vz * vz || 1), 0, 1);
+          if (Math.hypot(x - px - vx * t, z - pz - vz * t) <= o.width / 2) return true;
+        }
+        return false;
+      });
+    });
+  };
   let n = 0;
   for (const br of bridges) {
     if (br.overCover) continue;
@@ -1659,7 +1689,7 @@ export function groundBridges(roads: Road[], terrain: Float32Array): number {
         }
       }
     });
-    if (lift < GROUNDED_BRIDGE && !over) {
+    if (lift < GROUNDED_BRIDGE && !over && !stacked(br)) {
       br.bridge = false;
       n++;
     }
