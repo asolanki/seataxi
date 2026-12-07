@@ -1373,7 +1373,7 @@ renderer.setAnimationLoop((now) => {
   if (dt > 0) {
     const v = car.body.linvel();
     carVelocity.set(v.x, v.y, v.z);
-    streetLife.update(dt, carState, effectTime);
+    streetLife.update(dt, carState, effectTime, camera);
     sitters.update(dt, car.mesh.position.x, car.mesh.position.y, car.mesh.position.z, car.speed);
     profiler.section('traffic');
     traffic.update(dt, carState, effectTime);

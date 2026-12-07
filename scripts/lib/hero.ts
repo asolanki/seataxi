@@ -8,9 +8,11 @@
  *
  * Kits: `statue` (shape `pig`), `stalls` (a row of tables outside a wall run, goods `produce`,
  * `flowers` or `fish`), `globes` (glowing globe lights along a wall run at given heights), `mural`
- * (a painted wall along a line facing a point, palette and style `gum` or `bands`). A stall row or
- * mural may name a `crowd`: the people who stand there (src/streetlife.ts), a queue at the counter
- * or browsers along the row, `out` metres off the wall.
+ * (a painted wall along a line facing a point, palette and style `gum` or `bands`), `crowd`
+ * (nothing drawn: people along a line facing a point). A stall row, mural or crowd may name a
+ * `crowd`: the people who stand there (src/streetlife.ts), a queue at the counter or browsers in
+ * small groups along the row, `out` metres off the wall; a statue's is a queue for a photo with
+ * it, `len` metres long from `out` in front of it.
  */
 import { readdirSync, readFileSync } from 'node:fs';
 import * as THREE from 'three';
@@ -25,7 +27,7 @@ type Point = string | [number, number];
 
 export interface HeroItem {
   id: string;
-  kit: 'statue' | 'stalls' | 'globes' | 'mural';
+  kit: 'statue' | 'stalls' | 'globes' | 'mural' | 'crowd';
   /** statue: where it stands; `face` is the point it looks at. */
   at?: Point;
   face?: Point;
@@ -45,8 +47,11 @@ export interface HeroItem {
   y1?: number;
   palette?: string[];
   style?: 'gum' | 'bands';
-  /** stalls, mural: who stands there, `out` metres off the wall: one behind another at a counter, or side by side along the row. */
-  crowd?: { kind: CrowdLine['kind']; out: number };
+  /**
+   * stalls, mural, crowd: who stands there, `out` metres off the wall: one behind another at a
+   * counter, or in small groups along the row. statue: a queue `len` metres long, `out` in front of it.
+   */
+  crowd?: { kind: CrowdLine['kind']; out: number; len?: number };
   src: string[];
   notes?: string;
 }
@@ -181,6 +186,10 @@ export function buildHero(zones: HeroZone[], ctx: { osm: OsmData; byId: Map<numb
         for (const [lx, lz] of [[-0.18, 0.38], [0.18, 0.38], [-0.18, -0.38], [0.18, -0.38]]) p(lx, y + 0.3, lz, v(0.12, 0.38, 0.12), BRONZE);
         p(0, y + 0.93, -0.05, v(0.34, 0.03, 0.5), BRONZE_RUBBED);
         p(0, y + 0.75, -0.6, v(0.05, 0.05, 0.12), BRONZE);
+        if (item.crowd) {
+          const len = Math.hypot(fx - x, fz - z) || 1, ux = (fx - x) / len, uz = (fz - z) / len;
+          crowd(item, x, z, x + ux * (item.crowd.len ?? 6), z + uz * (item.crowd.len ?? 6), ux, uz);
+        }
         features.add('hero', item.id, x, z);
       } else if (item.kit === 'stalls') {
         const [first, variants] = STALL_VARIANTS[item.goods ?? 'produce'] ?? STALL_VARIANTS.produce;
@@ -231,6 +240,18 @@ export function buildHero(zones: HeroZone[], ctx: { osm: OsmData; byId: Map<numb
             }
           }
         });
+        features.add('hero', item.id, pts[0][0], pts[0][1]);
+      } else if (item.kit === 'crowd') {
+        const pts = item.line!.map(point);
+        const [fx, fz] = point(item.face!);
+        for (let i = 1; i < pts.length; i++) {
+          const [ax, az] = pts[i - 1], [bx, bz] = pts[i];
+          const len = Math.hypot(bx - ax, bz - az);
+          let ox = (bz - az) / len, oz = -(bx - ax) / len;
+          // Off the line away from what they look at, so they face it.
+          if (ox * (fx - (ax + bx) / 2) + oz * (fz - (az + bz) / 2) > 0) [ox, oz] = [-ox, -oz];
+          crowd(item, ax, az, bx, bz, ox, oz);
+        }
         features.add('hero', item.id, pts[0][0], pts[0][1]);
       }
       names.push(`${zone.zone}: ${item.id}`);

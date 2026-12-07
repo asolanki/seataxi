@@ -18,19 +18,29 @@
   },
   "items": [
     {
-      "id": "Rachel the Piggy Bank", "kit": "statue", "shape": "pig", "at": "n3559896932", "face": "n53142964",
+      "id": "Rachel the Piggy Bank", "kit": "statue", "shape": "pig", "at": "n3559896932", "face": "n53142964", "crowd": {"kind": "queue", "out": 1.4, "len": 7},
       "src": ["osm", "wd-rachel"],
-      "notes": "Bronze, 1986, under the Public Market clock at the Main Arcade's entrance; faces up Pike Street (OSM node 53142964, Pike St at 1st Ave)."
+      "notes": "Bronze, 1986, under the Public Market clock at the Main Arcade's entrance; faces up Pike Street (OSM node 53142964, Pike St at 1st Ave). Visitors queue in front of her for a photo."
     },
     {
-      "id": "Pike Place Fish stall", "kit": "stalls", "goods": "fish", "wall": "w231357660", "from": "n11845798659", "to": "n2397461069", "spacing": 2.3, "crowd": {"kind": "queue", "out": 2.4},
+      "id": "Below the Public Market sign", "kit": "crowd", "line": [[47.6087770, -122.3402829], [47.6087412, -122.3402579]], "face": "n53142963", "crowd": {"kind": "browse", "out": 0},
+      "src": ["mly-1118033835409396"],
+      "notes": "People stop halfway down Pike Street, across the street, to photograph the sign and clock over the foot of the street (OSM node 53142963, Pike St at Pike Place)."
+    },
+    {
+      "id": "Pike Place Fish stall", "kit": "stalls", "goods": "fish", "wall": "w231357660", "from": "n11845798659", "to": "n2397461069", "spacing": 2.3,
       "src": ["osm", "cm-fish"],
       "notes": "The ice beds open to the corner of Pike Place under the clock (OSM node 2397497121, Pike Place Fish Market), along the Main Arcade's south front."
     },
     {
-      "id": "Main Arcade produce row", "kit": "stalls", "goods": "produce", "wall": "w1271653801", "from": "n2397461076", "to": "n2397461070", "spacing": 2.2, "crowd": {"kind": "browse", "out": 2.1},
+      "id": "Pike Place Fish queue", "kit": "crowd", "line": [[47.6086677, -122.3406529], [47.6087274, -122.3407528]], "face": "n2397497121", "crowd": {"kind": "queue", "out": 0},
+      "src": ["osm", "cm-fish"],
+      "notes": "The line for the fish counter (OSM node 2397497121) on the Pike Place sidewalk in front of the Main Arcade, from the corner under the clock up Pike Place: 6 to 16 m along Pike Place from Pike Street, 6 m west of its centreline."
+    },
+    {
+      "id": "Main Arcade produce row", "kit": "stalls", "goods": "produce", "wall": "w1271653801", "from": "n2397461076", "to": "n2397461070", "spacing": 2.2, "crowd": {"kind": "browse", "out": 4.6},
       "src": ["osm", "mly-1039861893294045"],
-      "notes": "The open stall line of the Main Arcade along Pike Place, produce tables sloped to the street."
+      "notes": "The open stall line of the Main Arcade along Pike Place, produce tables sloped to the street. Its browsers stand out on the Pike Place sidewalk, 4.6 m off the stall line: the Main Arcade's building front stands 6.3 to 7.6 m from Pike Place's centreline, 1 to 2 m in front of this line."
     },
     {
       "id": "Corner Market produce", "kit": "stalls", "goods": "produce", "wall": "w206858876", "from": "n2169065719", "to": "n2397497131", "spacing": 2.2, "crowd": {"kind": "browse", "out": 2.1},

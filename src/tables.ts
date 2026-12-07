@@ -21,6 +21,12 @@ export const ROAD_SCALE = 10;
 export const LOOKUP_CELL = 24;
 export const TRAFFIC_CELL = 40;
 export const LIFE_CELL = 40;
+/**
+ * A walking-mask bit above the agent kinds' `1 << Kind`: a shared street, where people walk, stand
+ * and cross anywhere across the carriageway (scripts/lib/tables.ts lifeGraph: OSM living and
+ * pedestrian streets, and alleys as busy as a shopping street).
+ */
+export const LIFE_SHARED = 1 << 4;
 
 /** The district a junction or walking node belongs to, and its index there. */
 export const nodeDistrict = (node: number) => node >>> 16;
@@ -103,7 +109,7 @@ export interface TrafficTables {
 
 /** StreetLife's walking graph (scripts/lib/tables.ts lifeGraph). */
 export interface LifeTables {
-  /** Per road: bit `1 << Kind` set when that kind may use it. */
+  /** Per road: bit `1 << Kind` set when that kind may use it, and LIFE_SHARED on a shared street. */
   mask: Uint8Array;
   /** Per road: sidewalk width per side (m). */
   sidewalk: Float32Array;

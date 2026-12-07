@@ -17,7 +17,7 @@
  * of that district; a grid cell ships with every district it overlaps, so the district under any
  * point answers for that point's cell.
  */
-import { LIFE_CELL, LOOKUP_CELL, ROAD_SCALE, TRAFFIC_CELL } from '../../src/tables.ts';
+import { LIFE_CELL, LIFE_SHARED, LOOKUP_CELL, ROAD_SCALE, TRAFFIC_CELL } from '../../src/tables.ts';
 import type { Footfall } from './footfall.ts';
 import type { BinWriter } from './binpack.ts';
 import type { DistrictPlan } from './districts.ts';
@@ -97,6 +97,10 @@ const ROBOT = 1 << 3;
 const FOOTFALL_REACH = 35;
 /** A road's busyness is its footfall per 100 m over at least this length, so a stub by a market is not a stadium. */
 const FOOTFALL_MIN_LENGTH = 60;
+/** OSM classes that are shared streets: no sidewalks, people anywhere across them, vehicles at a walk. */
+const SHARED_ROADS: Record<string, true> = { living_street: true, pedestrian: true };
+/** An alley (service road) with at least this much footfall per 100 m is a shared street too: walked, and walked anywhere. */
+const SHARED_ALLEY_FOOTFALL = 40;
 
 /** A road must not reach this far past a district for the district's lookup cells (scripts/lib/districts.ts ROAD_MARGIN, less a cell's diagonal). */
 const LOOKUP_REACH = 60 - LOOKUP_CELL * Math.SQRT2;
@@ -467,8 +471,10 @@ interface LifeGraph {
 /**
  * Who may use each road and which stretches of its sidewalks are closed (a freeway's shoulder,
  * jersey wall, deck edge or water: scripts/lib/streets.ts closeSidewalks); a street with a segment
- * closed on both sides is walked by nobody, there being no side to cross to. Road ends at one
- * point share a node; a dead end within HOP_RADIUS of another node hops to it.
+ * closed on both sides is walked by nobody, there being no side to cross to. Shared streets
+ * (LIFE_SHARED: living and pedestrian streets, alleys with a shopping street's footfall) are walked
+ * anywhere across. Road ends at one point share a node; a dead end within HOP_RADIUS of another
+ * node hops to it.
  */
 function lifeGraph(input: TablesInput): LifeGraph {
   const roads = input.streets.roads;
@@ -502,12 +508,12 @@ function lifeGraph(input: TablesInput): LifeGraph {
     if (walked) closed[r] = c;
   });
 
-  // Busyness: each walked road's footfall within FOOTFALL_REACH, per 100 m of it.
+  // Busyness: each walked road's (and alley's) footfall within FOOTFALL_REACH, per 100 m of it.
   const busy = new Uint8Array(n);
   const spots = new Map<number, number[]>();
   input.footfall.forEach((f, i) => push(spots, cellAt(f.x, f.z, FOOTFALL_REACH), i));
   roads.forEach((road, r) => {
-    if (!(mask[r] & PED)) return;
+    if (!(mask[r] & PED) && !(mask[r] && road.h === 'service')) return;
     const p = road.p;
     let minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity, len = 0;
     for (let i = 0; i < p.length; i += 2) {
@@ -535,6 +541,10 @@ function lifeGraph(input: TablesInput): LifeGraph {
       }
     }
     busy[r] = Math.min(255, Math.round((sum * 100) / Math.max(len, FOOTFALL_MIN_LENGTH)));
+    // Shared streets: OSM's living and pedestrian streets, and an alley as busy as a shopping street.
+    if (road.h === 'service' && busy[r] >= SHARED_ALLEY_FOOTFALL) mask[r] |= PED | LIFE_SHARED;
+    else if (!(mask[r] & PED)) busy[r] = 0;
+    else if (SHARED_ROADS[road.h]) mask[r] |= LIFE_SHARED;
   });
 
   const ids = new Map<number, number>();
