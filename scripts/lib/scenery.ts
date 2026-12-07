@@ -46,6 +46,38 @@ export interface SceneryCell {
   groups: SceneryRun[];
 }
 
+/**
+ * How a tree stands, from its foot: the trunk's height and the crown's origin height and vertical
+ * scale (its horizontal scale is the kit's width times `s` and `w`). `b`, a pruned street tree's
+ * crown base: the crown is lifted to it on a longer trunk, keeping its top where it was unless
+ * that would squash it below 60% of its height. Kits: a broadleaf cluster spans -0.07..1.37 of its
+ * vertical scale from its origin and is 3.6 s wide (0.9 radius); a fir's cones -0.025..2.35, 1.9 s.
+ */
+export function treeShape(conifer: boolean, s: number, w = 1, v = 1, b?: number): { trunk: number; y: number; sy: number; r: number; base: number; top: number } {
+  if (conifer) {
+    let sy = ((7 + 7 * s) * v) / 2.4;
+    let y = 1.2;
+    let trunk = 1.6 * s * v;
+    const top = y + 2.35 * sy;
+    if (b !== undefined && b > y - 0.025 * sy) {
+      sy = Math.max(0.6 * sy, (top - b) / 2.375);
+      y = b + 0.025 * sy;
+      // From 0.2 m into the ground to past the lowest cone.
+      trunk = Math.max(trunk, y + 0.7);
+    }
+    return { trunk, y, sy, r: 1.9 * s * w, base: y - 0.025 * sy, top: y + 2.35 * sy };
+  }
+  const crown = 3.6 * s;
+  let trunk = 2.2 * s * v;
+  let sy = crown * 0.95 * v;
+  const top = trunk - 0.4 + 1.37 * sy;
+  if (b !== undefined && b > trunk - 0.4 - 0.07 * sy) {
+    sy = Math.max(0.6 * sy, (top - b) / 1.44);
+    trunk = b + 0.4 + 0.07 * sy;
+  }
+  return { trunk, y: trunk - 0.4, sy, r: 0.9 * crown * w, base: trunk - 0.4 - 0.07 * sy, top: trunk - 0.4 + 1.37 * sy };
+}
+
 /** November in Seattle: evergreens stay dark, a share of the street maples have turned. */
 const AUTUMN = ['#c98a2e', '#d6a23a', '#b5532f'].map((c) => new THREE.Color(c));
 /**
@@ -93,25 +125,25 @@ export function bakeScenery(trees: Tree[], props: ScenePosts, parkProps: number[
   };
 
   const tint = new THREE.Color();
-  for (const { x, y, z, s, r, t, c = 0, w = 1, v = 1 } of trees) {
+  for (const { x, y, z, s, r, t, c = 0, w = 1, v = 1, b } of trees) {
     const shade = 0.9 + ((r * 977) % 1) * 0.2;
     if (t === 2) {
       // A shrub: no trunk, a squat bush standing on the ground.
       const crown = 2 * s;
       place(Group.Leafy, x, y - 0.02, z, r, scale.set(crown, crown * 0.8, crown), tint.copy(LEAF_COLORS[c] ?? LEAF_COLORS[5]!).multiplyScalar(shade));
     } else if (t === 1) {
-      const h = (7 + s * 7) * v;
+      const shape = treeShape(true, s, w, v, b);
       const needle = c ? NEEDLE_COLORS[c] : null;
-      place(Group.Trunk, x, y - 0.2, z, r, scale.set(0.9, 1.6 * s * v, 0.9));
-      place(Group.Fir, x, y + 1.2, z, r, scale.set(1.9 * s * w, h / 2.4, 1.9 * s * w),
+      place(Group.Trunk, x, y - 0.2, z, r, scale.set(0.9, shape.trunk, 0.9));
+      place(Group.Fir, x, y + shape.y, z, r, scale.set(1.9 * s * w, shape.sy, 1.9 * s * w),
         needle ? tint.copy(needle).multiplyScalar(shade) : tint.setHSL(0.36 + (r % 0.3) * 0.1, 0.32, 0.17 + (s - 0.75) * 0.06));
     } else {
-      const trunkH = 2.2 * s * v;
+      const shape = treeShape(false, s, w, v, b);
       const crown = 3.6 * s;
       const pick = (r * 1000) % 1;
       const leaf = c ? LEAF_COLORS[c] : null;
-      place(Group.Trunk, x, y - 0.2, z, r, scale.set(s, trunkH, s));
-      place(Group.Leafy, x, y + trunkH - 0.4, z, r, scale.set(crown * w, crown * 0.95 * v, crown * w),
+      place(Group.Trunk, x, y - 0.2, z, r, scale.set(s, shape.trunk, s));
+      place(Group.Leafy, x, y + shape.y, z, r, scale.set(crown * w, shape.sy, crown * w),
         leaf
           ? tint.copy(leaf).multiplyScalar(shade)
           : pick < 0.16 ? tint.copy(AUTUMN[Math.floor(pick * 18.75) % AUTUMN.length]) : tint.setHSL(0.24 + pick * 0.05, 0.42, 0.27 + (s - 0.75) * 0.08));

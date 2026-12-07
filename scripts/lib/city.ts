@@ -18,6 +18,7 @@ import { ARENA, blockText, LANDMARK_CLEARINGS, LANDMARK_WAYS, MASSINGS, SPHERES,
 import { downtownStructures, TOWER_WAYS, type Piece, type PieceFacade } from './downtown.ts';
 import { poiSigns } from './routes.ts';
 import { speciesOf } from './species.ts';
+import { treeShape } from './scenery.ts';
 import { drawFacade, type FacadeAssignment, type FacadeGround } from './facades.ts';
 import type { Road } from './streets.ts';
 
@@ -2399,12 +2400,13 @@ export function footprintRaster(footprints: Footprint[], dilate: boolean): Uint8
  * t: 0 = broadleaf, 1 = conifer, 2 = shrub (no trunk, a bush at the ground). c: the colour class the
  * runtime paints (Leaf or Needle in species.ts); omitted for the default look. g: street trees stand
  * in a sidewalk grate, aligned to this heading. w, v: crown width and height factors over the
- * scale `s` (a surveyed tree's species shape and measured size; 1 when omitted).
+ * scale `s` (a surveyed tree's species shape and measured size; 1 when omitted). b: a street tree's
+ * crown base (m above its foot), pruned for clearance (scripts/lib/scenery.ts treeShape).
  */
-export interface Tree { x: number; y: number; z: number; s: number; t: number; r: number; g?: number; c?: number; w?: number; v?: number }
+export interface Tree { x: number; y: number; z: number; s: number; t: number; r: number; g?: number; c?: number; w?: number; v?: number; b?: number }
 
-/** A street tree from the City's inventory (scripts/lib/streetscape.ts), already sized and shaped. */
-export interface SurveyedTree { x: number; z: number; seed: number; conifer: boolean; style: number; s: number; w: number; v: number; grate?: number }
+/** A street tree from the City's inventory (scripts/lib/streetscape.ts), already sized, shaped and pruned. */
+export interface SurveyedTree { x: number; z: number; seed: number; conifer: boolean; style: number; s: number; w: number; v: number; b: number; grate?: number }
 
 /** Ground classes in map.bin, 2 bits per cell. Keep in sync with `Ground` in build-map.ts. */
 const GROUND_PARK = 1;
@@ -2559,16 +2561,10 @@ function bridgeOverhead(roads: Road[]) {
   };
 }
 
-/** A tree's crown as src/scenery.ts draws it (scripts/lib/scenery.ts bakeScenery's scales on the kit's bounds), from the foot: horizontal radius, bottom and top. */
-function canopyOf(conifer: boolean, s: number, w = 1, v = 1): { r: number; base: number; top: number } {
-  if (conifer) {
-    // Fir: cones from 1.2 m up, (7 + 7s) v tall over the kit's 2.4 m, radius 1.9 s w over its 1 m.
-    const sy = ((7 + 7 * s) * v) / 2.4;
-    return { r: 1.9 * s * w, base: 1.2 - 0.025 * sy, top: 1.2 + 2.35 * sy };
-  }
-  // Broadleaf: lumps (0.9 wide, -0.07..1.37 high) scaled 3.6 s from a trunk 2.2 s v tall, less 0.4.
-  const crown = 3.6 * s, trunk = 2.2 * s * v - 0.4;
-  return { r: 0.9 * crown * w, base: trunk - 0.07 * crown * 0.95 * v, top: trunk + 1.37 * crown * 0.95 * v };
+/** A tree's crown as src/scenery.ts draws it (scripts/lib/scenery.ts treeShape), from the foot: horizontal radius, bottom and top. */
+function canopyOf(conifer: boolean, s: number, w = 1, v = 1, b?: number): { r: number; base: number; top: number } {
+  const { r, base, top } = treeShape(conifer, s, w, v, b);
+  return { r, base, top };
 }
 
 /**
@@ -2668,11 +2664,12 @@ export function placeTrees(
   };
   const overBridge = bridgeOverhead(roads);
   const overDeck = deckMeshOverhead(decks);
-  /** Either probe: a tree's crown (scale s, width and height factors w, v) at (x, y, z) reaching a deck. */
-  const underDeck = (x: number, z: number, y: number, conifer: boolean, s: number, w = 1, v = 1) => {
-    const top = (conifer ? 8.2 + 7 * s : 6.9 * s - 0.4) * v;
+  /** Either probe: a tree's crown (scale s, width and height factors w, v, crown base b) at (x, y, z) reaching a deck. */
+  const underDeck = (x: number, z: number, y: number, conifer: boolean, s: number, w = 1, v = 1, b?: number) => {
+    const canopy = canopyOf(conifer, s, w, v, b);
+    const top = Math.max((conifer ? 8.2 + 7 * s : 6.9 * s - 0.4) * v, canopy.top);
     const reach = (conifer ? 1.9 : 3.3) * s * w + 0.5;
-    return overBridge(x, z, y, top, reach) || overDeck(x, z, y, canopyOf(conifer, s, w, v));
+    return overBridge(x, z, y, top, reach) || overDeck(x, z, y, canopy);
   };
   /** `style`: a colour class, or per-kind class lists to draw from. `surveyed`: an OSM tree or row. */
   const push = (
@@ -2718,8 +2715,8 @@ export function placeTrees(
   for (const t of surveyed ?? []) {
     if (blocked(t.x, t.z, true, 2)) continue;
     const y = sampleGrid(terrain, t.x, t.z);
-    if (underDeck(t.x, t.z, y, t.conifer, t.s, t.w, t.v)) continue;
-    real.push({ x: t.x, y, z: t.z, s: t.s, t: t.conifer ? 1 : 0, r: hash01(t.seed + 7) * Math.PI * 2, g: t.grate, ...(t.style ? { c: t.style } : {}), w: t.w, v: t.v });
+    if (underDeck(t.x, t.z, y, t.conifer, t.s, t.w, t.v, t.b)) continue;
+    real.push({ x: t.x, y, z: t.z, s: t.s, t: t.conifer ? 1 : 0, r: hash01(t.seed + 7) * Math.PI * 2, g: t.grate, ...(t.style ? { c: t.style } : {}), w: t.w, v: t.v, b: t.b });
     realCells.add(realKey(t.x, t.z));
     markMapped(t.x, t.z);
   }

@@ -37,6 +37,12 @@ export interface Streetscape {
 
 /** Metres from the curb to the middle of what stands at the curb's edge of the walk. */
 const CURB_SETBACK = { tree: 0.9, post: 0.5, rack: 0.9, seat: 1.2, shelter: 2.0 } as const;
+/** A street tree's crown base (m): this at least, plus this per inch of trunk diameter, to at most this. */
+const TREE_BASE = 3;
+const TREE_BASE_PER_IN = 0.1;
+const TREE_BASE_MAX = 6;
+/** A crown reaching over the roadway starts at least this high (SDOT's 14 ft). */
+const ROADWAY_CLEARANCE = 4.3;
 /** A data point this far behind the curb is a plaza, a forecourt or private ground: it keeps its spot. */
 const DEEP = 12;
 /** A crosswalk point this close to a painted approach's centre is that crosswalk (m). */
@@ -229,7 +235,7 @@ export function buildStreetscape(input: StreetscapeInput): Streetscape {
     if ((after && after.d < clear) || index.clearance(px, pz, -1) < clear || inBuilding(px, pz)) return null;
     const y = sampleGrid(terrain, px, pz);
     if (roadways.inLane(px, y, pz, tall)) return null;
-    return { x: px, z: pz, y, face, along, deep: !n || n.d > DEEP };
+    return { x: px, z: pz, y, face, along, deep: !n || n.d > DEEP, curb: n ? Math.max(n.d, setback) : Infinity };
   };
   const props: number[] = [];
   const counts = new Map<string, number>();
@@ -274,7 +280,17 @@ export function buildStreetscape(input: StreetscapeInput): Streetscape {
     const s = THREE.MathUtils.clamp(conifer ? width / 3.8 : width / 6.26, 0.3, 2.6);
     const v = THREE.MathUtils.clamp(height / (conifer ? 8.2 + 7 * s : 6.9 * s), 0.5, 3);
     const grate = row.a.SPACETYPE === 'GRATE' ? at.along : undefined;
-    trees.push({ x: at.x, z: at.z, seed: seedOf(row.x, row.z), conifer, style: sp?.style ?? 0, s, w: 1, v, ...(grate === undefined ? {} : { grate }) });
+    // Pruned for clearance (SDOT: 8 ft over the sidewalk, 14 ft over the roadway; mature trees are
+    // limbed up higher): the crown starts higher the thicker the trunk. A crown reaching over the
+    // roadway starts above a truck, or, on a tree too short to lift that far, keeps to the sidewalk.
+    let b = THREE.MathUtils.clamp(TREE_BASE + TREE_BASE_PER_IN * dbh, TREE_BASE, TREE_BASE_MAX);
+    let w = 1;
+    const reach = (conifer ? 1.9 : 3.24) * s;
+    if (reach > at.curb) {
+      if (height >= 2 * ROADWAY_CLEARANCE) b = Math.max(b, ROADWAY_CLEARANCE);
+      else w = Math.max(0.35, at.curb / reach);
+    }
+    trees.push({ x: at.x, z: at.z, seed: seedOf(row.x, row.z), conifer, style: sp?.style ?? 0, s, w, v, b, ...(grate === undefined ? {} : { grate }) });
   }
   log.push(`street trees: ${trees.length} of ${data.city.trees.length} surveyed placed`);
 
