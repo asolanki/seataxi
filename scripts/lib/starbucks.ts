@@ -69,14 +69,28 @@ const PARAPET = 64.6;
 const CLOCK_Y = 60;
 const CLOCK_R = 2.3;
 const FLAGPOLE = 79;
+/**
+ * Stair and elevator penthouses on the roof, from the lidar: [west lon, north lat, east lon, south
+ * lat, top NAVD88 m]; brick like the stair tower the Colorado Ave S photo shows on the west face.
+ */
+const PENTHOUSES: [number, number, number, number, number][] = [
+  [-122.3357645, 47.5811501, -122.3354849, 47.5809692, 44.7],
+  [-122.3359909, 47.5812134, -122.3358711, 47.5810415, 43.7],
+  [-122.3361507, 47.5811591, -122.3360043, 47.5810234, 43.6],
+  [-122.3365103, 47.5805078, -122.3363106, 47.5804445, 45.1],
+  [-122.3358578, 47.5807249, -122.3357512, 47.5806525, 44.9],
+  [-122.3361108, 47.5807249, -122.3360043, 47.5806525, 45],
+  [-122.335698, 47.5805078, -122.3356047, 47.5804445, 45.6],
+];
 
 // ---------- palette (sampled from the photographs; the green is the logo's) ----------
-const BRICK = '#93473a';
-const TRIM = '#ece7dc';
+const BRICK = '#a4503c';
+const TRIM = '#f4f1ea';
 const NORTH_WALL = '#dcd9cf';
 const SOUTH_WALL = '#b9ae95';
 const ROOF = '#c9c8c1';
 const SIREN_GREEN = '#00704a';
+const SIREN_WHITE = '#f1efe9';
 const CLOCK_FACE = '#f6f3ea';
 const INK = '#1d2226';
 const ENTRY_GLASS = '#2b3238';
@@ -91,9 +105,9 @@ const NORTH_WALLS: RecordedWalls = { material: 'concrete', windows: 'triple', ba
 /** The south block: greige concrete, paired windows on six floors. */
 const SOUTH_WALLS: RecordedWalls = { material: 'concrete', windows: 'paired', bay: 6.4, width: 0.6, height: 0.5, frame: 'dark', floor: 4.05 };
 
-/** The Siren sculpture's art and its dome (scripts/data/landmarks/starbucks-siren.json). */
+/** The Siren sculpture (scripts/data/landmarks/starbucks-siren.json): her hair dome, the art on its face, and her crown's outline. */
 const SIREN = JSON.parse(readFileSync(new URL('../data/landmarks/starbucks-siren.json', import.meta.url), 'utf8')) as {
-  head: { width: number; domeBase: number; domeRx: number; domeRy: number; art: ArtPiece[] };
+  head: { domeRx: number; domeRy: number; art: ArtPiece[]; crown: [number, number][] };
 };
 
 // ---------- ring helpers ----------
@@ -143,6 +157,9 @@ function prism(ring: Ring, y0: number, y1: number, wall: string, facade: PieceFa
 
 /** How far the Siren's face stands out from the clock stage's face (m). */
 const SIREN_FRONT = 0.25;
+/** The crown's depth (m from the clock stage's face): behind the dome's front, so the dome hides its foot. */
+const CROWN_BACK = -0.35;
+const CROWN_FRONT = 0.1;
 
 /** One face of the clock stage: its middle, outward normal n, right (as seen facing it), and plan points and boxes on it. */
 interface StageFace {
@@ -218,6 +235,41 @@ function sirenDome(face: StageFace): Piece {
   };
 }
 
+/**
+ * The Siren's crown and star on one face, standing behind the dome's front: their outline (r across
+ * the face, up from the parapet) as a solid, one lofted slab per band between the outline's vertex
+ * heights, a slab per stretch of the band inside the outline.
+ */
+function sirenCrown(face: StageFace): Piece[] {
+  const outline = SIREN.head.crown;
+  const levels = [...new Set(outline.map(([, y]) => y))].sort((a, b) => a - b);
+  const ring = (l: number, r: number): Ring => {
+    const m = (l + r) / 2;
+    const h = Math.max(0.01, (r - l) / 2);
+    return [face.p(m - h, CROWN_BACK), face.p(m + h, CROWN_BACK), face.p(m + h, CROWN_FRONT), face.p(m - h, CROWN_FRONT)];
+  };
+  const out: Piece[] = [];
+  for (let k = 1; k < levels.length; k++) {
+    const [y0, y1] = [levels[k - 1], levels[k]];
+    const ym = (y0 + y1) / 2;
+    // The outline's edges across this band, as their r at its foot and its head, left to right.
+    const edges: [number, number][] = [];
+    outline.forEach(([ar, ay], i) => {
+      const [br, by] = outline[(i + 1) % outline.length];
+      if ((ay - ym) * (by - ym) >= 0) return;
+      edges.push([ar + ((br - ar) * (y0 - ay)) / (by - ay), ar + ((br - ar) * (y1 - ay)) / (by - ay)]);
+    });
+    edges.sort((a, b) => a[0] + a[1] - b[0] - b[1]);
+    for (let e = 0; e + 1 < edges.length; e += 2) {
+      out.push({
+        sections: [{ y: PARAPET + y0, ring: ring(edges[e][0], edges[e + 1][0]) }, { y: PARAPET + y1, ring: ring(edges[e][1], edges[e + 1][1]) }],
+        wall: SIREN_WHITE, facade: 'neon',
+      });
+    }
+  }
+  return out;
+}
+
 export function starbucksCenter(find: (id: number) => Ring | null): Structure | null {
   const outline = find(STARBUCKS_WAY);
   if (!outline) return null;
@@ -235,8 +287,8 @@ export function starbucksCenter(find: (id: number) => Ring | null): Structure | 
     // The brick block: nine floors, its brick parapet, the white belt under the top floor and the coping.
     prism(brick, 0, BRICK_ROOF, BRICK, 'punched', undefined, true, BRICK_WALLS),
     prism(brick, BRICK_ROOF, BRICK_PARAPET, BRICK, 'punched', undefined, false, BRICK_BLANK),
-    prism(offset(brick, 0.1), street + 8 * BRICK_WALLS.floor - 0.3, street + 8 * BRICK_WALLS.floor, TRIM, 'plain'),
-    prism(offset(brick, 0.15), BRICK_PARAPET - 0.1, BRICK_PARAPET + 0.15, TRIM, 'plain', ROOF),
+    prism(offset(brick, 0.15), street + 8 * BRICK_WALLS.floor - 0.45, street + 8 * BRICK_WALLS.floor, TRIM, 'plain'),
+    prism(offset(brick, 0.2), BRICK_PARAPET - 0.25, BRICK_PARAPET + 0.15, TRIM, 'plain', ROOF),
     // The south block and the loading wing behind it.
     prism(south, 0, SOUTH_ROOF, SOUTH_WALL, 'punched', undefined, true, SOUTH_WALLS),
     prism(offset(south, 0.1), SOUTH_ROOF, SOUTH_ROOF + 0.25, '#cfc6b0', 'plain', ROOF),
@@ -274,7 +326,12 @@ export function starbucksCenter(find: (id: number) => Ring | null): Structure | 
       prism(corner(-0.4, 1.4), CLOCK_Y - 0.1, CLOCK_Y + 0.9, TRIM, 'plain', TRIM),
     );
   }
-  for (const face of stageFaces()) pieces.push(...clock(face), sirenDome(face));
+  for (const face of stageFaces()) pieces.push(...clock(face), sirenDome(face), ...sirenCrown(face));
+  for (const [west, north, east, south, top] of PENTHOUSES) {
+    const [x0, z0] = project(west, north);
+    const [x1, z1] = project(east, south);
+    pieces.push(prism([[x0, z0], [x1, z0], [x1, z1], [x0, z1]], BRICK_ROOF, top, BRICK, 'punched', ROOF, false, BRICK_BLANK));
+  }
   // The main entrance under the tower: a two-storey dark glass bay standing out of its east face.
   const entryHalf = 3.6;
   pieces.push(prism([
@@ -284,15 +341,15 @@ export function starbucksCenter(find: (id: number) => Ring | null): Structure | 
 }
 
 /**
- * The Siren on each face of the clock stage: Starbucks' logo art (her face, hair, crown and star,
- * white and lit after dark) on the front of the green dome, the crown standing up above it.
+ * The Siren's face on each face of the clock stage: Starbucks' logo art (her face, eyes and the
+ * white of her hair, lit after dark) on the front of the green dome.
  */
 export function starbucksArt(outline: Ring | null): LandmarkArt[] {
   if (!outline) return [];
-  const { width, domeBase, art } = SIREN.head;
+  const { domeRx, domeRy, art } = SIREN.head;
   return stageFaces().map(({ cx, cz, nx, nz, rx, rz }) => ({
     pieces: art,
-    at: { x: cx + nx * SIREN_FRONT - rx * (width / 2), y: PARAPET + domeBase, z: cz + nz * SIREN_FRONT - rz * (width / 2), rx, rz, fx: nx, fz: nz },
+    at: { x: cx + nx * SIREN_FRONT - rx * domeRx, y: PARAPET + domeRy, z: cz + nz * SIREN_FRONT - rz * domeRx, rx, rz, fx: nx, fz: nz },
     lit: true,
   }));
 }
