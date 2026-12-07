@@ -1188,6 +1188,7 @@ export function planSolids(
   streetPoints: StreetPoints,
   excluded: (f: Footprint) => boolean,
   land: ResidentialLand,
+  dropFlatCanopies = false,
 ): Solid[] {
   const meanGround = (ring: Ring) => ring.reduce((s, [x, z]) => s + sampleGrid(terrain, x, z), 0) / ring.length;
   const parentOf = new Map<Footprint, Footprint>();
@@ -1370,8 +1371,9 @@ export function planSolids(
     // No thicker than a canopy's slab: a sliver, or squeezed out under a street's clearance. A flat
     // canopy (no posts) is exactly that thick: compared as `top <= bottom + 0.6`, whether it was
     // built turned on the rounding of its ground height, so about half of them stood, floating, and
-    // which half shifted with any change to the terrain. The slack drops every one alike.
-    if (top - bottom <= CANOPY_SLAB + 1e-6) continue;
+    // which half shifted with any change to the terrain. With `dropFlatCanopies` (the road-height
+    // solver's build) the slack drops every one alike.
+    if (dropFlatCanopies ? top - bottom <= CANOPY_SLAB + 1e-6 : top <= bottom + CANOPY_SLAB) continue;
     solids.push({
       f: d.f, district: d.district, area: d.area, ref: d.ref, height: d.height, bottom, top, estimated: d.estimated, source: d.source,
       overhead, passage: overhead ? null : streets, ceiling, underParts: d.underParts, roof: d.roof, summit: true,
@@ -1402,6 +1404,8 @@ export function buildBuildings(
   storefrontHosts: Set<number> = new Set(),
   /** Wall colours (sRGB hex) from storefront look records, for outlines one business fronts. */
   wallColours: Map<number, string> = new Map(),
+  /** Drop every flat canopy (planSolids), not whichever the rounding of its ground height drops. */
+  dropFlatCanopies = false,
 ): {
   mesh: MeshData; total: number; estimated: number; lifted: number; houses: number; storefronts: number; sources: Record<HeightSource, number>; audit: BuildingAudit[];
   /** Each drawn outline's roof height, whether it bridges a street (no shopfront), and the streets passing under it (none over them). */
@@ -1413,7 +1417,7 @@ export function buildBuildings(
 } {
   const mesh = new MeshData('building');
   // Hand-built landmarks stand in for their OSM outlines (and so all their parts), the towers for their parts.
-  const solids = planSolids(outlines, parts, terrain, streetPoints, (f) => excluded(f) || LANDMARK_WAYS.has(f.id) || TOWER_WAYS.has(f.id), land);
+  const solids = planSolids(outlines, parts, terrain, streetPoints, (f) => excluded(f) || LANDMARK_WAYS.has(f.id) || TOWER_WAYS.has(f.id), land, dropFlatCanopies);
   // Attach each sign to the smallest footprint that contains its door, preferring the outline
   // over a building:part (a part may cover only the ground floor the shop sits in). A big host
   // (the Market arcade, a Broadway block) may carry two boards, never more: the second sign
