@@ -25,12 +25,20 @@
  *              the footprints of osm.json and far-buildings.json. BUILDINGS_ONLY=w,s,e,n limits it
  *              to footprints centred in that lon/lat box (to check a few blocks).
  *  - osm-street.json, city.json: street furniture, street trees, lights, crossings and stops (scripts/lib/streetdata.ts).
- * Run: pnpm map:fetch (MAP_FETCH=osm|parks|street|dem|far|region|horizon|buildings fetches just one part)
+ *  - areas/buildings/<id>.bin (MAP_FETCH=squares): the same measurements for each lattice square of
+ *              scripts/area.ts CELL_GROUPS that has none yet, over the square's read area, each in its
+ *              own process (`fetch-data.ts --cell=<plan.json>`, scripts/lib/cellplan.ts); pin them with
+ *              scripts/data.sh publish.
+ * Run: pnpm map:fetch (MAP_FETCH=osm|parks|street|dem|far|region|horizon|buildings|squares fetches just one part)
  */
 import { existsSync, statSync } from 'node:fs';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { fromArrayBuffer } from 'geotiff';
-import { AREA, CACHE_DIR, REGION, REGION_EAST, REGION_RECTS, REGION_SOUTH } from './area.ts';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { fileURLToPath } from 'node:url';
+import { AREA, AREAS_CACHE, BUILD_CELL, CACHE_DIR, CELL_GROUPS, REGION, REGION_EAST, REGION_RECTS, REGION_SOUTH } from './area.ts';
+import { codeHash, planPiece } from './lib/cellplan.ts';
 import { FAR_AREA, FAR_BUILDING_REACH, FAR_DEM_RES, HORIZON_AREA, HORIZON_DEM_RES } from './lib/farfield.ts';
 import { fetchBuildings } from './lib/buildingfetch.ts';
 import { M_PER_DEG_LAT, M_PER_DEG_LON } from './lib/mapdata.ts';
@@ -678,6 +686,22 @@ async function fetchRegionDem(): Promise<void> {
 
 await mkdir(CACHE_DIR, { recursive: true });
 const which = process.env.MAP_FETCH;
+if (BUILD_CELL) {
+  // One lattice square's measured buildings (MAP_FETCH=squares runs this per square).
+  await fetchBuildings();
+  process.exit(0);
+}
+if (which === 'squares') {
+  const code = await codeHash();
+  for (const id of Object.values(CELL_GROUPS).flat()) {
+    if (existsSync(new URL(`buildings/${id}.bin`, AREAS_CACHE))) continue;
+    const { planFile } = await planPiece(id, [], code);
+    const child = spawn(process.execPath, ['--import', 'tsx', 'scripts/fetch-data.ts', `--cell=${fileURLToPath(planFile)}`], { cwd: fileURLToPath(new URL('../', import.meta.url)), stdio: 'inherit' });
+    const [status] = (await once(child, 'close')) as [number | null];
+    if (status !== 0) throw new Error(`${id}: the building fetch exited ${status}`);
+  }
+  process.exit(0);
+}
 // Overpass work (osm, then far, horizon, then region) runs serially; 3DEP downloads run alongside.
 const overpassJobs = async () => {
   if (!which || which === 'osm') await withRetry('overpass', fetchOsm);
