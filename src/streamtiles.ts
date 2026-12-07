@@ -1313,7 +1313,7 @@ export class StreamWorld implements HeightSampler, TilePropsSource {
     /** The renderer's max anisotropy, for the street-name sign atlases and the traced-sign pages. */
     private readonly anisotropy: number,
     /** Takes each tile's scenery cells as the tile attaches and drops them when it is released. */
-    private readonly scenery: Scenery,
+    readonly scenery: Scenery,
   ) {
     this.grid = map.terrain;
     this.groundGrid = { ...map.ground, data: coarseGround };

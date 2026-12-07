@@ -18,6 +18,10 @@ const LAMP_GLOW = new THREE.Color('#ffc978'); // sodium-ish warm white
 const LAMP_GLOW_INTENSITY = 1.6;
 /** Distances are a few ulps off; a camera this close to a band edge re-checks every frame. */
 const BAND_EPSILON = 1e-6;
+/** A knocked prop's instance stands this close (m, horizontally) to where the taxi hit it. */
+const HIDE_REACH = 0.5;
+/** What a hidden instance draws: nothing (every vertex at one point). */
+const GONE = new THREE.Matrix4().makeScale(0, 0, 0).elements;
 
 /** A run's state bits: the canopy draws its coarse clusters or its far silhouette, the props cast shadows. */
 const FAR = 4;
@@ -355,6 +359,72 @@ export class Scenery {
     if (m === this.shadowRange) return;
     this.shadowRange = m;
     this.slack = -1;
+  }
+
+  /**
+   * Hide the instance of `group` standing nearest (x, z), within HIDE_REACH (knocked over:
+   * src/breakaway.ts): its matrix goes to zero scale. A tile's runs share one matrix buffer (a
+   * cell's casting run and its blocks' camera runs are views of it, and every template of the group
+   * reads it: a lamp's pole and its glass), so one write hides it everywhere; each run that draws
+   * it is told: merged tree draws rewrite, tree casters re-upload the instance, kit batches take
+   * the new matrix for the instance's id. Returns what puts it back, or null when no instance of
+   * the group stands there. A tile that leaves meanwhile takes its matrices with it; putting back
+   * then does nothing.
+   */
+  hide(group: number, x: number, z: number): (() => void) | null {
+    const draws = this.templates.get(group);
+    if (!draws) return null;
+    let best = HIDE_REACH;
+    let buffer: ArrayBufferLike | null = null;
+    let element = -1;
+    let owner: Cell | null = null;
+    for (const c of this.cells) {
+      if (Math.abs(c.x - x) > c.half + HIDE_REACH || Math.abs(c.z - z) > c.half + HIDE_REACH) continue;
+      for (const run of c.runs) {
+        if (!draws.includes(run.draw)) continue;
+        const m = run.matrix;
+        for (let i = 0; i < run.count; i++) {
+          const d = Math.hypot(m[i * 16 + 12] - x, m[i * 16 + 14] - z);
+          if (d < best) {
+            best = d;
+            buffer = m.buffer;
+            element = m.byteOffset / 4 + i * 16;
+            owner = c;
+          }
+        }
+      }
+    }
+    if (!buffer || !owner) return null;
+    const store = new Float32Array(buffer, element * 4, 16);
+    const saved = store.slice();
+    const put = (elements: ArrayLike<number>) => {
+      store.set(elements);
+      for (const c of this.cells) {
+        for (const run of c.runs) {
+          const m = run.matrix;
+          if (m.buffer !== buffer || !draws.includes(run.draw)) continue;
+          const i = (element - m.byteOffset / 4) / 16;
+          if (i < 0 || i >= run.count) continue;
+          if (run.merged) {
+            run.merged.dirty = true;
+            this.dirty = true;
+          }
+          if (run.caster) {
+            run.caster.instanceMatrix.addUpdateRange(i * 16, 16);
+            run.caster.instanceMatrix.needsUpdate = true;
+          }
+          if (run.ids) {
+            const mesh = (run.camera ? run.draw.batch : this.shadowBatch)?.mesh;
+            mesh?.setMatrixAt(run.ids[i], _matrix.fromArray(m, i * 16));
+          }
+        }
+      }
+    };
+    put(GONE);
+    const shown = owner;
+    return () => {
+      if (this.cells.includes(shown)) put(saved);
+    };
   }
 
   /**
