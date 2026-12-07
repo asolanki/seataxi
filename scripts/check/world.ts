@@ -2,19 +2,13 @@
 // buried, standing in a lane or off their lidar height, and storefront lettering oversized,
 // mirrored, off the street or missing glyphs; props and people in a lane, canopies through decks,
 // walks on a freeway's shoulder; places unreachable, off the road, sharing a stop or with nothing
-<<<<<<< HEAD
 // that names them; roads under water and water the taxi can drive into; storefront records' signs
-// not drawn, or not seen from their street. Needs a built map (map.json, map.bin, districts/,
-// tiles/, named-streets.bin, storefront-signs.json, plain or .gz). data/cache/buildings.bin adds the lidar check.
+// not drawn, or not seen from their street; and where a joined map's pieces meet, ground, streets
+// and posts that disagree across the line (scripts/check/world-seams.ts). Needs a built map
+// (map.json, map.bin, districts/, tiles/, named-streets.bin, storefront-signs.json, plain or .gz).
+// data/cache/buildings.bin adds the lidar check.
 //
-//   pnpm world:check [--map public/map] [--only buildings,props,places,water,signs] [--json out.json]
-=======
-// that names them; roads under water and water the taxi can drive into; and where a joined map's
-// pieces meet, ground, streets and posts that disagree across the line (scripts/check/world-seams.ts). Needs a built map
-// (map.json, map.bin, districts/, tiles/, named-streets.bin, plain or .gz). data/cache/buildings.bin adds the lidar check.
-//
-//   pnpm world:check [--map public/map] [--only buildings,props,places,water,seams] [--json out.json]
->>>>>>> 2510787 (Squares export their own stretches of each street; core streets cut where squares take over; seams section in world:check)
+//   pnpm world:check [--map public/map] [--only buildings,props,places,water,signs,seams] [--json out.json]
 //                    [--top 15] [--near=x,z,r] [--baseline scripts/check/world.baseline.json]
 //                    [--write-baseline | --ratchet] [--recall]
 //
