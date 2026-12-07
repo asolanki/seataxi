@@ -26,8 +26,12 @@ if (!values.url) throw new Error('smoke: --url is required');
 
 /** After the first frame, frames this long (ms) for late shader compiles and the far field's start. */
 const SETTLE = 5000;
-/** Warnings that are errors here: three.js reports a shader that fails to compile or link this way too. */
-const SHADER = /THREE\.WebGL(Program|Shader)|shader|GL_INVALID|WebGL: /i;
+/**
+ * Warnings that are errors here: a program's compile or link log (three.js warns with it when a
+ * shader compiles with problems) and GL errors. Not three.js's notes on missing extensions
+ * (THREE.WebGLRenderer: KHR_parallel_shader_compile …), which SwiftShader lacks.
+ */
+const SHADER = /THREE\.WebGL(Program|Shader)\b|GL_INVALID|WebGL: INVALID/;
 
 const started = Date.now();
 const cdp = await Cdp.connect(await browserUrl(values.browser, values.chrome, ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist']));
