@@ -4,7 +4,21 @@
  * (deltas, or for district blobs also the values themselves).
  * Mirrored by the decoders in src/binview.ts, src/map.ts, src/streamtiles.ts and src/tables.ts.
  */
-import { SECTION_TYPES } from '../../src/binview.ts';
+import { randomBytes } from 'node:crypto';
+import { SECTION_TYPES, stampBytes } from '../../src/binview.ts';
+
+/**
+ * This build's id (map.json `build`), stamped at the end of every map file it writes
+ * (src/binview.ts stampOf): a page that booted on one build never mixes in another's files.
+ * MAP_BUILD pins it; otherwise each build draws a fresh one.
+ */
+export const MAP_BUILD = process.env.MAP_BUILD ?? randomBytes(6).toString('hex');
+const STAMP = stampBytes(MAP_BUILD);
+
+/** A map file's bytes with this build's stamp after them. */
+export function stamped(bytes: Uint8Array): Buffer {
+  return Buffer.concat([bytes, STAMP]);
+}
 
 /** Byte planes of cumulative integer deltas: gzip sees smooth high bytes instead of noise. */
 export interface PackedDelta {

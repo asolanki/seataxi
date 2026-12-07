@@ -21,6 +21,7 @@
  */
 import { gzipSync } from 'node:zlib';
 import { ShapeUtils, Vector2 } from 'three';
+import { stamped } from './binpack.ts';
 import type { StreetNetwork } from './streets.ts';
 
 export const VECTOR_TILE = 500;
@@ -386,8 +387,9 @@ export function buildVectorChunks(input: VectorMapInput, lattice: { size: number
     for (let i = i0; i <= i1; i++) {
       const x0 = lattice.x0 + i * lattice.size;
       const z0 = lattice.z0 + j * lattice.size;
-      const encoded = encodeChunk(input, x0, z0, per, runs.get(`${i},${j}`) ?? []);
-      if (!encoded) continue;
+      const chunk = encodeChunk(input, x0, z0, per, runs.get(`${i},${j}`) ?? []);
+      if (!chunk) continue;
+      const encoded = stamped(chunk);
       const gzip = gzipSync(encoded, { level: 9 });
       chunks.push({ id: `v${i}_${j}`, i, j, bytes: encoded, gzip });
       raw += encoded.length;

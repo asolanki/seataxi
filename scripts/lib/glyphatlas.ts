@@ -12,6 +12,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
+import { stamped } from './binpack.ts';
 import { fillText, Font, type OutlineSink } from './signatlas.ts';
 
 export type LetterStyle = 'sans' | 'serif' | 'slab' | 'script' | 'display';
@@ -219,7 +220,8 @@ export function buildGlyphAtlas(): GlyphAtlas {
     for (let y = 0; y < f.h; y++) bytes.set(f.field.subarray(y * f.w, (y + 1) * f.w), (py + y) * ATLAS_WIDTH + px);
     styles[f.style].boxes.splice(f.ch * 6, 6, px, py, f.w, f.h, f.bx, f.by);
   });
-  const gzip = gzipSync(bytes, { level: 9 });
+  const file = stamped(bytes);
+  const gzip = gzipSync(file, { level: 9 });
   const layout = (style: LetterStyle, text: string): GlyphRun => {
     const font = fonts.get(style)!;
     const folded = [...foldText(text)];
@@ -229,7 +231,7 @@ export function buildGlyphAtlas(): GlyphAtlas {
   };
   return {
     meta: { width: ATLAS_WIDTH, height, em: GLYPH_EM_PX, spread: SDF_SPREAD, chars: GLYPH_CHARS, styles },
-    bytes,
+    bytes: file,
     gzip,
     cap: (style) => styles[style].cap,
     layout,

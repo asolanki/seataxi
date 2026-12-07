@@ -106,7 +106,7 @@ export class SignKit {
     this.fetch(ref.id)
       .then((buffer) => {
         if (use.dropped) return;
-        const texture = maskTexture(new Uint8Array(buffer), ref.width, ref.height, this.anisotropy);
+        const texture = maskTexture(new Uint8Array(buffer, 0, ref.width * ref.height), ref.width, ref.height, this.anisotropy);
         // The GPU keeps the only copy: drop the bytes once they are uploaded.
         texture.onUpdate = () => {
           texture.image.data = null;

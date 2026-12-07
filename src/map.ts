@@ -16,7 +16,7 @@ import {
 import { Router, type Place, type RouteBackbone } from './routing';
 import { decodeBackbone, Districts, type DistrictMeta, type DistrictsMeta, type RouteMeta } from './districts';
 import { decodeDistrict, type DistrictTables } from './tables';
-import { decodeDeltas, decodeInt32, viewOf, type BufferView } from './binview';
+import { decodeDeltas, decodeInt32, stampOf, viewOf, type BufferView } from './binview';
 import type { VectorChunksMeta } from './minimap';
 
 /**
@@ -28,6 +28,8 @@ import type { VectorChunksMeta } from './minimap';
  * district as well.
  */
 export interface MapMeta {
+  /** This build's id: every file it wrote ends in it (src/binview.ts stampOf). */
+  build: string;
   /** The full 2 m grid the core was built on; heights are `y0 + u16 * yScale`. */
   terrain: { cols: number; rows: number; cell: number; x0: number; z0: number; y0: number; yScale: number };
   /** The whole-map coarse terrain in map.bin (unloaded chunks and the height fallback); heights are `terrain.y0 + q * yScale`. */
@@ -248,6 +250,7 @@ export async function loadMap(report?: LoadReport): Promise<MapPayload> {
   };
   const metaPromise = fetchJson<MapMeta>('/map/map.json.gz', '/map/map.json').then((meta) => {
     decodedBytes = meta.bytes;
+    mapBuild = meta.build;
     return meta;
   });
   const binPromise = fetchPacked('/map/map.bin.gz', '/map/map.bin', tracked, 'Downloading Seattle', () => decodedBytes);
@@ -273,6 +276,8 @@ export async function loadMap(report?: LoadReport): Promise<MapPayload> {
   }));
   // The spawn tiles' colliders decode with the meshopt decoder when they are attached.
   const [bin, tiles, districts] = await Promise.all([binPromise, tilesPromise, districtsPromise, meshDecoderReady]);
+  // map.bin was already in flight before map.json named the build (a deploy can land in between).
+  checkBuild('/map/map.bin', stampOf(bin));
   report?.(lastLoaded, lastTotal, 'Unpacking the map');
   const data = decodeMap(meta, bin);
   report?.(lastLoaded, lastTotal, 'Warming up the lidar');
@@ -320,6 +325,28 @@ async function readBody(res: Response, report?: LoadReport, label = '', decodedT
   return out.buffer;
 }
 
+/** The build map.json named at boot; every map file fetched after it must carry the same stamp. */
+let mapBuild: string | null = null;
+/** A file from another build arrived: no more map files are fetched, the page asks for a reload. */
+let mapStale = false;
+const staleListeners = new Set<() => void>();
+
+/** Told once, when a map file from another build than the page's arrives (a deploy since boot). */
+export function onMapStale(listener: () => void) {
+  staleListeners.add(listener);
+  if (mapStale) listener();
+}
+
+/** Refuse a file stamped by another build than map.json's: mixing two builds' streets, tiles and graph breaks the game. */
+function checkBuild(path: string, build: string | null | undefined) {
+  if (mapBuild === null || build === mapBuild) return;
+  if (!mapStale) {
+    mapStale = true;
+    for (const listener of staleListeners) listener();
+  }
+  throw new Error(`SeaTaxi: ${path} is from build ${build ?? 'unknown'}, the page is on ${mapBuild}; reload`);
+}
+
 /**
  * Map files keep their names across rebuilds, so the HTTP cache must revalidate them: unchanged
  * files cost a 304, a rebuilt map is never served stale (a normal reload used to show the old map).
@@ -333,6 +360,13 @@ const MAP_CACHE: RequestCache = 'no-cache';
  * fall back to the uncompressed sibling file.
  */
 async function fetchPacked(gzPath: string, plainPath: string, report?: LoadReport, label = '', decodedTotal?: () => number): Promise<ArrayBuffer> {
+  const buffer = await fetchFile(gzPath, plainPath, report, label, decodedTotal);
+  checkBuild(plainPath, stampOf(buffer));
+  return buffer;
+}
+
+async function fetchFile(gzPath: string, plainPath: string, report?: LoadReport, label = '', decodedTotal?: () => number): Promise<ArrayBuffer> {
+  if (mapStale) throw new Error(`SeaTaxi: ${plainPath} not fetched, the map was updated; reload`);
   if (typeof DecompressionStream !== 'undefined') {
     try {
       const res = await fetch(gzPath, { cache: MAP_CACHE });
@@ -350,9 +384,12 @@ async function fetchPacked(gzPath: string, plainPath: string, report?: LoadRepor
   return readBody(res, report, label);
 }
 
-async function fetchJson<T>(gzPath: string, plainPath: string): Promise<T> {
-  const bytes = await fetchPacked(gzPath, plainPath);
-  return JSON.parse(new TextDecoder().decode(bytes)) as T;
+/** A JSON map file; it names its build in a `build` key (map.json defines it). */
+async function fetchJson<T extends { build: string }>(gzPath: string, plainPath: string): Promise<T> {
+  const bytes = await fetchFile(gzPath, plainPath);
+  const value = JSON.parse(new TextDecoder().decode(bytes)) as T;
+  checkBuild(plainPath, value.build);
+  return value;
 }
 
 
@@ -450,7 +487,7 @@ export function buildMap(
       // download waits for it, so the two do not split the wire, and arrives while the region builds.
       // The region's sparse props and collider boxes come with it in region.json.
       const regionBin = meta.region
-        ? Promise.all([fetchPacked('/map/region.bin.gz', '/map/region.bin'), fetchJson<Omit<RegionMeta, 'layers'>>('/map/region.json.gz', '/map/region.json')])
+        ? Promise.all([fetchPacked('/map/region.bin.gz', '/map/region.bin'), fetchJson<Omit<RegionMeta, 'layers'> & { build: string }>('/map/region.json.gz', '/map/region.json')])
         : Promise.resolve(null);
       const farBin = regionBin.catch(() => null).then(() => (meta.far ? fetchPacked('/map/far.bin.gz', '/map/far.bin') : null));
       // Each part decodes a draw unit (or builds a collider) per step, a share of every frame.

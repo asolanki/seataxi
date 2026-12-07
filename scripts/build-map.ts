@@ -64,7 +64,7 @@ import { buildCollision, COLLISION_BUILDING, COLLISION_GROUND, COLLISION_ROAD, C
 import { auditGrades } from './lib/grades.ts';
 import type { SignData, StreetNetwork } from './lib/streets.ts';
 import type { Tree } from './lib/city.ts';
-import { BinWriter, container, packBits, packDeltas, type Section } from './lib/binpack.ts';
+import { BinWriter, container, MAP_BUILD, packBits, packDeltas, stamped, type Section } from './lib/binpack.ts';
 import { packLakes } from './lib/districts.ts';
 import { packOverview, writeDistricts } from './lib/mapindex.ts';
 import { CELL_M, cellOf, METRO_X0, METRO_Z0 } from './lib/metro.ts';
@@ -851,7 +851,7 @@ function packTile(
   }
   if (art) header.art = { ...writer.add('art', art.bytes), width: art.width, height: art.height };
   if (scenery) header.scenery = packScenery(scenery, writer);
-  return { payload: container(header, writer), collisionBytes, letterBytes };
+  return { payload: stamped(container(header, writer)), collisionBytes, letterBytes };
 }
 
 async function main() {
@@ -1426,14 +1426,16 @@ async function main() {
   // Lake Union and Portage Bay from the core, then Lake Washington, the ship canal and the cut,
   // packed into map.bin as integers.
   const lakeRings = packLakes(allLakes, core);
-  const coreBytes = core.buffer();
-  const farBytes = farBin.buffer();
-  const regionBytes = regionBin.buffer();
+  const coreBytes = stamped(core.buffer());
+  const farBytes = stamped(farBin.buffer());
+  const regionBytes = stamped(regionBin.buffer());
   // The region's sparse props and collider boxes ride with region.bin, fetched after the first frame.
-  const regionExtra = region ? { signs: region.signs, lamps: region.lamps, blocks: far ? farBlocksClearOfRoads(far.blocks, region.roads) : [] } : null;
+  const regionExtra = region ? { build: MAP_BUILD, signs: region.signs, lamps: region.lamps, blocks: far ? farBlocksClearOfRoads(far.blocks, region.roads) : [] } : null;
   // The minimap's and full map's vector data, in 2 km chunks fetched as the views need them.
   const vector = buildVectorChunks(vectorInput(terrain, ground, footprintCells, region, streets), { size: CELL_M, x0: METRO_X0, z0: METRO_Z0 });
   const meta = {
+    // Every file this build writes ends in this id (src/binview.ts stampOf); the page refuses to mix builds.
+    build: MAP_BUILD,
     terrain: { cols: COLS, rows: ROWS, cell: CELL, x0: X0, z0: Z0, y0, yScale },
     // The whole-map overview grids in map.bin, all on world axes: coarse heights for unloaded
     // tiles and the height fallback, ground class for their colours, shore heights for the water

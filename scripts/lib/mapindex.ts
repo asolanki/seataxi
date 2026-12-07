@@ -6,7 +6,7 @@
  */
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { gzipSync } from 'node:zlib';
-import { type BinWriter, floatPlanes, packBits, packDeltas } from './binpack.ts';
+import { type BinWriter, floatPlanes, packBits, packDeltas, stamped } from './binpack.ts';
 import { packDistrict, partitionRoutes, planarPairs, planDistricts, splitRoads } from './districts.ts';
 import { buildTables, type TablesInput } from './tables.ts';
 import type { RouteGraphData } from '../../src/routing.ts';
@@ -56,7 +56,7 @@ export async function writeDistricts(
   for (let k = 0; k < plan.list.length; k++) {
     const { id, i, j } = plan.list[k];
     const range = split.backbone.districts[k];
-    const payload = packDistrict(tables, plan, k, districtRoads[k], split.overlays[k], split.overlayCm[k]);
+    const payload = stamped(packDistrict(tables, plan, k, districtRoads[k], split.overlays[k], split.overlayCm[k]));
     const gz = gzipSync(payload, { level: 9 });
     await writeFile(new URL(`${id}.bin`, dir), payload);
     await writeFile(new URL(`${id}.bin.gz`, dir), gz);

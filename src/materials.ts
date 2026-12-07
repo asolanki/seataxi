@@ -95,7 +95,7 @@ export function fieldTexture(data: Uint8Array, width: number, height: number, an
 export function bindGlyphAtlas(size: { width: number; height: number }, pixels: Promise<ArrayBuffer>, anisotropy: number) {
   pixels
     .then((buffer) => {
-      GLYPH_ATLAS.value = fieldTexture(new Uint8Array(buffer), size.width, size.height, anisotropy);
+      GLYPH_ATLAS.value = fieldTexture(new Uint8Array(buffer, 0, size.width * size.height), size.width, size.height, anisotropy);
       GLYPH_TEXEL.value.set(1 / size.width, 1 / size.height);
     })
     .catch((error) => console.warn('SeaTaxi: storefront glyph atlas failed to load', error));

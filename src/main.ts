@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { ChaseCamera } from './camera';
 import { Car, GRAVITY } from './car';
 import { Input } from './input';
-import { buildMap, fetchVectorChunk, loadMap } from './map';
+import { buildMap, fetchVectorChunk, loadMap, onMapStale } from './map';
 import { showLoading } from './loading';
 import { toonGradient } from './materials';
 import { Minimap } from './minimap';
@@ -50,6 +50,11 @@ const MAX_STEPS_PER_FRAME = 5;
 const MS_TO_MPH = 2.23694;
 
 const loading = showLoading();
+// A deploy since this page loaded: the next map files are another build's, so ask for a reload.
+onMapStale(() => {
+  document.getElementById('map-update')!.hidden = false;
+  document.getElementById('map-reload')!.addEventListener('click', () => location.reload(), { once: true });
+});
 const [, map] = await Promise.all([RAPIER.init(), loadMap(loading.progress)]);
 
 const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });

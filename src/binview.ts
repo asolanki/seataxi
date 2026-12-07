@@ -12,6 +12,29 @@ export interface BufferView {
   packed?: { width: 2 | 4; count: number; signed: boolean; raw?: boolean };
 }
 
+/**
+ * Every map file the build writes (map.bin, tiles, districts, vector chunks, sign and glyph
+ * atlases, far.bin, region.bin) ends in this many bytes: 'STMP' and the 12-character build id that
+ * map.json carries as `build`. Sections are read by offset, so the trailer is never in the data.
+ */
+export const STAMP_BYTES = 16;
+const STAMP_MAGIC = 'STMP';
+
+/** The build id a map file was stamped with, or null when it carries none. */
+export function stampOf(buffer: ArrayBuffer): string | null {
+  if (buffer.byteLength < STAMP_BYTES) return null;
+  const tail = new Uint8Array(buffer, buffer.byteLength - STAMP_BYTES, STAMP_BYTES);
+  const text = String.fromCharCode(...tail);
+  return text.startsWith(STAMP_MAGIC) ? text.slice(STAMP_MAGIC.length) : null;
+}
+
+/** The trailer for build id `build` (12 ASCII characters). */
+export function stampBytes(build: string): Uint8Array {
+  const text = STAMP_MAGIC + build;
+  if (text.length !== STAMP_BYTES || !/^[\x20-\x7e]+$/.test(text)) throw new Error(`stamp: build id "${build}" must be ${STAMP_BYTES - STAMP_MAGIC.length} ASCII characters`);
+  return Uint8Array.from(text, (c) => c.charCodeAt(0));
+}
+
 /** Typed-array view of a section at `base` bytes into the buffer (sections are 4-byte aligned, 8 for Float64). */
 export function viewOf<T extends Int8Array | Int16Array | Uint16Array | Uint8Array | Int32Array | Uint32Array | Float32Array | Float64Array>(bin: ArrayBuffer, b: BufferView, base = 0): T {
   const at = base + b.offset;
