@@ -87,7 +87,7 @@ export const CATEGORIES: Category[] = [
     id: 'crosswalks', label: 'Crosswalk markings', match: 10,
     has: (s) => [
       ...fromRows(rows(s, 'crosswalks'), 'SDOT marked crosswalks', (r) => crosswalkKind(r)),
-      ...osmNodes(s, (t) => t.highway === 'crossing', (t) => `osm ${t['crossing:markings'] ?? t.crossing ?? 'crossing'}`),
+      ...osmNodes(s, (t) => t.highway === 'crossing' && !!osmCrosswalk(t) && osmCrosswalk(t) !== 'none', (t) => `osm ${osmCrosswalk(t)}`),
     ],
   },
   {
@@ -172,6 +172,19 @@ export function crosswalkKind(row: CityRow): string {
   const type = String(row.a.MARKING_TYPE ?? '');
   if (row.a.COLOR === 'RAINBOW') return 'rainbow';
   return ({ LADER: 'ladder', PARSL: 'parallel', BRICK: 'brick', CUSTOM: 'custom' } as Record<string, string>)[type] ?? 'other';
+}
+/**
+ * What an OSM crossing node says is painted: `crossing:markings` (zebra, ladder and their
+ * :paired/:skewed/:double forms are a ladder, lines/dashes/dots parallel lines, surface a paved
+ * crossing), else `crossing=marked|zebra`; 'none' for an unmarked crossing; null when it does not say.
+ */
+export function osmCrosswalk(t: Tags): 'ladder' | 'parallel' | 'brick' | 'none' | null {
+  const how = t['crossing:markings'] ?? '';
+  if (/^(no|unmarked)$/.test(how) || /^(unmarked|no)$/.test(t.crossing ?? '')) return 'none';
+  if (/^(zebra|ladder)(:|$)|^yes$/.test(how)) return 'ladder';
+  if (/^(lines|dashes|dots)(:|$)/.test(how)) return 'parallel';
+  if (how === 'surface') return 'brick';
+  return /^(marked|zebra)$/.test(t.crossing ?? '') ? 'ladder' : null;
 }
 export function rampKind(row: CityRow): string {
   return ({ YLW: 'yellow pad', WHT: 'white pad', BLK: 'black pad', BRN: 'brown pad' } as Record<string, string>)[String(row.a.DETWARN_COLOR)] ?? 'no pad';

@@ -2497,7 +2497,8 @@ const CANOPY_STYLE = (name: string): CanopyStyle => {
   return { step: 7, conifer: 0.48, scale: 1, leaf: [1, 3, 4, 0], needle: [0, 0, 1, 2] };
 };
 
-/** Bucket size (m) for the deck probe. */
+/** Bucket sizes (m) for the bridge-centreline and deck-mesh probes. */
+const BRIDGE_BUCKET = 32;
 const DECK_BUCKET = 8;
 /** A deck's structure below its road surface (slab and girders, m): a canopy must stay under this. */
 const DECK_DEPTH = 2.5;
@@ -2505,13 +2506,62 @@ const DECK_DEPTH = 2.5;
 const DECK_HEADROOM = 2.5;
 
 /**
- * Probe for trees under decks: the built deck mesh itself (bridges, viaducts, lids, portals; the
- * shipped `decks` layer that scripts/check/world-props.ts tests canopies against), so a tree on the
- * bank under a low approach (the Aurora Bridge over the Fremont Troll) or a surveyed street tree
- * under I-5 does not grow up through it. Returns whether a deck surface over the trunk, or over the
- * crown's inner half, comes down below `y + top + DECK_DEPTH`.
+ * Probe for trees at or under bridge decks, by the bridges' centrelines. The street index skips
+ * bridges, so without this a tree on the bank under a low approach (the Aurora Bridge over the
+ * Fremont Troll) grows up through the deck, and one beside a bridge that runs at grade stands in
+ * its lanes. Returns whether a deck passes within `reach` of the deck's edge over (x, z), from 1 m
+ * below the foot up to `y + top`.
  */
-function deckOverhead(decks: MeshData) {
+function bridgeOverhead(roads: Road[]) {
+  type Seg = { ax: number; az: number; bx: number; bz: number; ha: number; hb: number; half: number };
+  const cells = new Map<number, Seg[]>();
+  const key = (c: number, r: number) => c * 65536 + r;
+  const PAD = 7;
+  for (const road of roads) {
+    if (!road.bridge || road.heights.length !== road.pts.length) continue;
+    const half = road.width / 2;
+    for (let i = 1; i < road.pts.length; i++) {
+      const [ax, az] = road.pts[i - 1];
+      const [bx, bz] = road.pts[i];
+      const seg = { ax, az, bx, bz, ha: road.heights[i - 1], hb: road.heights[i], half };
+      const pad = half + PAD;
+      const c0 = Math.floor((Math.min(ax, bx) - pad) / BRIDGE_BUCKET);
+      const c1 = Math.floor((Math.max(ax, bx) + pad) / BRIDGE_BUCKET);
+      const r0 = Math.floor((Math.min(az, bz) - pad) / BRIDGE_BUCKET);
+      const r1 = Math.floor((Math.max(az, bz) + pad) / BRIDGE_BUCKET);
+      for (let c = c0; c <= c1; c++) {
+        for (let r = r0; r <= r1; r++) {
+          const list = cells.get(key(c, r));
+          if (list) list.push(seg);
+          else cells.set(key(c, r), [seg]);
+        }
+      }
+    }
+  }
+  return (x: number, z: number, y: number, top: number, reach: number): boolean => {
+    const list = cells.get(key(Math.floor(x / BRIDGE_BUCKET), Math.floor(z / BRIDGE_BUCKET)));
+    if (!list) return false;
+    for (const s of list) {
+      const dx = s.bx - s.ax;
+      const dz = s.bz - s.az;
+      const l2 = dx * dx + dz * dz || 1;
+      const t = Math.min(1, Math.max(0, ((x - s.ax) * dx + (z - s.az) * dz) / l2));
+      if (Math.hypot(x - (s.ax + dx * t), z - (s.az + dz * t)) > s.half + Math.min(reach, PAD)) continue;
+      const deck = s.ha + (s.hb - s.ha) * t;
+      if (deck > y - 1 && deck - DECK_DEPTH < y + top) return true;
+    }
+    return false;
+  };
+}
+
+/**
+ * Probe for trees under the built deck mesh itself (viaducts, lids, portals, spans: the shipped
+ * `decks` layer scripts/check/world-props.ts tests canopies against), which the centreline probe
+ * misses where a deck is wider than its OSM way or is no OSM bridge at all (a surveyed street tree
+ * under I-5's viaducts). Returns whether a deck surface over the trunk, or over the crown's inner
+ * half, comes down below `y + top + DECK_DEPTH`.
+ */
+function deckMeshOverhead(decks: MeshData) {
   const { pos, idx } = decks;
   const cells = new Map<number, number[]>();
   const key = (c: number, r: number) => (c + 32768) * 65536 + r + 32768;
@@ -2602,7 +2652,9 @@ export function placeTrees(
     if (!surveyed && parkBlocked[r * COLS + c] === 1) return true;
     return occupied[r * COLS + c] === 1 || streets.clearance(x, z, -1) < 0.8;
   };
-  const underDeck = deckOverhead(decks);
+  const overBridge = bridgeOverhead(roads);
+  const overDeck = deckMeshOverhead(decks);
+  const underDeck = (x: number, z: number, y: number, top: number, reach: number) => overBridge(x, z, y, top, reach) || overDeck(x, z, y, top, reach);
   /** `style`: a colour class, or per-kind class lists to draw from. `surveyed`: an OSM tree or row. */
   const push = (
     x: number, z: number, seed: number, coniferBias: number, grate?: number, size = 1, out: Tree[] = trees,
@@ -2772,7 +2824,8 @@ export function placeTrees(
   // to be inferred from the lawn ground itself: one candidate per 8 m over the yards, big
   // deciduous street trees on the curb and conifers in the garden. Buildings, driveways and the
   // parking strip are already out of the lawn class, and the dilated footprint raster catches
-  // walls; the cap below thins the rest evenly across the city.
+  // walls; the cap below thins the rest evenly across the city. With the City's inventory the
+  // curb trees are surveyed: a candidate near a mapped tree is that tree, so yards keep to gardens.
   const yards: Tree[] = [];
   const YARD_STEP = 4; // cells: one candidate per 8 m
   for (let r = 0; r < ROWS; r += YARD_STEP) {
@@ -2782,7 +2835,7 @@ export function placeTrees(
       const x = X0 + (c + (rnd() - 0.5) * YARD_STEP) * CELL;
       const z = Z0 + (r + (rnd() - 0.5) * YARD_STEP) * CELL;
       const at = Math.round((z - Z0) / CELL) * COLS + Math.round((x - X0) / CELL);
-      if (ground[at] !== GROUND_LAWN || land.paved(x, z)) continue;
+      if (ground[at] !== GROUND_LAWN || land.paved(x, z) || (surveyed && nearMapped(x, z))) continue;
       push(x, z, Math.round(x * 19 + z * 23 + 7), 0.6, undefined, 0.9 + hash01(Math.round(x + z)) * 0.35, yards);
     }
   }

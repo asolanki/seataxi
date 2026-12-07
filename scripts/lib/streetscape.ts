@@ -12,7 +12,7 @@
 import * as THREE from 'three';
 import { StreetProp } from '../../src/streetprops.ts';
 import type { SurveyedTree } from './city.ts';
-import { crosswalkKind, PED_LIGHT_FT, rackKind, rampKind, type FeatureLog } from './fidelity.ts';
+import { crosswalkKind, osmCrosswalk, PED_LIGHT_FT, rackKind, rampKind, type FeatureLog } from './fidelity.ts';
 import { CELL, COLS, pointInRing, ROWS, sampleGrid, X0, Z0, type MeshData, type OsmData, type OsmWay, type Tags } from './mapdata.ts';
 import { Prop } from './parktypes.ts';
 import { speciesOf } from './species.ts';
@@ -113,13 +113,15 @@ const ROAD_LEVEL = 1.5;
  * Every roadway, decks included, with its surface height: Curbs pushes items off the ground-level
  * streets, but a data point on a bridge, an overpass or a span over a covered freeway lands on the
  * ground under it, which can be another road's lanes (I-5 under the James St overpass) or just
- * under a low deck (the NE 45th St viaduct). Such an item is dropped, never stood in a lane.
+ * under a low deck (the NE 45th St viaduct), and the highway region's roads (scripts/lib/highways.ts)
+ * are no curbs at all. Such an item is dropped, never stood in a lane.
  */
+type Roadway = Pick<Road, 'pts' | 'width' | 'heights'>;
 class Roadways {
   private readonly cells = new Map<string, number[]>();
-  private readonly segs: { road: Road; i: number }[] = [];
+  private readonly segs: { road: Roadway; i: number }[] = [];
 
-  constructor(roads: Road[], private readonly terrain: Float32Array) {
+  constructor(roads: Roadway[], private readonly terrain: Float32Array) {
     for (const road of roads) {
       const pad = road.width / 2;
       for (let i = 1; i < road.pts.length; i++) {
@@ -160,6 +162,8 @@ export interface StreetscapeInput {
   osm: OsmData;
   byId: Map<number, OsmWay>;
   roads: Road[];
+  /** The highway region's roads (scripts/lib/highways.ts) that reach into the core: no item stands in their lanes either. */
+  regionRoads: Roadway[];
   index: SegmentIndex;
   terrain: Float32Array;
   /** Building footprints, undilated (city.ts footprintRaster). */
@@ -177,7 +181,7 @@ export interface StreetscapeInput {
 export function buildStreetscape(input: StreetscapeInput): Streetscape {
   const { data, osm, roads, index, terrain, footprints, features } = input;
   const curbs = new Curbs(roads);
-  const roadways = new Roadways(roads, terrain);
+  const roadways = new Roadways([...roads, ...input.regionRoads], terrain);
   const log: string[] = [];
   const inBuilding = (x: number, z: number) => {
     const c = Math.round((x - X0) / CELL), r = Math.round((z - Z0) / CELL);
@@ -499,9 +503,8 @@ export function crosswalkStyles(data: StreetData, osm: OsmData): (x: number, z: 
   });
   const sdotCount = marked.length;
   for (const n of osmPoints(osm, data, (t) => t.highway === 'crossing')) {
-    const how = n.tags['crossing:markings'] ?? n.tags.crossing ?? '';
-    if (/^(unmarked|no)$/.test(how)) marked.push({ x: n.x, z: n.z, style: 'none' });
-    else if (/^(zebra|ladder|marked|ladder:skewed|dashes|lines)$/.test(how)) marked.push({ x: n.x, z: n.z, style: how === 'lines' || how === 'dashes' ? 'parallel' : 'ladder' });
+    const style = osmCrosswalk(n.tags);
+    if (style) marked.push({ x: n.x, z: n.z, style });
   }
   const grid = new Map<string, number[]>();
   marked.forEach((m, i) => {

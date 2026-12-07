@@ -1151,7 +1151,7 @@ async function main() {
   for (const { ring } of poolRings) blockRing(occupied, ring);
   if (i90) for (let k = 0; k < occupied.length; k++) occupied[k] |= i90.ribbon[k];
   const scape = street
-    ? buildStreetscape({ data: street, osm, byId, roads, index: streetIndex, terrain, footprints: footprintCells, parkProps: parkPass.props, marks, features, historic: hero.historic })
+    ? buildStreetscape({ data: street, osm, byId, roads, regionRoads: region?.roads ?? [], index: streetIndex, terrain, footprints: footprintCells, parkProps: parkPass.props, marks, features, historic: hero.historic })
     : null;
   for (const line of scape?.log ?? []) console.log(`streetscape: ${line}`);
   const trees = placeTrees(osm, byId, roads, decks, ground, occupied, streetIndex, terrain, land, parkPass.blocked, scape?.trees ?? null);
