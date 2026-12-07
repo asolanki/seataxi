@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { flatMaterial, standIn } from './materials';
 import { UNIT_BOUNDS, UnitMeshes, decodeUnit, dequantize, discardHoles, holeTest, lodGeometry, unitBounds, unitGeometry, unitWords, type Hole, type PackedLayerMeta } from './meshpack';
+import { STAND_IN_SPAN } from './streamconfig';
 import type { ResidentTiles } from './streamtiles';
 
 /**
@@ -57,30 +58,33 @@ const carriesSeaSkirt = (bounds: Float32Array) => {
 /**
  * The far layer whose masses also stand in for the streamed map's own buildings: the build masses
  * the core's footprints and the lattice squares' with the far ones (scripts/lib/farfield.ts
- * standInFootprints), so a district out of load range shows its blocks, not bare ground. The
- * layer's fragments over a resident tile are discarded, to the pixel, and a unit standing wholly
- * on resident tiles is not drawn at all; every other far layer steps aside in the squares
+ * standInFootprints), so a district out of load range shows its blocks, not bare ground. Each
+ * mass's vertices carry the stream tile its footprint stands on (src/streamconfig.ts
+ * standInTag); while that tile is resident the vertex shader collapses the whole mass out of the
+ * clip volume, so nothing rasterises under the tile's own buildings. A unit standing wholly on
+ * resident tiles is not drawn at all. Every other far layer steps aside in the squares
  * (MapMeta.farHoles) for good.
  */
 const STAND_IN_LAYER = 'farBuildings';
 
-/** Patch a stand-in layer's shader to discard its fragments over the tiles `resident` marks. */
-function discardResident(shader: THREE.WebGLProgramParametersWithUniforms, resident: ResidentTiles) {
+/** Patch a stand-in layer's vertex shader to drop the masses whose tile `resident` marks. */
+function collapseResident(shader: THREE.WebGLProgramParametersWithUniforms, resident: ResidentTiles) {
   shader.uniforms.residentTiles = { value: resident.texture };
   shader.uniforms.residentGrid = { value: resident.grid };
+  const span = STAND_IN_SPAN.toFixed(1);
   shader.vertexShader = shader.vertexShader
-    .replace('#include <common>', '#include <common>\nvarying vec2 vStandInWorld;')
-    .replace('#include <project_vertex>', '#include <project_vertex>\n\tvStandInWorld = (modelMatrix * vec4(transformed, 1.0)).xz;');
-  shader.fragmentShader = shader.fragmentShader
     .replace('#include <common>', `#include <common>
-varying vec2 vStandInWorld;
+attribute float standInTag;
 uniform sampler2D residentTiles;
 uniform vec4 residentGrid;
-bool onResident(vec2 p) {
-  vec2 c = floor((p - residentGrid.xy) / ${resident.size.toFixed(1)});
+bool standsOnResident() {
+  if (standInTag < 0.5) return false;
+  float k = standInTag - 1.0;
+  vec2 tile = vec2(floor(k / ${span}), mod(k, ${span})) - ${(STAND_IN_SPAN / 2).toFixed(1)};
+  vec2 c = tile - residentGrid.xy / ${resident.size.toFixed(1)};
   return all(greaterThanEqual(c, vec2(0.0))) && all(lessThan(c, residentGrid.zw)) && texelFetch(residentTiles, ivec2(c), 0).r > 0.5;
 }`)
-    .replace('#include <clipping_planes_fragment>', '#include <clipping_planes_fragment>\n\tif (onResident(vStandInWorld)) discard;');
+    .replace('#include <project_vertex>', '#include <project_vertex>\n\tif (standsOnResident()) gl_Position = vec4(0.0, 0.0, 2.0, 1.0);');
 }
 
 /** What a layer steps aside for: the stand-in layer for the resident tiles, the others for the squares. */
@@ -99,7 +103,7 @@ function layerMaterial(layer: PackedLayerMeta, gradient: THREE.Texture, cut: str
       .replace('#include <fog_pars_fragment>', FAR_HAZE_PARS)
       .replace('#include <fog_fragment>', FAR_HAZE);
     if (typeof cut === 'string') discardHoles(shader, cut);
-    else if (cut) discardResident(shader, cut);
+    else if (cut) collapseResident(shader, cut);
   };
   // The holes are baked into the shader source: programs with different holes must not share.
   if (typeof cut === 'string') material.customProgramCacheKey = () => `farfield-holes:${cut}`;

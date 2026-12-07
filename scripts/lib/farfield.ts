@@ -27,6 +27,7 @@ import { BuildingUse, ringCentroid, RoofKind, type BuildingIndex } from './build
 import { houseRidge, roofFromPhoto, wallFromRecord } from './buildinglook.ts';
 import { joinLines } from './rings.ts';
 import { onStadiumSite } from './stadiums.ts';
+import { standInTag } from '../../src/streamconfig.ts';
 
 /** How far the low-detail ring reaches past the highway region on every side. */
 const FAR_MARGIN = 7000;
@@ -138,6 +139,8 @@ export interface FarLayer {
   pos: Float32Array;
   col: Uint8Array;
   idx: Uint32Array;
+  /** Per vertex: the stream tile its building stands in for (src/streamconfig.ts standInTag), 0 for none. */
+  tag: Int16Array;
   /** Per tile: index start, index count, bounds min xyz, bounds max xyz, draw distance. */
   tiles: Float32Array;
 }
@@ -147,9 +150,13 @@ class Soup {
   readonly pos: number[] = [];
   readonly col: number[] = [];
   readonly idx: number[] = [];
+  readonly tag: number[] = [];
+  /** The stand-in tag the next vertices carry (FarLayer.tag): set per building, 0 for land. */
+  standsIn = 0;
 
   vert(x: number, y: number, z: number, c: THREE.Color): number {
     this.pos.push(x, y, z);
+    this.tag.push(this.standsIn);
     this.col.push(Math.round(c.r * 255), Math.round(c.g * 255), Math.round(c.b * 255));
     return this.pos.length / 3 - 1;
   }
@@ -842,6 +849,7 @@ function buildBuildings(
       pitched = { kind: shaped && lidar.roof === RoofKind.Hip ? 'hip' : 'gable', bearing: shaped ? lidar.bearing : null, rise };
       if (source === 'lidar' || source === 'assessor') eave = Math.max(base + 2, top - rise);
     }
+    mass.standsIn = standInTag(cx, cz);
     extrude(mass, ring, base, eave, wall, roof, pitched);
     // A building the car can reach from a highway gets a plain box collider. Far from a road it
     // is scenery only: the car cannot get there.
@@ -873,6 +881,7 @@ function pack(layers: {
   const verts = layers.reduce((n, l) => n + l.soup.pos.length / 3, 0);
   const pos = new Float32Array(verts * 3);
   const col = new Uint8Array(verts * 3);
+  const tag = new Int16Array(verts);
   const idx = new Uint32Array(layers.reduce((n, l) => n + l.soup.idx.length, 0));
   const tiles: number[] = [];
   let base = 0;
@@ -881,6 +890,7 @@ function pack(layers: {
     const p = soup.pos;
     pos.set(p, base * 3);
     col.set(soup.col, base * 3);
+    tag.set(soup.tag, base);
     const byTile = new Map<string, number[]>();
     for (let t = 0; t < soup.idx.length; t += 3) {
       const [a, b, c] = [soup.idx[t] * 3, soup.idx[t + 1] * 3, soup.idx[t + 2] * 3];
@@ -908,7 +918,7 @@ function pack(layers: {
     }
     base += p.length / 3;
   }
-  return { pos, col, idx, tiles: new Float32Array(tiles) };
+  return { pos, col, idx, tag, tiles: new Float32Array(tiles) };
 }
 
 /**

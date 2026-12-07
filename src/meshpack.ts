@@ -33,7 +33,7 @@ type Section = Pick<BufferView, 'offset' | 'length'>;
 
 export const UNIT_WORDS = 13;
 export const UNIT_BOUNDS = 7;
-/** Bytes per vertex in each stream: Int16 xyz + pad, Uint8 rgb + pad, Int8 xyz + pad. */
+/** Bytes per vertex in each stream: Int16 xyz + pad (the far buildings' stand-in tag, src/streamconfig.ts), Uint8 rgb + pad, Int8 xyz + pad. */
 export const POSITION_STRIDE = 8;
 export const COLOR_STRIDE = 4;
 export const NORMAL_STRIDE = 4;
@@ -145,7 +145,10 @@ export function unitGeometry(unit: PackedUnit, box: THREE.Box3): THREE.BufferGeo
     releaseOnUpload(buffer);
     return new THREE.InterleavedBufferAttribute(buffer, 3, 0, normalized);
   };
-  geo.setAttribute('position', lanes(unit.pos, false));
+  const position = lanes(unit.pos, false);
+  geo.setAttribute('position', position);
+  // The position's pad lane: a far building's stand-in tag (src/farfield.ts reads it; 0 elsewhere).
+  geo.setAttribute('standInTag', new THREE.InterleavedBufferAttribute(position.data, 1, 3, false));
   geo.setAttribute('color', lanes(unit.col, true));
   if (unit.nrm) geo.setAttribute('normal', lanes(unit.nrm, true));
   const index = new THREE.BufferAttribute(unit.idx, 1);
