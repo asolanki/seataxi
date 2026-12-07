@@ -74,6 +74,9 @@ import { seatRegionI90 } from './lib/i90cut.ts';
 import { bakeScenery, packScenery, type SceneryCell, type SceneryTileView } from './lib/scenery.ts';
 import { placeEncampments } from './lib/encampments.ts';
 import { FeatureLog } from './lib/fidelity.ts';
+import { loadStreetData } from './lib/streetdata.ts';
+import { buildStreetscape, crosswalkStyles } from './lib/streetscape.ts';
+import { buildHero, loadHeroZones } from './lib/hero.ts';
 
 /**
  * Terrain ground classes, 2 bits per cell in map.bin (src/materials.ts GROUND_COLORS paints them).
@@ -858,6 +861,11 @@ async function main() {
   assertPinnedData();
   const t0 = performance.now();
   const osm = await loadOsm();
+  // The City's street inventories and the OSM street supplement (scripts/lib/streetdata.ts).
+  const street = await loadStreetData();
+  // What the street rules and hero records drew, for the fidelity report (scripts/fidelity.ts); never shipped.
+  const features = new FeatureLog();
+  console.log(street ? `street data: fetched ${street.fetched}, ${Object.entries(street.city).map(([k, v]) => `${k} ${v.length}`).join(', ')}, OSM ${street.osm.length}` : 'street data: none (MAP_FETCH=street pnpm map:fetch); street furniture by the old dice');
   const terrain = await buildTerrain();
   console.log(`terrain: ${COLS}x${ROWS} @ ${CELL} m (${WIDTH.toFixed(0)} x ${DEPTH.toFixed(0)} m) in ${((performance.now() - t0) / 1000).toFixed(1)}s`);
 
@@ -900,7 +908,7 @@ async function main() {
   // I-5 and its ramps: the walls and markings that must continue the region's at E Roanoke.
   const freeways = freewayRoads(roads);
   const crosswalks: { x: number; z: number; kind: string }[] = [];
-  const deckGaps = buildStreetMesh(roads, marks, decks, freeways, crosswalks);
+  const deckGaps = buildStreetMesh(roads, marks, decks, freeways, crosswalks, street ? crosswalkStyles(street, osm) : undefined);
   const barrierAudit = buildCoreFreewayBarriers(roads, freeways, decks);
   console.log(
     `core freeway barriers: ${freeways.size} roads in the set, ${Math.round(barrierAudit.walls / 1000)}k tris, ` +
@@ -1095,6 +1103,9 @@ async function main() {
   await trollReady;
   const landmarks = buildLandmarks(terrain, piers, monorailLines, canStand, pioneer, poolRings, park, northSites(osm, roads), { mesh: buildings.mesh, dem });
   console.log(`landmarks: ${landmarks.names.join(', ')}`);
+  // Hero records (scripts/data/hero): the one-of-a-kind things where the player starts.
+  const hero = buildHero(loadHeroZones(), { osm, byId, terrain, mesh: landmarks.mesh, features });
+  console.log(`hero: ${hero.names.join('; ')}`);
 
   // The park pass: footpaths, plazas, courts, playgrounds, furniture and the hand-built park sites.
   // Decals go to the street marks, solids to the landmarks layer; props and canopy ride in map.json.
@@ -1139,10 +1150,18 @@ async function main() {
   const occupied = footprintRaster([...outlines, ...parts], true);
   for (const { ring } of poolRings) blockRing(occupied, ring);
   if (i90) for (let k = 0; k < occupied.length; k++) occupied[k] |= i90.ribbon[k];
-  const trees = placeTrees(osm, byId, roads, ground, occupied, streetIndex, terrain, land, parkPass.blocked);
+  const scape = street
+    ? buildStreetscape({ data: street, osm, byId, roads, index: streetIndex, terrain, footprints: footprintCells, parkProps: parkPass.props, marks, features, historic: hero.historic })
+    : null;
+  for (const line of scape?.log ?? []) console.log(`streetscape: ${line}`);
+  const trees = placeTrees(osm, byId, roads, ground, occupied, streetIndex, terrain, land, parkPass.blocked, scape?.trees ?? null);
   // Park trees were placed before the region existed; none may stand on its I-90.
   trees.push(...(i90 ? parkPass.trees.filter((t) => !i90.ribbon[Math.round((t.z - Z0) / CELL) * COLS + Math.round((t.x - X0) / CELL)]) : parkPass.trees));
-  const { signs, signals, lamps, hydrants, bins } = placeFurniture(roads, osm.nodes, osm.nodeTags, terrain, streetIndex, freeways);
+  const { signs, signals, lamps, hydrants, bins } = placeFurniture(roads, osm.nodes, osm.nodeTags, terrain, streetIndex, freeways, !!scape);
+  if (scape) {
+    lamps.push(...scape.lamps);
+    bins.push(...scape.bins);
+  }
   bins.push(...parkPass.bins);
   // A park lamp within a few metres of a street light is the same light.
   const parkProps: number[] = [];
@@ -1151,6 +1170,8 @@ async function main() {
     if (kind === Prop.Globe && lamps.some((l) => Math.hypot(l.x - x, l.z - z) < 4)) continue;
     parkProps.push(...parkPass.props.slice(i, i + 6));
   }
+  parkProps.push(...(scape?.seats ?? []));
+  const streetProps = [...(scape?.props ?? []), ...hero.props];
   // Tree grates: a dark square of soil and iron under each street tree, aligned to the street.
   const GRATE = new THREE.Color('#3f3a33');
   for (const t of trees) {
@@ -1166,8 +1187,6 @@ async function main() {
   // Dick's lots: the stall lines, painted after every terrain edit like the grates.
   console.log(`Dick's: ${dicksLotMarks(marks, terrain)} stall lines on ${dicksSites().length} lots`);
   console.log(`trees: ${trees.length}, signals: ${signals.length}, lamps: ${lamps.length}, signs: ${signs.length}, hydrants: ${hydrants.length}, bins: ${bins.length}`);
-  // What the street rules drew, for the fidelity report (scripts/fidelity.ts); never shipped.
-  const features = new FeatureLog();
   for (const t of trees) if (t.t !== 2) features.add('trees', t.t === 1 ? 'conifer' : 'broadleaf', t.x, t.z);
   for (const [cat, kind, list] of [['lights', 'cobra', lamps], ['signals', 'mast arm', signals], ['hydrants', 'hydrant', hydrants], ['bins', 'can', bins]] as const) {
     for (const p of list) features.add(cat, kind, p.x, p.z);
@@ -1341,7 +1360,7 @@ async function main() {
   // centre. Posts are Float32 x, y, z, yaw, as the runtime's tables carried them (`+ 0` turns -0
   // into 0, as the JSON the page used to read did).
   const posts = (list: { x: number; y: number; z: number; r: number }[]) => Float32Array.from(list.flatMap((p) => [p.x + 0, p.y + 0, p.z + 0, p.r + 0]));
-  const scenery = bakeScenery(trees, { lamps: posts(lamps), signals: posts(signals), hydrants: posts(hydrants), bins: posts(bins) }, parkProps, STREAM_TILE);
+  const scenery = bakeScenery(trees, { lamps: posts(lamps), signals: posts(signals), hydrants: posts(hydrants), bins: posts(bins) }, parkProps, streetProps, STREAM_TILE);
   // The encampments, in every sweep state, on the streets this build exports.
   const encampments = placeEncampments({
     streets,

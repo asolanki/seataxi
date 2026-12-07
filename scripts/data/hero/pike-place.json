@@ -1,0 +1,63 @@
+{
+  "zone": "Pike Place Market",
+  "about": "The first thing every player sees: the foot of Pike Street, the Main Arcade under the Public Market sign, the Corner Market, Post Alley's entrance and the Gum Wall. The Public Market sign and clock are scripts/lib/downtown.ts; shop signs and awnings are scripts/data/storefronts/market-belltown.json.",
+  "sources": {
+    "wd-rachel": {"title": "Rachel the Pig (Wikidata Q16983918)", "url": "https://www.wikidata.org/wiki/Q16983918", "date": "2026-12-06"},
+    "wiki-district": {"title": "Pike Place Market Historical District", "url": "https://en.wikipedia.org/wiki/Pike_Place_Market#Historic_district", "date": "2026-12-06"},
+    "cm-corner": {"title": "Corner Market (Seattle, Washington).jpg", "url": "https://commons.wikimedia.org/wiki/File:Corner_Market_(Seattle,_Washington).jpg", "author": "Visitor7", "licence": "CC BY-SA 3.0", "date": "2011-11-30"},
+    "cm-gum": {"title": "Gum Wall, Pike Place Market, Seattle (2014) - 1.JPG", "url": "https://commons.wikimedia.org/wiki/File:Gum_Wall,_Pike_Place_Market,_Seattle_(2014)_-_1.JPG", "author": "Another Believer", "licence": "CC BY-SA 3.0", "date": "2014-04-06"},
+    "cm-fish": {"title": "01 Pike Place Fish Market fish on ice.jpg", "url": "https://commons.wikimedia.org/wiki/File:01_Pike_Place_Fish_Market_fish_on_ice.jpg", "author": "Rootology", "licence": "CC BY-SA 3.0", "date": "2008-05-31"},
+    "mly-1118033835409396": {"title": "Pike St at 1st Ave looking down to the Market sign", "url": "https://www.mapillary.com/app/?pKey=1118033835409396", "author": "CartographDots", "licence": "CC BY-SA 4.0", "date": "2022-03-16"},
+    "mly-1039861893294045": {"title": "Pike Place at Pike St looking at the Corner Market", "url": "https://www.mapillary.com/app/?pKey=1039861893294045", "author": "CartographDots", "licence": "CC BY-SA 4.0", "date": "2022-03-16"},
+    "mly-996351974642930": {"title": "Post Alley's entrance: the Market Theater and the Gum Wall", "url": "https://www.mapillary.com/app/?pKey=996351974642930", "author": "CartographDots", "licence": "CC BY-SA 4.0", "date": "2022-04-05"}
+  },
+  "historic": {
+    "ring": [[47.6106, -122.3441], [47.6113, -122.3424], [47.6080, -122.3388], [47.6073, -122.3405]],
+    "src": ["wiki-district", "mly-1118033835409396"],
+    "notes": "Western Ave to just east of 1st Ave, Virginia St to Union St (OSM intersections). The Market's pedestrian lights are black posts with clustered white globes (the five-globe post at 1st & Pike in mly-1118033835409396), not the city's lanterns."
+  },
+  "items": [
+    {
+      "id": "Rachel the Piggy Bank", "kit": "statue", "shape": "pig", "at": "n3559896932", "face": "n53142964",
+      "src": ["osm", "wd-rachel"],
+      "notes": "Bronze, 1986, under the Public Market clock at the Main Arcade's entrance; faces up Pike Street (OSM node 53142964, Pike St at 1st Ave)."
+    },
+    {
+      "id": "Pike Place Fish stall", "kit": "stalls", "goods": "fish", "wall": "w231357660", "from": "n11845798659", "to": "n2397461069", "spacing": 2.3,
+      "src": ["osm", "cm-fish"],
+      "notes": "The ice beds open to the corner of Pike Place under the clock (OSM node 2397497121, Pike Place Fish Market), along the Main Arcade's south front."
+    },
+    {
+      "id": "Main Arcade produce row", "kit": "stalls", "goods": "produce", "wall": "w1271653801", "from": "n2397461076", "to": "n2397461070", "spacing": 2.2,
+      "src": ["osm", "mly-1039861893294045"],
+      "notes": "The open stall line of the Main Arcade along Pike Place, produce tables sloped to the street."
+    },
+    {
+      "id": "Corner Market produce", "kit": "stalls", "goods": "produce", "wall": "w206858876", "from": "n2169065719", "to": "n2397497131", "spacing": 2.2,
+      "src": ["osm", "mly-1039861893294045", "cm-corner"],
+      "notes": "Produce stalls open to Pike Place under the Corner Market's striped awning (the awning is the storefront record's)."
+    },
+    {
+      "id": "Pike Place Flowers", "kit": "stalls", "goods": "flowers", "wall": "w206858876", "from": "n2397497126", "to": "n2169065719", "spacing": 2.0,
+      "src": ["osm", "mly-1118033835409396"],
+      "notes": "Buckets of flowers on the Pike Street front of the Corner Market (OSM node 2397497086, Pike Place Flowers)."
+    },
+    {
+      "id": "Corner Market globe strings", "kit": "globes", "wall": "w206858876", "from": "n2169065721", "to": "n2397497131", "heights": [8.4, 12.9], "spacing": 3.4,
+      "src": ["osm", "mly-1039861893294045", "mly-1118033835409396"],
+      "notes": "White globe lights on short brackets along the cornice and between the arched windows, on the Pike Street and Pike Place fronts."
+    },
+    {
+      "id": "Gum Wall (north side)", "kit": "mural", "style": "gum", "line": ["n14393499487", "n11845814836", "n11845798648", "n2397493781"], "face": "n2443738130", "y0": 0.2, "y1": 3.4,
+      "palette": ["#e84a8a", "#f06aa8", "#f0d03a", "#3fb0e0", "#7ad04a", "#ffffff", "#e8322e", "#a05ad8", "#f28a2a"],
+      "src": ["osm", "cm-gum", "mly-996351974642930"],
+      "notes": "Chewing gum on the brick of Post Alley under the Market Theater (OSM ways 1581568667 and 1581568666), thickest at hand height."
+    },
+    {
+      "id": "Gum Wall (south side)", "kit": "mural", "style": "gum", "line": ["n2397493783", "n11845798649", "n11845814837", "n14393499486"], "face": "n2443738130", "y0": 0.2, "y1": 3.0,
+      "palette": ["#e84a8a", "#f06aa8", "#f0d03a", "#3fb0e0", "#7ad04a", "#ffffff", "#e8322e", "#a05ad8", "#f28a2a"],
+      "src": ["osm", "cm-gum", "mly-996351974642930"],
+      "notes": "The alley's other wall, under the walkway."
+    }
+  ]
+}

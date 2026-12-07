@@ -2398,9 +2398,13 @@ export function footprintRaster(footprints: Footprint[], dilate: boolean): Uint8
 /**
  * t: 0 = broadleaf, 1 = conifer, 2 = shrub (no trunk, a bush at the ground). c: the colour class the
  * runtime paints (Leaf or Needle in species.ts); omitted for the default look. g: street trees stand
- * in a sidewalk grate, aligned to this heading.
+ * in a sidewalk grate, aligned to this heading. w, v: crown width and height factors over the
+ * scale `s` (a surveyed tree's species shape and measured size; 1 when omitted).
  */
-export interface Tree { x: number; y: number; z: number; s: number; t: number; r: number; g?: number; c?: number }
+export interface Tree { x: number; y: number; z: number; s: number; t: number; r: number; g?: number; c?: number; w?: number; v?: number }
+
+/** A street tree from the City's inventory (scripts/lib/streetscape.ts), already sized and shaped. */
+export interface SurveyedTree { x: number; z: number; seed: number; conifer: boolean; style: number; s: number; w: number; v: number; grate?: number }
 
 /** Ground classes in map.bin, 2 bits per cell. Keep in sync with `Ground` in build-map.ts. */
 const GROUND_PARK = 1;
@@ -2555,7 +2559,9 @@ function deckOverhead(roads: Road[]) {
 /**
  * Trees: OSM-mapped trees and tree rows, street trees along named streets, and canopy scattered over
  * green ground. Woods and steep greenbelts are dense (Seattle's slopes read as evergreen), lawns get
- * a sparse scatter, and plazas, fountains and fields stay open.
+ * a sparse scatter, and plazas, fountains and fields stay open. With the City's street-tree
+ * inventory (`surveyed`), every tree in it stands where it is surveyed with its species and size,
+ * an OSM tree on the same spot is the same tree, and the street-tree dice are not rolled.
  */
 export function placeTrees(
   osm: OsmData,
@@ -2568,16 +2574,18 @@ export function placeTrees(
   land: ResidentialLand,
   /** Cells the park pass drew on (paths, plazas, beds, furniture): scattered canopy stays off them. */
   parkBlocked: Uint8Array,
+  surveyed: SurveyedTree[] | null = null,
 ): Tree[] {
   const { nodes, nodeTags } = osm;
   const trees: Tree[] = [];
   const rnd = mulberry32(424242);
   // A street tree in front of a shop board hides the shop's name (Madrona Arms' board sat
   // behind a maple). Keep the 4 m in front of every sign clear; the boards are the retail read.
+  // A surveyed street tree only keeps 2 m off a board: it stands there, and its crown is higher.
   const signPoints = poiSigns(osm);
   // Mapped trees and rows ignore the park pass's cells: a surveyed tree stands where it stands.
-  const blocked = (x: number, z: number, surveyed = false) => {
-    if (signPoints.some((s) => Math.hypot(s.x - x, s.z - z) < 4)) return true;
+  const blocked = (x: number, z: number, surveyed = false, signReach = 4) => {
+    if (signPoints.some((s) => Math.hypot(s.x - x, s.z - z) < signReach)) return true;
     const c = Math.round((x - X0) / CELL);
     const r = Math.round((z - Z0) / CELL);
     if (c < 0 || r < 0 || c >= COLS || r >= ROWS) return true;
@@ -2630,9 +2638,29 @@ export function placeTrees(
     for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) if (mapped[(r + dr) * mapCols + c + dc]) return true;
     return false;
   };
+  // The City's street trees, each at its surveyed spot with its species, size and planting.
+  const real: Tree[] = [];
+  const realCells = new Set<string>();
+  const realKey = (x: number, z: number) => `${Math.floor(x / 3)},${Math.floor(z / 3)}`;
+  for (const t of surveyed ?? []) {
+    if (blocked(t.x, t.z, true, 2)) continue;
+    const y = sampleGrid(terrain, t.x, t.z);
+    const top = (t.conifer ? 8.2 + 7 * t.s : 6.9 * t.s - 0.4) * t.v;
+    const reach = (t.conifer ? 1.9 : 3.3) * t.s * t.w + 0.5;
+    if (underDeck(t.x, t.z, y, top, reach)) continue;
+    real.push({ x: t.x, y, z: t.z, s: t.s, t: t.conifer ? 1 : 0, r: hash01(t.seed + 7) * Math.PI * 2, g: t.grate, ...(t.style ? { c: t.style } : {}), w: t.w, v: t.v });
+    realCells.add(realKey(t.x, t.z));
+    markMapped(t.x, t.z);
+  }
+  const nearReal = (x: number, z: number) => {
+    const cx = Math.floor(x / 3), cz = Math.floor(z / 3);
+    for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) if (realCells.has(`${cx + dx},${cz + dz}`)) return true;
+    return false;
+  };
   for (const [id, [x, z]] of nodes) {
     const tags = nodeTags.get(id);
-    if (tags?.natural !== 'tree') continue;
+    // An OSM tree within a few metres of a surveyed one is the same tree (OSM imported many).
+    if (tags?.natural !== 'tree' || nearReal(x, z)) continue;
     pushMapped(x, z, id, tags);
     markMapped(x, z);
   }
@@ -2653,7 +2681,8 @@ export function placeTrees(
     }
   }
 
-  for (const road of roads) {
+  // Street trees by dice, where the City's inventory is not loaded.
+  for (const road of surveyed ? [] : roads) {
     if (road.bridge || road.rank < 2 || road.rank > 4 || !road.name) continue;
     let travelled = 0;
     for (let i = 1; i < road.pts.length; i++) {
@@ -2781,5 +2810,5 @@ export function placeTrees(
   const keptYard = capList(yards, YARD_TREE_CAP);
   const keptCanopy = capList(canopy, Math.max(0, MAX_TREES - keptFixed.length - keptYard.length));
   const keptGeneral = capList(general, Math.max(0, MAX_TREES - keptFixed.length - keptYard.length - keptCanopy.length));
-  return [...keptFixed, ...keptYard, ...keptCanopy, ...keptGeneral];
+  return [...real, ...keptFixed, ...keptYard, ...keptCanopy, ...keptGeneral];
 }

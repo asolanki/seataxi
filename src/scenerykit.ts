@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { parkPropParts, type PropPart } from './parkprops';
+import { streetPropParts } from './streetprops';
 import type { BufferView } from './binview';
 
 /**
@@ -25,6 +26,8 @@ export const enum Group {
   Hydrant = 5,
   Bin = 6,
   Park = 16,
+  /** Street furniture kits are `Group.Street + streetPropKey(kind, variant)` (src/streetprops.ts). */
+  Street = 128,
 }
 
 /** Groups whose instances carry a colour (Float32 RGB, linear), in the tile's `color` section. */
@@ -139,7 +142,7 @@ function streetParts(group: number): PropPart[] {
         color: BIN_COLOR, glow: false,
       }];
     default:
-      return parkPropParts(group - Group.Park);
+      return group >= Group.Street ? streetPropParts(group - Group.Street) : parkPropParts(group - Group.Park);
   }
 }
 

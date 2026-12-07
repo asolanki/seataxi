@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { parkPropKey, parkPropScale } from '../../src/parkprops.ts';
+import { streetPropKey } from '../../src/streetprops.ts';
 import { coloured, Group, SCENERY_CELL, sceneryTemplates, type SceneryCellView } from '../../src/scenerykit.ts';
 import type { BinWriter, Section } from './binpack.ts';
 import type { Tree } from './city.ts';
@@ -44,9 +45,10 @@ const NEEDLE_COLORS = ['', '#3d6560', '#477a3c', '#b4742f'].map((c) => (c ? new 
 
 /**
  * Place the scenery and group it by prop cell. Returns the cells by the stream tile (`tileSize`
- * grid, "i,j") holding each cell's centre: a cell streams in with that tile.
+ * grid, "i,j") holding each cell's centre: a cell streams in with that tile. `streetProps` are
+ * `[kind, x, y, z, yaw, variant]` tuples of src/streetprops.ts kits.
  */
-export function bakeScenery(trees: Tree[], props: ScenePosts, parkProps: number[], tileSize: number): Map<string, SceneryCell[]> {
+export function bakeScenery(trees: Tree[], props: ScenePosts, parkProps: number[], streetProps: number[], tileSize: number): Map<string, SceneryCell[]> {
   const cells = new Map<string, CellBuild>();
   const cellAt = (x: number, z: number) => {
     const i = Math.floor(x / SCENERY_CELL), j = Math.floor(z / SCENERY_CELL);
@@ -71,25 +73,25 @@ export function bakeScenery(trees: Tree[], props: ScenePosts, parkProps: number[
   };
 
   const tint = new THREE.Color();
-  for (const { x, y, z, s, r, t, c = 0 } of trees) {
+  for (const { x, y, z, s, r, t, c = 0, w = 1, v = 1 } of trees) {
     const shade = 0.9 + ((r * 977) % 1) * 0.2;
     if (t === 2) {
       // A shrub: no trunk, a squat bush standing on the ground.
       const crown = 2 * s;
       place(Group.Leafy, x, y - 0.02, z, r, scale.set(crown, crown * 0.8, crown), tint.copy(LEAF_COLORS[c] ?? LEAF_COLORS[5]!).multiplyScalar(shade));
     } else if (t === 1) {
-      const h = 7 + s * 7;
+      const h = (7 + s * 7) * v;
       const needle = c ? NEEDLE_COLORS[c] : null;
-      place(Group.Trunk, x, y - 0.2, z, r, scale.set(0.9, 1.6 * s, 0.9));
-      place(Group.Fir, x, y + 1.2, z, r, scale.set(1.9 * s, h / 2.4, 1.9 * s),
+      place(Group.Trunk, x, y - 0.2, z, r, scale.set(0.9, 1.6 * s * v, 0.9));
+      place(Group.Fir, x, y + 1.2, z, r, scale.set(1.9 * s * w, h / 2.4, 1.9 * s * w),
         needle ? tint.copy(needle).multiplyScalar(shade) : tint.setHSL(0.36 + (r % 0.3) * 0.1, 0.32, 0.17 + (s - 0.75) * 0.06));
     } else {
-      const trunkH = 2.2 * s;
+      const trunkH = 2.2 * s * v;
       const crown = 3.6 * s;
       const pick = (r * 1000) % 1;
       const leaf = c ? LEAF_COLORS[c] : null;
       place(Group.Trunk, x, y - 0.2, z, r, scale.set(s, trunkH, s));
-      place(Group.Leafy, x, y + trunkH - 0.4, z, r, scale.set(crown, crown * 0.95, crown),
+      place(Group.Leafy, x, y + trunkH - 0.4, z, r, scale.set(crown * w, crown * 0.95 * v, crown * w),
         leaf
           ? tint.copy(leaf).multiplyScalar(shade)
           : pick < 0.16 ? tint.copy(AUTUMN[Math.floor(pick * 18.75) % AUTUMN.length]) : tint.setHSL(0.24 + pick * 0.05, 0.42, 0.27 + (s - 0.75) * 0.08));
@@ -103,6 +105,12 @@ export function bakeScenery(trees: Tree[], props: ScenePosts, parkProps: number[
     const [kind, x, y, z, r, size] = parkProps.slice(i, i + 6);
     const key = parkPropKey(kind, size);
     if (key !== null) place(Group.Park + key, x, y, z, r, parkPropScale(kind, size));
+  }
+  // Street furniture from the City's inventories and OSM (scripts/lib/streetscape.ts).
+  for (let i = 0; i + 5 < streetProps.length; i += 6) {
+    const [kind, x, y, z, r, variant] = streetProps.slice(i, i + 6);
+    const key = streetPropKey(kind, variant);
+    if (key !== null) place(Group.Street + key, x, y, z, r, one);
   }
 
   // Bounds per group, as InstancedMesh would compute them from the full-detail templates.
