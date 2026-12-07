@@ -37,6 +37,8 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
+      # Unit tests where the logic is pure (scripts/**/*.test.ts: the check gate).
+      - run: pnpm test
 
       # The map only depends on the build scripts and the pinned source data: reuse it when neither
       # changed, so a UI-only PR skips the multi-minute map build.
@@ -71,9 +73,9 @@ jobs:
       # Daily shift: determinism, variety across days, handle rules (needs the built map).
       - run: pnpm check:daily
       # Road surfaces: every lane driven over the map's colliders for steps, launches, dips, things
-      # in the lane and holes (scripts/check/roads.ts). Fails when a kind/severity count rises above
-      # scripts/check/roads.baseline.json, printing the findings it does not hold; lower its counts
-      # when defects are fixed.
+      # in the lane and holes (scripts/check/roads.ts). Fails on a finding site
+      # scripts/check/roads.baseline.json does not hold, or a kind/severity count above it, printing
+      # what is new; lower its counts when defects are fixed.
       - run: pnpm roads:check --top 10 --baseline scripts/check/roads.baseline.json
       # Buildings, props, places and water (scripts/check/world.ts) and the download/draw budgets
       # (scripts/check/budgets.ts), each gated by its committed baseline (scripts/check/README.md).
