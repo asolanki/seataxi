@@ -217,6 +217,22 @@ export function frontageHosts(outlines: HostOutline[], parts: HostOutline[]): Ho
 }
 
 /**
+ * Whether a point stands inside any outline or building:part (canopies and parts over the sidewalk
+ * included): a projecting sign needs open air beside its faces.
+ */
+export function builtUp(outlines: HostOutline[]): (x: number, z: number) => boolean {
+  const grid = new Grid<{ outer: Ring; minX: number; minZ: number; maxX: number; maxZ: number }>(40);
+  for (const o of outlines) {
+    const b = ringBounds(o.outer);
+    grid.add(b.minX, b.minZ, b.maxX, b.maxZ, { outer: o.outer, ...b });
+  }
+  return (x, z) => {
+    for (const o of grid.near(x, z, 0)) if (x >= o.minX && x <= o.maxX && z >= o.minZ && z <= o.maxZ && pointInRing(x, z, o.outer)) return true;
+    return false;
+  };
+}
+
+/**
  * Named street centrelines from OSM (any highway with a name, pedestrian streets like Post Alley too),
  * and named promenades: a footway with a name of its own that is not a sidewalk or crossing (the
  * Waterfront Trail along the Alaskan Way piers), so a building that fronts only the promenade still

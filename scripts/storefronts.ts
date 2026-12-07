@@ -15,8 +15,9 @@ import { writeFile } from 'node:fs/promises';
 import { collectFootprints } from './lib/city.ts';
 import { loadOsm } from './lib/mapdata.ts';
 import { parsePath } from './lib/storefrontart.ts';
-import { loadZones, matchOverrides, type SignRecord, type Zone } from './lib/storefrontkit.ts';
-import { collectBusinesses, frontageHosts, matchFrontages, namedStreets, streetKey, type Business } from './lib/storefronts.ts';
+import { loadZones, looksOf, matchOverrides, type SignRecord, type Zone } from './lib/storefrontkit.ts';
+import type { Look } from './lib/signlook.ts';
+import { builtUp, collectBusinesses, frontageHosts, matchFrontages, namedStreets, streetKey, type Business } from './lib/storefronts.ts';
 
 const arg = (name: string) => {
   const i = process.argv.indexOf(name);
@@ -43,6 +44,15 @@ const { frontages, unmatched, skipped } = matchFrontages(businesses, frontageHos
 const own = (b: Business, street: string) => !b.street || streetKey(b.street) === street;
 const pct = (a: number, b: number) => `${a}/${b} (${((a / Math.max(1, b)) * 100).toFixed(0)}%)`;
 const byKey = new Map(businesses.map((b) => [b.key, b]));
+const lookMap = looksOf(frontages, looks.records, undefined, builtUp([...outlines, ...parts]));
+/** What a shown sign was read from: the street photo, the business's branding, or derived (signlook.ts). */
+const basisOf = (zone: Zone, l: Look, s: SignRecord) => {
+  if (l.derived) return s.basis === 'brand' ? 'brand' : 'derived';
+  if (s.basis) return s.basis;
+  const src = zone.sources[s.src];
+  return s.art?.length || src?.mapillary || src?.image || /mapillary|wikimedia/.test(src?.url ?? '') ? 'photo' : 'brand';
+};
+const tally = (xs: string[]) => [...xs.reduce((m, x) => m.set(x, (m.get(x) ?? 0) + 1), new Map<string, number>())].sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k} ${n}`).join(', ');
 
 for (const zone of zones) {
   const inZone = (b: Business) => b.zone === zone.zone;
@@ -63,6 +73,12 @@ for (const zone of zones) {
     const recorded = here.filter((b) => zone.records[b.key]);
     console.log(`  block ${block.name}: ${pct(hit.length, here.length)} matched, ${recorded.length} with records, ` +
       `${recorded.filter((b) => zone.records[b.key].signs?.some((s) => s.art?.length)).length} traced`);
+    const shown = fronted.filter((f) => inBlock(f.business)).map((f) => lookMap.get(f)!);
+    const shownSigns = shown.flatMap((l) => l.signs.map((s) => ({ l, s })));
+    if (shownSigns.length) {
+      console.log(`    signs: ${tally(shownSigns.map(({ s }) => s.kind))}${shown.some((l) => l.awning?.valance) ? `, valance ${shown.filter((l) => l.awning?.valance).length}` : ''}; ` +
+        `read from: ${tally(shownSigns.map(({ l, s }) => basisOf(zone, l, s)))}`);
+    }
     for (const u of unmatched.filter((v) => inBlock(v.business))) console.log(`    miss: ${u.business.name} (${u.business.key}): ${u.reason}`);
   }
   const reasons = new Map<string, number>();
@@ -81,6 +97,31 @@ for (const zone of zones) {
   }
 }
 for (const p of looks.problems) console.log(`record problem: ${p}`);
+
+// Sign looks, city-wide: how many distinct signs a passer-by sees (type, type style, board, ink,
+// lighting, case), now and with the old rule (every business without recorded signs on one plain board).
+const signature = (l: Look) => l.signs.map((s) => {
+  const line = s.lines?.[0];
+  return `${s.kind}|${line?.style ?? 'art'}|${s.board ?? ''}|${line?.colour ?? ''}|${s.lit ? 'lit' : ''}${line?.neon || s.kind === 'neon' ? 'neon' : ''}|${line && line.text === line.text.toUpperCase() ? 'caps' : ''}`;
+}).join('+') + (l.awning?.valance ? `+valance|${l.awning.colour}` : '');
+const now = new Set([...lookMap.values()].map(signature));
+const before = new Set([...lookMap.values()].map((l) => (l.derived ? 'fallback board' : signature(l))));
+const derivedCount = [...lookMap.values()].filter((l) => l.derived).length;
+// Neighbours on one wall showing the same template (sign type, type style, board).
+const walls = new Map<object, typeof frontages>();
+for (const f of frontages) walls.set(f.run, [...(walls.get(f.run) ?? []), f]);
+let sameNow = 0;
+let sameBefore = 0;
+for (const list of walls.values()) {
+  list.sort((a, b) => a.t0 - b.t0);
+  for (let i = 1; i < list.length; i++) {
+    const [a, b] = [lookMap.get(list[i - 1])!, lookMap.get(list[i])!];
+    if (a.template === b.template) sameNow++;
+    if ((a.derived ? 'fallback' : a.template) === (b.derived ? 'fallback' : b.template)) sameBefore++;
+  }
+}
+console.log(`sign looks city-wide: ${now.size} distinct over ${lookMap.size} frontages (${derivedCount} derived from category and branding), ` +
+  `${sameNow} neighbours sharing a template; with every unrecorded business on the one plain board: ${before.size} distinct, ${sameBefore} neighbours alike`);
 
 const out = arg('--json');
 if (out) {

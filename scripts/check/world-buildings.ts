@@ -188,10 +188,12 @@ export function checkBuildings(world: World, letterEdit?: LetterEdit): Finding[]
       // The middle of the line, a little up the letters.
       const right = l.width * l.em / 2;
       const mx = l.x + l.fz * right, mz = l.z - l.fx * right, my = l.y + l.em * 0.3;
-      const covered = (d: number) => surfaces.above(mx + l.fx * d, mz + l.fz * d, my) < my + 60;
+      const above = (d: number) => surfaces.above(mx + l.fx * d, mz + l.fz * d, my);
       // Built over in front, past an awning's depth (its own shop's awning or a canopy strip covers
-      // the first metre or two), and open behind.
-      if (covered(1) && covered(AWNING_DEPTH) && !covered(-1)) found.push({ section: 'buildings', kind: 'letters-mirrored', severity: 'major', name, x: mx, y: my, z: mz, value: 1, unit: '', detail: 'faces into the building it is on' });
+      // the first metre or two; a neighbour's awning in a recessed corner reaches further), and open
+      // sky behind. A tower's roof 136 m up is still its building: behind counts as open only with
+      // nothing at all above, or a plaque on a tower wall beside a neighbour's awning reads as mirrored.
+      if (above(1) < my + 60 && above(AWNING_DEPTH) < my + 60 && above(-1) === Infinity) found.push({ section: 'buildings', kind: 'letters-mirrored', severity: 'major', name, x: mx, y: my, z: mz, value: 1, unit: '', detail: 'faces into the building it is on' });
       let street = false;
       for (const hit of facing.near(mx + l.fx * FACING_REACH / 2, mz + l.fz * FACING_REACH / 2, () => PROBE_REACH)) {
         const p = hit.line.pts;

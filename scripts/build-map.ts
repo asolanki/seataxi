@@ -56,7 +56,7 @@ import { buildVectorChunks, type VectorField, type VectorMapInput } from './lib/
 import { buildSignAtlas, type SignAtlas } from './lib/signatlas.ts';
 import { buildGlyphAtlas } from './lib/glyphatlas.ts';
 import { drawStorefronts, loadZones, lookCredit, matchOverrides, packRuns, pageArt, wallColoursOf, type ArtPage, type LetterRun } from './lib/storefrontkit.ts';
-import { collectBusinesses, frontageHosts, matchFrontages, namedStreets, packNamedStreets } from './lib/storefronts.ts';
+import { builtUp, collectBusinesses, frontageHosts, matchFrontages, namedStreets, packNamedStreets } from './lib/storefronts.ts';
 import { placeSitters } from './lib/sitters.ts';
 import { buildStadiums, onStadiumSite, type StadiumBuild } from './lib/stadiums.ts';
 import { meshEncoderReady, packMeshLayer, type SectionSink } from './lib/meshpack.ts';
@@ -1028,7 +1028,7 @@ async function main() {
     new Set(fronts.frontages.map((f) => f.run.host)), wallColoursOf(fronts.frontages, looks.records),
   );
   const glyphAtlas = buildGlyphAtlas();
-  const kit = drawStorefronts(buildings.mesh, fronts.frontages, looks.records, glyphAtlas, terrain, buildings.hosts, buildings.grounds);
+  const kit = drawStorefronts(buildings.mesh, fronts.frontages, looks.records, glyphAtlas, terrain, buildings.hosts, buildings.grounds, builtUp([...outlines, ...parts]));
   // Lettering rides in the tile holding the middle of its line; traced fields in their tile's art page.
   const artPages = pageArt(buildings.mesh, kit.layers, kit.artVerts, tileKey);
   const tileRuns = new Map<string, LetterRun[]>();

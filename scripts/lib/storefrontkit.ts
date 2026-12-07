@@ -5,10 +5,12 @@
  *
  * Parts: a ground-floor surround in the shop's paint, shop glazing with its frame, transom and
  * door (Facade.ShopGlass, drawn by the facade shader, lit from inside at night), a bulkhead, signs
- * (fascia board, lightbox, channel letters, window lettering, projecting blade), awnings (fixed or
- * retractable, plain or striped, valance lettering), and extras (string lights and neon tubes as
- * Facade.Neon, mural bands). A business without a record still gets its own name on its own
- * frontage: a dark fascia board in sans lettering, on the right wall.
+ * (painted fascia board with gooseneck lamps, lightbox cabinet with its rim, channel letters with
+ * their returns and raceway, lettering painted on the wall, neon on the wall or in the window,
+ * window vinyl, projecting blade on its bracket), awnings (fixed or retractable, plain or striped,
+ * valance lettering), and extras (string lights and neon tubes as Facade.Neon, mural bands). A
+ * business whose record carries no signs gets a sign derived from its category and branding
+ * (signlook.ts), varied so neighbours never share a template.
  *
  * Lettering is glyph runs over the constant SDF glyph atlas (glyphatlas.ts): each line rides in its
  * tile as a baseline, a size, colours and a glyph index and advance per letter, and the runtime
@@ -20,19 +22,24 @@
 import * as THREE from 'three';
 import { readdirSync, readFileSync } from 'node:fs';
 import { Facade } from './city.ts';
-import { foldText, LETTER_STYLES, packFields, type GlyphAtlas, type LetterStyle } from './glyphatlas.ts';
+import { ADVANCE_UNITS, foldText, LETTER_STYLES, packFields, type GlyphAtlas, type LetterStyle } from './glyphatlas.ts';
 import { MeshData, sampleGrid } from './mapdata.ts';
 import { artLayers, artSize, parsePath, type ArtLayer, type ArtPiece } from './storefrontart.ts';
+import { deriveLook, templateOf, type Look, type LookInput } from './signlook.ts';
 import type { FacadeGround } from './facades.ts';
 import type { Frontage, FrontageOverride, ZoneBlock, ZoneBox } from './storefronts.ts';
 
 // ---------- the record ----------
-export type SignKind = 'fascia' | 'box' | 'channel' | 'window' | 'blade' | 'marquee';
-const SIGN_KINDS: SignKind[] = ['fascia', 'box', 'channel', 'window', 'blade', 'marquee'];
+export type SignKind = 'fascia' | 'box' | 'channel' | 'window' | 'blade' | 'marquee' | 'wall' | 'neon';
+const SIGN_KINDS: SignKind[] = ['fascia', 'box', 'channel', 'window', 'blade', 'marquee', 'wall', 'neon'];
 
 /** Every observed field names its source (a `sources` id of its zone) and the date the source shows. */
 export interface Sourced { src: string; date: string }
-export interface LetterLine { text: string; style: LetterStyle; colour: string; /** Letter (cap) height, m. */ size?: number; /** Ink glows at night (neon tubes). */ neon?: boolean }
+export interface LetterLine {
+  text: string; style: LetterStyle; colour: string; /** Letter (cap) height, m. */ size?: number; /** Ink glows at night (neon tubes). */ neon?: boolean;
+  /** Letter spacing added after each letter, em (a tracked-out capital sign). */
+  tracking?: number;
+}
 export interface SignRecord extends Sourced {
   kind: SignKind;
   /** Lettering in a type class; may be left out when `art` carries the sign. */
@@ -50,6 +57,18 @@ export interface SignRecord extends Sourced {
   y?: number;
   /** Neon tube outline round the board. */
   tube?: string;
+  /** Channel letters: how far the letters stand off the wall (their returns), m; default 0.08. */
+  depth?: number;
+  /** Channel letters: the raceway box they are mounted on, its colour. */
+  raceway?: string;
+  /** Lightbox: the cabinet's rim colour. */
+  frame?: string;
+  /** Gooseneck lamps over a painted board, the colour they glow after dark. */
+  lamps?: string;
+  /** Neon: hung inside the shop window rather than on the wall over it. */
+  mount?: 'window';
+  /** What the sign was read from: the street photo, or (sign unreadable or blocked) the business's own branding. */
+  basis?: 'photo' | 'brand';
   /** The sign itself, traced: vector pieces in metres on its face, y down from the face's top-left (storefrontart.ts). */
   art?: ArtPiece[];
   /** Where the art came from: the business's own vector logo ('logo') or a trace of a photo ('photo'). */
@@ -165,6 +184,10 @@ export function loadZones(): Looks {
         if (!s.lines?.length && !s.art?.length) problems.push(`${where}: sign ${i} has neither lines nor art`);
         colour(`sign ${i} board`, s.board);
         colour(`sign ${i} tube`, s.tube);
+        colour(`sign ${i} raceway`, s.raceway);
+        colour(`sign ${i} frame`, s.frame);
+        colour(`sign ${i} lamps`, s.lamps);
+        if (s.basis !== undefined && s.basis !== 'photo' && s.basis !== 'brand') problems.push(`${where}: sign ${i} basis ${s.basis}`);
         s.lines?.forEach((l) => line(`sign ${i}`, l));
         if (s.art?.length) {
           if (s.artSource !== 'logo' && s.artSource !== 'photo') problems.push(`${where}: sign ${i} art needs artSource 'logo' or 'photo'`);
@@ -440,14 +463,42 @@ class Kit {
     this.quads += 5;
   }
 
+  /**
+   * A strut in the plane square to the wall at `t`: from (o0, y0) to (o1, y1) (out from the wall,
+   * up), `w` m square in section. Blade brackets' arms and braces, gooseneck lamp arms.
+   */
+  bar(f: Frame, t: number, o0: number, y0: number, o1: number, y1: number, w: number, colour: THREE.Color, kind = Facade.Plain + 16) {
+    const m = this.mesh;
+    const len = Math.hypot(o1 - o0, y1 - y0) || 1;
+    // Across the strut in its plane (perpendicular to it), and along the wall.
+    const ao = (-(y1 - y0) / len) * (w / 2);
+    const ay = ((o1 - o0) / len) * (w / 2);
+    const v = (dt: number, o: number, y: number) => { const [x, , z] = this.p(f, t + dt, o, 0); return m.vert(x, y, z, colour, 0, 0, 0, kind); };
+    const h = w / 2;
+    const ring = (o: number, y: number) => [v(-h, o - ao, y - ay), v(h, o - ao, y - ay), v(h, o + ao, y + ay), v(-h, o + ao, y + ay)];
+    const a = ring(o0, y0);
+    const b = ring(o1, y1);
+    for (let k = 0; k < 4; k++) m.quad(a[k], b[k], b[(k + 1) % 4], a[(k + 1) % 4]);
+    this.quads += 4;
+  }
+
+  /** A line laid out: glyphs, advances (1/ADVANCE_UNITS em, tracking added) and width in em. */
+  private layout(l: { style: LetterStyle; text: string; tracking?: number }) {
+    const run = this.glyphs.layout(l.style, l.text);
+    if (!l.tracking) return run;
+    const extra = Math.round(l.tracking * ADVANCE_UNITS);
+    const advances = run.advances.map((a, i) => (i + 1 < run.advances.length ? a + extra : a));
+    return { ...run, advances, width: advances.reduce((s, a) => s + a, 0) / ADVANCE_UNITS };
+  }
+
   /** Width (m) a line takes at cap height `size`. */
-  lineWidth(l: { style: LetterStyle; text: string }, size: number): number {
-    return this.glyphs.layout(l.style, l.text).width * (size / this.glyphs.cap(l.style));
+  lineWidth(l: { style: LetterStyle; text: string; tracking?: number }, size: number): number {
+    return this.layout(l).width * (size / this.glyphs.cap(l.style));
   }
 
   /** One lettered line centred at (cx, cy, cz), facing (fx, fz): a run of glyphs for its tile. */
   line(l: LetterLine, size: number, cx: number, cy: number, cz: number, fx: number, fz: number, flags: number) {
-    const run = this.glyphs.layout(l.style, l.text);
+    const run = this.layout(l);
     const em = size / this.glyphs.cap(l.style);
     const half = (run.width * em) / 2;
     // Text runs to the right as seen by someone facing it: right = (fz, -fx).
@@ -536,11 +587,94 @@ function fitLines(kit: Kit, lines: LetterLine[], maxWidth: number, fallbackSize:
   if (!lines.length) return [];
   let sizes = lines.map((l) => l.size ?? fallbackSize);
   const main = Math.max(...sizes);
-  if (main < floor) sizes = sizes.map((s) => (s * floor) / main);
+  // A size read from the photo is the sign's real size: only unsized lettering is raised to the floor.
+  if (main < floor && lines.every((l) => l.size === undefined)) sizes = sizes.map((s) => (s * floor) / main);
   const widest = Math.max(...lines.map((l, i) => kit.lineWidth(l, sizes[i])));
   const k = widest > maxWidth ? maxWidth / widest : 1;
   const fitted = sizes.map((s) => s * k);
   return Math.max(...fitted) >= MIN_LEGIBLE_CAP ? fitted : null;
+}
+
+/** A derived blade's least distance from any other blade, m. */
+const BLADE_GAP = 2.4;
+
+/** A host's sign band over its glass, m: its recorded facade's, else the kit's default. */
+const bandOf = (ground?: FacadeGround) => (ground ? ground.band - ground.head : 1.2);
+
+/**
+ * Every frontage's look: its record's signs (and awning), or, with no recorded signs, one derived
+ * from its category and known branding (signlook.ts). Walking each wall left to right, a derived
+ * look is re-rolled while it repeats its left neighbour's template or a recorded right neighbour's.
+ */
+export function looksOf(
+  frontages: Frontage[],
+  records: Record<string, StorefrontRecord>,
+  grounds: Map<number, FacadeGround> = new Map(),
+  /** Whether a point is inside a building (storefronts.ts builtUp): derived blades keep clear of them. */
+  built?: (x: number, z: number) => boolean,
+): Map<Frontage, Look> {
+  const out = new Map<Frontage, Look>();
+  const walls = new Map<string, Frontage[]>();
+  for (const fr of frontages) {
+    const k = `${fr.run.host}|${fr.run.ax}|${fr.run.az}|${fr.run.dx}`;
+    const list = walls.get(k);
+    if (list) list.push(fr);
+    else walls.set(k, [fr]);
+  }
+  const recordedLook = (r: StorefrontRecord | undefined): Look | null => {
+    if (r?.signs) return { signs: r.signs, derived: false, template: templateOf(r.signs, r.awning) };
+    if (r?.awning?.valance && r.awning.type !== 'none') return { signs: [], derived: false, template: templateOf([], r.awning) };
+    return null;
+  };
+  // Where blades hang (a point 0.9 m out from the wall), recorded ones first: a derived blade keeps
+  // BLADE_GAP from every other, or the two would touch and each would face into the other.
+  const bladeAt = (fr: Frontage, m: number): [number, number] => {
+    const t = fr.t0 + m;
+    return [fr.run.ax + fr.run.dx * t - fr.run.dz * 0.9, fr.run.az + fr.run.dz * t + fr.run.dx * 0.9];
+  };
+  const blades: [number, number][] = [];
+  for (const fr of frontages) {
+    for (const s of records[fr.business.key]?.signs ?? []) if (s.kind === 'blade') blades.push(bladeAt(fr, (fr.t1 - fr.t0) * (s.at ?? 0.5)));
+  }
+  for (const list of walls.values()) {
+    list.sort((a, b) => a.t0 - b.t0);
+    list.forEach((fr, i) => {
+      const r = records[fr.business.key];
+      const own = recordedLook(r);
+      if (own) { out.set(fr, own); return; }
+      const ground = grounds.get(fr.run.host);
+      const share = fr.t1 - fr.t0;
+      const input: LookInput = {
+        key: fr.business.key, name: fr.business.name, kind: fr.business.kind, record: r, share,
+        door: THREE.MathUtils.clamp((fr.door - fr.t0) / Math.max(share, 0.1), 0.1, 0.9), band: bandOf(ground),
+        secondary: fr.secondary, facadeAwnings: !!ground?.awnings,
+        bladeRoom: (m) => {
+          // Not by either end of the wall run, where its wall turns (a corner, a chamfer, a jog out)...
+          if (fr.t0 + m < BLADE_GAP || fr.run.length - fr.t0 - m < BLADE_GAP) return false;
+          const [x, z] = bladeAt(fr, m);
+          if (blades.some(([bx, bz]) => Math.abs(bx - x) < BLADE_GAP && Math.abs(bz - z) < BLADE_GAP && Math.hypot(bx - x, bz - z) < BLADE_GAP)) return false;
+          // ...clear of every other blade and every other shop's front (its awning or sign would sit beside the face)...
+          for (const o of frontages) {
+            if (o === fr) continue;
+            const ox = o.run.ax + o.run.dx * o.t0, oz = o.run.az + o.run.dz * o.t0;
+            const len = o.t1 - o.t0;
+            if (Math.abs(ox - x) > len + 3 || Math.abs(oz - z) > len + 3) continue;
+            const t = THREE.MathUtils.clamp((x - ox) * o.run.dx + (z - oz) * o.run.dz, 0, len);
+            if (Math.hypot(ox + o.run.dx * t - x, oz + o.run.dz * t - z) < BLADE_GAP) return false;
+          }
+          // ...and of every building beside its faces, about its middle out from the wall.
+          return !built || [-1.6, -1, 1, 1.6].every((d) => !built(x + fr.run.dx * d, z + fr.run.dz * d));
+        },
+      };
+      const left = i > 0 ? out.get(list[i - 1])?.template : undefined;
+      const right = i + 1 < list.length ? recordedLook(records[list[i + 1].business.key])?.template : undefined;
+      let look = deriveLook(input, signName(fr.business.name));
+      for (let attempt = 1; attempt < 8 && (look.template === left || look.template === right); attempt++) look = deriveLook(input, signName(fr.business.name), attempt);
+      for (const s of look.signs) if (s.kind === 'blade') blades.push(bladeAt(fr, share * (s.at ?? 0.5)));
+      out.set(fr, look);
+    });
+  }
+  return out;
 }
 
 export interface Drawn {
@@ -567,8 +701,10 @@ export function drawStorefronts(
   terrain: Float32Array,
   hosts: Map<number, HostInfo>,
   grounds: Map<number, FacadeGround> = new Map(),
+  built?: (x: number, z: number) => boolean,
 ): Drawn {
   const kit = new Kit(mesh, glyphs);
+  const looks = looksOf(frontages, records, grounds, built);
   let drawn = 0;
   let recorded = 0;
   let traced = 0;
@@ -590,7 +726,7 @@ export function drawStorefronts(
       if (host.top - g < 3) continue;
       const f: Frame = { ax: run.ax, az: run.az, dx: run.dx, dz: run.dz, nx, nz, g, t0: fr.t0, t1: fr.t1 };
       const r = records[fr.business.key];
-      drawFrontage(kit, f, fr, r, host.top - g, grounds.get(fr.run.host));
+      drawFrontage(kit, f, fr, r, looks.get(fr)!, host.top - g, grounds.get(fr.run.host));
       drawn++;
       if (r) recorded++;
       if (r?.signs?.some((s) => s.art?.length)) traced++;
@@ -604,7 +740,7 @@ export function drawStorefronts(
   return { drawn, recorded, traced, quads: kit.quads, runs: kit.runs, layers: kit.layers, artVerts: kit.artVerts };
 }
 
-function drawFrontage(kit: Kit, f: Frame, fr: Frontage, r: StorefrontRecord | undefined, wallHeight: number, ground?: FacadeGround) {
+function drawFrontage(kit: Kit, f: Frame, fr: Frontage, r: StorefrontRecord | undefined, look: Look, wallHeight: number, ground?: FacadeGround) {
   const share = f.t1 - f.t0;
   const at = (x: number) => f.t0 + share * x;
   const sf = ground ? undefined : r?.storefront;
@@ -612,8 +748,8 @@ function drawFrontage(kit: Kit, f: Frame, fr: Frontage, r: StorefrontRecord | un
   const g = f.g;
   if (fr.secondary) {
     // A basement or upstairs door: a plaque beside it.
-    const lines = r?.signs?.[0]?.lines ?? [{ text: signName(fr.business.name), style: 'sans' as const, colour: FALLBACK_INK }];
-    const board = r?.signs?.[0]?.board ?? FALLBACK_BOARD;
+    const lines = look.signs[0]?.lines ?? [{ text: signName(fr.business.name), style: 'sans' as const, colour: FALLBACK_INK }];
+    const board = look.signs[0]?.board ?? FALLBACK_BOARD;
     const sizes = fitLines(kit, lines, Math.max(0.6, share - 0.3), 0.13);
     if (!sizes) return;
     const h = sizes.reduce((s, x) => s + x * 1.6, 0.16);
@@ -632,7 +768,7 @@ function drawFrontage(kit: Kit, f: Frame, fr: Frontage, r: StorefrontRecord | un
   // Shopfront: surround, bulkhead, glass.
   if (sf) {
     // The surround runs up through the sign band, and behind any lettering painted on it.
-    const lettered = (r?.signs ?? []).filter((s) => s.kind === 'channel').map((s) => (s.y ?? head + 0.12) + (s.height ?? (s.lines ?? []).reduce((a, l) => a + (l.size ?? 0.34) * 1.55, 0)) + 0.25);
+    const lettered = look.signs.filter((s) => s.kind === 'channel' || s.kind === 'wall').map((s) => (s.y ?? head + 0.12) + (s.height ?? (s.lines ?? []).reduce((a, l) => a + (l.size ?? 0.34) * 1.55, 0)) + 0.25);
     const top = Math.min(Math.max(head + 1.2, ...lettered), wallHeight - 0.3);
     if (sf.surround) kit.panel(f, f.t0 + 0.05, f.t1 - 0.05, g - 0.3, g + top, WALL_LIFT, colourOf(sf.surround), Facade.Plain + 16);
     const glassW = Math.max(1.2, share * Math.min(1, sf.glazing) - 0.3);
@@ -649,18 +785,13 @@ function drawFrontage(kit: Kit, f: Frame, fr: Frontage, r: StorefrontRecord | un
   }
 
   // Signs: the record's (an empty list: the door carries no sign, like the Pink Door's, or its sign is
-  // built by hand, like a theatre's marquee), or (unless its awning carries the name) the name on a
-  // dark fascia board. On a recorded facade a wall sign's letters fill about half its sign band, as
-  // Broadway's shop signs do, so they read from the far kerb.
+  // built by hand, like a theatre's marquee), or derived (looksOf). On a recorded facade an unsized
+  // wall sign's letters fill about half its sign band, as Broadway's shop signs do.
   const cap = ground ? THREE.MathUtils.clamp((ground.band - ground.head) * 0.45, MIN_CAP, 0.6) : MIN_CAP;
-  const signs: SignRecord[] = r?.signs
-    ? r.signs
-    : r?.awning?.valance && r.awning.type !== 'none'
-      ? []
-      : [{ kind: 'fascia', lines: [{ text: signName(fr.business.name), style: 'sans', colour: FALLBACK_INK, size: Math.max(0.36, cap) }], board: FALLBACK_BOARD, src: 'osm', date: '' }];
-  for (const s of signs) drawSign(kit, f, s, at(s.at ?? 0.5), head, wallHeight, share, cap);
+  for (const s of look.signs) drawSign(kit, f, s, at(s.at ?? 0.5), head, wallHeight, share, cap);
 
-  if (r?.awning && r.awning.type !== 'none' && !ground?.awnings) drawAwning(kit, f, r.awning, at(r.awning.from ?? 0.04), at(r.awning.to ?? 0.96), head);
+  const awning = r?.awning ?? look.awning;
+  if (awning && awning.type !== 'none' && !ground?.awnings) drawAwning(kit, f, awning, at(awning.from ?? 0.04), at(awning.to ?? 0.96), head);
   for (const e of r?.extras ?? []) {
     const t0 = at(e.from ?? 0.05);
     const t1 = at(e.to ?? 0.95);
@@ -700,7 +831,11 @@ function drawSign(kit: Kit, f: Frame, s: SignRecord, t: number, head: number, wa
     const o1 = o0 + width;
     // The board in the wall's own frame: its faces look along ±d.
     if (s.board || !art) kit.box(f, t - 0.06, t + 0.06, y0, y0 + height, o0, o1, colourOf(s.board ?? FALLBACK_BOARD), undefined, { flags, ends: true });
-    kit.box(f, t - 0.025, t + 0.025, y0 + height - 0.1, y0 + height - 0.05, 0.02, o0, colourOf('#2b2b2b'));
+    // The bracket: an arm along the board's top from the wall, and a knee brace from the wall above to it.
+    const iron = colourOf('#2b2b2b');
+    const top = y0 + height;
+    kit.box(f, t - 0.025, t + 0.025, top, top + 0.05, 0.02, o1 + 0.08, iron);
+    kit.bar(f, t, 0.02, top + 0.4, (o0 + o1) / 2, top + 0.04, 0.035, iron);
     const oc = (o0 + o1) / 2;
     for (const side of [1, -1]) {
       const fx = f.dx * side;
@@ -728,29 +863,67 @@ function drawSign(kit: Kit, f: Frame, s: SignRecord, t: number, head: number, wa
     }
     return;
   }
-  // Signs flat on the wall.
-  const window = s.kind === 'window';
-  const flat = s.kind === 'channel' || window;
+  // Signs flat on the wall: boards and cabinets; letters built out from it (channel), painted on it
+  // (wall) or neon on it; vinyl on the glass and neon hung behind it (window).
+  const window = s.kind === 'window' || (s.kind === 'neon' && s.mount === 'window');
+  const boardless = s.kind === 'channel' || s.kind === 'wall' || s.kind === 'neon' || s.kind === 'window';
   const maxW = Math.min(s.width ?? share - 0.4, share - 0.2);
-  const sizes = fitLines(kit, signLines, maxW - (flat ? 0 : 0.3), window ? 0.18 : 0.34, window ? 0 : minCap) ?? [];
+  const sizes = fitLines(kit, signLines, maxW - (boardless ? 0 : 0.3), window ? 0.18 : 0.34, window ? 0 : minCap) ?? [];
   const lines = sizes.length ? signLines : [];
   if (!lines.length && !art) return;
   const textH = sizes.reduce((a, x) => a + x * 1.55, 0);
-  const width = s.width ?? (art ? artW : Math.min(share - 0.2, Math.max(...lines.map((l, i) => kit.lineWidth(l, sizes[i]))) + (flat ? 0 : 0.4)));
-  const height = s.height ?? (art ? artH : textH + (flat ? 0 : 0.25));
+  const width = s.width ?? (art ? artW : Math.min(share - 0.2, Math.max(...lines.map((l, i) => kit.lineWidth(l, sizes[i]))) + (boardless ? 0 : 0.4)));
+  const height = s.height ?? (art ? artH : textH + (boardless ? 0 : 0.25));
   // A sign may stand up past a low building's parapet, as Big Mario's box does.
   const y0 = g + Math.min(s.y ?? (window ? head - height - 0.3 : head + 0.12), wallHeight + 0.8 - height);
   const half = width / 2;
   const tc = THREE.MathUtils.clamp(t, f.t0 + half + 0.05, f.t1 - half - 0.05);
   let face = 0.1;
-  if (!flat) {
+  let returns = false;
+  if (!boardless) {
     const depth = s.kind === 'box' || s.kind === 'marquee' ? 0.25 : 0.08;
     kit.box(f, tc - half, tc + half, y0, y0 + height, WALL_LIFT, WALL_LIFT + depth, colourOf(s.board ?? FALLBACK_BOARD), undefined, { flags, ends: false });
     face = WALL_LIFT + depth + 0.03;
-  } else if (window) {
-    face = 0.12;
-    // A painted window panel behind the lettering (a disc, a backing card), when the record sizes one.
-    if (s.board && (s.width || art)) kit.panel(f, tc - half, tc + half, y0, y0 + height, face - 0.015, colourOf(s.board), Facade.Lettering + 16 * (flags | BOARD_FACE));
+    if (s.frame) {
+      // A cabinet's rim round its face.
+      const rim = colourOf(s.frame);
+      const e = 0.05;
+      const o = face - 0.025;
+      kit.panel(f, tc - half, tc + half, y0 + height - e, y0 + height, o, rim, Facade.Plain + 16);
+      kit.panel(f, tc - half, tc + half, y0, y0 + e, o, rim, Facade.Plain + 16);
+      kit.panel(f, tc - half, tc - half + e, y0 + e, y0 + height - e, o, rim, Facade.Plain + 16);
+      kit.panel(f, tc + half - e, tc + half, y0 + e, y0 + height - e, o, rim, Facade.Plain + 16);
+    }
+    if (s.lamps && y0 + height + 0.5 < g + wallHeight) {
+      // Gooseneck lamps over a painted board: an arm out from the wall and its lamp head, lit after dark.
+      const iron = colourOf('#24272a');
+      const glow = colourOf(s.lamps);
+      const n = Math.max(2, Math.round(width / 1.6));
+      const ly = y0 + height + 0.32;
+      for (let i = 0; i < n; i++) {
+        const lt = tc - half + (width * (i + 0.5)) / n;
+        kit.bar(f, lt, WALL_LIFT, ly - 0.2, 0.52, ly + 0.08, 0.03, iron);
+        kit.box(f, lt - 0.08, lt + 0.08, ly, ly + 0.1, 0.44, 0.64, glow, Facade.Neon);
+      }
+    }
+  } else if (window || s.kind === 'neon') {
+    face = window ? 0.12 : 0.1;
+    // A painted window panel or a neon's backing behind the lettering, when the record sizes one.
+    if (s.board && (s.width || art || s.kind === 'neon')) kit.panel(f, tc - half, tc + half, y0, y0 + height, face - 0.015, colourOf(s.board), Facade.Lettering + 16 * (flags | BOARD_FACE));
+  } else if (s.kind === 'wall') {
+    face = WALL_LIFT + 0.012;
+  } else {
+    // Channel letters: their faces `depth` off the wall (or the raceway they are mounted on), their
+    // returns behind them in a darker shade of the face, so the letters show their depth obliquely.
+    let base = WALL_LIFT;
+    if (s.raceway) {
+      const mid = y0 + height / 2;
+      kit.box(f, tc - half - 0.05, tc + half + 0.05, mid - 0.11, mid + 0.11, WALL_LIFT, WALL_LIFT + 0.08, colourOf(s.raceway));
+      base += 0.08;
+    }
+    const depth = s.depth ?? 0.08;
+    face = base + depth;
+    returns = true;
   }
   const cx = f.ax + f.dx * tc + f.nx * face;
   const cz = f.az + f.dz * tc + f.nz * face;
@@ -761,7 +934,12 @@ function drawSign(kit: Kit, f: Frame, s: SignRecord, t: number, head: number, wa
   let y = y0 + height / 2 + textH / 2;
   lines.forEach((l, i) => {
     y -= sizes[i] * 0.775;
-    kit.line(l, sizes[i], cx, y, cz, f.nx, f.nz, flags);
+    kit.line(s.kind === 'neon' ? { ...l, neon: true } : l, sizes[i], cx, y, cz, f.nx, f.nz, flags);
+    // Returns show on letters big enough to read their depth: one run of the letters at the wall.
+    if (returns && sizes[i] >= 0.2) {
+      const back = (s.depth ?? 0.08) - 0.004;
+      kit.line({ ...l, neon: false, colour: `#${colourOf(l.colour).multiplyScalar(0.4).getHexString()}` }, sizes[i], cx - f.nx * back, y, cz - f.nz * back, f.nx, f.nz, 0);
+    }
     y -= sizes[i] * 0.775;
   });
   if (s.tube) {
