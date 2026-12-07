@@ -75,6 +75,7 @@ import { type Crop, packOverview, writeDistricts } from './lib/mapindex.ts';
 import { cellOf, cellSpawn, CORE_TILES, inCoreTile, JOINED_HEIGHT_RANGE, METRO_X0, METRO_Z0, OPEN_EDGES, OWNER, owns, squareAt } from './lib/lattice.ts';
 import { STAMP_BYTES } from '../src/binview.ts';
 import { DISTRICT_SIZE, RESIDENT_RADIUS, STREAM_TILE } from '../src/streamconfig.ts';
+import { solvedStreets } from './lib/heights-roads.ts';
 import { seatRegionI90 } from './lib/i90cut.ts';
 import { bakeScenery, packScenery, type SceneryCell, type SceneryTileView } from './lib/scenery.ts';
 import { placeEncampments } from './lib/encampments.ts';
@@ -977,12 +978,19 @@ async function main() {
   console.log(`roadbeds: ${beds.roads} roads moved off their OSM line carry their DEM roadbed, ${beds.cells} cells resampled`);
   const lids = raiseLids(terrain, tubes, roads);
   console.log(`tunnels: ${lids.tubes.length} tubes (${lids.tubes.filter((t) => t.lid).length} lidded), ${lids.cells} lid cells, raised up to ${lids.maxRaise.toFixed(1)} m, ${lids.portals.length} mouths`);
-  const sunk = sinkCoveredFreeway(roads, terrain);
-  console.log(`covered freeway: ${sunk.chains} chains profiled from their open ends, ${sunk.cells} cells cut, up to ${sunk.maxCut.toFixed(1)} m @ ${sunk.at}`);
-  const coverSpans = spanCovers(roads, sunk.cut);
-  const grounded = groundBridges(roads, terrain);
+  // ROAD_SOLVER=1: every road's heights from one network solve (scripts/lib/heights-roads.ts),
+  // which also sets the covered freeway's grade and keeps every street span over it clear.
+  const solver = process.env.ROAD_SOLVER === '1';
+  let coverSpans: number;
+  if (solver) coverSpans = spanCovers(roads);
+  else {
+    const sunk = sinkCoveredFreeway(roads, terrain);
+    console.log(`covered freeway: ${sunk.chains} chains profiled from their open ends, ${sunk.cells} cells cut, up to ${sunk.maxCut.toFixed(1)} m @ ${sunk.at}`);
+    coverSpans = spanCovers(roads, sunk.cut);
+  }
+  const grounded = groundBridges(roads, terrain, solver);
   const rough = roadRoughness(roads, terrain);
-  const streetField = carveRoads(terrain, roads, lids.locked, lids.tubes);
+  const streetField = carveRoads(terrain, roads, lids.locked, lids.tubes, solver ? solvedStreets : undefined);
   console.log(`street surface roughness: natural ${rough} → carved ${roadRoughness(roads, terrain)}`);
   console.log(`roads: ${roads.length} ways (${roads.filter((r) => r.bridge).length} bridges, ${grounded} OSM bridges on the ground, ${coverSpans} street spans over covered freeway), ${parks.length} parks`);
   // A long-structure solve (CellPlan.solve) wants its structures' solved decks only.
