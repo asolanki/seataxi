@@ -161,7 +161,7 @@ export const CELL_GROUPS = {
 } satisfies Record<string, CellId[]>;
 
 /** What the map is built from: the core (AREA, with today's inputs) and these lattice squares. */
-export const MAP_AREAS: readonly ('core' | CellId)[] = ['core'];
+export const MAP_AREAS: readonly ('core' | CellId)[] = ['core', ...CELL_GROUPS.north];
 
 export const CACHE_DIR = new URL('../data/cache/', import.meta.url);
 /**
