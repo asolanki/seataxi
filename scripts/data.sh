@@ -5,7 +5,8 @@
 # extract, the 2 m metro DEM tiles that meet the squares of scripts/area.ts CELL_GROUPS and each
 # square's measured buildings, buildings/<id>.bin).
 #
-#   pnpm data:pull      download the snapshot in data/VERSION into data/cache
+#   pnpm data:pull      download the snapshot in data/VERSION into data/cache (the squares' asset,
+#                       219 MB, only when MAP_AREAS lists squares or with `pull areas`)
 #   pnpm data:publish   upload data/cache as a new snapshot and pin it in data/VERSION (commit that file)
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -17,8 +18,12 @@ case "${1:-}" in
     tag=$(cat data/VERSION)
     mkdir -p data/cache
     gh release download "$tag" --pattern "$ASSET" --output - | tar -xzf - -C data/cache
-    mkdir -p data/cache/areas
-    gh release download "$tag" --pattern "$AREAS_ASSET" --output - | tar -xzf - -C data/cache/areas
+    # The squares' inputs only when a build will read them: MAP_AREAS is anything but the core alone.
+    if [ "${2:-}" = areas ] || ! grep -qE "^export const MAP_AREAS[^=]*= \['core'\];" scripts/area.ts; then
+      mkdir -p data/cache/areas
+      gh release download "$tag" --pattern "$AREAS_ASSET" --output - | tar -xzf - -C data/cache/areas
+      echo "$tag" > data/cache/areas/VERSION
+    fi
     # What the cache now holds: pnpm map:build refuses a cache whose tag is not data/VERSION's.
     echo "$tag" > data/cache/VERSION
     echo "data/cache <- $tag"
