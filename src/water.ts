@@ -38,6 +38,8 @@ export interface Water {
   lake: THREE.Mesh | null;
   /** Animate, and keep the 2 m shoreline window around (x, z), the camera; call once per frame. */
   update(time: number, x: number, z: number): void;
+  /** The shore bytes (a joined map's squares, from areas.bin) were filled in: upload them, rewrite the 2 m window. */
+  overviewArrived(): void;
 }
 
 /** Rings of [x, z] meters, as the map build writes them into map.json. */
@@ -122,6 +124,10 @@ export function createWater(
         lakeMaterial.uniforms.time.value = time;
         lakeMaterial.uniforms.upgrade.value = LOOK.water;
       }
+    },
+    overviewArrived() {
+      overview.needsUpdate = true;
+      detail.refill();
     },
   };
 }
@@ -220,6 +226,11 @@ class ShoreWindow {
       this.jobs.length = 0;
       this.next = 0;
     }
+  }
+
+  /** Rewrite the whole window from the overview (and the resident crops over it). */
+  refill() {
+    this.queue(this.c0, this.r0, this.c0 + DETAIL, this.r0 + DETAIL, true);
   }
 
   /** Move the window over cell (c, r): cells both windows hold stay valid while the rest are written. */

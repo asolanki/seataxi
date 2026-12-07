@@ -322,6 +322,9 @@ export interface HeightSampler {
   waterAt(x: number, z: number): number;
 }
 
+/** Part of a raster in its own cells: first column and row, columns, rows. */
+export type Crop = [c0: number, r0: number, cols: number, rows: number];
+
 export interface StreamMapMeta {
   /** The full 2 m grid the core was built on (bounds plus height quantisation). */
   terrain: TerrainGrid & { y0: number; yScale: number };
@@ -332,6 +335,8 @@ export interface StreamMapMeta {
   tiles: { size: number; list: StreamTileMeta[] };
   /** Where each glyph sits in the storefront glyph atlas, for the tiles' lettering. */
   glyphs: GlyphAtlasMeta;
+  /** A joined map: the coarse grid's crop map.bin carries; the rest arrives later (`overviewArrived`). */
+  areas?: { crops: { coarse: Crop } };
 }
 
 
@@ -1276,6 +1281,10 @@ export class StreamWorld implements HeightSampler, TilePropsSource {
   /** Coarse chunk levels as strides of the coarse grid; far blocks use the coarsest. */
   private readonly coarseLods: [stride: number, distance: number][] = [];
   private readonly farStride: number;
+  /** A joined map's coarse cells map.bin carried, until areas.bin brings the rest (`overviewArrived`); null once all are in. */
+  private overviewCrop: Crop | null;
+  /** Far blocks built while some of their tiles still lacked coarse cells: rebuilt whole once they arrive. */
+  private readonly partialBlocks = new Set<number>();
   private readonly pending = new Map<string, number>();
   private readonly inflight = new Set<string>();
   private readonly ready: FetchedTile[] = [];
@@ -1350,6 +1359,7 @@ export class StreamWorld implements HeightSampler, TilePropsSource {
       if (!last || stride > last[0]) this.coarseLods.push([stride, distance]);
     }
     this.farStride = this.coarseLods[this.coarseLods.length - 1][0];
+    this.overviewCrop = map.areas?.crops.coarse ?? null;
     // Where each tile's crop lives, per detail column/row: the last column of a crop is shared
     // with the next tile and left to it (both carry the same heights there).
     this.colTile = new Int16Array(map.terrain.cols).fill(NO_TILE);
@@ -1501,13 +1511,19 @@ export class StreamWorld implements HeightSampler, TilePropsSource {
       const bi = Math.floor(key / 1024) - 512;
       const bj = (key % 1024) - 512;
       const chunks: { id: string; build: TerrainBuild }[] = [];
+      let partial = false;
       for (const meta of this.blockTiles(bi, bj)) {
         const [cc0, cr0, nc, nr] = this.coarseRange(meta.terrain!);
         if (nc < 2 || nr < 2) continue;
+        if (!this.overviewHas(cc0, cr0, nc, nr)) {
+          partial = true;
+          continue;
+        }
         const build = new TerrainBuild(this.map.coarse, cc0, cr0, nc, nr, this.coarseHeights, 0, 1, this.groundGrid, [[1, 0]], true, this.farStride);
         while (build.step()) { /* a far chunk is ~100 vertices */ }
         chunks.push({ id: meta.id, build });
       }
+      if (partial) this.partialBlocks.add(key);
       if (!chunks.length) return false;
       const block = new CoarseBlock(chunks, this.fallback, (id) => this.parts.has(id));
       this.blocks.set(key, block);
@@ -1561,11 +1577,31 @@ export class StreamWorld implements HeightSampler, TilePropsSource {
     return [cc0, cr0, cc1 - cc0 + 1, cr1 - cr0 + 1];
   }
 
-  /** A tile's own coarse chunk: small enough to build in a single frame-sized step. */
+  /** Are a coarse cell range's heights in (map.bin's crop, or everything once areas.bin is)? */
+  private overviewHas(cc0: number, cr0: number, nc: number, nr: number): boolean {
+    const crop = this.overviewCrop;
+    return !crop || (cc0 >= crop[0] && cr0 >= crop[1] && cc0 + nc <= crop[0] + crop[2] && cr0 + nr <= crop[1] + crop[3]);
+  }
+
+  /** A joined map's areas.bin filled the coarse grid: the squares' tiles get coarse chunks, partial far blocks are rebuilt whole. */
+  overviewArrived() {
+    this.overviewCrop = null;
+    for (const key of this.partialBlocks) {
+      const block = this.blocks.get(key);
+      if (!block) continue;
+      this.scene.remove(block.mesh);
+      block.dispose();
+      this.blocks.delete(key);
+    }
+    this.partialBlocks.clear();
+    this.coverageDirty = true;
+  }
+
+  /** A tile's own coarse chunk: small enough to build in a single frame-sized step; null while its coarse cells are not in. */
   private coarsePart(meta: StreamTileMeta): TerrainPart | null {
     if (!meta.terrain) return null;
     const [cc0, cr0, nc, nr] = this.coarseRange(meta.terrain);
-    if (nc < 2 || nr < 2) return null;
+    if (nc < 2 || nr < 2 || !this.overviewHas(cc0, cr0, nc, nr)) return null;
     const build = new TerrainBuild(this.map.coarse, cc0, cr0, nc, nr, this.coarseHeights, 0, 1, this.groundGrid, this.coarseLods, true);
     while (build.step());
     return { lod: build.lod(this.dressed.get(meta.id)?.material ?? this.fallback, this.terrainLodScale), detail: false, bytes: build.bytes };
