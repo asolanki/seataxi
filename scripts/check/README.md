@@ -14,7 +14,10 @@ the run's baseline to main, so counts only go down and PRs don't conflict over t
 run didn't measure (the lidar check without `data/cache/buildings.bin`) keep their baseline lines.
 The budgets baseline is not ratcheted: its numbers move both ways within their 5%.
 
-- `pnpm roads:check`: the road-surface audit. See the header of `roads.ts`.
+- `pnpm roads:check`: the road-surface audit. See the header of `roads.ts`. Its report opens with the
+  key streets (`keystreets.ts`: Pike, Pine, Broadway, Madison, Denny Way, Aurora, I-5, I-90, Mercer,
+  Alaskan Way), whose major and severe sites are recorded per street in `roads.baseline.json`
+  (`keyStreets`) and may never rise. The target is zero.
 - `pnpm world:check`: buildings, props and people, places and water (below).
 - `pnpm budgets:check`: download, mesh and per-spot draw budgets (below).
 

@@ -52,16 +52,20 @@ export function newSites<F extends GateFinding>(sites: readonly Site[], findings
     Math.hypot(b.x - f.x, b.z - f.z) <= radius && ((b.kind === f.kind && rank(b.severity) >= rank(f.severity)) || absorbs?.(b, f))));
 }
 
+/** Major and severe sites per named group (roads:check's key streets), each gated on its own. */
+export type GroupCounts = Record<string, { major: number; severe: number }>;
+
 interface Baseline {
   counts: Counts;
   findings: string[];
+  groups?: GroupCounts;
 }
 
 /**
- * The baseline file for this run, one line per kind and per site. Kinds the run did not measure
- * (world:check without the lidar records, or --only) keep their counts and sites from `carry`.
+ * The baseline file for this run, one line per kind, per group and per site. Kinds the run did not
+ * measure (world:check without the lidar records, or --only) keep their counts and sites from `carry`.
  */
-function baselineOf(kinds: readonly string[], findings: readonly GateFinding[], carry?: Baseline): Baseline {
+function baselineOf(kinds: readonly string[], findings: readonly GateFinding[], groups: GroupCounts | undefined, carry?: Baseline): Baseline {
   const counts = countFindings(kinds, findings);
   const tags = findings.map(tag);
   for (const [k, row] of Object.entries(carry?.counts ?? {})) {
@@ -69,26 +73,36 @@ function baselineOf(kinds: readonly string[], findings: readonly GateFinding[], 
     counts[k] = row;
     tags.push(...carry!.findings.filter((t) => t.startsWith(`${k} `)));
   }
-  return { counts, findings: tags };
+  return { counts, findings: tags, groups };
 }
 
-function serialize(b: Baseline) {
+function serialize(b: Baseline, groupsKey?: string) {
   const rows = Object.entries(b.counts).map(([k, row]) => `    "${k}": { ${SEVERITIES.map((s) => `"${s}": ${row[s]}`).join(', ')} }`);
-  return `{\n  "counts": {\n${rows.join(',\n')}\n  },\n  "findings": [\n${b.findings.map((t) => `    "${t}"`).join(',\n')}\n  ]\n}\n`;
+  const groups = b.groups && groupsKey
+    ? `  "${groupsKey}": {\n${Object.entries(b.groups).map(([g, row]) => `    ${JSON.stringify(g)}: { "major": ${row.major}, "severe": ${row.severe} }`).join(',\n')}\n  },\n`
+    : '';
+  return `{\n  "counts": {\n${rows.join(',\n')}\n  },\n${groups}  "findings": [\n${b.findings.map((t) => `    "${t}"`).join(',\n')}\n  ]\n}\n`;
 }
 
-/** Same counts and the same sites, in any order. */
+/** Same counts, group counts and sites, in any order. */
 const sameBaseline = (a: Baseline, b: Baseline) =>
   JSON.stringify(Object.entries(a.counts).sort()) === JSON.stringify(Object.entries(b.counts).sort())
+  && JSON.stringify(Object.entries(a.groups ?? {}).sort()) === JSON.stringify(Object.entries(b.groups ?? {}).sort())
   && JSON.stringify([...a.findings].sort()) === JSON.stringify([...b.findings].sort());
+
+/** The group counts of a baseline file (`key` names them in it), if it has any. */
+export function baselineGroups(path: string, key: string): GroupCounts | undefined {
+  return existsSync(path) ? (JSON.parse(readFileSync(path, 'utf8')) as Record<string, GroupCounts | undefined>)[key] : undefined;
+}
 
 /**
  * Check against the baseline (`check`), write it (`write`), or check and, when the gate passes and
  * this run differs, rewrite it (`ratchet`). `radius`: a finding within this many metres of a
  * baseline site of the same kind and the same or a worse severity is that site. `absorbs`: for a
  * check that merges the findings near a worse one into one site, whether a baseline site would have
- * taken this finding in (a fix there uncovers it; it was in the baseline all along). Returns the
- * process exit code.
+ * taken this finding in (a fix there uncovers it; it was in the baseline all along). `groups`: major
+ * and severe counts per group, stored under `key`; none may rise, and a group the baseline has no
+ * line for fails until one is written. Returns the process exit code.
  */
 export function gate<F extends GateFinding>(opts: {
   path: string;
@@ -97,13 +111,15 @@ export function gate<F extends GateFinding>(opts: {
   findings: readonly F[];
   radius: number;
   absorbs?: (site: Site, f: F) => boolean;
+  groups?: { key: string; counts: GroupCounts };
   line: (f: F) => string;
 }): number {
   const counts = countFindings(opts.kinds, opts.findings);
-  const base = existsSync(opts.path) ? (JSON.parse(readFileSync(opts.path, 'utf8')) as Baseline) : undefined;
-  const next = baselineOf(opts.kinds, opts.findings, base);
+  const raw = existsSync(opts.path) ? (JSON.parse(readFileSync(opts.path, 'utf8')) as Baseline & Record<string, GroupCounts>) : undefined;
+  const base = raw && { counts: raw.counts, findings: raw.findings, groups: opts.groups && raw[opts.groups.key] };
+  const next = baselineOf(opts.kinds, opts.findings, opts.groups?.counts, base);
   if (opts.mode === 'write') {
-    writeFileSync(opts.path, serialize(next));
+    writeFileSync(opts.path, serialize(next, opts.groups?.key));
     console.log(`\nwrote ${opts.path}`);
     return 0;
   }
@@ -123,18 +139,28 @@ export function gate<F extends GateFinding>(opts: {
       else if (row[s] < was) under.push(`${k} ${s} ${was} -> ${row[s]}`);
     }
   }
+  const groupsOver: string[] = [];
+  for (const [g, row] of Object.entries(opts.groups?.counts ?? {})) {
+    const was = base.groups?.[g];
+    if (!was) groupsOver.push(`${g}: no line in the baseline (major ${row.major}, severe ${row.severe})`);
+    for (const s of ['major', 'severe'] as const) {
+      if (was && row[s] > was[s]) groupsOver.push(`${g} ${s} ${was[s]} -> ${row[s]}`);
+      else if (was && row[s] < was[s]) under.push(`${g} ${s} ${was[s]} -> ${row[s]}`);
+    }
+  }
   if (fresh.length) {
     console.log(`\nNEW SITES, not in the baseline (${opts.path}; same kind, same or worse severity, within ${opts.radius} m): ${fresh.length}`);
     for (const f of fresh) console.log(opts.line(f));
   }
   if (over.length) console.log(`\nABOVE THE BASELINE (${opts.path}): ${over.join('; ')}`);
-  if (fresh.length || over.length) {
+  if (groupsOver.length) console.log(`\nABOVE THE BASELINE (${opts.path}, ${opts.groups!.key}): ${groupsOver.join('; ')}`);
+  if (fresh.length || over.length || groupsOver.length) {
     console.log('\nFix them, or (a PR that changes the check itself) rewrite the baseline with --write-baseline and say why.');
     return 1;
   }
   const lower = under.length ? `; lower: ${under.join('; ')}` : '';
   if (opts.mode === 'ratchet' && !sameBaseline(base, next)) {
-    writeFileSync(opts.path, serialize(next));
+    writeFileSync(opts.path, serialize(next, opts.groups?.key));
     console.log(`\nwithin the baseline (${opts.path}): no new sites${lower}; ratcheted it to this run`);
   } else console.log(`\nwithin the baseline (${opts.path}): no new sites${lower}${lower && opts.mode === 'check' ? ' (main\'s CI lowers it after the merge)' : ''}`);
   return 0;
