@@ -376,8 +376,9 @@ export function solveRoadHeights<R extends NetRoad>(roads: R[], input: NetworkIn
       const [bx, bz] = road.pts[Math.min(road.pts.length - 1, i + 1)];
       const len = Math.hypot(bx - ax, bz - az) || 1;
       // Ground roads beside each other are looked at further out: the grid between them can only
-      // slope across a cell or two, so roads that near share a level too.
-      const reach = (o: NetRoad) => o.width / 2 + (road.bridge || o.bridge ? 0.5 : road.width / 2 + NEAR_GAP);
+      // slope across a cell or two, so roads that near share a level too. Decks beside each other
+      // are looked at as far as their roadways reach: lapping decks are one surface.
+      const reach = (o: NetRoad) => o.width / 2 + (road.bridge && o.bridge ? road.width / 2 + 0.5 : road.bridge || o.bridge ? 0.5 : road.width / 2 + NEAR_GAP);
       for (const [q, hit] of hash.nearest(x, z, p, reach)) {
         const other = roads[q];
         const inside = hit.d <= other.width / 2;
@@ -391,12 +392,21 @@ export function solveRoadHeights<R extends NetRoad>(roads: R[], input: NetworkIn
         // One level, or alongside each other on the terrain grid, which holds one height at a
         // point. Crossing it at another level, the higher keeps the grid (solvedStreets).
         const alongside = Math.abs(((bx - ax) * hit.dx + (bz - az) * hit.dz) / len) > ALONGSIDE;
-        // (A covered freeway's bare earth is the street over it: it is never tied to that street.)
-        if (!road.bridge && !other.bridge && alongside && levels[p] === levels[q]) {
+        const edgeGap = hit.d - other.width / 2 - road.width / 2;
+        // Carriageways side by side are one level whatever OSM's layers say (I-5's express lanes,
+        // layer -1 under the Convention Center, beside the open mainline), unless one is a bore. A
+        // street beside a covered freeway is not: the freeway's bare earth is that street.
+        const carriageways = FREEWAY.test(highway(road)) && FREEWAY.test(highway(other)) && !isBore(road) && !isBore(other);
+        if (!road.bridge && !other.bridge && alongside && (levels[p] === levels[q] || carriageways)) {
           // …where the bare earth has them at one level: further apart there is a wall between.
-          const apart = Math.max(0, hit.d - other.width / 2 - road.width / 2);
           const step = Math.abs(estimate[p][i] - heightAt(estimate, hit.ref));
-          const weight = (1 - smoothstep(0, NEAR_GAP, apart)) * (1 - smoothstep(NEAR_LEVEL, 2 * NEAR_LEVEL, step));
+          const weight = (1 - smoothstep(0, NEAR_GAP, Math.max(0, edgeGap))) * (1 - smoothstep(NEAR_LEVEL, 2 * NEAR_LEVEL, step));
+          if (weight > 0) soft({ p, i }, hit.ref, SHARE_WEIGHT * weight);
+          continue;
+        }
+        // Decks alongside at one level whose roadways lap are one surface there.
+        if (road.bridge && other.bridge && alongside && levels[p] === levels[q]) {
+          const weight = 1 - smoothstep(-0.5, 0.5, edgeGap);
           if (weight > 0) soft({ p, i }, hit.ref, SHARE_WEIGHT * weight);
           continue;
         }
