@@ -984,10 +984,11 @@ export interface StreetProbe {
 
 /**
  * A stretch of street centerline under a footprint, padded by one sample each side so it crosses the walls.
- * `cover`: the road is a freeway, or tagged covered or as a tunnel (building passages too), so the
- * building over it is that road's tunnel (portal faces, a lit soffit: see tunnelShell).
+ * `walk`: its sidewalk width each side. `cover`: the road is a freeway, or tagged covered or as a
+ * tunnel (building passages too), so the building over it is that road's tunnel (portal faces, a
+ * lit soffit: see tunnelShell).
  */
-export interface StreetRun { pts: { x: number; z: number; h: number }[]; half: number; way: number; cover: boolean }
+export interface StreetRun { pts: { x: number; z: number; h: number }[]; half: number; walk: number; way: number; cover: boolean }
 
 /** Street centerline samples, bucketed so footprints can ask "does a street run under me?". */
 export class StreetPoints {
@@ -1036,7 +1037,7 @@ export class StreetPoints {
         const hi = Math.min(road.pts.length - 1, idx[k - 1] + 1);
         const pts = [];
         for (let i = lo; i <= hi; i++) pts.push({ x: road.pts[i][0], z: road.pts[i][1], h: road.heights[i] });
-        runs.push({ pts, half: road.width / 2, way: road.way.id, cover });
+        runs.push({ pts, half: road.width / 2, walk: road.sidewalk, way: road.way.id, cover });
         start = k;
       }
     }
@@ -1066,6 +1067,8 @@ const TUNNEL_LAMP = new THREE.Color('#ffc679');
 const TUNNEL_STEP = 2;
 const TUNNEL_LAMP_SPACING = 7;
 const TUNNEL_LAMP_ROW = 7;
+/** Tunnel walls and bare portal pieces reach this far below the road and ground at their foot. */
+const TUNNEL_WALL_SINK = 3;
 /** Walls reach this far below the lowest ground under the footprint (coarse terrain LODs sag). */
 const GROUND_SINK = 1.5;
 /** Parts must cover this share of their outline, or the outline is drawn too (with the parts on it). */
@@ -1627,7 +1630,8 @@ function tunnelShell(mesh: MeshData, s: Solid, covers: StreetRun[], outer: Ring,
   const lampKind = facadeW(Facade.Neon, 0);
   const others = s.passage!;
   for (const run of covers) {
-    const half = run.half + PASSAGE_MARGIN;
+    // The tunnel's walls stand past its sidewalks.
+    const half = run.half + Math.max(PASSAGE_MARGIN, run.walk + 0.5);
     const stations: Station[] = [];
     for (let i = 1; i < run.pts.length; i++) {
       const a = run.pts[i - 1];
@@ -1693,8 +1697,9 @@ function tunnelShell(mesh: MeshData, s: Solid, covers: StreetRun[], outer: Ring,
           const [bx, bz] = [b.x + nbx * half * side, b.z + nbz * half * side];
           const [wx, wz] = [(ax + bx) / 2, (az + bz) / 2];
           if (streets.clearance(wx, wz, run.way) < 0.5 || covers.some((o) => o !== run && offRun(wx, wz, o).d < PASSAGE_MARGIN)) continue;
-          const fa = Math.min(a.h - 0.6, sampleGrid(terrain, ax, az) - GROUND_SINK);
-          const fb = Math.min(b.h - 0.6, sampleGrid(terrain, bx, bz) - GROUND_SINK);
+          // Down past the road and the ground at its foot, so no cut bank shows under it.
+          const fa = Math.min(a.h, sampleGrid(terrain, ax, az)) - TUNNEL_WALL_SINK;
+          const fb = Math.min(b.h, sampleGrid(terrain, bx, bz)) - TUNNEL_WALL_SINK;
           mesh.quad(
             mesh.vert(ax, fa, az, TUNNEL_WALL, 0, 0, 0, wallKind), mesh.vert(bx, fb, bz, TUNNEL_WALL, 0, 0, 0, wallKind),
             mesh.vert(bx, s.ceiling, bz, TUNNEL_WALL, 0, 0, 0, wallKind), mesh.vert(ax, s.ceiling, az, TUNNEL_WALL, 0, 0, 0, wallKind),
@@ -1795,7 +1800,9 @@ function extrude(
           mesh.vert(qx, yb, qz, colour, u1, yb - street, style.seed, kind), mesh.vert(px, yb, pz, colour, u0, yb - street, style.seed, kind),
         );
         const cut = c0 ? THREE.MathUtils.clamp(s.ceiling, y0, eaves) : y0;
-        if (cut > y0) band(y0, cut, PORTAL_CONCRETE, facadeW(Facade.Parapet, 0));
+        // A bare stretch is its own wall piece: its foot goes a little deeper than the wall's, so the
+        // piece never stands on a sag the longer wall spanned.
+        if (cut > y0) band(y0 === bottom ? y0 - TUNNEL_WALL_SINK : y0, cut, PORTAL_CONCRETE, facadeW(Facade.Parapet, 0));
         if (eaves > cut) band(cut, eaves, style.wall, w);
         k0 = k;
         y0 = y;
