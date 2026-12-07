@@ -298,8 +298,12 @@ interface TileHeader {
   collision?: Section;
   field?: Section & { cols: number; rows: number };
   kind?: Section & { cols: number; rows: number };
-  /** The tile's own 2 m heights, row-major with a one-cell halo (see tileCrop). */
-  heights?: Section & { cols: number; rows: number; x0: number; z0: number };
+  /**
+   * The tile's own 2 m heights, row-major with a one-cell halo (see tileCrop). A lattice square's
+   * tiles carry their quantization (`y0`, `yScale`: lattice.ts JOINED_HEIGHT_RANGE); the core's
+   * are map.json `terrain`'s.
+   */
+  heights?: Section & { cols: number; rows: number; x0: number; z0: number; y0?: number; yScale?: number };
   /** The tile's own ground class, one byte per 2 m cell over the crop. */
   ground?: Section & { cols: number; rows: number; x0: number; z0: number };
   /** Building footprints over the ground rect, one bit per 2 m cell. */
@@ -816,6 +820,7 @@ function packTile(
     header.heights = {
       ...writer.add('heights', heightsPacked.data, heightsPacked.packed),
       cols: hc, rows: hr, x0: X0 + (c0 - 1) * CELL, z0: Z0 + (r0 - 1) * CELL,
+      ...(BUILD_CELL ? { y0: quant.y0, yScale: quant.yScale } : {}),
     };
     const classes = new Uint8Array(cols * rows);
     for (let r = 0; r < rows; r++) {
@@ -1299,12 +1304,13 @@ async function main() {
     if (h < y0) y0 = h;
     if (h > y1) y1 = h;
   }
-  // The pieces of a joined map (the lattice squares, and the core beside them) share one fixed
-  // scale (lattice.ts JOINED_HEIGHT_RANGE) so their tiles decode together.
-  if (BUILD_CELL || MAP_AREAS.length > 1) {
-    if (y0 < JOINED_HEIGHT_RANGE.y0 || y1 > JOINED_HEIGHT_RANGE.y1) throw new Error(`terrain ${y0.toFixed(1)}..${y1.toFixed(1)} m is outside JOINED_HEIGHT_RANGE`);
-    ({ y0, y1 } = JOINED_HEIGHT_RANGE);
-  }
+  // A lattice square's piece quantizes on one fixed range (lattice.ts JOINED_HEIGHT_RANGE), which
+  // its tiles carry, and a joined map's coarse overview uses it too, so the pieces' overviews join.
+  // The core keeps its own range, so its tiles are the same in a joined map as in the core alone.
+  const joinedMap = BUILD_CELL || MAP_AREAS.length > 1;
+  if (joinedMap && (y0 < JOINED_HEIGHT_RANGE.y0 || y1 > JOINED_HEIGHT_RANGE.y1)) throw new Error(`terrain ${y0.toFixed(1)}..${y1.toFixed(1)} m is outside JOINED_HEIGHT_RANGE`);
+  const joinedQuant = { y0: JOINED_HEIGHT_RANGE.y0, yScale: (JOINED_HEIGHT_RANGE.y1 - JOINED_HEIGHT_RANGE.y0) / 65535 };
+  if (BUILD_CELL) ({ y0, y1 } = JOINED_HEIGHT_RANGE);
   const yScale = y1 > y0 ? (y1 - y0) / 65535 : 1;
   const heights = new Uint16Array(terrain.length);
   for (let i = 0; i < terrain.length; i++) heights[i] = Math.round((terrain[i] - y0) / yScale);
@@ -1314,12 +1320,17 @@ async function main() {
   // skirts close it at a tile edge, and it saves a third of the grid's gzip. Plus the ground
   // class overview. Both are all the unloaded city needs to draw.
   const COARSE_STEP = 16;
+  const coarseQuant = joinedMap ? joinedQuant : { y0, yScale };
   const CCOLS = Math.floor((COLS - 1) / DETAIL_PER_COARSE) + 2;
   const CROWS = Math.floor((ROWS - 1) / DETAIL_PER_COARSE) + 2;
   const coarse = new Uint16Array(CCOLS * CROWS);
   for (let r = 0; r < CROWS; r++) {
     const sr = Math.min(r * DETAIL_PER_COARSE, ROWS - 1) * COLS;
-    for (let c = 0; c < CCOLS; c++) coarse[r * CCOLS + c] = Math.round(heights[sr + Math.min(c * DETAIL_PER_COARSE, COLS - 1)] / COARSE_STEP);
+    for (let c = 0; c < CCOLS; c++) {
+      // The 2 m sample as `heights` quantizes it, on the coarse grid's range.
+      const q = Math.round((terrain[sr + Math.min(c * DETAIL_PER_COARSE, COLS - 1)] - coarseQuant.y0) / coarseQuant.yScale);
+      coarse[r * CCOLS + c] = Math.round(q / COARSE_STEP);
+    }
   }
   const GCOLS = Math.floor(((COLS - 1) * CELL) / GROUND_CELL) + 1;
   const GROWS = Math.floor(((ROWS - 1) * CELL) / GROUND_CELL) + 1;
@@ -1358,7 +1369,7 @@ async function main() {
   if (cellPieces.length) {
     for (const p of cellPieces) {
       if ((p.join.grid.x0 - X0) % COARSE_CELL || (p.join.grid.z0 - Z0) % COARSE_CELL) throw new Error(`${p.id}: grid origin off the core's ${COARSE_CELL} m overview lattice (lattice.ts GRID_LATTICE)`);
-      if (p.meta.terrain.y0 !== y0 || p.meta.terrain.yScale !== yScale) throw new Error(`${p.id}: height quantization differs from the core's (lattice.ts JOINED_HEIGHT_RANGE)`);
+      if (p.meta.terrain.y0 !== joinedQuant.y0 || p.meta.terrain.yScale !== joinedQuant.yScale) throw new Error(`${p.id}: height quantization is not lattice.ts JOINED_HEIGHT_RANGE`);
     }
     const grids = [coreOverview.grid, ...cellPieces.map((p) => p.join.grid)];
     const gx0 = Math.min(...grids.map((g) => g.x0));
@@ -1740,8 +1751,9 @@ async function main() {
     // The whole-map overview grids in map.bin, all on world axes: coarse heights for unloaded
     // tiles and the height fallback, ground class for their colours, shore heights for the water
     // away from the taxi. Each grid's samples sit at x0 + c * cell.
-    // Coarse heights are `y0 + q * yScale` on a COARSE_STEP-times coarser step than the 2 m grid.
-    coarse: { cols: overview.coarse.cols, rows: overview.coarse.rows, cell: COARSE_CELL, x0: overview.grid.x0, z0: overview.grid.z0, yScale: yScale * COARSE_STEP },
+    // Coarse heights are `y0 + q * yScale` on a COARSE_STEP-times coarser step than the 2 m grid
+    // (a joined map's on JOINED_HEIGHT_RANGE, the core's tiles on their own: TileHeader.heights).
+    coarse: { cols: overview.coarse.cols, rows: overview.coarse.rows, cell: COARSE_CELL, x0: overview.grid.x0, z0: overview.grid.z0, y0: coarseQuant.y0, yScale: coarseQuant.yScale * COARSE_STEP },
     ground: { cols: overview.ground.cols, rows: overview.ground.rows, cell: GROUND_CELL, x0: overview.grid.x0, z0: overview.grid.z0 },
     shore: { base: SHORE_BASE, step: SHORE_STEP },
     shoreGrid: { cols: overview.shore.cols, rows: overview.shore.rows, cell: SHORE_CELL, x0: overview.grid.x0, z0: overview.grid.z0 },

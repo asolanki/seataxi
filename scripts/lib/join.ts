@@ -262,25 +262,64 @@ export function joinLakes(lists: [number, number][][][]): [number, number][][] {
   return lakes;
 }
 
+/** Ownership is sampled this often (m) along a segment for the places it changes: a piece's tiles are 500 m. */
+const CUT_PROBE = 25;
+
+/** The fractions (0..1, in order) along a→b where `owns` changes, each found to under a centimetre. */
+function ownershipCuts(ax: number, az: number, bx: number, bz: number, owns: (x: number, z: number) => boolean): number[] {
+  const at = (t: number) => owns(ax + (bx - ax) * t, az + (bz - az) * t);
+  const steps = Math.max(1, Math.ceil(Math.hypot(bx - ax, bz - az) / CUT_PROBE));
+  const cuts: number[] = [];
+  let was = at(0);
+  for (let s = 1; s <= steps; s++) {
+    let hi = s / steps;
+    const now = at(hi);
+    if (now === was) continue;
+    let lo = (s - 1) / steps;
+    for (let k = 0; k < 24; k++) {
+      const mid = (lo + hi) / 2;
+      if (at(mid) === was) lo = mid;
+      else hi = mid;
+    }
+    cuts.push(hi);
+    was = now;
+  }
+  return cuts;
+}
+
 /**
- * The stretches of `roads` (exported streets, flat x, z points) whose segments' middles `owns`, as
- * runs: the core's streets cut where the squares take over. A run's closed-sidewalk bits (`c`, one
- * per segment) go with it.
+ * The stretches of `roads` (exported streets, flat x, z points) that `owns`, as runs cut exactly
+ * where ownership changes along a segment: the core's streets end on the lines where the squares
+ * take over, to meet the squares' runs, which end at their first station past it. A run's
+ * closed-sidewalk bits (`c`, one per segment) go with it.
  */
 export function cutStreets(roads: StreetNetwork['roads'], owns: (x: number, z: number) => boolean): StreetNetwork['roads'] {
   const out: StreetNetwork['roads'] = [];
+  const tenth = (v: number) => Math.round(v * 10) / 10;
   for (const r of roads) {
-    const n = r.p.length / 2;
-    let start = -1;
-    for (let i = 1; i <= n; i++) {
-      const mine = i < n && owns((r.p[i * 2 - 2] + r.p[i * 2]) / 2, (r.p[i * 2 - 1] + r.p[i * 2 + 1]) / 2);
-      if (mine && start < 0) start = i - 1;
-      if (mine || start < 0) continue;
-      const c = r.c?.slice(start, i - 1);
-      const { c: _, ...rest } = r;
-      out.push({ ...rest, p: r.p.slice(start * 2, i * 2), ...(c?.some((v) => v) ? { c } : {}) });
-      start = -1;
+    const { c: closed, ...rest } = r;
+    let p: number[] = [];
+    let c: number[] = [];
+    const close = () => {
+      if (p.length >= 4) out.push({ ...rest, p, ...(c.some((v) => v) ? { c } : {}) });
+      p = [];
+      c = [];
+    };
+    for (let i = 1; i < r.p.length / 2; i++) {
+      const ax = r.p[i * 2 - 2], az = r.p[i * 2 - 1], bx = r.p[i * 2], bz = r.p[i * 2 + 1];
+      const ts = [0, ...ownershipCuts(ax, az, bx, bz, owns), 1];
+      for (let k = 1; k < ts.length; k++) {
+        const [t0, t1] = [ts[k - 1], ts[k]];
+        if (!owns(ax + (bx - ax) * ((t0 + t1) / 2), az + (bz - az) * ((t0 + t1) / 2))) {
+          close();
+          continue;
+        }
+        if (!p.length) p.push(tenth(ax + (bx - ax) * t0), tenth(az + (bz - az) * t0));
+        p.push(tenth(ax + (bx - ax) * t1), tenth(az + (bz - az) * t1));
+        c.push(closed?.[i - 1] ?? 0);
+      }
     }
+    close();
   }
   return out;
 }

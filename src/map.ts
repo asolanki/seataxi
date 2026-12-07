@@ -31,10 +31,10 @@ import type { VectorChunksMeta } from './minimap';
 export interface MapMeta {
   /** This build's id: every file it wrote ends in it (src/binview.ts stampOf). */
   build: string;
-  /** The full 2 m grid the core was built on; heights are `y0 + u16 * yScale`. */
+  /** The full 2 m grid of the map; the core's tiles' heights are `y0 + u16 * yScale` (a lattice square's tiles carry their own: src/streamtiles.ts TileHeader.heights). */
   terrain: { cols: number; rows: number; cell: number; x0: number; z0: number; y0: number; yScale: number };
-  /** The whole-map coarse terrain in map.bin (unloaded chunks and the height fallback); heights are `terrain.y0 + q * yScale`. */
-  coarse: { cols: number; rows: number; cell: number; x0: number; z0: number; yScale: number };
+  /** The whole-map coarse terrain in map.bin (unloaded chunks and the height fallback); heights are `y0 + q * yScale`. */
+  coarse: { cols: number; rows: number; cell: number; x0: number; z0: number; y0: number; yScale: number };
   /** The whole-map ground class overview, for unloaded chunks' vertex colours. */
   ground: { cols: number; rows: number; cell: number; x0: number; z0: number };
   /** Shore heights are one byte per cell: `base + q * step` metres, clamped at the top. */
@@ -267,7 +267,7 @@ export async function loadMap(report?: LoadReport): Promise<MapPayload> {
     const buffer = await fetchStreamTile(tile);
     tileLoaded += tile.bytes;
     report?.(Math.min(tileLoaded, tileTotal), tileTotal, 'Bringing in the city');
-    return decodeStreamTile(buffer, tile, meta.glyphs);
+    return decodeStreamTile(buffer, tile, meta.glyphs, meta.terrain);
   }));
   const districtsPromise = Promise.all(spawnDistricts.map(async ({ d, index }) => {
     const buffer = await fetchDistrict(d);
@@ -405,8 +405,7 @@ function unpack2(packed: Uint8Array, n: number): Uint8Array {
 function decodeHeights(meta: MapMeta, bin: ArrayBuffer): Float32Array {
   const source = meta.buffers.heights;
   const q = source.packed ? decodeDeltas(bin, source) as Uint16Array : viewOf<Uint16Array>(bin, source);
-  const { y0 } = meta.terrain;
-  const yScale = meta.coarse.yScale;
+  const { y0, yScale } = meta.coarse;
   const heights = new Float32Array(q.length);
   for (let i = 0; i < q.length; i++) heights[i] = y0 + q[i] * yScale;
   return heights;

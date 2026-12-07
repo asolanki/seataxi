@@ -65,7 +65,7 @@ interface ShoreUniforms {
 
 /**
  * @param shore Whole-map shore bytes on `shoreGrid` (map.bin's overview): `base + q * step` metres.
- * @param terrain The 2 m lattice and its height quantisation (meta.terrain): the tiles' crops.
+ * @param terrain The 2 m lattice the tiles' crops sit on (meta.terrain); each crop carries its height quantization.
  * @param tiles The resident stream tiles, whose heights fill the 2 m window.
  * @param renderer Uploads the window's rewritten rects.
  * @param focus Where the window starts (the spawn).
@@ -73,7 +73,7 @@ interface ShoreUniforms {
 export function createWater(
   shore: Uint8Array,
   shoreGrid: Grid,
-  terrain: Grid & { y0: number; yScale: number },
+  terrain: Grid,
   shoreSpec: { base: number; step: number },
   tiles: Pick<StreamWorld, 'residentRasters' | 'onRasters'>,
   renderer: THREE.WebGLRenderer,
@@ -163,15 +163,12 @@ class ShoreWindow {
   /** The window's first cell, in global cell indices (x0 + c * cell). */
   private c0: number;
   private r0: number;
-  /** Shore byte = round(q * qScale + qOffset), clamped: the build's encoding of y0 + q * yScale. */
-  private readonly qScale: number;
-  private readonly qOffset: number;
 
   constructor(
     private readonly overview: Uint8Array,
     private readonly grid: Grid,
-    private readonly terrain: Grid & { y0: number; yScale: number },
-    shoreSpec: { base: number; step: number },
+    private readonly terrain: Grid,
+    private readonly shoreSpec: { base: number; step: number },
     tiles: Pick<StreamWorld, 'residentRasters' | 'onRasters'>,
     private readonly renderer: THREE.WebGLRenderer,
     focus: { x: number; z: number },
@@ -181,8 +178,6 @@ class ShoreWindow {
     this.texture.wrapS = this.texture.wrapT = THREE.RepeatWrapping;
     this.staging = new THREE.DataTexture(this.data, DETAIL, DETAIL, THREE.RedFormat, THREE.UnsignedByteType);
     this.map = new THREE.Vector4(terrain.x0, terrain.z0, 1 / (terrain.cell * DETAIL), 0.5 / DETAIL);
-    this.qScale = terrain.yScale / shoreSpec.step;
-    this.qOffset = (terrain.y0 - shoreSpec.base) / shoreSpec.step;
     // The first window is written whole while loading, and goes up with the texture's first upload.
     this.c0 = Math.round(((focus.x - terrain.x0) / terrain.cell - DETAIL / 2) / SNAP) * SNAP;
     this.r0 = Math.round(((focus.z - terrain.z0) / terrain.cell - DETAIL / 2) / SNAP) * SNAP;
@@ -325,12 +320,15 @@ class ShoreWindow {
       const b0 = Math.max(r0, cr);
       const b1 = Math.min(r1, cr + crop.rows);
       if (a1 <= a0 || b1 <= b0) continue;
-      const q = crop.q;
+      // Shore byte = round(q * qScale + qOffset), clamped: the build's encoding of the crop's y0 + q * yScale.
+      const { q, y0, yScale } = crop;
+      const qScale = yScale / this.shoreSpec.step;
+      const qOffset = (y0 - this.shoreSpec.base) / this.shoreSpec.step;
       for (let r = b0; r < b1; r++) {
         let o = (u0 + r - r0) * DETAIL + t0 + (a0 - c0);
         let k = (r - cr) * crop.cols + (a0 - cc);
         for (let c = a0; c < a1; c++, o++, k++) {
-          const v = Math.round(q[k] * this.qScale + this.qOffset);
+          const v = Math.round(q[k] * qScale + qOffset);
           data[o] = v < 0 ? 0 : v > 255 ? 255 : v;
         }
       }

@@ -120,9 +120,10 @@ export const owns = (x: number, z: number) =>
 export const OPEN_EDGES: readonly [number, number, number, number][] = BUILD_CELL?.edges ?? [];
 
 /**
- * The tile height quantization (m) of a joined map: every piece's Uint16 heights scale to this
- * range (7.6 mm steps) so their tiles decode with one map.json. Golden Gardens' beach to the
- * Eastside ridges is -5..150 m; the margin covers the seabed and Cougar Mountain.
+ * The height quantization (m) of a lattice square's tiles, which carry it in their header, and of a
+ * joined map's coarse overview: Uint16 heights on this range (7.6 mm steps). The core's tiles keep
+ * their own range, so a joined map does not change them. Golden Gardens' beach to the Eastside
+ * ridges is -5..150 m; the margin covers the seabed and Cougar Mountain.
  */
 export const JOINED_HEIGHT_RANGE = { y0: -50, y1: 450 };
 
