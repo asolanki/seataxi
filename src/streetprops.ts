@@ -54,19 +54,19 @@ function rack(n: number): PropPart[] {
 function pedLamp(historic: boolean): PropPart[] {
   const k = new Kit();
   const color = historic ? BLACK : IRON_GREEN;
-  k.add(post(0.16, 0.13, 0.5, 0, 0, 0, 8), color).add(post(0.075, 0.06, 3.6, 0, 0.5, 0, 8), color);
+  k.add(post(0.16, 0.13, 0.5, 0, 0, 0, 6), color).add(post(0.075, 0.06, 3.6, 0, 0.5, 0, 6), color);
   if (historic) {
     // The Market's acorn globes: three lanterns on a crossarm.
     k.add(rod([-0.55, 4.0, 0], [0.55, 4.0, 0], 0.035), color);
     for (const x of [-0.55, 0, 0.55]) {
-      k.add(post(0.1, 0.1, 0.08, x, 4.02, 0, 8), color);
-      k.add(ball(0.17, 0.24, 0.17, x, 4.33, 0, 8), LAMP_GLASS, true);
+      k.add(post(0.1, 0.1, 0.08, x, 4.02, 0, 6), color);
+      k.add(ball(0.17, 0.24, 0.17, x, 4.33, 0, 6), LAMP_GLASS, true);
       k.add(post(0.05, 0.01, 0.12, x, 4.55, 0, 6), color);
     }
   } else {
-    k.add(post(0.12, 0.2, 0.12, 0, 4.1, 0, 8), color);
-    k.add(post(0.2, 0.15, 0.42, 0, 4.22, 0, 8), LAMP_GLASS, true);
-    k.add(post(0.24, 0.04, 0.22, 0, 4.64, 0, 8), color);
+    k.add(post(0.12, 0.2, 0.12, 0, 4.1, 0, 6), color);
+    k.add(post(0.2, 0.15, 0.42, 0, 4.22, 0, 6), LAMP_GLASS, true);
+    k.add(post(0.24, 0.04, 0.22, 0, 4.64, 0, 6), color);
   }
   return k.build();
 }

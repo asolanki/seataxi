@@ -22,7 +22,7 @@ export const SCENERY_BLOCK = 100;
 /** Props (trees, lights, signals) are sub-pixel well before this; their blocks switch off past it. */
 export const PROP_RANGE = 950;
 /** A kit draws to this many metres per metre of its height (about two pixels of a phone's view), and at least KIT_RANGE_MIN. */
-const KIT_RANGE_PER_M = 120;
+const KIT_RANGE_PER_M = 70;
 const KIT_RANGE_MIN = 200;
 
 /** What an instance list draws. Park kits are `Group.Park + parkPropKey(kind, size)`. */
