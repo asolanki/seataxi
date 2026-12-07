@@ -6056,7 +6056,7 @@ export interface CoreBarrierAudit {
 
 // ---------- map-edge barricades ----------
 /** A road run ending this close (m) to the terrain grid's edge was cut there by the map, not by OSM. */
-const EDGE_REACH = 12;
+export const EDGE_REACH = 12;
 /** A barricade at a cell's open side stands this far (m) inside the line at its nearest corner. */
 const EDGE_INSET = 1;
 /** A run crossing an open side more obliquely than this (cosine to the side's normal, ~72°) runs along the edge, not off it: no barricade. */
