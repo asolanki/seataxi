@@ -45,13 +45,29 @@ building holds its point, and never hide a wall from the street. Fix a single od
   `width` (the frontage's real width, m; it may exceed the 16 m default share, as Elliott Bay's 25 m does),
   `host` (the OSM way id of the building whose street wall it really fronts, when its point sits in the
   building behind: the Main Arcade's tenants front the low arcade along Pike Place).
-- `signs[]`: `kind` (`fascia`, `box`, `channel`, `window`, `blade`, `marquee`), `lines[]` (`text`, `style`:
-  `sans`/`serif`/`slab`/`script`/`display`, `colour`, `size` = cap height m, `neon`), `board`, `lit` (lightbox),
-  `at` (centre along the frontage, 0..1 from its left seen from the street), `width`, `height`, `y` (bottom, m),
-  `tube` (neon outline colour), and the traced sign: `art`, `artSource`, `artFrom` (below). A record without
-  signs gets the name on a dark board, unless its awning carries the name (`valance`); an empty `signs` list
-  draws none (a door with no sign, like the Pink Door's, or one whose sign the map builds by hand, like a
-  theatre's marquee).
+- `signs[]`: one per sign the photo shows (a shop often has a board and a blade, or a channel sign and door
+  vinyl), each
+  - `kind`: `fascia` (a painted or printed board), `box` (a lightbox cabinet; `lit`, its rim `frame`),
+    `channel` (letters built out from the wall: `depth`, m, default 0.08; `raceway` colour when they sit on
+    one; `lit` when their faces glow), `wall` (lettering painted on the wall, unlit), `neon` (neon lettering on
+    the wall, or in the window with `mount: "window"`; a `board` is its backing), `window` (vinyl or gold
+    leaf on the glass), `blade` (projecting on a bracket; `width` is how far it reaches out), `marquee`;
+  - `lines[]` (`text`, `style`: `sans`/`serif`/`slab`/`script`/`display`, `colour`, `size` = cap height m as
+    measured in the photo (drawn at that size; an unsized line fills the sign band), `neon`, `tracking`
+    (letter spacing, em, for tracked-out capitals));
+  - `board`, `lit` (glows after dark: lightbox faces, lit channel faces), `lamps` (gooseneck lamps over a
+    painted board, their glow colour), `tube` (neon outline colour);
+  - `at` (centre along the frontage, 0..1 from its left seen from the street), `width`, `height`, `y`
+    (bottom, m);
+  - `basis`: `photo` (read from the street photo `src` cites) or `brand` (the photo is unreadable or blocked:
+    type, font and colours from the business's own site and logo, which `src` cites);
+  - the traced sign: `art`, `artSource`, `artFrom` (below).
+
+  A record without `signs` gets a sign derived from its category and whatever branding is known (a chain's
+  colours and type, its record's own paint and awning; `scripts/lib/signlook.ts`), seeded by its OSM key so
+  it never changes between builds and no two neighbours on a wall share a template (type, type style,
+  board), unless its awning carries the name (`valance`). An empty `signs` list draws none (a door with no
+  sign, like the Pink Door's, or one whose sign the map builds by hand, like a theatre's marquee).
 - `awning`: `type` (`none`/`fixed`/`retractable`), `colour`, `stripe`, `valance` (a line), `from`/`to`.
 - `storefront`: `glazing` (0..1), `door` (0..1), `head` (top of glass, m), `bulkhead` {`material`, `colour`,
   `height`}, `frame`, `surround`.
@@ -120,7 +136,8 @@ against at least two sources where they exist, with `notes` on anything not draw
 ## Checks
 
 - `pnpm storefronts [--zone <file name>]`: per zone and block, the match rate, records, how the signs are
-  sourced, unmatched businesses with the reason, malformed records, and stale ones (OSM re-surveyed after
-  `checked`, renamed or gone).
+  sourced, the sign types shown and what each was read from (photo, brand, derived), unmatched businesses
+  with the reason, malformed records, and stale ones (OSM re-surveyed after `checked`, renamed or gone);
+  then, city-wide, how many distinct sign looks the streets show and how many neighbours share a template.
 - `pnpm storefronts --sheet <zone> [out.html]`: the traced-sign review page.
 - The map build stops on any malformed record.
