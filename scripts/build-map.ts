@@ -1174,6 +1174,10 @@ async function main() {
   );
   // BUILDINGS_AUDIT=<file>: what was drawn for every addressed building, to check blocks against the real ones.
   if (process.env.BUILDINGS_AUDIT) await writeFile(process.env.BUILDINGS_AUDIT, JSON.stringify(buildings.audit));
+  console.log(
+    `portals: ${buildings.portals.length} buildings over a freeway or a covered road, drawn as its tunnel: ` +
+      buildings.portals.map((p) => `${p.name || `way ${p.id}`} @${p.x.toFixed(0)},${p.z.toFixed(0)}`).join('; '),
+  );
   // Houseboats and marina pontoons float at the lake surface; the building pass never saw them.
   const houseboats = buildHouseboats(floating, marks);
   if (floating.length) console.log(`floating homes: ${houseboats} structures at the lake surface (${floating.filter((f) => !!f.tags.building).length} houseboats)`);
@@ -1269,11 +1273,19 @@ async function main() {
   const trees = placeTrees(osm, byId, roads, decks, ground, occupied, streetIndex, terrain, land, parkPass.blocked, scape?.trees ?? null, elsewhereTrees);
   // Park trees were placed before the region existed; none may stand on its I-90.
   trees.push(...(i90 ? parkPass.trees.filter((t) => !i90.ribbon[Math.round((t.z - Z0) / CELL) * COLS + Math.round((t.x - X0) / CELL)]) : parkPass.trees));
-  const { signs, signals, lamps, hydrants, bins } = placeFurniture(roads, osm.nodes, osm.nodeTags, terrain, streetIndex, freeways, !!scape);
+  const furniture = placeFurniture(roads, osm.nodes, osm.nodeTags, terrain, streetIndex, freeways, !!scape);
   if (scape) {
-    lamps.push(...scape.lamps);
-    bins.push(...scape.bins);
+    furniture.lamps.push(...scape.lamps);
+    furniture.bins.push(...scape.bins);
   }
+  // Lamps and signal masts under a building over a covered road (I-5 under the Convention Center)
+  // would stand through its tunnel's soffit: the tunnel has its own lights.
+  const underPortal = (p: { x: number; y: number; z: number }) =>
+    buildings.portals.some((b) => p.y < b.ceiling && pointInRing(p.x, p.z, b.outer) && !b.holes.some((h) => pointInRing(p.x, p.z, h)));
+  const lamps = furniture.lamps.filter((p) => !underPortal(p));
+  const signals = furniture.signals.filter((p) => !underPortal(p));
+  const { signs, hydrants, bins } = furniture;
+  console.log(`portals: ${furniture.lamps.length - lamps.length} lamps and ${furniture.signals.length - signals.length} signals left out under them`);
   bins.push(...parkPass.bins);
   // A park lamp within a few metres of a street light is the same light.
   const parkProps: number[] = [];
