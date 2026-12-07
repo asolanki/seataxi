@@ -2189,7 +2189,7 @@
       "name": "Carmelo’s Tacos",
       "checked": "2026-12-06",
       "signs": [
-        {"kind": "box", "lines": [{"text": "CARMELO'S", "style": "display", "colour": "#c6e03a", "size": 0.34, "tracking": 0.04}], "board": "#1d2a1f", "lit": true, "frame": "#16181a", "at": 0.12, "src": "mly-1464696241645499", "date": "2025-07-11", "basis": "photo", "width": 2.3, "height": 0.6, "y": 3.6, "sized": "photo"},
+        {"kind": "box", "lines": [{"text": "CARMELO'S", "style": "display", "colour": "#c6e03a", "size": 0.34, "tracking": 0.04}], "board": "#1d2a1f", "lit": true, "frame": "#16181a", "at": 0.12, "src": "mly-1464696241645499", "date": "2025-07-11", "basis": "photo", "width": 2.3, "height": 0.6, "sized": "photo"},
         {"kind": "neon", "lines": [{"text": "OPEN", "style": "script", "colour": "#ff3b4a", "size": 0.14}], "mount": "window", "at": 0.6, "src": "mly-1464696241645499", "date": "2025-07-11", "basis": "photo"}
       ],
       "awning": {"type": "fixed", "colour": "#1e1b17", "src": "mly-1464696241645499", "date": "2025-07-11"},
