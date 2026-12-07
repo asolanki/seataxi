@@ -2,7 +2,7 @@
 // game builds (tile heightfields and meshes, the region's meshes and blocks) and driven by a
 // pitch-plane model of the taxi's suspension at the road's design speed. Finds what drives used to:
 // steps, launches off crests, dips that bottom out or strike the body, solid things in a lane and
-// holes in the surface. Needs a built map (map.json, tables.bin, region.bin, tiles/, plain or .gz).
+// holes in the surface. Needs a built map (map.json, map.bin, districts/, region.bin, region.json, tiles/, plain or .gz).
 //
 //   pnpm roads:check [--map public/map] [--json out.json] [--near x,z,r] [--top 25]
 //                    [--baseline scripts/check/roads.baseline.json] [--write-baseline | --ratchet] [--trace x,z,r]

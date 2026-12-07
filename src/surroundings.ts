@@ -2,10 +2,10 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { Breakaway, type BreakSpec } from './breakaway';
 import { HALF, SOLID_GROUPS, type Car, type PropStrike } from './car';
-import type { SignData } from './signs';
+import type { StreetSigns } from './signs';
+import type { TileProps, TilePropsSource } from './streamtiles';
 import type { StreetLookup } from './streets';
 import type { StuntContext } from './stunts';
-import { cellKey, POS_SCALE, PROP_CELL, TREE_SIZE_SCALE, type Props, type Streets } from './tables';
 
 /** Walls are felt out to this far beside the body (m). */
 const WALL_REACH = 1.6;
@@ -17,8 +17,10 @@ const RAY_STATIONS = [-1.5, 0, 1.5];
  */
 const GRAZE_GAP = 0.9;
 const GRAZE_FLOOR = 0.05;
-/** Prop kinds: the four post lists and the trees in the order the build numbers them, then signs. */
+const PROP_CELL = 8;
+/** Prop kinds: the four post lists and the trees in the order the tiles carry them, then signs. */
 const LABELS = ['lamp post', 'traffic signal', 'hydrant', 'trash can', 'street tree', 'street sign'];
+const POSTS = ['lamps', 'signals', 'hydrants', 'bins'] as const;
 const TREE = 4;
 const SIGN = 5;
 
@@ -47,111 +49,112 @@ const TRUNK_REFRESH = 3;
 const MIN_BREAK_SPEED = 2; // m/s
 
 /**
+ * Prop ids are stable across a tile leaving and coming back: its corner (in 100 m units), the
+ * kind and the prop's index in the tile. They start at 2^48, clear of traffic's ids.
+ */
+const ID_BASE = 2 ** 48;
+const KIND_SPAN = 2 ** 20;
+const TILE_SPAN = KIND_SPAN * 8;
+/** A cell entry: x, y, z, kind, id, footprint radius (a shrub has none), index in its tile. */
+const STRIDE = 7;
+
+/**
  * What's around the taxi, for training-data detection: where it is, which lane it's in (and
  * whether that's an alley), how close the nearest wall runs beside it (physics rays), and which
  * street furniture it just slipped past. It also makes the furniture physical: tree trunks are
  * solid round colliders near the taxi, and lamps, signals, signs, hydrants and bins break away.
- *
- * Prop ids are the build's (lamps, signals, hydrants, bins, trees), then the street signs.
+ * The furniture comes and goes with the stream tiles.
  */
 export class Surroundings {
-  /** Lamps, signals, hydrants and bins: x, y, z, yaw per post. */
-  private readonly posts: Float32Array[];
-  /** First prop id of each kind (LABELS order), and one past the last sign. */
-  private readonly firstId: number[];
-  /** Street-sign indices by PROP_CELL cell (signs are not in the build's prop grid). */
-  private readonly signCells = new Map<number, number[]>();
-  /** The `kind` index of service roads (alleys, parking aisles), or -1. */
-  private readonly service: number;
+  private readonly props = new Map<number, number[]>(); // PROP_CELL cell -> STRIDE numbers per prop
+  /** The cells each resident tile wrote into, and its id range, for when it leaves. */
+  private readonly tiles = new Map<string, { cells: number[]; lo: number; hi: number }>();
+  /** Tile id by its id range's start, for a knocked sign's tile. */
+  private readonly tileOf = new Map<number, string>();
   private readonly ray = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 });
   private readonly fwd = new THREE.Vector3();
   private readonly right = new THREE.Vector3();
   private readonly ctx: StuntContext = { lane: 'ok', wallGap: Infinity, grazes: [], people: [], x: 0, y: 0, z: 0, alley: false };
   private readonly breakaway: Breakaway;
   private readonly trunks: RAPIER.Collider[] = [];
-  private readonly trunkId = new Int32Array(TRUNKS).fill(-1);
-  private readonly nearId = new Int32Array(TRUNKS);
+  private readonly trunkId = new Float64Array(TRUNKS).fill(-1);
   private readonly nearD = new Float64Array(TRUNKS);
+  /** The nearest trees: their cell entry (cell array and offset) while placing the trunks. */
+  private readonly nearCell: number[][] = new Array(TRUNKS);
+  private readonly nearAt = new Int32Array(TRUNKS);
   private trunkX = Infinity;
   private trunkZ = Infinity;
   private readonly strike: PropStrike = { cost: 0, side: 0 };
-  /** The prop decode() last read. */
-  private kind = 0;
-  private index = 0;
-  private px = 0;
-  private py = 0;
-  private pz = 0;
-  private radius = 0;
+  /** The resident tiles' street signs: a knocked sign post hides its own post and blades. */
+  private readonly signs: StreetSigns;
 
   constructor(
-    private readonly props: Props,
-    private readonly net: Streets,
     private readonly physics: RAPIER.World,
     private readonly streets: StreetLookup,
-    private readonly signs: SignData[],
+    source: TilePropsSource & { readonly signs: StreetSigns },
     scene: THREE.Scene,
   ) {
-    this.posts = [props.lamps, props.signals, props.hydrants, props.bins];
-    this.service = net.kinds.indexOf('service');
-    this.firstId = [0];
-    for (const list of this.posts) this.firstId.push(this.firstId[this.firstId.length - 1] + list.length / 4);
-    this.firstId.push(this.firstId[TREE] + props.trees.count);
-    this.firstId.push(this.firstId[SIGN] + signs.length);
-    signs.forEach((s, i) => {
-      const key = cellKey(Math.floor(s.x / PROP_CELL), Math.floor(s.z / PROP_CELL));
-      const cell = this.signCells.get(key);
-      if (cell) cell.push(i);
-      else this.signCells.set(key, [i]);
+    for (const tile of source.residentProps()) this.addTile(tile);
+    source.onProps((added, removed) => {
+      for (const id of removed) this.removeTile(id);
+      for (const tile of added) this.addTile(tile);
     });
-
-    this.breakaway = new Breakaway(scene, physics, signs);
+    this.signs = source.signs;
+    this.breakaway = new Breakaway(scene, physics);
     for (let i = 0; i < TRUNKS; i++) {
       const body = physics.createRigidBody(RAPIER.RigidBodyDesc.fixed().setTranslation(0, -1000, 0));
       this.trunks.push(physics.createCollider(RAPIER.ColliderDesc.cylinder(TRUNK_HALF_HEIGHT, 0.2).setFriction(0.3), body));
     }
   }
 
-  /** Read prop `id` into kind, index, position and footprint radius (a shrub has none). */
-  private decode(id: number) {
-    let kind = 0;
-    while (id >= this.firstId[kind + 1]) kind++;
-    const i = id - this.firstId[kind];
-    this.kind = kind;
-    this.index = i;
-    if (kind < TREE) {
-      const posts = this.posts[kind];
-      this.px = posts[i * 4];
-      this.py = posts[i * 4 + 1];
-      this.pz = posts[i * 4 + 2];
-      this.radius = BREAKABLE[kind]!.radius;
-    } else if (kind === TREE) {
-      const trees = this.props.trees;
-      this.px = trees.x[i] / POS_SCALE;
-      this.py = trees.y[i] / POS_SCALE;
-      this.pz = trees.z[i] / POS_SCALE;
-      // Firs stand on a 0.9-scaled trunk, broadleaf trees on a size-scaled one, shrubs on none.
-      const t = trees.t[i];
-      this.radius = t === 2 ? 0 : 0.24 * (t === 1 ? 0.9 : trees.s[i] / TREE_SIZE_SCALE);
-    } else {
-      const s = this.signs[i];
-      this.px = s.x;
-      this.py = s.y;
-      this.pz = s.z;
-      this.radius = BREAKABLE[SIGN]!.radius;
-    }
+  private key(cx: number, cz: number) {
+    return (cx + 4096) * 8192 + (cz + 4096);
   }
 
-  /** Prop ids in PROP_CELL cell (cx, cz), build grid then signs, into `out` (cleared first). */
-  private cellIds(cx: number, cz: number, out: number[]) {
-    out.length = 0;
-    const key = cellKey(cx, cz);
-    const grid = this.props.grid;
-    const c = grid.find(key);
-    if (c >= 0) for (let k = grid.start[c]; k < grid.start[c + 1]; k++) out.push(grid.items[k]);
-    const signs = this.signCells.get(key);
-    if (signs) for (const s of signs) out.push(this.firstId[SIGN] + s);
+  private addTile(tile: TileProps) {
+    this.removeTile(tile.id);
+    const lo = ID_BASE + ((Math.round(tile.x / 100) + 4096) * 8192 + (Math.round(tile.z / 100) + 4096)) * TILE_SPAN;
+    const cells = new Set<number>();
+    const put = (x: number, y: number, z: number, kind: number, i: number, radius: number) => {
+      const key = this.key(Math.floor(x / PROP_CELL), Math.floor(z / PROP_CELL));
+      const cell = this.props.get(key);
+      const entry = [x, y, z, kind, lo + kind * KIND_SPAN + i, radius, i];
+      if (cell) cell.push(...entry);
+      else this.props.set(key, entry);
+      cells.add(key);
+    };
+    POSTS.forEach((name, kind) => {
+      const list = tile[name];
+      if (list) for (let i = 0; i < list.count; i++) put(list.x[i], list.y[i], list.z[i], kind, i, BREAKABLE[kind]!.radius);
+    });
+    const trees = tile.trees;
+    // Firs stand on a 0.9-scaled trunk, broadleaf trees on a size-scaled one, shrubs on none.
+    if (trees) for (let i = 0; i < trees.count; i++) put(trees.x[i], trees.y[i], trees.z[i], TREE, i, trees.t[i] === 2 ? 0 : 0.24 * (trees.t[i] === 1 ? 0.9 : trees.s[i]));
+    tile.signs?.forEach((s, i) => put(s.x, s.y, s.z, SIGN, i, BREAKABLE[SIGN]!.radius));
+    this.tiles.set(tile.id, { cells: [...cells], lo, hi: lo + TILE_SPAN });
+    this.tileOf.set(lo, tile.id);
   }
-  private readonly ids: number[] = [];
+
+  /** Drop a released tile's furniture (a cell on its border may also hold its neighbour's). */
+  private removeTile(id: string) {
+    const tile = this.tiles.get(id);
+    if (!tile) return;
+    this.tiles.delete(id);
+    this.tileOf.delete(tile.lo);
+    for (const key of tile.cells) {
+      const cell = this.props.get(key);
+      if (!cell) continue;
+      let w = 0;
+      for (let r = 0; r < cell.length; r += STRIDE) {
+        const pid = cell[r + 4];
+        if (pid >= tile.lo && pid < tile.hi) continue;
+        for (let k = 0; k < STRIDE; k++) cell[w + k] = cell[r + k];
+        w += STRIDE;
+      }
+      if (w) cell.length = w;
+      else this.props.delete(key);
+    }
+  }
 
   /**
    * Every physics step (Car.hooks.props): keep trunk colliders on the nearest trees, advance the
@@ -173,16 +176,20 @@ export class Surroundings {
     const cx = Math.floor(x / PROP_CELL), cz = Math.floor(z / PROP_CELL);
     for (let dz = -1; dz <= 1; dz++) {
       for (let dx = -1; dx <= 1; dx++) {
-        this.cellIds(cx + dx, cz + dz, this.ids);
-        for (const id of this.ids) {
-          if (id >= this.firstId[TREE] && id < this.firstId[SIGN]) continue; // trunks are colliders
-          this.decode(id);
-          const spec = BREAKABLE[this.kind]!;
-          const ox = this.px - x, oz = this.pz - z;
+        const cell = this.props.get(this.key(cx + dx, cz + dz));
+        if (!cell) continue;
+        for (let i = 0; i < cell.length; i += STRIDE) {
+          const kind = cell[i + 3];
+          if (kind === TREE) continue; // trunks are colliders
+          const spec = BREAKABLE[kind]!;
+          const px = cell[i], py = cell[i + 1], pz = cell[i + 2], id = cell[i + 4];
+          const ox = px - x, oz = pz - z;
           const lat = ox * rx + oz * rz;
           if (Math.abs(ox * fx + oz * fz) > HALF.z + spec.radius || Math.abs(lat) > HALF.x + spec.radius) continue;
           if (this.breakaway.isDown(id)) continue;
-          this.breakaway.knock(id, spec, this.px, this.py, this.pz, vx, vz, this.kind === SIGN ? this.index : -1);
+          const sign = kind === SIGN ? this.tileOf.get(id - ((id - ID_BASE) % TILE_SPAN)) : undefined;
+          const index = cell[i + 6];
+          this.breakaway.knock(id, spec, px, py, pz, vx, vz, sign !== undefined ? () => this.signs.hide(sign, index) : null);
           strike.cost = Math.min(0.15, strike.cost + spec.cost);
           strike.side = lat >= 0 ? 1 : -1;
         }
@@ -196,45 +203,44 @@ export class Surroundings {
     this.trunkX = x;
     this.trunkZ = z;
     let count = 0;
-    const trees = this.props.trees;
-    const first = this.firstId[TREE];
     const cx = Math.floor(x / PROP_CELL), cz = Math.floor(z / PROP_CELL);
     for (let dz = -TRUNK_SEARCH; dz <= TRUNK_SEARCH; dz++) {
       for (let dx = -TRUNK_SEARCH; dx <= TRUNK_SEARCH; dx++) {
-        const grid = this.props.grid;
-        const c = grid.find(cellKey(cx + dx, cz + dz));
-        if (c < 0) continue;
-        for (let k = grid.start[c]; k < grid.start[c + 1]; k++) {
-          const i = grid.items[k] - first;
-          if (i < 0 || i >= trees.count || trees.t[i] === 2) continue;
-          const d = (trees.x[i] / POS_SCALE - x) ** 2 + (trees.z[i] / POS_SCALE - z) ** 2;
+        const cell = this.props.get(this.key(cx + dx, cz + dz));
+        if (!cell) continue;
+        for (let i = 0; i < cell.length; i += STRIDE) {
+          if (cell[i + 3] !== TREE || cell[i + 5] === 0) continue;
+          const d = (cell[i] - x) ** 2 + (cell[i + 2] - z) ** 2;
           let at: number;
           if (count < TRUNKS) at = count++;
           else if (d < this.nearD[TRUNKS - 1]) at = TRUNKS - 1;
           else continue;
           this.nearD[at] = d;
-          this.nearId[at] = first + i;
+          this.nearCell[at] = cell;
+          this.nearAt[at] = i;
           while (at > 0 && this.nearD[at - 1] > this.nearD[at]) {
             const td = this.nearD[at - 1]; this.nearD[at - 1] = this.nearD[at]; this.nearD[at] = td;
-            const ti = this.nearId[at - 1]; this.nearId[at - 1] = this.nearId[at]; this.nearId[at] = ti;
+            const tc = this.nearCell[at - 1]; this.nearCell[at - 1] = this.nearCell[at]; this.nearCell[at] = tc;
+            const ti = this.nearAt[at - 1]; this.nearAt[at - 1] = this.nearAt[at]; this.nearAt[at] = ti;
             at--;
           }
         }
       }
     }
     for (let s = 0; s < TRUNKS; s++) {
-      const want = s < count ? this.nearId[s] : -1;
+      const cell = s < count ? this.nearCell[s] : null;
+      const at = this.nearAt[s];
+      const want = cell ? cell[at + 4] : -1;
       if (this.trunkId[s] === want) continue;
       this.trunkId[s] = want;
       const collider = this.trunks[s];
       const body = collider.parent()!;
-      if (want < 0) {
+      if (!cell) {
         body.setTranslation({ x: 0, y: -1000, z: 0 }, false);
         continue;
       }
-      this.decode(want);
-      collider.setRadius(this.radius);
-      body.setTranslation({ x: this.px, y: this.py + TRUNK_HALF_HEIGHT - 0.2, z: this.pz }, false);
+      collider.setRadius(cell[at + 5]);
+      body.setTranslation({ x: cell[at], y: cell[at + 1] + TRUNK_HALF_HEIGHT - 0.2, z: cell[at + 2] }, false);
     }
   }
 
@@ -247,7 +253,7 @@ export class Surroundings {
     ctx.x = p.x; ctx.y = p.y; ctx.z = p.z;
     // Service roads (alleys, parking aisles) are mapped streets the router never plans through.
     const road = ctx.lane === 'offRoad' ? -1 : this.streets.roadAt(p.x, p.z, fwd.x, fwd.z, 0);
-    ctx.alley = road >= 0 && this.net.kind[road] === this.service;
+    ctx.alley = road >= 0 && this.streets.kind(road) === 'service';
 
     // Walls: horizontal rays out of each side at three stations; terrain doesn't count.
     let gap = Infinity;
@@ -268,16 +274,17 @@ export class Surroundings {
     const cx = Math.floor(p.x / PROP_CELL), cz = Math.floor(p.z / PROP_CELL);
     for (let dz = -1; dz <= 1; dz++) {
       for (let dx = -1; dx <= 1; dx++) {
-        this.cellIds(cx + dx, cz + dz, this.ids);
-        for (const id of this.ids) {
-          this.decode(id);
-          const ox = this.px - p.x, oz = this.pz - p.z;
+        const cell = this.props.get(this.key(cx + dx, cz + dz));
+        if (!cell) continue;
+        for (let i = 0; i < cell.length; i += STRIDE) {
+          const ox = cell[i] - p.x, oz = cell[i + 2] - p.z;
           if (Math.abs(ox * fwd.x + oz * fwd.z) > HALF.z + 0.3) continue;
           const lateral = Math.abs(ox * right.x + oz * right.z) - HALF.x;
-          if (lateral <= Math.max(GRAZE_FLOOR, this.radius + GRAZE_FLOOR) || lateral >= GRAZE_GAP) continue;
+          if (lateral <= Math.max(GRAZE_FLOOR, cell[i + 5] + GRAZE_FLOOR) || lateral >= GRAZE_GAP) continue;
           // A knocked prop is not a near miss; a sign post never paid one.
-          if (this.kind === SIGN || this.breakaway.isDown(id)) continue;
-          ctx.grazes.push({ id, label: LABELS[this.kind] });
+          const kind = cell[i + 3];
+          if (kind === SIGN || this.breakaway.isDown(cell[i + 4])) continue;
+          ctx.grazes.push({ id: cell[i + 4], label: LABELS[kind] });
         }
       }
     }

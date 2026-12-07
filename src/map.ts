@@ -4,64 +4,84 @@ import { NIGHT, bindGlyphAtlas } from './materials';
 import type { GlyphAtlasMeta } from './lettering';
 import type { CampMap } from './encampments';
 import { Scenery } from './scenery';
-import { buildSigns, type SignAtlas, type SignData } from './signs';
 import type { Neighborhood } from './streets';
 import { createWater, type Water } from './water';
 import { createFarField, farStandIns } from './farfield';
 import { createRegion, regionStandIns, type RegionMeta } from './highways';
 import { meshDecoderReady, type PackedLayerMeta } from './meshpack';
 import {
-  decodeStreamTile, RESIDENT_RADIUS, StreamWorld, tileDistance,
-  type BufferView, type HeightSampler, type StreamStats, type StreamTileData, type StreamTileMeta,
+  decodeStreamTile, StreamWorld, tileDistance,
+  type HeightSampler, type StreamStats, type StreamTileData, type StreamTileMeta,
 } from './streamtiles';
-import type { Place } from './routing';
-import { decodeDeltas, decodeTables, viewOf, type MapTables, type TablesMeta } from './tables';
-import { decodeVectorMap, type VectorMap } from './vectormap';
+import { Router, type Place, type RouteBackbone } from './routing';
+import { decodeBackbone, Districts, type DistrictMeta, type DistrictsMeta, type RouteMeta } from './districts';
+import { decodeDistrict, type DistrictTables } from './tables';
+import { decodeDeltas, decodeInt32, stampOf, viewOf, type BufferView } from './binview';
+import { RESIDENT_RADIUS } from './streamconfig';
+import type { VectorChunksMeta } from './minimap';
 
 /**
- * The packed map index. The core city's geometry, its 2 m terrain and the street rasters are
- * streamed as 500 m tiles (see streamtiles.ts), with the scenery placed in them; only whole-map
- * rasters ride in map.bin with the first drive: the coarse terrain, ground class and shoreline heights.
+ * The packed map index. Everything that grows with the map's area streams: the core city's
+ * geometry, its 2 m terrain and rasters, its props and the scenery placed in it as 500 m tiles
+ * (streamtiles.ts), the streets and the local route graph as 2 km districts (districts.ts). The
+ * first drive carries only the whole-map overview rasters, the route backbone and this index; the
+ * maps' vector data (vector/<id>.bin) and the street-sign atlases (signs/<id>.bin) stream per
+ * district as well.
  */
 export interface MapMeta {
+  /** This build's id: every file it wrote ends in it (src/binview.ts stampOf). */
+  build: string;
   /** The full 2 m grid the core was built on; heights are `y0 + u16 * yScale`. */
   terrain: { cols: number; rows: number; cell: number; x0: number; z0: number; y0: number; yScale: number };
-  /** The whole-map 8 m terrain shipped in map.bin (unloaded chunks and the height fallback). */
-  coarse: { cols: number; rows: number; cell: number; x0: number; z0: number };
-  /** The whole-map 4 m ground class, for unloaded chunks' vertex colours. */
+  /** The whole-map coarse terrain in map.bin (unloaded chunks and the height fallback); heights are `terrain.y0 + q * yScale`. */
+  coarse: { cols: number; rows: number; cell: number; x0: number; z0: number; yScale: number };
+  /** The whole-map ground class overview, for unloaded chunks' vertex colours. */
   ground: { cols: number; rows: number; cell: number; x0: number; z0: number };
-  /** Shore heights are one byte per 2 m cell: `base + q * step` metres, clamped at the top. */
+  /** Shore heights are one byte per cell: `base + q * step` metres, clamped at the top. */
   shore: { base: number; step: number };
+  /** The whole-map shore overview grid (2 m near the taxi comes from resident tiles' heights). */
+  shoreGrid: { cols: number; rows: number; cell: number; x0: number; z0: number };
   /** Lake-level water polygons (Lake Union, Portage Bay), projected meters, [x, z] pairs. */
   lakes: [number, number][][];
+  /** The lakes as shipped: ring point counts and delta-packed decimetre planes in map.bin (decoded into `lakes`). */
+  lakeRings: { counts: number[]; x: BufferView; z: BufferView };
   /** Their surface height, meters above NAVD88. */
   lakeLevel: number;
   /** Raw byte size of map.bin, so the loading screen can show real progress even when the host
    * serves the .gz file with Content-Encoding and the browser decodes it before we see it. */
   bytes: number;
-  /** Packed rasters: terrain height deltas, ground class, shore heights. */
+  /** Packed overview rasters (terrain height deltas, ground class, shore), lake rings and the route backbone. */
   buffers: Record<string, BufferView>;
   /** The streamed core: tile size and every tile's id, min corner and compressed size. */
   tiles: { size: number; list: StreamTileMeta[] };
+  /** The streamed districts: lattice and every district's id, cell, size and route-node range. */
+  districts: DistrictsMeta;
+  /** The route backbone's sections in map.bin. */
+  route: RouteMeta;
   /** Present when the build had far-field data; fetched after the core ring is in. */
   far: PackedLayerMeta[] | null;
-  /** The deferred highway region outside AREA; fetched with the far field. */
-  region: RegionMeta | null;
+  /** The deferred highway region outside AREA: its layers; props and collider boxes come with region.json. */
+  region: Pick<RegionMeta, 'layers'> | null;
   spawn: { x: number; z: number; yaw: number };
-  signs: SignData[];
-  /** Slot table of the prebaked blade atlas, public/map/signs.bin. */
-  signAtlas: SignAtlas;
+  /** The vector map's 2 km chunks (minimap and full map), fetched as the views need them. */
+  vector: VectorChunksMeta;
+  /** The core grid and every street's extent: what the full map fits at its widest. */
+  streetBounds: { x0: number; z0: number; x1: number; z1: number };
+  /**
+   * Squares the far field and the highway region must not draw or collide over (a metro join's
+   * cells, which stand where the core's far field and region were built; scripts/metro-build.ts
+   * `assemble`). Absent on a whole-map build.
+   */
+  farHoles?: { x0: number; z0: number; x1: number; z1: number }[];
   /** Where each character sits in the storefront glyph atlas, public/map/glyphs.bin (scripts/lib/glyphatlas.ts). */
   glyphs: GlyphAtlasMeta;
   /** Sidewalk spots where someone may be sitting or lying: 8 floats each (scripts/lib/sitters.ts, src/sitters.ts). */
   sitters: number[];
   /** The encampment sites in each sweep state (scripts/lib/encampments.ts). */
   encampments: CampMap;
-  neighborhoods: Neighborhood[];
   /** Fare stops: a route node, and the node a waiting rider faces. */
   places: Place[];
-  /** The route graph, streets, their lookup grids and the street props, in tables.bin. */
-  tables: TablesMeta;
+  neighborhoods: Neighborhood[];
   /** Monorail beam tops (x, y, z per point), one polyline per track. */
   monorail: number[][];
   /** The Dick's Drive-Ins (scripts/lib/dicks.ts): absent from maps built before them. */
@@ -78,23 +98,26 @@ export interface DicksSite {
   queues: number[][];
 }
 
-/** The decoded core map rasters. Geometry and street surfaces arrive with the stream tiles. */
+/** The decoded overview rasters. Geometry, 2 m rasters and props arrive with the stream tiles. */
 export interface MapData {
-  /** Coarse 8 m heights in metres, row-major on meta.coarse. */
+  /** Coarse heights in metres, row-major on meta.coarse. */
   heights: Float32Array;
-  /** 4 m ground class, one byte per cell on meta.ground. */
+  /** Ground class, one byte per cell on meta.ground. */
   ground: Uint8Array;
-  /** 2 m shoreline heights, one byte per cell on meta.terrain (see meta.shore). */
+  /** Shoreline heights, one byte per cell on meta.shoreGrid (see meta.shore). */
   shore: Uint8Array;
+  /** The route graph's first-drive part. */
+  backbone: RouteBackbone;
 }
 
 /** What `loadMap` hands to `buildMap`, plus the load milestone for the boot-time budget. */
 export interface MapPayload {
   meta: MapMeta;
   data: MapData;
-  tables: MapTables;
   /** The spawn ring's tiles, decoded before the first frame so the taxi lands on a built street. */
   tiles: StreamTileData[];
+  /** The spawn ring's districts: street tables and local graph under the taxi from frame one. */
+  districts: DistrictTables[];
   /** performance.now() when the map had finished downloading and decoding. */
   loadedAt: number;
 }
@@ -127,7 +150,7 @@ export interface MapRuntime {
   updateProps(camera: THREE.Camera): void;
   /** 0 = day, 1 = night: lit windows and street lamps. */
   setNight(n: number): void;
-  /** The whole-map coarse heights (see MapData). */
+  /** Whole-map coarse heights (see MapData); the 2 m building footprints ride in the tiles (`terrain.footprintAt`). */
   heights: Float32Array;
   /** Stand-ins for the deferred region's and far field's materials, for the loading screen's shader warm-up. */
   standIns(): THREE.Object3D[];
@@ -156,6 +179,12 @@ export interface MapRuntime {
   waitForArea(x: number, z: number, radius?: number): Promise<void>;
   /** Smaller rings, shorter far-field reach and fewer prop shadows for a phone; call before the first frame, or any time. */
   setBudget(budget: WorldBudget): void;
+  /** The route graph: backbone always, each district's local graph while it is loaded. */
+  router: Router;
+  /** The streamed districts (streets, signals, local graph); `update` it once per frame with the taxi's position. */
+  districts: Districts;
+  /** The streamed core (resident tiles' rasters for the minimap and water). */
+  stream: StreamWorld;
 }
 
 /** Yield until just after the next animation frame, so deferred work runs as its own task between frames. */
@@ -191,10 +220,22 @@ function fetchStreamTile(tile: StreamTileMeta): Promise<ArrayBuffer> {
   return fetchPacked(`/map/tiles/${tile.id}.bin.gz`, `/map/tiles/${tile.id}.bin`);
 }
 
+/** Download one district blob. */
+function fetchDistrict(district: DistrictMeta): Promise<ArrayBuffer> {
+  return fetchPacked(`/map/districts/${district.id}.bin.gz`, `/map/districts/${district.id}.bin`);
+}
+
+/** Distance from a point to a district's square (0 inside). */
+function districtDistance(meta: DistrictsMeta, d: DistrictMeta, x: number, z: number): number {
+  const x0 = meta.x0 + d.i * meta.size;
+  const z0 = meta.z0 + d.j * meta.size;
+  return Math.hypot(Math.max(x0 - x, 0, x - (x0 + meta.size)), Math.max(z0 - z, 0, z - (z0 + meta.size)));
+}
+
 /**
- * Download and decode the playable map: the index, the heightfield, the lookup tables and the
- * spawn ring's tiles. The index arrives first, so the spawn tiles download in parallel with
- * map.bin. The rest of the city streams after the first frame; the far field is not part of this call.
+ * Download and decode the playable map: the index, the heightfield and the spawn ring's tiles.
+ * The index arrives first, so the spawn tiles download in parallel with map.bin. The rest of the
+ * city streams after the first frame; the far field is not part of this call.
  */
 export async function loadMap(report?: LoadReport): Promise<MapPayload> {
   // The index is small and arrives first; it carries the decoded size of the geometry file, which
@@ -208,17 +249,19 @@ export async function loadMap(report?: LoadReport): Promise<MapPayload> {
     lastTotal = total;
     report?.(loaded, total, label);
   };
-  const metaPromise = fetchJson('/map/map.json.gz', '/map/map.json').then((meta) => {
+  const metaPromise = fetchJson<MapMeta>('/map/map.json.gz', '/map/map.json').then((meta) => {
     decodedBytes = meta.bytes;
+    mapBuild = meta.build;
     return meta;
   });
   const binPromise = fetchPacked('/map/map.bin.gz', '/map/map.bin', tracked, 'Downloading Seattle', () => decodedBytes);
-  const tablesPromise = fetchPacked('/map/tables.bin.gz', '/map/tables.bin');
   const meta = await metaPromise;
-  // The spawn ring is what the first frame needs: its buildings, decks, colliders and the street
-  // surface under the taxi. Fetch it while map.bin is still in flight.
+  // The spawn ring is what the first frame needs: its buildings, decks, colliders, props and the
+  // street surface under the taxi, and the districts under it (streets for traffic and the street
+  // names, the local route graph). Fetch them while map.bin is still in flight.
   const spawnTiles = meta.tiles.list.filter((tile) => tileDistance(tile, meta.tiles.size, meta.spawn.x, meta.spawn.z) <= RESIDENT_RADIUS);
-  const tileTotal = spawnTiles.reduce((sum, tile) => sum + tile.bytes, 0);
+  const spawnDistricts = meta.districts.list.flatMap((d, index) => (districtDistance(meta.districts, d, meta.spawn.x, meta.spawn.z) <= RESIDENT_RADIUS ? [{ d, index }] : []));
+  const tileTotal = spawnTiles.reduce((sum, tile) => sum + tile.bytes, 0) + spawnDistricts.reduce((sum, { d }) => sum + d.bytes, 0);
   let tileLoaded = 0;
   const tilesPromise = Promise.all(spawnTiles.map(async (tile) => {
     const buffer = await fetchStreamTile(tile);
@@ -226,19 +269,26 @@ export async function loadMap(report?: LoadReport): Promise<MapPayload> {
     report?.(Math.min(tileLoaded, tileTotal), tileTotal, 'Bringing in the city');
     return decodeStreamTile(buffer, tile, meta.glyphs);
   }));
+  const districtsPromise = Promise.all(spawnDistricts.map(async ({ d, index }) => {
+    const buffer = await fetchDistrict(d);
+    tileLoaded += d.bytes;
+    report?.(Math.min(tileLoaded, tileTotal), tileTotal, 'Bringing in the city');
+    return decodeDistrict(buffer, index);
+  }));
   // The spawn tiles' colliders decode with the meshopt decoder when they are attached.
-  const [bin, tiles, tablesBin] = await Promise.all([binPromise, tilesPromise, tablesPromise, meshDecoderReady]);
+  const [bin, tiles, districts] = await Promise.all([binPromise, tilesPromise, districtsPromise, meshDecoderReady]);
+  // map.bin was already in flight before map.json named the build (a deploy can land in between).
+  checkBuild('/map/map.bin', stampOf(bin));
   report?.(lastLoaded, lastTotal, 'Unpacking the map');
   const data = decodeMap(meta, bin);
-  const tables = decodeTables(meta.tables, tablesBin);
   report?.(lastLoaded, lastTotal, 'Warming up the lidar');
   performance.mark('seataxi-map-loaded');
-  return { meta, data, tables, tiles, loadedAt: performance.now() };
+  return { meta, data, tiles, districts, loadedAt: performance.now() };
 }
 
-/** Download and decode the minimap's and full map's vector data (public/map/vector.bin). */
-export async function loadVectorMap(): Promise<VectorMap> {
-  return decodeVectorMap(await fetchPacked('/map/vector.bin.gz', '/map/vector.bin'));
+/** Download one 2 km chunk of the minimap's and full map's vector data (public/map/vector/<id>.bin). */
+export function fetchVectorChunk(id: string): Promise<ArrayBuffer> {
+  return fetchPacked(`/map/vector/${id}.bin.gz`, `/map/vector/${id}.bin`);
 }
 
 /** Read a response body, reporting byte progress as chunks arrive. */
@@ -276,6 +326,28 @@ async function readBody(res: Response, report?: LoadReport, label = '', decodedT
   return out.buffer;
 }
 
+/** The build map.json named at boot; every map file fetched after it must carry the same stamp. */
+let mapBuild: string | null = null;
+/** A file from another build arrived: no more map files are fetched, the page asks for a reload. */
+let mapStale = false;
+const staleListeners = new Set<() => void>();
+
+/** Told once, when a map file from another build than the page's arrives (a deploy since boot). */
+export function onMapStale(listener: () => void) {
+  staleListeners.add(listener);
+  if (mapStale) listener();
+}
+
+/** Refuse a file stamped by another build than map.json's: mixing two builds' streets, tiles and graph breaks the game. */
+function checkBuild(path: string, build: string | null | undefined) {
+  if (mapBuild === null || build === mapBuild) return;
+  if (!mapStale) {
+    mapStale = true;
+    for (const listener of staleListeners) listener();
+  }
+  throw new Error(`SeaTaxi: ${path} is from build ${build ?? 'unknown'}, the page is on ${mapBuild}; reload`);
+}
+
 /**
  * Map files keep their names across rebuilds, so the HTTP cache must revalidate them: unchanged
  * files cost a 304, a rebuilt map is never served stale (a normal reload used to show the old map).
@@ -289,6 +361,13 @@ const MAP_CACHE: RequestCache = 'no-cache';
  * fall back to the uncompressed sibling file.
  */
 async function fetchPacked(gzPath: string, plainPath: string, report?: LoadReport, label = '', decodedTotal?: () => number): Promise<ArrayBuffer> {
+  const buffer = await fetchFile(gzPath, plainPath, report, label, decodedTotal);
+  checkBuild(plainPath, stampOf(buffer));
+  return buffer;
+}
+
+async function fetchFile(gzPath: string, plainPath: string, report?: LoadReport, label = '', decodedTotal?: () => number): Promise<ArrayBuffer> {
+  if (mapStale) throw new Error(`SeaTaxi: ${plainPath} not fetched, the map was updated; reload`);
   if (typeof DecompressionStream !== 'undefined') {
     try {
       const res = await fetch(gzPath, { cache: MAP_CACHE });
@@ -306,10 +385,14 @@ async function fetchPacked(gzPath: string, plainPath: string, report?: LoadRepor
   return readBody(res, report, label);
 }
 
-async function fetchJson(gzPath: string, plainPath: string): Promise<MapMeta> {
-  const bytes = await fetchPacked(gzPath, plainPath);
-  return JSON.parse(new TextDecoder().decode(bytes)) as MapMeta;
+/** A JSON map file; it names its build in a `build` key (map.json defines it). */
+async function fetchJson<T extends { build: string }>(gzPath: string, plainPath: string): Promise<T> {
+  const bytes = await fetchFile(gzPath, plainPath);
+  const value = JSON.parse(new TextDecoder().decode(bytes)) as T;
+  checkBuild(plainPath, value.build);
+  return value;
 }
+
 
 /** Expand four 2-bit cells per byte. */
 function unpack2(packed: Uint8Array, n: number): Uint8Array {
@@ -321,8 +404,9 @@ function unpack2(packed: Uint8Array, n: number): Uint8Array {
 /** Undo the row-major Uint16 delta encoding and scale the coarse heights in one pass. */
 function decodeHeights(meta: MapMeta, bin: ArrayBuffer): Float32Array {
   const source = meta.buffers.heights;
-  const q = source.packed ? decodeDeltas(bin, 0, source) as Uint16Array : viewOf<Uint16Array>(bin, 0, source);
-  const { y0, yScale } = meta.terrain;
+  const q = source.packed ? decodeDeltas(bin, source) as Uint16Array : viewOf<Uint16Array>(bin, source);
+  const { y0 } = meta.terrain;
+  const yScale = meta.coarse.yScale;
   const heights = new Float32Array(q.length);
   for (let i = 0; i < q.length; i++) heights[i] = y0 + q[i] * yScale;
   return heights;
@@ -330,10 +414,20 @@ function decodeHeights(meta: MapMeta, bin: ArrayBuffer): Float32Array {
 
 /** Expand the packed rasters into the shapes the game code uses. */
 function decodeMap(meta: MapMeta, bin: ArrayBuffer): MapData {
-  const ground = unpack2(viewOf<Uint8Array>(bin, 0, meta.buffers.ground), meta.ground.cols * meta.ground.rows);
-  // A copy, so the 6 MB map.bin buffer is not kept alive by a view into it.
-  const shore = new Uint8Array(viewOf<Uint8Array>(bin, 0, meta.buffers.shore));
-  return { heights: decodeHeights(meta, bin), ground, shore };
+  const ground = unpack2(viewOf<Uint8Array>(bin, meta.buffers.ground), meta.ground.cols * meta.ground.rows);
+  // A copy, so the map.bin buffer is not kept alive by a view into it.
+  const shore = viewOf<Uint8Array>(bin, meta.buffers.shore).slice();
+  {
+    const xs = decodeInt32(bin, meta.lakeRings.x);
+    const zs = decodeInt32(bin, meta.lakeRings.z);
+    let at = 0;
+    meta.lakes = meta.lakeRings.counts.map((n) => Array.from({ length: n }, () => {
+      const p: [number, number] = [xs[at] / 10, zs[at] / 10];
+      at++;
+      return p;
+    }));
+  }
+  return { heights: decodeHeights(meta, bin), ground, shore, backbone: decodeBackbone(meta, bin) };
 }
 
 export function buildMap(
@@ -341,7 +435,7 @@ export function buildMap(
   physics: RAPIER.World,
   gradient: THREE.Texture,
   renderer: THREE.WebGLRenderer,
-  { meta, data, tiles }: MapPayload,
+  { meta, data, tiles, districts }: MapPayload,
   sunDir: THREE.Vector3,
   horizon: THREE.Color,
 ): MapRuntime {
@@ -353,15 +447,22 @@ export function buildMap(
   scene.add(props.group);
   const stream = new StreamWorld(scene, physics, gradient, meta, data.heights, data.ground, fetchStreamTile, meta.spawn, renderer.capabilities.getMaxAnisotropy(), props);
   stream.addInitial(tiles);
+  // The caller keeps the payload alive; let the spawn ring's decoded arrays go.
+  tiles.length = 0;
+  // The route backbone is resident from the start; each district's streets and local graph join
+  // it as the district streams in (the spawn ring's are already decoded).
+  const router = new Router(data.backbone);
+  const districtStore = new Districts(meta.districts, router, fetchDistrict, districts);
   performance.mark('seataxi-stream-ready');
 
-  // The water reads the 2 m shoreline raster: foam and depth follow the real seawall rather than
-  // an 8 m average of it.
-  const water = createWater(data.shore, meta.terrain, meta.shore, sunDir, horizon, meta.lakes, meta.lakeLevel);
+  // The water reads 2 m shore heights off the resident tiles near the taxi (foam and depth follow
+  // the real seawall) and the 16 m overview everywhere else.
+  const water = createWater(data.shore, meta.shoreGrid, meta.terrain, meta.shore, stream, renderer, meta.spawn, sunDir, horizon, meta.lakes, meta.lakeLevel);
   scene.add(water.mesh);
   if (water.lake) scene.add(water.lake);
-  // The blade atlas (about 1 MB gzip) arrives on its own; the posts stand meanwhile.
-  scene.add(buildSigns(meta.signs, meta.signAtlas, fetchPacked('/map/signs.bin.gz', '/map/signs.bin'), renderer.capabilities.getMaxAnisotropy()));
+  // Street signs are built per stream tile; their blades sample their district's atlas, fetched
+  // with the first tile of the district that builds signs and freed with the last.
+  stream.signs.setSource((id) => fetchPacked(`/map/signs/${id}.bin.gz`, `/map/signs/${id}.bin`));
   // Shop sign lettering: cut away until the glyph atlas (about 110 KB gzip) arrives.
   bindGlyphAtlas(meta.glyphs, fetchPacked('/map/glyphs.bin.gz', '/map/glyphs.bin'), renderer.capabilities.getMaxAnisotropy());
   performance.mark('seataxi-scene-ready');
@@ -385,14 +486,18 @@ export function buildMap(
       performance.mark('seataxi-deferred-start');
       // The region first: its colliders carry the freeways out of the core. The far field's
       // download waits for it, so the two do not split the wire, and arrives while the region builds.
-      const regionBin = meta.region ? fetchPacked('/map/region.bin.gz', '/map/region.bin') : Promise.resolve(null);
+      // The region's sparse props and collider boxes come with it in region.json.
+      const regionBin = meta.region
+        ? Promise.all([fetchPacked('/map/region.bin.gz', '/map/region.bin'), fetchJson<Omit<RegionMeta, 'layers'> & { build: string }>('/map/region.json.gz', '/map/region.json')])
+        : Promise.resolve(null);
       const farBin = regionBin.catch(() => null).then(() => (meta.far ? fetchPacked('/map/far.bin.gz', '/map/far.bin') : null));
       // Each part decodes a draw unit (or builds a collider) per step, a share of every frame.
       try {
-        const bin = await regionBin;
-        if (bin && meta.region) {
+        const loaded = await regionBin;
+        if (loaded && meta.region) {
           await meshDecoderReady;
-          const part = createRegion(scene, physics, gradient, meta.region, bin, renderer.capabilities.getMaxAnisotropy());
+          const [bin, extra] = loaded;
+          const part = createRegion(scene, physics, gradient, { ...meta.region, ...extra }, bin, renderer.capabilities.getMaxAnisotropy(), meta.farHoles ?? []);
           far.push(part);
           await runSliced(part.steps, deferMs);
         }
@@ -405,7 +510,7 @@ export function buildMap(
         if (bin && meta.far) {
           await meshDecoderReady;
           for (const layer of meta.far) {
-            const part = createFarField(layer, bin, gradient);
+            const part = createFarField(layer, bin, gradient, meta.farHoles ?? []);
             scene.add(part.group);
             if (budget) part.setRanges(budget.houseRange, budget.blockRange, budget.farLodAngle);
             far.push(part);
@@ -431,8 +536,12 @@ export function buildMap(
   };
   const setBudget = (next: WorldBudget) => {
     budget = next;
-    stream.setBudget(next.loadRadius, next.unloadRadius, next.decodeMs, next.terrainLodScale, next.farLodAngle);
+    stream.setBudget(next.loadRadius, next.unloadRadius, next.decodeMs, next.blockRange, next.terrainLodScale, next.farLodAngle);
+    // Districts carry streets for traffic (freeway cars reach ~820 m) and the local route graph;
+    // they scale with the tile rings (desktop 1200 / 2000 m).
+    districtStore.setBudget(next.loadRadius / 2, next.unloadRadius * 0.625);
     props.setShadowRange(next.propShadowRange);
+    stream.signs.setShadowRange(next.propShadowRange);
     for (const part of far) part.setRanges?.(next.houseRange, next.blockRange, next.farLodAngle);
   };
   return {
@@ -440,7 +549,10 @@ export function buildMap(
     updateProps,
     setNight,
     heights: data.heights,
-    standIns: () => [...(meta.region ? regionStandIns(meta.region, gradient) : []), ...(meta.far ? farStandIns(meta.far, gradient) : [])],
+    standIns: () => [
+      ...(meta.region ? regionStandIns(meta.region, gradient, meta.farHoles ?? []) : []),
+      ...(meta.far ? farStandIns(meta.far, gradient, meta.farHoles ?? []) : []),
+    ],
     terrain: stream,
     loadFarField,
     streamHold: (x, z) => stream.streamHold(x, z),
@@ -448,5 +560,8 @@ export function buildMap(
     readyAt: (x, z) => stream.readyAt(x, z),
     waitForArea: (x, z, radius) => stream.waitForArea(x, z, radius),
     setBudget,
+    router,
+    districts: districtStore,
+    stream,
   };
 }

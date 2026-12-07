@@ -2,8 +2,8 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { NIGHT, flatMaterial, instancedDepth, standIn } from './materials';
-import { UNIT_BOUNDS, UnitMeshes, colliderDesc, decodeUnit, dequantize, unitBounds, unitGeometry, unitWords, COLLISION_WORDS, type PackedLayerMeta } from './meshpack';
-import type { BufferView } from './streamtiles';
+import { UNIT_BOUNDS, UnitMeshes, colliderDesc, decodeUnit, dequantize, discardHoles, holeTest, unitBounds, unitGeometry, unitWords, COLLISION_WORDS, type Hole, type PackedLayerMeta } from './meshpack';
+import type { BufferView } from './binview';
 
 export interface RegionSignData {
   x: number;
@@ -179,8 +179,11 @@ function signGroup(signs: RegionSignData[], anisotropy: number): THREE.Group {
 const boardMaterial = (texture: THREE.Texture) => new THREE.MeshBasicMaterial({ map: texture, side: THREE.FrontSide });
 const postMaterial = () => new THREE.MeshLambertMaterial({ color: '#9aa0a6', side: THREE.DoubleSide });
 
-/** A draw unit's material: vertex colours, flat-shaded unless the layer ships normals, dequantized in the shader. */
-function layerMaterial(layer: PackedLayerMeta, gradient: THREE.Texture): THREE.Material {
+/**
+ * A draw unit's material: vertex colours, flat-shaded unless the layer ships normals, dequantized
+ * in the shader; with `test` (holeTest of a metro join's cell squares) it discards its fragments there.
+ */
+function layerMaterial(layer: PackedLayerMeta, gradient: THREE.Texture, test: string | null): THREE.Material {
   // three honours flatShading on any lit material; MeshToonMaterial's parameter type omits it.
   const material =
     layer.name === 'glow'
@@ -194,7 +197,12 @@ function layerMaterial(layer: PackedLayerMeta, gradient: THREE.Texture): THREE.M
           }),
           { flatShading: !layer.normals },
         );
-  material.onBeforeCompile = (shader) => dequantize(shader, layer);
+  material.onBeforeCompile = (shader) => {
+    dequantize(shader, layer);
+    if (test) discardHoles(shader, test);
+  };
+  // The holes are baked into the shader source: programs with different holes must not share.
+  if (test) material.customProgramCacheKey = () => `region-holes:${test}`;
   return material;
 }
 
@@ -202,9 +210,10 @@ function layerMaterial(layer: PackedLayerMeta, gradient: THREE.Texture): THREE.M
  * Stand-ins for every material the region draws with, so their programs compile behind the
  * loading screen instead of stalling the frame the region first shows (PostFX.warm).
  */
-export function regionStandIns(meta: RegionMeta, gradient: THREE.Texture): THREE.Object3D[] {
+export function regionStandIns(meta: Pick<RegionMeta, 'layers'>, gradient: THREE.Texture, holes: readonly Hole[]): THREE.Object3D[] {
+  const test = holeTest(holes);
   return [
-    ...meta.layers.map((layer) => standIn(layerMaterial(layer, gradient), { color: true, normal: layer.normals })),
+    ...meta.layers.map((layer) => standIn(layerMaterial(layer, gradient, test), { color: true, normal: layer.normals })),
     standIn(boardMaterial(new THREE.Texture()), { uv: true }),
     standIn(postMaterial(), { normal: true }),
     lampGroup([], gradient).group,
@@ -263,7 +272,9 @@ const BLOCKS_PER_STEP = 256;
  * barriers, the ground beside them, the stadiums), a mesh per draw unit, box colliders for far
  * buildings beside the roads, signs and lamps. `steps` does the work a collider or a unit at a
  * time, so the caller spreads it over frames; the colliders come first, since they carry the
- * freeways out of the core.
+ * freeways out of the core. In a metro join, `holes` are the cells' squares (MapMeta.farHoles):
+ * the cells draw and collide there, so the region leaves out its collider triangles, units,
+ * signs, lamps and blocks inside them and discards its fragments there, to the pixel.
  */
 export function createRegion(
   scene: THREE.Scene,
@@ -272,30 +283,36 @@ export function createRegion(
   meta: RegionMeta,
   bin: ArrayBuffer,
   anisotropy: number,
+  holes: readonly Hole[] = [],
 ): { group: THREE.Group; steps: Generator<void>; update(camera: THREE.Vector3): void } {
   const group = new THREE.Group();
   group.name = 'region';
   group.matrixAutoUpdate = false; // never moves
   scene.add(group);
   const units = new UnitMeshes();
-  const lamps = lampGroup(meta.lamps, gradient);
+  const inHole = (x: number, z: number) => holes.some((h) => x >= h.x0 && x < h.x1 && z >= h.z0 && z < h.z1);
+  const test = holeTest(holes);
+  const lamps = lampGroup(meta.lamps.filter((l) => !inHole(l.x, l.z)), gradient);
   function* steps(): Generator<void> {
     const staticBody = physics.createRigidBody(RAPIER.RigidBodyDesc.fixed());
     const table = new Int32Array(bin, meta.collision.offset, meta.collision.length);
     for (let c = 0; c < table.length / COLLISION_WORDS; c++) {
-      const collider = physics.createCollider(colliderDesc(bin, 0, table, c).setFriction(0.7), staticBody);
+      const desc = holes.length ? colliderDesc(bin, 0, table, c, inHole) : colliderDesc(bin, 0, table, c);
+      if (!desc) continue;
+      const collider = physics.createCollider(desc.setFriction(0.7), staticBody);
       // The physics world holds its own copy of the triangles; the collider's JS-side shape
       // cache would pin these arrays for good.
       collider.clearShapeCache();
       yield;
     }
     for (const layer of meta.layers) {
-      const material = layerMaterial(layer, gradient);
+      const material = layerMaterial(layer, gradient, test);
       const words = unitWords(bin, layer);
       const bounds = unitBounds(bin, layer);
       for (let u = 0; u < bounds.length / UNIT_BOUNDS; u++) {
-        const unit = decodeUnit(bin, words, u);
         const [x0, y0, z0, x1, y1, z1, range] = bounds.subarray(u * UNIT_BOUNDS, (u + 1) * UNIT_BOUNDS);
+        if (holes.some((h) => x0 >= h.x0 && x1 <= h.x1 && z0 >= h.z0 && z1 <= h.z1)) continue;
+        const unit = decodeUnit(bin, words, u);
         const box = new THREE.Box3(new THREE.Vector3(x0, y0, z0), new THREE.Vector3(x1, y1, z1));
         const mesh = new THREE.Mesh(unitGeometry(unit, box), material);
         mesh.receiveShadow = layer.receiveShadow;
@@ -304,11 +321,12 @@ export function createRegion(
         yield;
       }
     }
-    group.add(signGroup(meta.signs, anisotropy));
+    group.add(signGroup(meta.signs.filter((s) => !inHole(s.x, s.z)), anisotropy));
     group.add(lamps.group);
     yield;
     for (let i = 0; i < meta.blocks.length; i++) {
       const block = meta.blocks[i];
+      if (inHole(block.x, block.z)) continue;
       const body = physics.createRigidBody(
         RAPIER.RigidBodyDesc.fixed()
           .setTranslation(block.x, (block.y0 + block.y1) / 2, block.z)

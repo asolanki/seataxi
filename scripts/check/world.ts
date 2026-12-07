@@ -3,7 +3,7 @@
 // mirrored, off the street or missing glyphs; props and people in a lane, canopies through decks,
 // walks on a freeway's shoulder; places unreachable, off the road, sharing a stop or with nothing
 // that names them; roads under water and water the taxi can drive into. Needs a built map
-// (map.json, tables.bin, tiles/, named-streets.bin, plain or .gz). data/cache/buildings.bin adds the lidar check.
+// (map.json, map.bin, districts/, tiles/, named-streets.bin, plain or .gz). data/cache/buildings.bin adds the lidar check.
 //
 //   pnpm world:check [--map public/map] [--only buildings,props,places,water] [--json out.json]
 //                    [--top 15] [--near=x,z,r] [--baseline scripts/check/world.baseline.json]

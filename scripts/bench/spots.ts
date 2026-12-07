@@ -1,6 +1,5 @@
 // The benchmark's three drives (scripts/bench/page.ts), shared with the budget check
 // (scripts/check/budgets.ts), which counts what the world draws where each one starts.
-import type { RouteGraph } from '../../src/tables';
 
 /** A scripted drive: the street route between two places, entered `skip` metres in. */
 export interface Spot {
@@ -21,13 +20,20 @@ export const SPOTS: Record<string, Spot> = {
   capitol: { from: 'Capitol Hill Station', to: 'Volunteer Park', skip: 0, vmax: 14 },
 };
 
-/** Index into the route (`ids`, graph nodes) where the spot's drive starts. */
-export function spotStart(graph: RouteGraph, ids: readonly number[], spot: Spot): number {
-  if (spot.skip === 'freeway') return Math.max(0, ids.findIndex((id) => graph.speed[id] > 22));
+/** The route's nodes: where each stands and its typical speed (src/routing.ts Router). */
+export interface SpotGraph {
+  node(id: number): readonly number[] | undefined;
+  speedOf(id: number): number;
+}
+
+/** Index into the route (`ids`, route nodes) where the spot's drive starts. */
+export function spotStart(graph: SpotGraph, ids: readonly number[], spot: Spot): number {
+  if (spot.skip === 'freeway') return Math.max(0, ids.findIndex((id) => graph.speedOf(id) > 22));
+  const at = (id: number) => graph.node(id)!;
   let first = 0;
   let s = 0;
   while (first < ids.length - 2 && s < spot.skip) {
-    s += Math.hypot(graph.pos[ids[first + 1] * 3] - graph.pos[ids[first] * 3], graph.pos[ids[first + 1] * 3 + 2] - graph.pos[ids[first] * 3 + 2]);
+    s += Math.hypot(at(ids[first + 1])[0] - at(ids[first])[0], at(ids[first + 1])[2] - at(ids[first])[2]);
     first++;
   }
   return first;

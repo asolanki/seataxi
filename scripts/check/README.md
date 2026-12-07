@@ -46,12 +46,11 @@ Lowering a count after a fix: nothing to do; main's CI ratchets the baseline aft
 
 `pnpm budgets:check [--map public/map] [--dist dist] [--baseline scripts/check/budgets.baseline.json] [--write-baseline]`
 
-The first drive's download: the map files it waits for (map.bin, map.json, tables.bin and the tiles
-within 800 m of the spawn) plus the page itself before its first frame (index.html, the entry
-script, its modulepreloads and stylesheets and any .wasm they fetch, gzipped, from `vite build`'s
-dist/, so run that first); limit 11.5 MB until the script is split, then 11 again. Also the largest
-files, the largest tile mesh and far/region unit and how many meshes need 32-bit indices, and at
-each benchmark spot (`scripts/bench/spots.ts`) for the desktop and phone tiers: tiles resident,
-meshes within draw distance and the triangles they draw at the runtime's LOD rules (tile LOD,
-terrain levels, prop ranges, far-field ranges). Fails over a limit or more than 5% over the
-baseline.
+The first drive's download: the map files it waits for (map.bin, map.json and the tiles and
+districts within 800 m of the spawn) plus the page itself before its first frame (index.html, the
+entry script, its modulepreloads and stylesheets and any .wasm they fetch, gzipped, from `vite
+build`'s dist/, so run that first); limit 11 MB. Also the largest files, the largest tile mesh and
+far/region unit and how many meshes need 32-bit indices, and at each benchmark spot
+(`scripts/bench/spots.ts`) for the desktop and phone tiers: tiles resident, meshes within draw
+distance and the triangles they draw at the runtime's LOD rules (tile LOD, terrain levels, prop
+ranges, far-field ranges). Fails over a limit or more than 5% over the baseline.

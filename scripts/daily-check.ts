@@ -1,6 +1,6 @@
 // Headless checks for the daily shift: variety across days, determinism of a replayed shift,
 // every start place dealing riders, the leaderboard handle rules and the API client's failure
-// modes. Needs the built map (public/map/map.json and tables.bin, or their .gz). Run: pnpm check:daily
+// modes. Needs the built map (public/map: map.json, map.bin and districts/, plain or .gz). Run: pnpm check:daily
 import { existsSync, readFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
 import type { CarTelemetry } from '../src/car.ts';
@@ -8,7 +8,8 @@ import { addDays, BoardError, checkHandle, dailyShift, fetchBoard, postScore, se
 import { FareGame } from '../src/fares.ts';
 import { DAILY_STARTS, DAILY_THEMES, SCENARIOS } from '../src/lore.ts';
 import { Router, type Place } from '../src/routing.ts';
-import { decodeTables, type TablesMeta } from '../src/tables.ts';
+import { decodeBackbone, type DistrictsMeta, type RouteMeta } from '../src/districts.ts';
+import { decodeDistrict } from '../src/tables.ts';
 import { parseSubmission } from '../worker/submission.ts';
 
 // fares.ts reads SeaTaxi's autonomy level from localStorage.
@@ -17,13 +18,17 @@ Object.assign(globalThis, {
   localStorage: { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k) },
 });
 
-const load = (path: string) => (existsSync(path) ? readFileSync(path) : gunzipSync(readFileSync(`${path}.gz`)));
-const meta = JSON.parse(load('public/map/map.json').toString('utf8')) as { tables: TablesMeta; places: Place[] };
-const bin = load('public/map/tables.bin');
-const graph = decodeTables(meta.tables, bin.buffer.slice(bin.byteOffset, bin.byteOffset + bin.byteLength)).graph;
-const router = new Router(graph);
+const read = (path: string) => {
+  const bytes = existsSync(path) ? readFileSync(path) : gunzipSync(readFileSync(`${path}.gz`));
+  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length) as ArrayBuffer;
+};
+const meta = JSON.parse(new TextDecoder().decode(read('public/map/map.json'))) as { places: Place[]; route: RouteMeta; districts: DistrictsMeta };
+// The whole city resident, like a taxi that has driven everywhere: offers must not depend on it
+// (ride lengths come from the backbone alone), and every start place's streets are in.
+const router = new Router(decodeBackbone(meta, read('public/map/map.bin')));
+meta.districts.list.forEach((d, k) => router.attach(decodeDistrict(read(`public/map/districts/${d.id}.bin`), k).route));
 const places = meta.places;
-const node = (n: number) => [graph.pos[n * 3], graph.pos[n * 3 + 1], graph.pos[n * 3 + 2]] as const;
+const node = (n: number) => router.node(n)!;
 
 let failures = 0;
 function check(ok: boolean, what: string) {
@@ -89,7 +94,7 @@ function scriptedShift(day: DailyShift, rides: number) {
 const today = seattleDate();
 console.log(`\nSeattle today: ${today}\n`);
 const fixed = places.find((p) => p.name === 'Westlake Center')!;
-const days = Array.from({ length: 14 }, (_, i) => dailyShift(addDays(today, i - 1), places, graph));
+const days = Array.from({ length: 14 }, (_, i) => dailyShift(addDays(today, i - 1), places, router));
 for (const day of days) {
   console.log(`${day.date}${day.date === today ? ' (today)' : ''} · start ${day.start.label} · slot ${day.slot.id} · ${day.weather.label}`);
   console.log(`  theme: ${day.theme.line}`);
@@ -108,7 +113,7 @@ check(distinct((d) => firstOffers(d, fixed, 3).join()) === 14, 'every day deals 
 
 // 2. Determinism: same day, same driving, same shift; a different day differs.
 const day = days[1];
-const a = scriptedShift(day, 6), b = scriptedShift(dailyShift(day.date, places, graph), 6);
+const a = scriptedShift(day, 6), b = scriptedShift(dailyShift(day.date, places, router), 6);
 console.log(`\nScripted replay of ${day.date} (${day.start.label}):`);
 for (const line of a) console.log(`  ${line}`);
 check(JSON.stringify(a) === JSON.stringify(b), 'replaying the same day with the same inputs gives an identical offer and ride sequence');
@@ -198,7 +203,7 @@ const filed = (shift: DailyShift) => ({
 const noonOf = (date: string) => Date.parse(`${date}T20:00:00Z`);
 const accepted = parseSubmission(filed(day), noonOf(day.date));
 check(typeof accepted !== 'string', `Worker accepts the game's daily submission${typeof accepted === 'string' ? `: ${accepted}` : ''}`);
-const swapped = { ...filed(day), seed: dailyShift(addDays(day.date, -1), places, graph).seed };
+const swapped = { ...filed(day), seed: dailyShift(addDays(day.date, -1), places, router).seed };
 check(parseSubmission(swapped, noonOf(day.date)) === 'seed does not match the board', "Worker refuses another day's seed");
 
 console.log(failures ? `\n${failures} failed` : '\nall passed');

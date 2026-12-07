@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { flatMaterial, instancedDepth } from './materials';
 import { coloured, sceneryTemplates, SCENERY_CELL, type SceneryView, type Template, type TemplateKind } from './scenerykit';
-import { viewOf } from './tables';
+import { viewOf } from './binview';
 
 /** Props (trees, lights, signals) are sub-pixel well before this; their cells switch off past it. */
 const PROP_RANGE = 950;
@@ -144,7 +144,7 @@ export class Scenery {
         if ('shadow' in o && o.shadow instanceof THREE.LightShadow) o.shadow.camera.layers.enable(SHADOW_ONLY);
       });
     }
-    const own = (b: SceneryView['matrix']) => viewOf<Float32Array>(bin.slice(base + b.offset, base + b.offset + b.length * 4), 0, { ...b, offset: 0 });
+    const own = (b: SceneryView['matrix']) => viewOf<Float32Array>(bin.slice(base + b.offset, base + b.offset + b.length * 4), { ...b, offset: 0 });
     const matrix = own(view.matrix);
     const color = view.color ? own(view.color) : null;
     let m = 0;

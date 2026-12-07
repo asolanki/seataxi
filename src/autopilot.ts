@@ -5,7 +5,7 @@
  */
 import type { Car } from './car';
 import type { DriveInput } from './input';
-import type { RouteGraph } from './tables';
+import type { Router } from './routing';
 
 /** The physics step the controls are read at (main.ts). */
 const STEP = 1 / 60;
@@ -174,21 +174,25 @@ const LAP_STARTS = 300;
  * Once around the block from street node `start`, or from the nearest node to it from which a lap
  * closes (`node`: where the lap starts and ends). See lapFrom.
  */
-export function blockLap(graph: RouteGraph, start: number, fx: number, fz: number): { node: number; points: [number, number][]; closed: boolean } {
-  const { first, next } = graph;
+export function blockLap(router: Router, start: number, fx: number, fz: number): { node: number; points: [number, number][]; closed: boolean } {
   const seen = new Set([start]);
   const queue = [start];
   let node = start;
-  let lap = lapFrom(graph, start, fx, fz);
+  let lap = lapFrom(router, start, fx, fz);
   for (let i = 0; !lap.closed && i < queue.length && i < LAP_STARTS; i++) {
-    for (let e = first[queue[i]]; e < first[queue[i] + 1]; e++) {
-      if (seen.has(next[e])) continue;
-      seen.add(next[e]);
-      queue.push(next[e]);
+    for (const n of streets(router, queue[i])) {
+      if (seen.has(n)) continue;
+      seen.add(n);
+      queue.push(n);
     }
-    if (i) lap = lapFrom(graph, node = queue[i], fx, fz);
+    if (i) lap = lapFrom(router, node = queue[i], fx, fz);
   }
-  return { node: lap.closed ? node : start, ...(lap.closed ? lap : lapFrom(graph, start, fx, fz)) };
+  return { node: lap.closed ? node : start, ...(lap.closed ? lap : lapFrom(router, start, fx, fz)) };
+}
+
+/** The hops out of `a` onto loaded streets: never a jump across a district that is not in. */
+function streets(router: Router, a: number): number[] {
+  return router.neighbours(a).filter((b) => router.isLoaded(router.districtOf(b)));
 }
 
 /**
@@ -198,17 +202,17 @@ export function blockLap(graph: RouteGraph, start: number, fx: number, fz: numbe
  * One-way streets are respected: the graph's hops are directed. Returns plan points from start
  * to start, or just the first hop when no lap closes within LAP_REACH.
  */
-function lapFrom(graph: RouteGraph, start: number, fx: number, fz: number): { points: [number, number][]; closed: boolean; length: number } {
-  const { pos, first, next, speed } = graph;
-  const hop = (a: number, b: number) => Math.hypot(pos[b * 3] - pos[a * 3], pos[b * 3 + 2] - pos[a * 3 + 2]);
+function lapFrom(router: Router, start: number, fx: number, fz: number): { points: [number, number][]; closed: boolean; length: number } {
+  const at = (n: number) => router.node(n)!;
+  const hop = (a: number, b: number) => Math.hypot(at(b)[0] - at(a)[0], at(b)[2] - at(a)[2]);
+  const s = at(start);
   let cur = -1;
   let best = -Infinity;
-  for (let e = first[start]; e < first[start + 1]; e++) {
-    const n = next[e];
-    const along = ((pos[n * 3] - pos[start * 3]) * fx + (pos[n * 3 + 2] - pos[start * 3 + 2]) * fz) / (hop(start, n) || 1);
+  for (const n of streets(router, start)) {
+    const along = ((at(n)[0] - s[0]) * fx + (at(n)[2] - s[2]) * fz) / (hop(start, n) || 1);
     if (along > best) { best = along; cur = n; }
   }
-  const startPoint: [number, number] = [pos[start * 3], pos[start * 3 + 2]];
+  const startPoint: [number, number] = [s[0], s[2]];
   if (cur < 0) return { points: [startPoint], closed: false, length: 0 };
   // Dijkstra from the first hop back to the start, without the hop straight back. The search is
   // small (a few blocks), so the open set is a plain array scanned for its minimum.
@@ -225,19 +229,19 @@ function lapFrom(graph: RouteGraph, start: number, fx: number, fz: number): { po
     open.pop();
     if (done.has(a)) continue;
     done.add(a);
-    for (let e = first[a]; e < first[a + 1]; e++) {
-      const b = next[e];
+    for (const b of streets(router, a)) {
       if ((a === cur && b === start) || done.has(b)) continue;
       const d = dist.get(a)! + hop(a, b);
       if (d > LAP_REACH) continue;
-      const t = time.get(a)! + hop(a, b) / Math.max(1, (speed[a] + speed[b]) / 2);
+      const t = time.get(a)! + hop(a, b) / Math.max(1, (router.speedOf(a) + router.speedOf(b)) / 2);
       if (t < (time.get(b) ?? Infinity)) { time.set(b, t); dist.set(b, d); from.set(b, a); open.push(b); }
     }
   }
-  if (!done.has(start)) return { points: [startPoint, [pos[cur * 3], pos[cur * 3 + 2]]], closed: false, length: hop(start, cur) };
+  const c = at(cur);
+  if (!done.has(start)) return { points: [startPoint, [c[0], c[2]]], closed: false, length: hop(start, cur) };
   const nodes = [start];
   for (let n = start; n !== cur;) nodes.push(n = from.get(n)!);
   nodes.push(start);
   nodes.reverse();
-  return { points: nodes.map((n): [number, number] => [pos[n * 3], pos[n * 3 + 2]]), closed: true, length: dist.get(start)! };
+  return { points: nodes.map((n): [number, number] => [at(n)[0], at(n)[2]]), closed: true, length: dist.get(start)! };
 }

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { parkPropParts, type PropPart } from './parkprops';
-import type { BufferView } from './streamtiles';
+import type { BufferView } from './binview';
 
 /**
  * The scenery's shared vocabulary: the map build (scripts/lib/scenery.ts) places every tree, street

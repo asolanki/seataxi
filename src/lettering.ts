@@ -5,8 +5,8 @@
  * tile's merged building mesh, cut out of the constant SDF glyph atlas (public/map/glyphs.bin) by
  * the facade shader's Facade.Lettering branch. The atlas positions ride in map.json (`glyphs`).
  */
-import type { BufferView, MeshTileData, OpenedTile } from './streamtiles';
-import { viewOf } from './tables';
+import { viewOf, type BufferView } from './binview';
+import type { MeshTileData, OpenedTile } from './streamtiles';
 
 /** map.json `glyphs` (GlyphAtlasMeta in scripts/lib/glyphatlas.ts). */
 export interface GlyphAtlasMeta {
@@ -35,11 +35,11 @@ export function decodeLetters(opened: OpenedTile, glyphs: GlyphAtlasMeta): MeshT
   const view = opened.header.letters;
   if (!view) return undefined;
   const { buffer, base } = opened;
-  const origin = viewOf<Float32Array>(buffer, base, view.origin);
-  const line = viewOf<Uint16Array>(buffer, base, view.line);
-  const ink = viewOf<Uint8Array>(buffer, base, view.ink);
-  const kind = viewOf<Uint8Array>(buffer, base, view.kind);
-  const glyph = viewOf<Uint8Array>(buffer, base, view.glyph);
+  const origin = viewOf<Float32Array>(buffer, view.origin, base);
+  const line = viewOf<Uint16Array>(buffer, view.line, base);
+  const ink = viewOf<Uint8Array>(buffer, view.ink, base);
+  const kind = viewOf<Uint8Array>(buffer, view.kind, base);
+  const glyph = viewOf<Uint8Array>(buffer, view.glyph, base);
   const boxesOf = STYLES.map((s) => glyphs.styles[s].boxes);
   // Count the drawn glyphs (spaces only advance).
   let quads = 0;

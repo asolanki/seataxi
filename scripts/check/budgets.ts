@@ -16,6 +16,8 @@ import type { BufferGeometry } from 'three';
 import type { GlyphAtlasMeta } from '../../src/lettering.ts';
 import { UNIT_BOUNDS, UNIT_WORDS, type PackedLayerMeta } from '../../src/meshpack.ts';
 import type { RenderTier } from '../../src/perf.ts';
+import { decodeBackbone } from '../../src/districts.ts';
+import { RESIDENT_RADIUS } from '../../src/streamconfig.ts';
 import { Router, type Place } from '../../src/routing.ts';
 import { sceneryTemplates, SCENERY_CELL, type SceneryView } from '../../src/scenerykit.ts';
 import { SPOTS, spotStart } from '../bench/spots.ts';
@@ -26,14 +28,8 @@ import { decodeLetterLines } from './world-buildings.ts';
 Object.assign(globalThis, { matchMedia: () => ({ matches: false }) });
 const { DESKTOP_TIER, PHONE_TIER } = await import('../../src/perf.ts');
 
-/** The spawn ring the first drive waits for (src/streamtiles.ts RESIDENT_RADIUS, which Node cannot import). */
-const RESIDENT_RADIUS = 800;
-/**
- * The first drive's download (MB gzip): the map files and the page's script. 11.5 for now: counting
- * the script (about 2 MB of one 5 MB bundle) put it over 11; splitting the script (lazy menus,
- * results, challenges) must bring it back under 11, and then this goes back to 11.
- */
-const LIMITS: Record<string, number> = { 'first drive MB': 11.5 };
+/** The first drive's download (MB gzip): the map files and the page's script. */
+const LIMITS: Record<string, number> = { 'first drive MB': 11 };
 /** The vertices a 16-bit index addresses: a mesh past it needs 32-bit indices. */
 const INDEX16 = 65535;
 /** A number this far over its baseline fails. */
@@ -75,10 +71,14 @@ const size = (name: string) => files.find((f) => f.name === `${name}.gz`)?.bytes
 const mb = (bytes: number) => Math.round(bytes / 1e4) / 100;
 const spawn = map.meta.spawn as { x: number; z: number };
 const tileSize = map.meta.tiles.size;
-const tileDistance = (t: { x: number; z: number }, x: number, z: number) =>
-  Math.hypot(Math.max(t.x - x, 0, x - (t.x + tileSize)), Math.max(t.z - z, 0, z - (t.z + tileSize)));
+const rectDistance = (x0: number, z0: number, side: number, x: number, z: number) =>
+  Math.hypot(Math.max(x0 - x, 0, x - (x0 + side)), Math.max(z0 - z, 0, z - (z0 + side)));
+const tileDistance = (t: { x: number; z: number }, x: number, z: number) => rectDistance(t.x, t.z, tileSize, x, z);
 const spawnTiles = map.meta.tiles.list.filter((t) => tileDistance(t, spawn.x, spawn.z) <= RESIDENT_RADIUS);
-const mapBytes = size('map.bin') + size('map.json') + size('tables.bin') + spawnTiles.reduce((s, t) => s + size(`tiles/${t.id}.bin`), 0);
+const { districts } = map.meta;
+const spawnDistricts = districts.list.filter((d) => rectDistance(districts.x0 + d.i * districts.size, districts.z0 + d.j * districts.size, districts.size, spawn.x, spawn.z) <= RESIDENT_RADIUS);
+const mapBytes =
+  size('map.bin') + size('map.json') + spawnTiles.reduce((s, t) => s + size(`tiles/${t.id}.bin`), 0) + spawnDistricts.reduce((s, d) => s + size(`districts/${d.id}.bin`), 0);
 
 // The page itself before its first frame: index.html and what it loads up front (the entry script,
 // its modulepreloads, the stylesheets) plus any .wasm those scripts fetch, gzipped as served. Chunks
@@ -96,7 +96,7 @@ const scriptBytes = [...page].reduce((s, name) => s + gz(name), 0);
 values['first drive MB'] = mb(mapBytes + scriptBytes);
 notes['first drive MB'] = 'the map files and the page below';
 values['first drive map MB'] = mb(mapBytes);
-notes['first drive map MB'] = `map.bin + map.json + tables.bin + ${spawnTiles.length} tiles within ${RESIDENT_RADIUS} m of the spawn`;
+notes['first drive map MB'] = `map.bin + map.json + ${spawnTiles.length} tiles and ${spawnDistricts.length} districts within ${RESIDENT_RADIUS} m of the spawn`;
 values['first drive page MB'] = mb(scriptBytes);
 notes['first drive page MB'] = [...page].join(' + ');
 values['map total MB'] = mb(files.reduce((s, f) => s + f.bytes, 0));
@@ -171,8 +171,9 @@ values[`meshes over ${INDEX16} vertices`] = over16;
 notes[`meshes over ${INDEX16} vertices`] = 'tile layers and far/region units drawn with 32-bit indices';
 
 // ---- the benchmark spots, per tier
-const tables = map.tables();
-const router = new Router(tables.graph);
+// The streamed router with every district attached routes exactly as the whole graph does.
+const router = new Router(decodeBackbone(map.meta, map.file('map.bin')));
+map.districts().forEach((d) => router.attach(d.route));
 const places = map.meta.places as Place[];
 const node = (name: string) => places.find((p) => p.name === name)!.node;
 const templateTris = new Map<number, [number, number]>();
@@ -191,8 +192,8 @@ const boxDistance = (b: number[], x: number, y: number, z: number) =>
 
 for (const [name, spot] of Object.entries(SPOTS)) {
   const ids = router.route(node(spot.from), node(spot.to));
-  const at = ids[spotStart(tables.graph, ids, spot)];
-  const x = tables.graph.pos[at * 3], y = tables.graph.pos[at * 3 + 1] + EYE, z = tables.graph.pos[at * 3 + 2];
+  const [x, y0, z] = router.node(ids[spotStart(router, ids, spot)])!;
+  const y = y0 + EYE;
   notes[`${name} desktop triangles`] = `from ${x.toFixed(0)},${z.toFixed(0)}`;
   for (const [tierName, tier] of [['desktop', DESKTOP_TIER], ['phone', PHONE_TIER]] as [string, RenderTier][]) {
     const resident = stats.filter((t) => tileDistance(t, x, z) <= tier.loadRadius);

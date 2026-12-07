@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { flatMaterial, standIn } from './materials';
-import { UNIT_BOUNDS, UnitMeshes, decodeUnit, dequantize, lodGeometry, unitBounds, unitGeometry, unitWords, type PackedLayerMeta } from './meshpack';
+import { UNIT_BOUNDS, UnitMeshes, decodeUnit, dequantize, discardHoles, holeTest, lodGeometry, unitBounds, unitGeometry, unitWords, type Hole, type PackedLayerMeta } from './meshpack';
 
 /**
  * Draw distances of the two building tiers the build writes (SMALL_RANGE and BIG_RANGE in
@@ -54,7 +54,7 @@ const carriesSeaSkirt = (bounds: Float32Array) => {
 };
 
 /** A layer's material: vertex colours, flat-shaded unless it ships normals, dequantized, in the far haze. */
-function layerMaterial(layer: PackedLayerMeta, gradient: THREE.Texture): THREE.Material {
+function layerMaterial(layer: PackedLayerMeta, gradient: THREE.Texture, test: string | null): THREE.Material {
   // three honours flatShading on any lit material; MeshToonMaterial's parameter type omits it.
   const material = Object.assign(flatMaterial(gradient, { fog: false }), { flatShading: !layer.normals });
   material.onBeforeCompile = (shader) => {
@@ -64,7 +64,10 @@ function layerMaterial(layer: PackedLayerMeta, gradient: THREE.Texture): THREE.M
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <fog_pars_fragment>', FAR_HAZE_PARS)
       .replace('#include <fog_fragment>', FAR_HAZE);
+    if (test) discardHoles(shader, test);
   };
+  // The holes are baked into the shader source: programs with different holes must not share.
+  if (test) material.customProgramCacheKey = () => `farfield-holes:${test}`;
   return material;
 }
 
@@ -72,8 +75,9 @@ function layerMaterial(layer: PackedLayerMeta, gradient: THREE.Texture): THREE.M
  * Stand-ins for the far field's materials, so their programs compile behind the loading screen
  * instead of stalling the frame each layer first shows (PostFX.warm).
  */
-export function farStandIns(layers: PackedLayerMeta[], gradient: THREE.Texture): THREE.Object3D[] {
-  return [...layers.map((layer) => standIn(layerMaterial(layer, gradient), { color: true, normal: layer.normals })), seaSkirt()];
+export function farStandIns(layers: PackedLayerMeta[], gradient: THREE.Texture, holes: readonly Hole[]): THREE.Object3D[] {
+  const test = holeTest(holes);
+  return [...layers.map((layer) => standIn(layerMaterial(layer, gradient, test), { color: true, normal: layer.normals })), seaSkirt()];
 }
 
 function seaSkirt(): THREE.Mesh {
@@ -105,13 +109,15 @@ function seaSkirt(): THREE.Mesh {
  * step, so the caller spreads the layer over frames. The material uses this module's haze instead
  * of the scene fog, so distance stays readable all the way to the horizon; the ground ships smooth
  * normals, the buildings are flat-shaded. A layer built with simplified units (the ground and the
- * horizon) draws them where a tier allows it (setRanges' `lodAngle`).
+ * horizon) draws them where a tier allows it (setRanges' `lodAngle`). `holes` are squares the
+ * streamed city now covers (a metro join's cells, MapMeta.farHoles): the layer's fragments there
+ * are discarded, to the pixel, whichever far tile they belong to.
  */
-export function createFarField(layer: PackedLayerMeta, bin: ArrayBuffer, gradient: THREE.Texture) {
+export function createFarField(layer: PackedLayerMeta, bin: ArrayBuffer, gradient: THREE.Texture, holes: readonly Hole[] = []) {
   const group = new THREE.Group();
   group.name = 'farfield';
   group.matrixAutoUpdate = false; // never moves
-  const material = layerMaterial(layer, gradient);
+  const material = layerMaterial(layer, gradient, holeTest(holes));
   const words = unitWords(bin, layer);
   const bounds = unitBounds(bin, layer);
   const units = new UnitMeshes();

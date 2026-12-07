@@ -1,8 +1,9 @@
 /**
- * The static vector map (public/map/vector.bin, written by scripts/lib/mapvector.ts, which
- * documents the format): triangulated water, parks and building blocks in 500 m tiles, and the
- * streets as polylines in draw order. Decoded once into the typed arrays the GPU takes as they
- * are (src/mapgl.ts uploads them and lets them go).
+ * One chunk of the static vector map (public/map/vector/<id>.bin, a 2 km district each, written
+ * by scripts/lib/mapvector.ts, which documents the format): triangulated water, parks and
+ * building blocks in 500 m tiles, and the streets as polylines in draw order, all relative to the
+ * chunk's corner. Decoded once into the typed arrays the GPU takes as they are (src/mapgl.ts
+ * uploads them and lets them go).
  */
 
 /** Polygon layers in file order. */
@@ -54,10 +55,10 @@ class Reader {
   }
 }
 
-/** Decode vector.bin: one pass to size the arrays, one to fill them. */
+/** Decode one vector chunk: one pass to size the arrays, one to fill them. */
 export function decodeVectorMap(buffer: ArrayBuffer): VectorMap {
   const bytes = new Uint8Array(buffer);
-  if (String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]) !== 'SMV2') throw new Error('SeaTaxi: vector.bin has an unknown format');
+  if (String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]) !== 'SMV2') throw new Error('SeaTaxi: vector chunk has an unknown format');
   const read = (fill: VectorMap | null) => {
     const r = new Reader(bytes);
     r.at = 4;

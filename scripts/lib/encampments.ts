@@ -1,13 +1,14 @@
 import * as THREE from 'three';
 import type { CampItem, CampKind, CampMap, CampState } from '../../src/encampments.ts';
-import { cellKey, LOOKUP_CELL, type CellGrid, type Streets } from '../../src/tables.ts';
+import { LOOKUP_CELL } from '../../src/tables.ts';
+import type { StreetNetwork } from './streets.ts';
 
 /**
  * Where the encampments stand, worked out once here (src/encampments.ts draws them): each site lays
  * its tents along the sidewalk of the nearest city street, and a sweep moves it a block down that
- * street, so every site is placed in each of its three sweep states. The street tables and lookup
- * grid are the decoded tables.bin the client reads; heights are the quantized 2 m terrain the
- * stream tiles carry.
+ * street, so every site is placed in each of its three sweep states. The streets are the exported
+ * network the districts ship (whole tenths of a metre, as the page reads them), looked up on
+ * StreetLookup's 24 m segment grid; heights are the quantized 2 m terrain the stream tiles carry.
  *
  * Sites are real places where encampments have stood (game meters, projected from lon/lat).
  */
@@ -63,9 +64,7 @@ function mulberry32(seed: number) {
 }
 
 export interface CampGround {
-  net: Streets;
-  /** StreetLookup's segment grid: a point on a roadway lies in a cell its segment is registered in. */
-  grid: CellGrid;
+  streets: StreetNetwork;
   /** Undilated building footprints on the 2 m terrain grid, one byte per cell. */
   footprints: Uint8Array;
   terrain: { cols: number; rows: number; cell: number; x0: number; z0: number };
@@ -73,7 +72,40 @@ export interface CampGround {
 }
 
 export function placeEncampments(ground: CampGround): CampMap {
-  const { net, grid, footprints, terrain } = ground;
+  const { footprints, terrain } = ground;
+  const roads = ground.streets.roads;
+  // The network flat: x, z per point, the road of each point (a segment is named by its first).
+  const pointCount = roads.reduce((n, road) => n + road.p.length / 2, 0);
+  const net = {
+    pts: new Float64Array(pointCount * 2),
+    point: new Uint32Array(pointCount),
+    rank: Uint8Array.from(roads, (road) => road.k),
+    bridge: Uint8Array.from(roads, (road) => road.b),
+    width: Float64Array.from(roads, (road) => road.w),
+  };
+  // StreetLookup's grid: every segment in each 24 m cell its padded box touches (half the roadway plus 4 m).
+  const cellKey = (cx: number, cz: number) => (cx + 4096) * 8192 + cz + 4096;
+  const grid = new Map<number, number[]>();
+  let first = 0;
+  roads.forEach((road, r) => {
+    net.pts.set(road.p, first * 2);
+    net.point.fill(r, first, first + road.p.length / 2);
+    const pad = road.w / 2 + 4;
+    for (let i = 2; i < road.p.length; i += 2) {
+      const [x1, z1, x2, z2] = [road.p[i - 2], road.p[i - 1], road.p[i], road.p[i + 1]];
+      const id = first + i / 2 - 1;
+      const c0 = Math.floor((Math.min(x1, x2) - pad) / LOOKUP_CELL), c1 = Math.floor((Math.max(x1, x2) + pad) / LOOKUP_CELL);
+      const r0 = Math.floor((Math.min(z1, z2) - pad) / LOOKUP_CELL), r1 = Math.floor((Math.max(z1, z2) + pad) / LOOKUP_CELL);
+      for (let cz = r0; cz <= r1; cz++) {
+        for (let cx = c0; cx <= c1; cx++) {
+          const list = grid.get(cellKey(cx, cz));
+          if (list) list.push(id);
+          else grid.set(cellKey(cx, cz), [id]);
+        }
+      }
+    }
+    first += road.p.length / 2;
+  });
 
   /** Camps line ordinary city streets: ranks MIN_RANK..MAX_RANK, never a bridge. */
   const campStreet = (road: number) => {
@@ -94,11 +126,10 @@ export function placeEncampments(ground: CampGround): CampMap {
    * under the point holds every segment that can match.
    */
   const inRoadway = (x: number, z: number, except: number) => {
-    const c = grid.find(cellKey(Math.floor(x / LOOKUP_CELL), Math.floor(z / LOOKUP_CELL)));
-    if (c < 0) return false;
+    const cell = grid.get(cellKey(Math.floor(x / LOOKUP_CELL), Math.floor(z / LOOKUP_CELL)));
+    if (!cell) return false;
     const { pts, point } = net;
-    for (let k = grid.start[c]; k < grid.start[c + 1]; k++) {
-      const s = grid.items[k];
+    for (const s of cell) {
       const road = point[s];
       if (road === except || !campStreet(road)) continue;
       const x1 = pts[s * 2], z1 = pts[s * 2 + 1];
@@ -119,15 +150,13 @@ export function placeEncampments(ground: CampGround): CampMap {
     let best = -1;
     let bestD = SEARCH * SEARCH;
     const { pts, point } = net;
-    const { start, items } = grid;
     const c0 = Math.floor((x - SEARCH) / LOOKUP_CELL), c1 = Math.floor((x + SEARCH) / LOOKUP_CELL);
     const r0 = Math.floor((z - SEARCH) / LOOKUP_CELL), r1 = Math.floor((z + SEARCH) / LOOKUP_CELL);
     for (let cz = r0; cz <= r1; cz++) {
       for (let cx = c0; cx <= c1; cx++) {
-        const c = grid.find(cellKey(cx, cz));
-        if (c < 0) continue;
-        for (let k = start[c]; k < start[c + 1]; k++) {
-          const s = items[k];
+        const cell = grid.get(cellKey(cx, cz));
+        if (!cell) continue;
+        for (const s of cell) {
           if (!campStreet(point[s])) continue;
           const x1 = pts[s * 2], z1 = pts[s * 2 + 1];
           const dx = pts[s * 2 + 2] - x1, dz = pts[s * 2 + 3] - z1;

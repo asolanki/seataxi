@@ -8,10 +8,10 @@ import { instancedDepth } from './materials';
  * and a stand-in of the same size and colour tumbles away as a pooled dynamic body for a few
  * seconds. The original comes back once the taxi is well away from it.
  *
- * The scenery bakes a tile's furniture into one merged mesh (src/map.ts) and draws sign posts as
- * one instanced mesh (src/signs.ts); neither has a per-prop handle, so a knocked prop is hidden
- * by collapsing its own run of vertices (or zeroing its instance) and restored from a saved copy.
- * Nothing changes if those meshes are not found: the stand-in still flies, the original stays.
+ * The scenery bakes a tile's furniture into one merged mesh where a build still does; nothing
+ * has a per-prop handle there, so a knocked prop is hidden by collapsing its own run of vertices
+ * and restored from a saved copy. Nothing changes if those meshes are not found: the stand-in
+ * still flies, the original stays. A street sign is hidden by its tile's signs (StreetSigns.hide).
  */
 
 export interface BreakSpec {
@@ -59,8 +59,8 @@ interface Knocked {
   z: number;
   piece: Piece | null;
   hidden: Hidden[];
-  /** Sign post instance to put back (-1: none). */
-  sign: number;
+  /** Puts a knocked street sign back (null: not a sign, or its tile's signs were not built). */
+  unhide: (() => void) | null;
 }
 
 export class Breakaway {
@@ -70,11 +70,6 @@ export class Breakaway {
   private readonly down = new Set<number>();
   private next = 0;
   private baked: THREE.Mesh[] | null = null;
-  private signPosts: THREE.InstancedMesh | null = null;
-  private signBlades: THREE.Mesh | null = null;
-  /** First blade vertex per sign (8 per blade: two faces of four). */
-  private readonly bladeStart: Int32Array;
-  private readonly bladeCount: Int32Array;
   private readonly m = new THREE.Matrix4();
   private readonly q = new THREE.Quaternion();
   private readonly p = new THREE.Vector3();
@@ -84,7 +79,6 @@ export class Breakaway {
   constructor(
     private readonly scene: THREE.Scene,
     physics: RAPIER.World,
-    private readonly signs: { x: number; y: number; z: number; blades: unknown[] }[],
   ) {
     this.mesh = new THREE.InstancedMesh(new THREE.CylinderGeometry(1, 1, 1, 8), new THREE.MeshLambertMaterial(), DEBRIS);
     this.mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(DEBRIS * 3), 3);
@@ -104,14 +98,6 @@ export class Breakaway {
       body.setEnabled(false);
       this.pieces.push({ body, collider, age: DEBRIS_LIFE, height: 1, thick: 0.1 });
     }
-    this.bladeStart = new Int32Array(signs.length);
-    this.bladeCount = new Int32Array(signs.length);
-    let at = 0;
-    signs.forEach((s, i) => {
-      this.bladeStart[i] = at;
-      this.bladeCount[i] = s.blades.length * 8;
-      at += this.bladeCount[i];
-    });
   }
 
   /** The prop is lying in the street (or its stand-in is): it cannot be hit or grazed again. */
@@ -120,18 +106,18 @@ export class Breakaway {
   }
 
   /**
-   * Knock prop `id` over: hide the original (`sign` ≥ 0 is a street-sign index) and send a
-   * stand-in tumbling the way the taxi was going (vx, vz).
+   * Knock prop `id` over: hide the original (`hideSign`, for a street sign, hides it and returns
+   * what puts it back) and send a stand-in tumbling the way the taxi was going (vx, vz).
    */
-  knock(id: number, spec: BreakSpec, x: number, y: number, z: number, vx: number, vz: number, sign: number) {
+  knock(id: number, spec: BreakSpec, x: number, y: number, z: number, vx: number, vz: number, hideSign: (() => (() => void) | null) | null) {
     const piece = this.launch(spec, x, y, z, vx, vz);
     const hidden: Hidden[] = [];
-    if (sign >= 0) this.hideSign(sign, hidden);
-    else {
+    const unhide = hideSign ? hideSign() : null;
+    if (!hideSign) {
       this.hideBaked(x, y, z, spec.reach, -0.3, spec.top, hidden);
       if (spec.top > LUMINAIRE.from) this.hideBaked(x, y, z, LUMINAIRE.reach, LUMINAIRE.from, LUMINAIRE.to, hidden, false);
     }
-    this.knocked.push({ id, x, z, piece, hidden, sign });
+    this.knocked.push({ id, x, z, piece, hidden, unhide });
     this.down.add(id);
   }
 
@@ -254,42 +240,12 @@ export class Breakaway {
     }
   }
 
-  private hideSign(index: number, out: Hidden[]) {
-    if (!this.signPosts) {
-      this.scene.traverse((o) => {
-        if (o instanceof THREE.InstancedMesh && o.count === this.signs.length && o.geometry instanceof THREE.CylinderGeometry) this.signPosts = o;
-      });
-    }
-    const posts = this.signPosts;
-    if (!posts) return;
-    // The blades arrive with the sign atlas, as the posts' one plain-mesh sibling.
-    this.signBlades ??= (posts.parent?.children.find((c) => c instanceof THREE.Mesh && !(c instanceof THREE.InstancedMesh)) as THREE.Mesh | undefined) ?? null;
-    posts.setMatrixAt(index, this.m.makeScale(0, 0, 0));
-    posts.instanceMatrix.needsUpdate = true;
-    const blades = this.signBlades;
-    if (!blades) return;
-    const attr = blades.geometry.getAttribute('position') as THREE.BufferAttribute;
-    const start = this.bladeStart[index];
-    const end = start + this.bladeCount[index];
-    if (end > attr.count) return;
-    const a = attr.array as Float32Array;
-    const saved = a.slice(start * 3, end * 3);
-    for (let i = start; i < end; i++) a[i * 3 + 1] -= SINK;
-    attr.addUpdateRange(start * 3, saved.length);
-    attr.needsUpdate = true;
-    out.push({ attr, start, saved });
-  }
-
   private restore(prop: Knocked) {
     for (const h of prop.hidden) {
       (h.attr.array as Float32Array).set(h.saved, h.start * 3);
       h.attr.addUpdateRange(h.start * 3, h.saved.length);
       h.attr.needsUpdate = true;
     }
-    if (prop.sign >= 0 && this.signPosts) {
-      const s = this.signs[prop.sign];
-      this.signPosts.setMatrixAt(prop.sign, this.m.makeTranslation(s.x, s.y, s.z));
-      this.signPosts.instanceMatrix.needsUpdate = true;
-    }
+    prop.unhide?.();
   }
 }

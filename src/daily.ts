@@ -6,8 +6,7 @@
  * leaderboard's client: handle rules and the /api/scores and /api/leaderboard calls.
  */
 import { DAILY_STARTS, DAILY_THEMES, DAILY_WEATHER, SCENARIOS, SLOTS, type DailyTheme, type DailyWeather, type Scenario, type Slot } from './lore';
-import type { Place } from './routing';
-import type { RouteGraph } from './tables';
+import type { Place, Router } from './routing';
 
 const ZONE = 'America/Los_Angeles';
 
@@ -103,7 +102,7 @@ export interface DailyShift {
  * The daily shift for `date` on this map. Start places that the map lacks are skipped; the car
  * faces along the first street leaving the start node.
  */
-export function dailyShift(date: string, places: readonly Place[], graph: RouteGraph): DailyShift {
+export function dailyShift(date: string, places: readonly Place[], router: Router): DailyShift {
   const seed = `seataxi-daily-${date}`;
   const byName = new Map(places.map((p) => [p.name, p]));
   const starts = DAILY_STARTS.flatMap((s) => {
@@ -115,12 +114,10 @@ export function dailyShift(date: string, places: readonly Place[], graph: RouteG
   const [yy, mm, dd] = date.split('-').map(Number);
   const day = Math.round(Date.UTC(yy, mm - 1, dd) / 86_400_000);
   const chosen = starts[rota(starts.length, 'starts', day)];
-  const { pos, first, next } = graph;
-  const node = chosen.place.node;
-  const x = pos[node * 3], y = pos[node * 3 + 1], z = pos[node * 3 + 2];
-  // Face along the first hop out of the start node.
-  const q = first[node] < first[node + 1] ? next[first[node]] * 3 : -1;
-  const yaw = q >= 0 ? Math.atan2(pos[q] - x, pos[q + 2] - z) : 0;
+  // Places stand on transit nodes, so their position is always resident; the build stored the
+  // heading of the first street leaving the node.
+  const [x, y, z] = router.node(chosen.place.node)!;
+  const yaw = chosen.place.yaw;
 
   const slot = SLOTS[rota(SLOTS.length, 'slots', day)];
   const weather = weighted(DAILY_WEATHER, stream(seed, 'weather'));

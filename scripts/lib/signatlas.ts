@@ -16,6 +16,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { gzipSync, inflateSync } from 'node:zlib';
+import { stamped } from './binpack.ts';
 
 /** Blade height in texels (src/signs.ts maps it to the blade's 0.3 m). */
 export const SIGN_SLOT_PX = 64;
@@ -496,9 +497,10 @@ export function buildSignAtlas(texts: string[]): { atlas: SignAtlas; bytes: Uint
     }
     slots[layout.text] = [px, py, w];
   });
-  const gzip = gzipSync(bytes, { level: 9 });
+  const file = stamped(bytes);
+  const gzip = gzipSync(file, { level: 9 });
   const mb = (n: number) => (n / 1e6).toFixed(2);
   const summary = `sign atlas: ${texts.length} blades, ${width}x${height} R8 (${rowFill.length} rows, ${((layouts.reduce((s, l) => s + l.w, 0) / (width * rowFill.length)) * 100).toFixed(0)}% filled), ` +
     `${mb(bytes.length)} MB raw / ${mb(gzip.length)} MB gzip in ${((performance.now() - t0) / 1000).toFixed(1)}s`;
-  return { atlas: { width, height, slot: SIGN_SLOT_PX, slots }, bytes, gzip, summary };
+  return { atlas: { width, height, slot: SIGN_SLOT_PX, slots }, bytes: file, gzip, summary };
 }

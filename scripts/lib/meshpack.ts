@@ -9,7 +9,7 @@
 import { MeshoptEncoder } from 'meshoptimizer/encoder';
 import { MeshoptSimplifier } from 'meshoptimizer/simplifier';
 import { COLOR_STRIDE, NORMAL_STRIDE, POSITION_STRIDE, type PackedLayerMeta } from '../../src/meshpack.ts';
-import type { BufferView } from '../../src/streamtiles.ts';
+import type { BufferView } from '../../src/binview.ts';
 
 /** A layer as the far-field and region builders emit it. */
 export interface TiledMesh {

@@ -1,9 +1,11 @@
-import { cellKey, LOOKUP_CELL, type CellGrid, type Streets } from './tables';
+import type { Districts } from './districts';
+import { LOOKUP_CELL, type DistrictTables } from './tables';
 
 /**
- * Street-name lookup over the exported street network: which street the car is on, the next
- * cross street ahead, and the neighborhood. The build's 24 m segment grid keeps each query to a
- * handful of segments; a segment is named by its first point in `streets.pts`.
+ * Street-name lookup over the loaded districts' roads: which street the car is on, the next
+ * cross street ahead, and the neighborhood. Every district ships its segments by 24 m cell, each
+ * padded by half its roadway plus 4 m (src/tables.ts), so a query reads the one cell under it in
+ * the district holding the point: a handful of segments, and nothing to index when districts load.
  */
 
 export interface Neighborhood {
@@ -35,23 +37,24 @@ export class StreetLookup {
   private current = -1;
 
   constructor(
-    private readonly net: Streets,
-    private readonly grid: CellGrid,
+    private readonly districts: Districts,
     private readonly hoods: Neighborhood[],
   ) {}
 
-  /** The grid cell under (x, z), or -1 when no segment is near. */
-  private cellAt(x: number, z: number) {
-    return this.grid.find(cellKey(Math.floor(x / LOOKUP_CELL), Math.floor(z / LOOKUP_CELL)));
+  /** The OSM highway class of a loaded road ('' once it has left). */
+  kind(road: number): string {
+    return this.districts.roadRef[road] < 0 ? '' : this.districts.kind(road);
   }
 
   /**
-   * The road under (x, z). Inside an intersection several roads overlap, so prefer the one
-   * running the way we're heading (dx, dz).
+   * The road under (x, z), as a road id (-1 off-road). Inside an intersection several roads
+   * overlap, so prefer the one running the way we're heading (dx, dz).
    */
   roadAt(x: number, z: number, dx: number, dz: number, slack = 3): number {
-    const seg = this.segmentAt(x, z, dx, dz, slack);
-    return seg < 0 ? -1 : this.net.point[seg];
+    const t = this.districts.at(x, z);
+    if (!t) return -1;
+    const seg = this.segmentAt(t, x, z, dx, dz, slack);
+    return seg < 0 ? -1 : t.roadId[t.point[seg]];
   }
 
   /**
@@ -60,45 +63,48 @@ export class StreetLookup {
    * Crossing or turning (heading more than ~45° off the street) counts as ok.
    */
   laneAt(x: number, z: number, dx: number, dz: number): 'ok' | 'oncoming' | 'wrongWay' | 'offRoad' {
-    const seg = this.segmentAt(x, z, dx, dz, 0);
-    if (seg < 0) return 'offRoad';
-    const road = this.net.point[seg];
-    const pts = this.net.pts;
+    const t = this.districts.at(x, z);
+    const seg = t ? this.segmentAt(t, x, z, dx, dz, 0) : -1;
+    if (!t || seg < 0) return 'offRoad';
+    const road = t.point[seg];
     const o = seg * 2;
-    const [x1, z1, x2, z2] = [pts[o], pts[o + 1], pts[o + 2], pts[o + 3]];
+    const [x1, z1, x2, z2] = [t.pts[o], t.pts[o + 1], t.pts[o + 2], t.pts[o + 3]];
     const vx = x2 - x1, vz = z2 - z1;
     const len = Math.hypot(vx, vz) || 1;
     const along = (vx * dx + vz * dz) / len;
     if (Math.abs(along) < LANE_ALIGN) return 'ok';
-    if (this.net.oneway[road]) return along < 0 ? 'wrongWay' : 'ok';
-    if (this.net.width[road] < CENTERLINE_MIN_WIDTH) return 'ok';
-    const t = Math.max(0, Math.min(1, ((x - x1) * vx + (z - z1) * vz) / (len * len)));
+    if (t.oneway[road]) return along < 0 ? 'wrongWay' : 'ok';
+    if (t.width[road] < CENTERLINE_MIN_WIDTH) return 'ok';
+    const s = Math.max(0, Math.min(1, ((x - x1) * vx + (z - z1) * vz) / (len * len)));
     // Right of travel in map space (+x east, +z south) is (-dz, dx); taken along the street.
-    const side = ((x - (x1 + vx * t)) * -vz + (z - (z1 + vz * t)) * vx) / len * Math.sign(along);
+    const side = ((x - (x1 + vx * s)) * -vz + (z - (z1 + vz * s)) * vx) / len * Math.sign(along);
     return side < -ONCOMING_OFFSET ? 'oncoming' : 'ok';
   }
 
-  private segmentAt(x: number, z: number, dx: number, dz: number, slack: number): number {
+  /** The segment of `t` (by its first point) under (x, z) best matching the heading, or -1. */
+  private segmentAt(t: DistrictTables, x: number, z: number, dx: number, dz: number, slack: number): number {
+    const grid = t.lookup;
+    const c = grid.cell(Math.floor(x / LOOKUP_CELL), Math.floor(z / LOOKUP_CELL));
+    if (c < 0) return -1;
+    const { pts, point, width, rank, roadId } = t;
     let best = -1;
     let bestScore = Infinity;
-    const c = this.cellAt(x, z);
-    if (c < 0) return best;
-    const { pts, point, width, rank } = this.net;
-    const { start, items } = this.grid;
-    for (let k = start[c]; k < start[c + 1]; k++) {
-      const id = items[k];
-      const road = point[id];
+    for (let k = grid.start[c]; k < grid.start[c + 1]; k++) {
+      const id = grid.items[k];
       const o = id * 2;
       const [x1, z1, x2, z2] = [pts[o], pts[o + 1], pts[o + 2], pts[o + 3]];
+      const road = point[id];
       const vx = x2 - x1;
       const vz = z2 - z1;
       const len = Math.hypot(vx, vz) || 1;
-      const t = Math.max(0, Math.min(1, ((x - x1) * vx + (z - z1) * vz) / (len * len)));
-      const beyond = Math.hypot(x - (x1 + vx * t), z - (z1 + vz * t)) - width[road] / 2;
+      const s = Math.max(0, Math.min(1, ((x - x1) * vx + (z - z1) * vz) / (len * len)));
+      const beyond = Math.hypot(x - (x1 + vx * s), z - (z1 + vz * s)) - width[road] / 2;
       if (beyond > slack) continue;
       const misaligned = 1 - Math.abs((vx * dx + vz * dz) / len);
       const score = Math.max(beyond, 0) + misaligned * 8 - rank[road] * 0.2;
-      if (score < bestScore) {
+      // A tie goes to the lower road id, then the earlier segment: the order a whole-map index kept.
+      const earlier = score === bestScore && (road !== point[best] ? roadId[road] < roadId[point[best]] : id < best);
+      if (score < bestScore || earlier) {
         bestScore = score;
         best = id;
       }
@@ -108,28 +114,31 @@ export class StreetLookup {
 
   /** Is (x,z) still inside this road's asphalt? Used to keep a name through an intersection. */
   private onRoad(road: number, x: number, z: number): boolean {
-    const c = this.cellAt(x, z);
+    const t = this.districts.at(x, z);
+    if (!t || this.districts.roadRef[road] < 0) return false;
+    const grid = t.lookup;
+    const c = grid.cell(Math.floor(x / LOOKUP_CELL), Math.floor(z / LOOKUP_CELL));
     if (c < 0) return false;
-    const { pts, point } = this.net;
-    const { start, items } = this.grid;
-    const width = this.net.width[road];
-    for (let k = start[c]; k < start[c + 1]; k++) {
-      const id = items[k];
-      if (point[id] !== road) continue;
+    const { pts, point, width, roadId } = t;
+    for (let k = grid.start[c]; k < grid.start[c + 1]; k++) {
+      const id = grid.items[k];
+      if (roadId[point[id]] !== road) continue;
       const o = id * 2;
       const [x1, z1, x2, z2] = [pts[o], pts[o + 1], pts[o + 2], pts[o + 3]];
       const vx = x2 - x1;
       const vz = z2 - z1;
       const len2 = vx * vx + vz * vz || 1;
-      const t = Math.max(0, Math.min(1, ((x - x1) * vx + (z - z1) * vz) / len2));
-      if (Math.hypot(x - (x1 + vx * t), z - (z1 + vz * t)) <= width / 2 + 0.4) return true;
+      const s = Math.max(0, Math.min(1, ((x - x1) * vx + (z - z1) * vz) / len2));
+      if (Math.hypot(x - (x1 + vx * s), z - (z1 + vz * s)) <= width[point[id]] / 2 + 0.4) return true;
     }
     return false;
   }
 
+  /** Display name of a loaded road: its name tag, or the fallback for its class ('' once it has left). */
   label(road: number): string {
-    const name = this.net.name[road];
-    return name >= 0 ? this.net.names[name] : fallbackName(this.net.kinds[this.net.kind[road]]);
+    if (this.districts.roadRef[road] < 0) return '';
+    const name = this.districts.name(road);
+    return name !== '' ? name : fallbackName(this.districts.kind(road));
   }
 
   /**
@@ -160,7 +169,7 @@ export class StreetLookup {
       const road = this.roadAt(px, pz, -dz, dx, 0.5);
       if (road < 0) continue;
       const name = this.label(road);
-      if (name !== current && this.net.name[road] >= 0) return name;
+      if (name !== current && this.districts.name(road) !== '') return name;
     }
     return null;
   }
