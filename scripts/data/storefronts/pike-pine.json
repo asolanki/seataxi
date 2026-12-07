@@ -2192,7 +2192,7 @@
         {"kind": "box", "lines": [{"text": "CARMELO'S", "style": "display", "colour": "#c6e03a", "size": 0.34, "tracking": 0.04}], "board": "#1d2a1f", "lit": true, "frame": "#16181a", "at": 0.12, "src": "mly-1464696241645499", "date": "2025-07-11", "basis": "photo", "width": 2.3, "height": 0.6, "sized": "photo"},
         {"kind": "neon", "lines": [{"text": "OPEN", "style": "script", "colour": "#ff3b4a", "size": 0.14}], "mount": "window", "at": 0.6, "src": "mly-1464696241645499", "date": "2025-07-11", "basis": "photo"}
       ],
-      "awning": {"type": "fixed", "colour": "#1e1b17", "src": "mly-1464696241645499", "date": "2025-07-11"},
+      "awning": {"type": "canopy", "colour": "#1e1b17", "src": "mly-1464696241645499", "date": "2025-07-11"},
       "storefront": {"glazing": 0.58, "door": 0.15, "frame": "#1b1b1b", "bulkhead": {"material": "panel", "colour": "#1b1b1b", "height": 0.45}, "src": "mly-1464696241645499", "date": "2025-07-11"},
       "upper": {"material": "brown brick", "colour": "#414d41", "src": "mly-1464696241645499", "date": "2025-07-11"},
       "notes": "Read from Mapillary image 1464696241645499 (2025-07-11)."

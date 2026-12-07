@@ -63,7 +63,10 @@ building holds its point, and never hide a wall from the street. Fix a single od
   - `mount`: `window` (neon hung behind the glass) or `awning` (any kind lettered on the awning's front: its
     valance, or a canopy's fascia, grows to hold it);
   - `at` (centre along the frontage, 0..1 from its left seen from the street), `width`, `height`, `y`
-    (bottom, m);
+    (bottom, m). A wall sign never hides behind an awning or canopy in front of it: where its `y` (or the
+    default over the glass) would put it behind one, it rises till it stands over the awning's top and is
+    seen over its front edge from 15 m out at eye height, or, behind a `canopy`, stands on the canopy's
+    front edge. A blade rises over an awning under its bracket where the wall has room;
   - `sized`: how `width`, `height`, `y` and the lines' sizes were measured. `photo`: scaled off the photo
     `src` cites, against the storefront in it (the door, 2.1 m, or the glass head; for a camera square on,
     pixels per metre at the wall's distance). `site`: the business's own dimensions. Without it the sizes
@@ -83,7 +86,8 @@ building holds its point, and never hide a wall from the street. Fix a single od
 - `awning`: `type` (`none`/`fixed`/`retractable`/`canopy`: a flat slab with a tall fascia, as a corner
   bank's or the college bookstore's), `colour`, `stripe`, `valance` (a line), `from`/`to`, and measured from
   the photo: `depth` (how far it reaches out, m), `height` (its valance or fascia), `y` (the valance's
-  bottom over the sidewalk, m).
+  bottom over the sidewalk, m). On a building whose facade record draws its own awnings, the record's
+  `valance` is lettered on the facade's awning nearest the shop.
 - `storefront`: `glazing` (0..1), `door` (0..1), `head` (top of glass, m), `bulkhead` {`material`, `colour`,
   `height`}, `frame`, `surround`.
 - `upper`: facade `material`, `colour`; `host: true` when it is the whole building's colour.
@@ -159,4 +163,8 @@ against at least two sources where they exist, with `notes` on anything not draw
   business's sign by day and by night, seen from the street-side spot at eye height that sees most of it
   (rays cast from spots across the street, and along the sidewalk for a blade, through the trees, props and
   buildings), for checking records against their photos.
+- `pnpm world:check --only signs` (in CI's world:check, gated): every recorded sign was drawn, its wall
+  faces a street, and from some spot on the street at eye height its whole face is seen past buildings,
+  awnings and canopies (`sign-missing`, `sign-off-street`, `sign-in-facade`, `sign-behind-awning`,
+  `sign-hidden`), and past the trees (`tree-hidden`); `scripts/check/README.md` has the details.
 - The map build stops on any malformed record.

@@ -21,7 +21,7 @@
  */
 import * as THREE from 'three';
 import { readdirSync, readFileSync } from 'node:fs';
-import { Facade } from './city.ts';
+import { Facade, passageLintel, type StreetRun } from './city.ts';
 import { ADVANCE_UNITS, foldText, LETTER_STYLES, packFields, type GlyphAtlas, type LetterStyle } from './glyphatlas.ts';
 import { MeshData, sampleGrid } from './mapdata.ts';
 import { artLayers, artSize, parsePath, type ArtLayer, type ArtPiece } from './storefrontart.ts';
@@ -270,7 +270,8 @@ export const signName = (name: string) => foldText(name.replace(/\s+[-–]\s+.*$
 
 const colourOf = (hex: string) => new THREE.Color(hex);
 
-export interface HostInfo { top: number; skip: boolean }
+/** A host's roof height, whether it is skipped (it bridges a street), and the streets passing under it. */
+export interface HostInfo { top: number; skip: boolean; passage?: StreetRun[] }
 
 /**
  * Building wall colours from look records: a record's `upper` colours its host when the business
@@ -462,9 +463,14 @@ const AWNING_SHAPES: Record<Exclude<AwningRecord['type'], 'none'>, { depth: numb
 };
 /** Lowest an awning's valance hangs over the sidewalk, m (a walker's head room with a margin). */
 const AWNING_CLEARANCE = 2.6;
+/** A wall sign over an awning is seen over its front edge from this far out (m: across a two-lane street) at eye height (m). */
+const SIGHT = 15;
+const EYE_HEIGHT = 1.6;
+/** Lettering on the glass under an awning is read from this far out (m: the sidewalk's far side). */
+const NEAR = 8;
 
-/** A local frame on one frontage: along-wall right `d`, outward `n`, sidewalk `g`. */
-interface Frame { ax: number; az: number; dx: number; dz: number; nx: number; nz: number; g: number; t0: number; t1: number }
+/** A local frame on one frontage: along-wall right `d`, outward `n`, sidewalk `g`; the share t0..t1 of a wall run `len` long. */
+interface Frame { ax: number; az: number; dx: number; dz: number; nx: number; nz: number; g: number; t0: number; t1: number; len?: number }
 
 /** A sign board's faces: its front, or a blade's two ends, and the flags their lettering carries. */
 interface SignFace { flags: number; ends: boolean }
@@ -697,6 +703,24 @@ function fitLines(kit: Kit, lines: LetterLine[], maxWidth: number, fallbackSize:
   return Math.max(...fitted) >= MIN_LEGIBLE_CAP ? fitted : null;
 }
 
+/**
+ * A sign's lines laid out to fit (fitLines): as recorded, else a word to a line, else (`stack`, a
+ * tall narrow blade) a letter to a line. A later layout is taken when the earlier fit none, or when
+ * it reads `gain` times bigger.
+ */
+function fitLayout(kit: Kit, lines: LetterLine[], maxWidth: number, fallbackSize: number, floor: number, maxHeight: number, gain: number, stack: boolean) {
+  const layouts = [lines];
+  const words = lines.flatMap((l) => l.text.split(/\s+/).filter(Boolean).map((text) => ({ ...l, text })));
+  if (words.length > lines.length) layouts.push(words);
+  if (stack) layouts.push(lines.flatMap((l) => [...l.text.replace(/\s+/g, '')].map((text) => ({ ...l, text }))));
+  let best: { lines: LetterLine[]; sizes: number[] } | null = null;
+  for (const layout of layouts) {
+    const sizes = fitLines(kit, layout, maxWidth, fallbackSize, floor, maxHeight);
+    if (sizes && (!best || Math.max(...sizes) > Math.max(...best.sizes) * gain)) best = { lines: layout, sizes };
+  }
+  return best;
+}
+
 /** A derived blade's least distance from any other blade, m. */
 const BLADE_GAP = 2.4;
 
@@ -814,12 +838,20 @@ export function drawStorefronts(
   let traced = 0;
   // Signs lettered on a recorded facade's own awnings, by awning (drawn with it, after the frontages).
   const facadeLettering = new Map<object, AwningSign[]>();
+  const plans: Plan[] = [];
   mesh.visualOnly(() => {
     for (const fr of frontages) {
       const host = hosts.get(fr.run.host);
       const r = records[fr.business.key];
-      if (!host || host.skip) { missAll(kit, fr, r, looks.get(fr)!, host ? 'its building is skipped (it stands over a passage)' : 'its building is not drawn'); continue; }
+      if (!host || host.skip) { missAll(kit, fr, r, looks.get(fr)!, host ? 'its building bridges a street' : 'its building is not drawn'); continue; }
       const { run } = fr;
+      // A street passing under the building (its passage): no shopfront where the wall opens over it.
+      const passage = host.passage;
+      if (passage) {
+        let over = false;
+        for (let t = fr.t0; t <= fr.t1 && !over; t += 1) over = passageLintel(run.ax + run.dx * t, run.az + run.dz * t, passage) !== null;
+        if (over) { missAll(kit, fr, r, looks.get(fr)!, 'its wall opens over a street passing under the building'); continue; }
+      }
       const nx = -run.dz;
       const nz = run.dx;
       const mid = (fr.t0 + fr.t1) / 2;
@@ -831,16 +863,30 @@ export function drawStorefronts(
         sampleGrid(terrain, run.ax + run.dx * fr.t1 + nx * 1.2, run.az + run.dz * fr.t1 + nz * 1.2),
       );
       if (host.top - g < 3) { missAll(kit, fr, r, looks.get(fr)!, `its building is ${(host.top - g).toFixed(1)} m tall over the sidewalk`); continue; }
-      const f: Frame = { ax: run.ax, az: run.az, dx: run.dx, dz: run.dz, nx, nz, g, t0: fr.t0, t1: fr.t1 };
-      drawFrontage(kit, f, fr, r, looks.get(fr)!, host.top - g, grounds.get(fr.run.host), facadeLettering);
+      const f: Frame = { ax: run.ax, az: run.az, dx: run.dx, dz: run.dz, nx, nz, g, t0: fr.t0, t1: fr.t1, len: run.length };
+      plans.push(planFrontage(kit, f, fr, r, looks.get(fr)!, host.top - g, grounds.get(fr.run.host), facadeLettering));
       drawn++;
       if (r) recorded++;
       if (r?.signs?.some((s) => s.art?.length)) traced++;
     }
-    for (const ground of grounds.values()) {
-      for (const a of ground.awnings ?? []) {
-        drawAwning(kit, { ax: a.ax, az: a.az, dx: a.dx, dz: a.dz, nx: -a.dz, nz: a.dx, g: a.g, t0: a.t0, t1: a.t1 }, a.awning, a.t0, a.t1, ground.head, facadeLettering.get(a));
+    // The facades' awnings, their shapes now that every sign lettered on them is known.
+    const facadeAwnings = [...grounds.values()].flatMap((ground) => (ground.awnings ?? []).map((a) => {
+      const signs = facadeLettering.get(a) ?? [];
+      return { a, signs, shape: awningShape(a.awning, a.g, ground.head, signs) };
+    }));
+    for (const plan of plans) {
+      const { f } = plan;
+      // What hangs in front of this frontage's wall: its own awning, and the facade's awnings on this wall.
+      const covers: Cover[] = plan.awning ? [plan.awning] : [];
+      for (const { a, shape } of facadeAwnings) {
+        if (a.dx * f.dx + a.dz * f.dz < 0.99 || Math.abs((a.ax - f.ax) * f.dz - (a.az - f.az) * f.dx) > 1.5) continue;
+        const along = (a.ax - f.ax) * f.dx + (a.az - f.az) * f.dz;
+        covers.push({ t0: along + a.t0, t1: along + a.t1, shape });
       }
+      drawFrontage(kit, plan, covers);
+    }
+    for (const { a, signs, shape } of facadeAwnings) {
+      drawAwning(kit, { ax: a.ax, az: a.az, dx: a.dx, dz: a.dz, nx: -a.dz, nz: a.dx, g: a.g, t0: a.t0, t1: a.t1 }, a.awning, a.t0, a.t1, shape, signs);
     }
   });
   return { drawn, recorded, traced, quads: kit.quads, runs: kit.runs, layers: kit.layers, artVerts: kit.artVerts, placed: kit.placed };
@@ -855,23 +901,111 @@ function missAll(kit: Kit, fr: Frontage, r: StorefrontRecord | undefined, look: 
   if (r?.awning?.valance && r.awning.type !== 'none') kit.missSign(why, kit.signRef(fr, f, -1, 'valance', [r.awning.valance], (fr.t0 + fr.t1) / 2));
 }
 
-function drawFrontage(
+/** A frontage ready to draw: its signs on the wall, and its own awning with the signs lettered on it. */
+interface Plan {
+  f: Frame;
+  fr: Frontage;
+  r: StorefrontRecord | undefined;
+  look: Look;
+  wallHeight: number;
+  ground: FacadeGround | undefined;
+  head: number;
+  /** Signs drawn on the wall (or, for an upstairs tenant, none: its plaque is drawn by drawFrontage). */
+  wall: { s: SignRecord; t: number; ref: SignRef | null }[];
+  /** Its own awning (not a facade's), where it spans, its shape and what is lettered on it. */
+  awning?: Cover & { a: AwningRecord; signs: AwningSign[]; valance: SignRef | null };
+}
+
+/** An awning or canopy over a wall, from t0 to t1 along the wall's frame. */
+interface Cover { t0: number; t1: number; shape: AwningShape }
+
+/**
+ * Where a frontage's signs go: on its wall, on its own awning, or on the facade's awning nearest them
+ * (added to `facadeLettering`, so the facade's awnings are shaped for every sign on them before
+ * anything is drawn).
+ */
+function planFrontage(
   kit: Kit, f: Frame, fr: Frontage, r: StorefrontRecord | undefined, look: Look, wallHeight: number, ground: FacadeGround | undefined,
   facadeLettering: Map<object, AwningSign[]>,
-) {
+): Plan {
   const share = f.t1 - f.t0;
   const at = (x: number) => f.t0 + share * x;
   const sf = ground ? undefined : r?.storefront;
   const head = ground ? ground.head : Math.min(sf?.head ?? DEFAULT_HEAD, wallHeight - 1.2);
+  const plan: Plan = { f, fr, r, look, wallHeight, ground, head, wall: [] };
+  if (fr.secondary) return plan;
+  const awning = r?.awning ?? look.awning;
+  let ownAwning = awning && awning.type !== 'none' && !ground?.awnings ? awning : undefined;
+  const onAwning: AwningSign[] = [];
+  /** The facade's awning on this wall nearest `t` (within 3 m of it), and where along it. */
+  const facadeAwning = (t: number) => {
+    const x = f.ax + f.dx * t;
+    const z = f.az + f.dz * t;
+    let best: { fa: NonNullable<FacadeGround['awnings']>[number]; along: number; off: number } | null = null;
+    for (const fa of ground?.awnings ?? []) {
+      if (fa.dx * f.dx + fa.dz * f.dz < 0.99 || Math.abs((x - fa.ax) * fa.dz - (z - fa.az) * fa.dx) > 1.5) continue;
+      const along = (x - fa.ax) * fa.dx + (z - fa.az) * fa.dz;
+      const off = Math.max(fa.t0 - along, along - fa.t1, 0);
+      if (off < 3 && (!best || off < best.off)) best = { fa, along, off };
+    }
+    return best;
+  };
+  const toFacade = (best: NonNullable<ReturnType<typeof facadeAwning>>, s: SignRecord, ref: SignRef | null) => {
+    const { fa } = best;
+    const half = Math.min((s.width ?? 0) / 2, (fa.t1 - fa.t0) / 2);
+    const list = facadeLettering.get(fa) ?? [];
+    list.push({ s, t: THREE.MathUtils.clamp(best.along, fa.t0 + half, fa.t1 - half), ref });
+    facadeLettering.set(fa, list);
+  };
+  for (const [i, s] of look.signs.entries()) {
+    const t = at(s.at ?? 0.5);
+    const ref = look.derived ? null : kit.signRef(fr, f, i, s.kind, s.lines, t);
+    if (s.mount === 'awning') {
+      // Lettered on the awning: the record's own, or the facade's awning on this wall nearest the sign
+      // (the sign slides along to sit on it). With no facade awning there, the record's own awning
+      // carries it after all: nothing of the facade's stands in its place.
+      if (!ownAwning) {
+        const best = facadeAwning(t);
+        if (best) { toFacade(best, s, ref); continue; }
+        if (awning && awning.type !== 'none') ownAwning = awning;
+      }
+      if (ownAwning) { onAwning.push({ s, t, ref }); continue; }
+    }
+    plan.wall.push({ s, t, ref });
+  }
+  // The record's valance lettering: on its own awning, or where the facade's awnings stand in its
+  // place, lettered on the one nearest the shop's middle.
+  const mid = (f.t0 + f.t1) / 2;
+  const valance = r?.awning?.valance && r.awning.type !== 'none' && !look.derived ? kit.signRef(fr, f, -1, 'valance', [r.awning.valance], mid) : null;
+  if (r?.awning?.valance && r.awning.type !== 'none' && !ownAwning) {
+    const best = facadeAwning(mid);
+    const lettering: SignRecord = { kind: 'wall', lines: [r.awning.valance], src: r.awning.src, date: r.awning.date };
+    if (best) toFacade(best, lettering, valance);
+    else kit.missSign('no awning of its own or of the facade to letter', valance);
+  }
+  if (ownAwning) {
+    const t0 = at(ownAwning.from ?? 0.04), t1 = at(ownAwning.to ?? 0.96);
+    plan.awning = { a: ownAwning, t0, t1, shape: awningShape(ownAwning, f.g, head, onAwning), signs: onAwning, valance: ownAwning === r?.awning ? valance : null };
+  }
+  return plan;
+}
+
+function drawFrontage(kit: Kit, plan: Plan, covers: Cover[]) {
+  const { f, fr, r, look, wallHeight, ground, head } = plan;
+  const share = f.t1 - f.t0;
+  const at = (x: number) => f.t0 + share * x;
+  const sf = ground ? undefined : r?.storefront;
   const g = f.g;
   if (fr.secondary) {
     // A basement or upstairs door: a plaque beside it (the record's first sign's lettering and board).
-    const lines = look.signs[0]?.lines ?? [{ text: signName(fr.business.name), style: 'sans' as const, colour: FALLBACK_INK }];
+    let lines = look.signs[0]?.lines ?? [{ text: signName(fr.business.name), style: 'sans' as const, colour: FALLBACK_INK }];
     const board = look.signs[0]?.board ?? FALLBACK_BOARD;
     const t = (f.t0 + f.t1) / 2;
     kit.current = look.derived || !look.signs.length ? null : kit.signRef(fr, f, 0, 'plaque', lines, t);
-    const sizes = fitLines(kit, lines, Math.max(0.6, share - 0.3), 0.13);
-    if (!sizes) { kit.missSign('no legible fit on its share'); return; }
+    const fit = fitLayout(kit, lines, Math.max(0.6, share - 0.3), 0.13, 0, Infinity, Infinity, false);
+    if (!fit) { kit.missSign('no legible fit on its share'); return; }
+    const { sizes } = fit;
+    lines = fit.lines;
     const h = sizes.reduce((s, x) => s + x * 1.6, 0.16);
     const w = Math.max(...lines.map((l, i) => kit.lineWidth(l, sizes[i]))) + 0.2;
     kit.box(f, t - w / 2, t + w / 2, g + 2.3, g + 2.3 + h, WALL_LIFT, 0.09, colourOf(board), undefined, { flags: 0, ends: false });
@@ -908,45 +1042,12 @@ function drawFrontage(
   // built by hand, like a theatre's marquee), or derived (looksOf). On a recorded facade an unsized
   // wall sign's letters fill about half its sign band, as Broadway's shop signs do.
   const cap = ground ? THREE.MathUtils.clamp((ground.band - ground.head) * 0.45, MIN_CAP, 0.6) : MIN_CAP;
-  const awning = r?.awning ?? look.awning;
-  let ownAwning = awning && awning.type !== 'none' && !ground?.awnings ? awning : undefined;
-  const onAwning: AwningSign[] = [];
-  for (const [i, s] of look.signs.entries()) {
-    const t = at(s.at ?? 0.5);
-    const ref = look.derived ? null : kit.signRef(fr, f, i, s.kind, s.lines, t);
-    if (s.mount === 'awning') {
-      // Lettered on the awning: the record's own, or the facade's awning on this wall nearest the sign
-      // (within 3 m of it; the sign slides along to sit on it). With no facade awning there, the
-      // record's own awning carries it after all: nothing of the facade's stands in its place.
-      if (!ownAwning) {
-        const x = f.ax + f.dx * t;
-        const z = f.az + f.dz * t;
-        let best: { fa: NonNullable<FacadeGround['awnings']>[number]; along: number; off: number } | null = null;
-        for (const fa of ground?.awnings ?? []) {
-          if (fa.dx * f.dx + fa.dz * f.dz < 0.99 || Math.abs((x - fa.ax) * fa.dz - (z - fa.az) * fa.dx) > 1.5) continue;
-          const along = (x - fa.ax) * fa.dx + (z - fa.az) * fa.dz;
-          const off = Math.max(fa.t0 - along, along - fa.t1, 0);
-          if (off < 3 && (!best || off < best.off)) best = { fa, along, off };
-        }
-        if (best) {
-          const { fa } = best;
-          const half = Math.min((s.width ?? 0) / 2, (fa.t1 - fa.t0) / 2);
-          const list = facadeLettering.get(fa) ?? [];
-          list.push({ s, t: THREE.MathUtils.clamp(best.along, fa.t0 + half, fa.t1 - half), ref });
-          facadeLettering.set(fa, list);
-          continue;
-        }
-        if (awning && awning.type !== 'none') ownAwning = awning;
-      }
-      if (ownAwning) { onAwning.push({ s, t, ref }); continue; }
-    }
+  for (const { s, t, ref } of plan.wall) {
     kit.current = ref;
-    drawSign(kit, f, s, t, head, wallHeight, share, cap);
+    drawSign(kit, f, s, t, head, wallHeight, share, cap, covers);
   }
-  // The record's valance lettering: on its own awning, unless the facade's awnings stand in its place.
-  const valance = r?.awning?.valance && r.awning.type !== 'none' && !look.derived ? kit.signRef(fr, f, -1, 'valance', [r.awning.valance], (f.t0 + f.t1) / 2) : null;
-  if (ownAwning) drawAwning(kit, f, ownAwning, at(ownAwning.from ?? 0.04), at(ownAwning.to ?? 0.96), head, onAwning, ownAwning === r?.awning ? valance : null);
-  else if (valance) kit.missSign("the building's facade record draws its own awnings in place of the record's", valance);
+  const own = plan.awning;
+  if (own) drawAwning(kit, f, own.a, own.t0, own.t1, own.shape, own.signs, own.valance);
   for (const e of r?.extras ?? []) {
     const t0 = at(e.from ?? 0.05);
     const t1 = at(e.to ?? 0.95);
@@ -965,7 +1066,7 @@ function drawFrontage(
   }
 }
 
-function drawSign(kit: Kit, f: Frame, s: SignRecord, t: number, head: number, wallHeight: number, share: number, minCap = MIN_CAP) {
+function drawSign(kit: Kit, f: Frame, s: SignRecord, t: number, head: number, wallHeight: number, share: number, minCap = MIN_CAP, covers: Cover[] = []) {
   const g = f.g;
   const art = s.art?.length ? s.art : null;
   const [artW, artH] = art ? artSize(art) : [0, 0];
@@ -978,13 +1079,17 @@ function drawSign(kit: Kit, f: Frame, s: SignRecord, t: number, head: number, wa
     // as tall as it reaches.
     const real = SIGN_SIZES.blade;
     const maxW = s.width ?? (art ? artW : 1.6);
-    const sizes = fitLines(kit, signLines, maxW - 0.2, real.cap, MIN_BLADE_CAP, s.height === undefined ? Infinity : s.height - 0.1) ?? [];
-    const lines = sizes.length ? signLines : [];
+    // A narrow blade's name that would shrink across it runs a word to a line, or (a tall one) a letter to a line.
+    const fit = fitLayout(kit, signLines, maxW - Math.min(0.2, maxW * 0.2), real.cap, MIN_BLADE_CAP, s.height === undefined ? Infinity : s.height - 0.1, 1.25, s.height !== undefined && s.height > maxW);
+    const sizes = fit?.sizes ?? [];
+    const lines = fit?.lines ?? [];
     if (!lines.length && !art) { kit.missSign('no lettering fits legibly'); return; }
     const textH = sizes.reduce((a, x) => a + x * 1.55, 0);
     const width = s.width ?? (art ? artW : Math.min(1.6, Math.max(real.reach!, Math.max(...lines.map((l, i) => kit.lineWidth(l, sizes[i]))) + 0.3)));
     const height = s.height ?? (art ? artH : Math.max(textH + 0.3, Math.min(real.height!, width)));
-    const y0 = g + Math.max(3.0, Math.min(s.y ?? head + real.lift, wallHeight - height - 0.3));
+    let y0 = g + Math.max(3.0, Math.min(s.y ?? head + real.lift, wallHeight - height - 0.3));
+    // Over any awning under its bracket, where the wall has the room: it would stand through it.
+    for (const c of covers) if (t > c.t0 && t < c.t1 && y0 < c.shape.yIn + 0.05 && c.shape.yIn + 0.05 + height <= g + wallHeight - 0.3) y0 = c.shape.yIn + 0.05;
     const o0 = 0.3;
     const o1 = o0 + width;
     // The board in the wall's own frame: its faces look along ±d.
@@ -1027,10 +1132,18 @@ function drawSign(kit: Kit, f: Frame, s: SignRecord, t: number, head: number, wa
   const window = s.kind === 'window' || (s.kind === 'neon' && s.mount === 'window');
   const boardless = s.kind === 'channel' || s.kind === 'wall' || s.kind === 'neon' || s.kind === 'window';
   const real = SIGN_SIZES[window ? 'window' : s.kind];
-  const maxW = Math.min(s.width ?? share - 0.4, share - 0.2);
   const margin = boardless ? 0 : 0.12;
-  const sizes = fitLines(kit, signLines, maxW - (boardless ? 0 : 0.3), real.cap, window ? 0 : minCap, s.height === undefined ? Infinity : s.height - margin) ?? [];
-  const lines = sizes.length ? signLines : [];
+  const fitIn = (room: number) => fitLayout(kit, signLines, Math.min(s.width ?? room - 0.4, room - 0.2) - (boardless ? 0 : 0.3), real.cap, window ? 0 : minCap, s.height === undefined ? Infinity : s.height - margin, Infinity, false);
+  // Its share of the wall is the matcher's estimate: a sign that fits no legible way on a sliver of a
+  // share spreads along its wall (centred where it was, within the wall's ends).
+  let fit = fitIn(share);
+  let lo = f.t0, hi = f.t1;
+  if (!fit && signLines.length && f.len !== undefined && f.len > share) {
+    fit = fitIn(f.len);
+    if (fit) { lo = 0; hi = f.len; share = f.len; }
+  }
+  const sizes = fit?.sizes ?? [];
+  const lines = fit?.lines ?? [];
   // A plain board (a shop's coloured band) needs its record's size.
   if (!lines.length && !art && (boardless || !s.board || !s.width || !s.height)) { kit.missSign(signLines.length || boardless ? 'no lettering fits legibly' : 'a plain board needs its width and height'); return; }
   const textH = sizes.reduce((a, x) => a + x * 1.55, 0);
@@ -1039,9 +1152,30 @@ function drawSign(kit: Kit, f: Frame, s: SignRecord, t: number, head: number, wa
   const unsized = signLines.every((l) => l.size === undefined);
   const height = s.height ?? (art ? artH : Math.max(textH + (boardless ? 0 : 0.25), !boardless && unsized ? real.height ?? 0 : 0));
   // A sign may stand up past a low building's parapet, as Big Mario's box does.
-  const y0 = g + Math.min(s.y ?? (window ? head - height - 0.3 : head + real.lift), wallHeight + 0.8 - height);
+  let y0 = g + Math.min(s.y ?? (window ? head - height - 0.3 : head + real.lift), wallHeight + 0.8 - height);
   const half = width / 2;
-  const tc = THREE.MathUtils.clamp(t, f.t0 + half + 0.05, f.t1 - half - 0.05);
+  const tc = THREE.MathUtils.clamp(t, lo + half + 0.05, hi - half - 0.05);
+  // Clear of the awnings and canopies in front of it: seen over the front edge from across the street
+  // (SIGHT m out at eye height) and standing above the awning's top at the wall, it stays; else it is
+  // lifted till it is, or, behind a canopy, stood on the canopy's front edge (a box on a corner
+  // canopy, as Carmelo's is).
+  for (const c of covers) {
+    if (Math.min(c.t1, tc + half) - Math.max(c.t0, tc - half) < 0.1) continue;
+    const eye = g + EYE_HEIGHT;
+    if (window) {
+      // Lettering on the glass reads under the valance from the sidewalk's far side (NEAR m out).
+      const under = eye + ((c.shape.yOut - c.shape.valH - eye) * NEAR) / (NEAR - c.shape.depth);
+      if (y0 + height > under) y0 = Math.max(g + 0.9, under - height);
+      continue;
+    }
+    const need = Math.max(c.shape.yIn + 0.05, eye + ((c.shape.yOut - eye) * SIGHT) / (SIGHT - c.shape.depth));
+    if (y0 >= need) continue;
+    if (c.shape.canopy) {
+      const out = Math.max(0, c.shape.depth - 0.3);
+      f = { ...f, ax: f.ax + f.nx * out, az: f.az + f.nz * out };
+      y0 = c.shape.yOut;
+    } else y0 = need;
+  }
   let face = 0.1;
   let returns = false;
   if (!boardless) {
@@ -1114,6 +1248,19 @@ function drawSign(kit: Kit, f: Frame, s: SignRecord, t: number, head: number, wa
   }
 }
 
+/** An awning's drawn shape: a canopy (flat) or not, its depth, drop and valance height (m), its front's top and its top at the wall (heights). */
+interface AwningShape { canopy: boolean; depth: number; drop: number; valH: number; yOut: number; yIn: number }
+
+/** An awning's shape over sidewalk height `g`, its valance grown to hold the signs lettered on it. */
+function awningShape(a: AwningRecord, g: number, head: number, signs: AwningSign[]): AwningShape {
+  const type = a.type === 'none' ? 'fixed' : a.type;
+  const { depth, drop, valance } = AWNING_SHAPES[type];
+  const lettering = Math.max(0, ...signs.map(({ s }) => s.height ?? (s.lines ?? []).reduce((h, l) => h + (l.size ?? SIGN_SIZES[s.kind].cap) * 1.55, 0.12)));
+  const valH = Math.max(a.height ?? valance, lettering);
+  const yOut = g + (a.y !== undefined ? a.y + valH : Math.max(head + 0.15 - drop, 3.0, AWNING_CLEARANCE + valH));
+  return { canopy: type === 'canopy', depth: a.depth ?? depth, drop, valH, yOut, yIn: yOut + drop };
+}
+
 /** A sign lettered on an awning's front, at `t` along its frame (`ref`: a recorded sign's). */
 interface AwningSign { s: SignRecord; t: number; ref: SignRef | null }
 
@@ -1121,19 +1268,13 @@ interface AwningSign { s: SignRecord; t: number; ref: SignRef | null }
  * An awning, or a canopy (a flat slab whose fascia is its valance), and the signs lettered on its
  * front: its valance grows to hold them, and hangs no lower than AWNING_CLEARANCE.
  */
-function drawAwning(kit: Kit, f: Frame, a: AwningRecord, t0: number, t1: number, head: number, signs: AwningSign[] = [], valanceRef: SignRef | null = null) {
+function drawAwning(kit: Kit, f: Frame, a: AwningRecord, t0: number, t1: number, shape: AwningShape, signs: AwningSign[] = [], valanceRef: SignRef | null = null) {
   const g = f.g;
-  const type = a.type === 'none' ? 'fixed' : a.type;
-  const { depth: shapeDepth, drop, valance } = AWNING_SHAPES[type];
-  const depth = a.depth ?? shapeDepth;
-  const lettering = Math.max(0, ...signs.map(({ s }) => s.height ?? (s.lines ?? []).reduce((h, l) => h + (l.size ?? SIGN_SIZES[s.kind].cap) * 1.55, 0.12)));
-  const valH = Math.max(a.height ?? valance, lettering);
-  const yOut = g + (a.y !== undefined ? a.y + valH : Math.max(head + 0.15 - drop, 3.0, AWNING_CLEARANCE + valH));
-  const yIn = yOut + drop;
+  const { depth, valH, yOut, yIn } = shape;
   const colour = colourOf(a.colour ?? '#6b2a2a');
   const m = kit.mesh;
   const kind = Facade.Plain + 16;
-  if (type === 'canopy') {
+  if (shape.canopy) {
     kit.box(f, t0, t1, yOut - valH, yOut, 0.05, depth, colour, kind);
   } else {
     const stripes = a.stripe ? Math.max(1, Math.round((t1 - t0) / 0.32)) : 1;
@@ -1148,7 +1289,7 @@ function drawAwning(kit: Kit, f: Frame, a: AwningRecord, t0: number, t1: number,
       m.quad(at(s0, depth, yOut - valH, v), at(s1, depth, yOut - valH, v), at(s1, depth, yOut, v), at(s0, depth, yOut, v));
       kit.quads += 2;
     }
-    if (type === 'fixed') {
+    if (a.type !== 'retractable') {
       // A fixed awning's cheeks close its ends.
       for (const t of [t0, t1]) {
         m.quad(at(t, 0.05, yIn, colour), at(t, depth, yOut, colour), at(t, depth, yOut - valH, colour), at(t, 0.05, yOut - valH, colour));
@@ -1174,6 +1315,6 @@ function drawAwning(kit: Kit, f: Frame, a: AwningRecord, t0: number, t1: number,
     kit.current = ref;
     const room = valH - 0.06;
     const h = Math.min(s.height ?? room, room);
-    drawSign(kit, front, { ...s, mount: undefined, height: h, y: yOut - g - valH / 2 - h / 2 }, t, head, Infinity, t1 - t0, 0);
+    drawSign(kit, front, { ...s, mount: undefined, height: h, y: yOut - g - valH / 2 - h / 2 }, t, 0, Infinity, t1 - t0, 0);
   }
 }

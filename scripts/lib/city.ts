@@ -1366,8 +1366,8 @@ export function buildBuildings(
   wallColours: Map<number, string> = new Map(),
 ): {
   mesh: MeshData; total: number; estimated: number; lifted: number; houses: number; storefronts: number; sources: Record<HeightSource, number>; audit: BuildingAudit[];
-  /** Each drawn outline's roof height, and whether it bridges a street (no shopfront under a passage). */
-  hosts: Map<number, { top: number; skip: boolean }>;
+  /** Each drawn outline's roof height, whether it bridges a street (no shopfront), and the streets passing under it (none over them). */
+  hosts: Map<number, { top: number; skip: boolean; passage?: StreetRun[] }>;
   /** Recorded facades' storefront bands (facades.ts), by footprint: the storefront kit hangs signs and awnings on them. */
   grounds: Map<number, FacadeGround>;
 } {
@@ -1406,7 +1406,7 @@ export function buildBuildings(
   let storefronts = 0;
   const sources: Record<HeightSource, number> = { tagged: 0, lidar: 0, assessor: 0, estimated: 0 };
   const audit: BuildingAudit[] = [];
-  const hosts = new Map<number, { top: number; skip: boolean }>();
+  const hosts = new Map<number, { top: number; skip: boolean; passage?: StreetRun[] }>();
   const grounds = new Map<number, FacadeGround>();
   for (const s of solids) {
     const style = styleFor(s.f, s.height, s.district, !!signed.get(s.f.id)?.length || storefrontHosts.has(s.host), s.house, s.storefront);
@@ -1418,12 +1418,13 @@ export function buildBuildings(
     const facade = extrude(mesh, s, terrain, streets, style, signed.get(s.f.id), storefrontHosts.has(s.host), grounds);
     // Outlines, and parts tagged buildings themselves (a storefront host when no outline holds them: frontageHosts).
     if (!s.f.tags['building:part'] || (s.f.tags.building && s.f.tags.building !== 'no')) {
-      hosts.set(s.f.id, { top: Math.max(s.top, hosts.get(s.f.id)?.top ?? -Infinity), skip: !!s.passage || s.overhead });
+      const was = hosts.get(s.f.id);
+      hosts.set(s.f.id, { top: Math.max(s.top, was?.top ?? -Infinity), skip: s.overhead, passage: s.passage ? [...(was?.passage ?? []), ...s.passage] : was?.passage });
     }
     // An outline drawn through its parts hosts its shops on its grounded parts' walls.
     if (s.host !== s.f.id && !s.overhead) {
       const was = hosts.get(s.host);
-      hosts.set(s.host, { top: Math.max(s.top, was?.top ?? -Infinity), skip: !!was?.skip || !!s.passage });
+      hosts.set(s.host, { top: Math.max(s.top, was?.top ?? -Infinity), skip: !!was?.skip, passage: s.passage ? [...(was?.passage ?? []), ...s.passage] : was?.passage });
     }
     if (facade === Facade.House) houses++;
     else if (facade === Facade.Storefront) storefronts++;
@@ -1528,7 +1529,7 @@ function cap(mesh: MeshData, outer: Ring, holes: Ring[], y: number, color: THREE
 }
 
 /** Where a wall point stands over a passage street: the lintel height (street + clearance), else null. */
-function passageLintel(x: number, z: number, runs: StreetRun[]): number | null {
+export function passageLintel(x: number, z: number, runs: StreetRun[]): number | null {
   let lintel: number | null = null;
   for (const run of runs) {
     for (let i = 1; i < run.pts.length; i++) {

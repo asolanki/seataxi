@@ -20,12 +20,12 @@ The budgets baseline is not ratcheted: its numbers move both ways within their 5
   (`keyStreets`) and may never rise. The target is zero. `--selftest` puts a step, a launch crest, a
   dip, a post in a lane and a hole into the loaded map at a quiet street and fails unless each is
   caught (`roads-selftest.ts`); CI runs it after the audit.
-- `pnpm world:check`: buildings, props and people, places and water (below).
+- `pnpm world:check`: buildings, props and people, places, water and storefront signs (below).
 - `pnpm budgets:check`: download, mesh and per-spot draw budgets (below).
 
 ## world:check
 
-`pnpm world:check [--map public/map] [--only buildings,props,places,water] [--near=x,z,r] [--top 15] [--json out.json] [--baseline scripts/check/world.baseline.json] [--write-baseline] [--recall]`
+`pnpm world:check [--map public/map] [--only buildings,props,places,water,signs] [--near=x,z,r] [--top 15] [--json out.json] [--baseline scripts/check/world.baseline.json] [--write-baseline] [--recall]`
 
 | section | kinds |
 |---|---|
@@ -33,6 +33,7 @@ The budgets baseline is not ratcheted: its numbers move both ways within their 5
 | props | `prop-in-lane` (furniture, trees, park kits, street-name posts, sitters and camp items inside a roadway), `canopy-deck` (a canopy into a deck over it), `walk-on-freeway` (an open sidewalk alongside a freeway) |
 | places | `place-unreachable` (from a daily-shift start), `place-off-road`, `place-on-freeway`, `place-shared` (two places on one stop), `place-unmarked` (a storefront record's sign not lettered near the stop) |
 | water | `road-underwater`, `water-open` (water the taxi can reach from a road with no collider between) |
+| signs | every storefront record's sign (and awning valance) as the map build drew it (`storefront-signs.json`): `sign-missing` (not drawn, with the build's reason, or no lettering or board of it in its tile), `sign-off-street` (its wall faces no street, or no spot on a street or sidewalk is in front of it), `sign-in-facade` (inside or behind its own building's wall), `sign-behind-awning` (an awning, canopy or board in front of it), `sign-hidden` (behind other buildings), `tree-hidden` (only tree crowns hide it). Seen means: from some spot 1.6 m over a street or sidewalk in front of it (5-40 m out and up to 55° off square; a blade, 4-32 m along the wall), every sight line to its face's middle and corners is clear |
 
 Findings are minor, major or severe, with a name (a street, a sign's text, a place), the game x/z
 and the measured value. `--recall` puts historical defects back into the loaded map (1221 Minor
