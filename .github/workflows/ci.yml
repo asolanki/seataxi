@@ -77,15 +77,15 @@ jobs:
 
       # Daily shift: determinism, variety across days, handle rules (needs the built map).
       - run: pnpm check:daily
+      # roads:check itself first: it still catches each kind it is for, a step, a launch crest, a dip,
+      # a post in a lane and a hole put into the loaded map (scripts/check/roads-selftest.ts; seconds).
+      - run: pnpm roads:check --selftest
       # Road surfaces: every lane driven over the map's colliders for steps, launches, dips, things
       # in the lane and holes (scripts/check/roads.ts). Its log opens with the key streets' major and
       # severe sites (scripts/check/keystreets.ts; also in the job summary), which may never rise.
       # Fails on that, on a finding site scripts/check/roads.baseline.json does not hold, or on a
       # kind/severity count above it. On main, --ratchet lowers the baseline to the run (job `ratchet`).
       - run: pnpm roads:check --top 10 --baseline scripts/check/roads.baseline.json $RATCHET
-      # The check itself still catches each kind it is for: a step, a launch crest, a dip, a post in
-      # a lane and a hole put into the loaded map (scripts/check/roads-selftest.ts; seconds).
-      - run: pnpm roads:check --selftest
       # Buildings, props, places and water (scripts/check/world.ts) and the download/draw budgets
       # (scripts/check/budgets.ts), each gated by its committed baseline (scripts/check/README.md).
       - run: pnpm world:check --top 10 --baseline scripts/check/world.baseline.json $RATCHET
