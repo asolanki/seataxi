@@ -218,7 +218,7 @@ export function checkBuildings(world: World, letterEdit?: LetterEdit): Finding[]
  * matcher fronts buildings on (scripts/lib/storefronts.ts namedStreets, as the map build recorded
  * them), which add named tracks, service lanes and promenades the game does not ship.
  */
-function signStreets(world: World): SegmentGrid<LineFeature> {
+export function signStreets(world: World): SegmentGrid<LineFeature> {
   const { map } = world;
   if (!existsSync(join(map.dir, NAMED_STREETS)) && !existsSync(join(map.dir, `${NAMED_STREETS}.gz`))) {
     throw new Error(`world:check: ${map.dir} has no ${NAMED_STREETS}; rebuild the map (pnpm map:build)`);
