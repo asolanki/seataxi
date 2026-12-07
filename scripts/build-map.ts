@@ -34,7 +34,7 @@ import * as THREE from 'three';
 import { existsSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { assertPinnedData, BUILD_CELL, CACHE_DIR, MAP_AREAS, OUT_DIR, type CellId } from './area.ts';
-import { buildPieces } from './lib/cellplan.ts';
+import { buildPiecesApart } from './lib/cellplan.ts';
 import { cutStreets, inRect, joinGraphs, joinLakes, joinRaster, readCellPiece, type Grid, type Overview } from './lib/join.ts';
 import {
   buildTerrain, CELL, COLS, DEPTH, LAKE_LEVEL, MeshData, pointInRing, project, rawDem, ringBounds, ringMask, ROWS, sampleGrid, SEABED, signedArea, UPLAND_LAKE_DEPTH, uplandLakes, waterHoles, waterLevelRings, WIDTH, wayRing, X0, X1, Z0, Z1, loadOsm,
@@ -914,7 +914,10 @@ function ownedRuns(roads: Road[]): Road[] {
   return out;
 }
 
-/** Lattice squares built at once beside the core's own build (each about 1.3 GB at peak, the core 3 GB). */
+/**
+ * Lattice squares built at once beside the core's own build. One: on CI's 2-core, 7 GB runner the
+ * core and one square (up to 1.3 GB) peak at 6.5 GB in use; two at a time reached 7.4 GB and swapped.
+ */
 const PIECE_JOBS = 1;
 
 async function main() {
@@ -924,7 +927,7 @@ async function main() {
   // processes beside the core's (scripts/lib/cellplan.ts, cached by their inputs) and join with it
   // in the output section.
   if (!BUILD_CELL && MAP_AREAS[0] !== 'core') throw new Error(`scripts/area.ts MAP_AREAS must start with the core (got ${MAP_AREAS.join(', ')})`);
-  const piecesReady = BUILD_CELL ? Promise.resolve([]) : buildPieces(MAP_AREAS.filter((a): a is CellId => a !== 'core'), PIECE_JOBS);
+  const piecesReady = BUILD_CELL ? Promise.resolve([]) : buildPiecesApart(MAP_AREAS.filter((a): a is CellId => a !== 'core'), PIECE_JOBS);
   // Awaited in the output section; a failing piece must not surface first as an unhandled rejection.
   piecesReady.catch(() => {});
   const osm = await loadOsm();
