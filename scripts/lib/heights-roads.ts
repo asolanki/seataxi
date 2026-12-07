@@ -938,21 +938,6 @@ export function solvedStreets(terrain: Float32Array, roads: Road[], cells: reado
     }
     const laid = terrain.slice();
     for (const k of cells) laid[k] = total[k] > 0 ? sum[k] / total[k] : Math.max(QUAY_LEVEL, terrain[k]);
-    // A deck at the street's level (a junction's crossing decks, a ramp on the street it lands on)
-    // lays the cells its roadway covers, so the street meets its surface, not a ledge at its edge
-    // (6th Ave's deck edge stood 0.3 m over Madison St's lanes). A lifted stretch's cells are the
-    // lower road's.
-    for (const deck of roads) {
-      if (!deck.bridge || lifted.has(deck) || deck.pts.length < 2) continue;
-      eachCell(deck, deck.width / 2, (k, _, i, t) => {
-        const [ax, az] = deck.pts[i - 1];
-        const [bx, bz] = deck.pts[i];
-        const lateral = ((X0 + (k % COLS) * CELL - ax) * (az - bz) + (Z0 + Math.floor(k / COLS) * CELL - az) * (bx - ax)) / (Math.hypot(bx - ax, bz - az) || 1);
-        const bank = deck.bank ? deck.bank[i - 1] + (deck.bank[i] - deck.bank[i - 1]) * t : 0;
-        const h = deck.heights[i - 1] + (deck.heights[i] - deck.heights[i - 1]) * t + bank * lateral;
-        if (Math.abs(h - laid[k]) <= BLEND_LEVEL) laid[k] = h;
-      });
-    }
     return laid;
   };
   /** `passes` of a 3x3 blur of `src` over the street cells, each among its neighbours within BLEND_LEVEL of it in `guide` (`src` itself if absent). */
@@ -989,6 +974,24 @@ export function solvedStreets(terrain: Float32Array, roads: Road[], cells: reado
   for (const k of cells) bare[k] = Math.max(QUAY_LEVEL, bare[k]);
   let laid = blurLevels(lay(), SEAM_PASSES);
   for (let round = 0; round < 2; round++) laid = lay(blurLevels(bare, CROSS_PASSES, laid));
+  // A junction's crossing decks, laid on one plane (fitDeckJunctions gives them their bank), lay
+  // the street cells their roadways cover at the street's level, so a street meets their surface,
+  // not a ledge at a deck's edge (6th Ave's deck edge stood 0.3 m over Madison St's lanes). Only
+  // these: a long deck at grade (Montlake Blvd over the SR 520 lid) laid its own profile on the
+  // street it lands on, and the landing then eased onto that, pulling both 0.7 m down. Laid only
+  // now, after the fall across the roadways: as its guide the deck's cells joined the cells under
+  // it to the street's level, and their bare earth (the Montlake Cut) threw the street 3 to 5 m.
+  for (const deck of roads) {
+    if (!deck.bridge || !deck.bank || lifted.has(deck) || deck.pts.length < 2) continue;
+    eachCell(deck, deck.width / 2, (k, _, i, t) => {
+      const [ax, az] = deck.pts[i - 1];
+      const [bx, bz] = deck.pts[i];
+      const lateral = ((X0 + (k % COLS) * CELL - ax) * (az - bz) + (Z0 + Math.floor(k / COLS) * CELL - az) * (bx - ax)) / (Math.hypot(bx - ax, bz - az) || 1);
+      const bank = deck.bank ? deck.bank[i - 1] + (deck.bank[i] - deck.bank[i - 1]) * t : 0;
+      const h = deck.heights[i - 1] + (deck.heights[i] - deck.heights[i - 1]) * t + bank * lateral;
+      if (Math.abs(h - laid[k]) <= BLEND_LEVEL) laid[k] = h;
+    });
+  }
   // Where the roadways of two roads at one level lap (OSM's widths often do), the cells change
   // hands along a seam: a few passes of a blur among street cells within BLEND_LEVEL of each
   // other grade it out, while the cliff to another level (the retaining wall) stays.

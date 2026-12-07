@@ -768,13 +768,13 @@ export function buildingHeight(f: Footprint, area: number, district: District, f
   let top = walls;
   if (shape !== 'flat') {
     // A tagged or measured height already includes the roof; levels (and guesses) carry it on top.
-    if (includesRoof) roofHeight = Math.min(roofHeight, Math.max(0, walls - minHeight - (canopy ? 0.6 : 1)));
+    if (includesRoof) roofHeight = Math.min(roofHeight, Math.max(0, walls - minHeight - (canopy ? CANOPY_SLAB : 1)));
     else top += roofHeight;
     if (roofHeight < 0.3) shape = 'flat';
   }
   const roof: Roof = { shape, height: shape === 'flat' ? 0 : roofHeight, frame };
   // Canopies (building=roof) are a slab overhead, not a solid block: cars drive under them.
-  if (canopy) return { top, base: Math.max(minHeight, top - roof.height - 0.6), estimated: tagged === null, roof, source };
+  if (canopy) return { top, base: Math.max(minHeight, top - roof.height - CANOPY_SLAB), estimated: tagged === null, roof, source };
   return { top, base: minHeight, estimated, roof, source };
 }
 
@@ -1139,6 +1139,20 @@ function lowestGround(f: Footprint, terrain: Float32Array): number {
   return low;
 }
 
+/** A canopy's slab under its roof (m). */
+const CANOPY_SLAB = 0.6;
+
+/** Does a mapped way's roadway run under the ring or within a meter of its edge? */
+function besideWay(ring: Ring, roadways: StreetProbe): boolean {
+  for (let i = 0; i < ring.length; i++) {
+    const [ax, az] = ring[i];
+    const [bx, bz] = ring[(i + 1) % ring.length];
+    const n = Math.max(1, Math.ceil(Math.hypot(bx - ax, bz - az) / 2));
+    for (let k = 0; k < n; k++) if (roadways.clearance(ax + ((bx - ax) * k) / n, az + ((bz - az) * k) / n, -1) <= 1) return true;
+  }
+  return false;
+}
+
 /**
  * Resolve footprints to solids. Simple 3D Buildings: an outline with parts is drawn by its parts,
  * unless they leave much of it uncovered (a cathedral mapped with only its towers as parts).
@@ -1152,6 +1166,7 @@ export function planSolids(
   parts: Footprint[],
   terrain: Float32Array,
   streetPoints: StreetPoints,
+  roadways: StreetProbe,
   excluded: (f: Footprint) => boolean,
   land: ResidentialLand,
 ): Solid[] {
@@ -1333,7 +1348,14 @@ export function planSolids(
     // Overhead: keep any street under it clear. Grounded: down to the lowest ground under it, and
     // where a street runs under, the walls open over it and a ceiling closes the passage.
     const bottom = overhead ? Math.max(base ?? -Infinity, ceiling) : lowestGround(d.f, terrain) - GROUND_SINK;
-    if (top <= bottom + 0.6) continue;
+    // Thinner than a canopy's slab: squeezed out under a street's clearance. A canopy is exactly
+    // that thick, so the slack keeps its fate off the rounding of its ground height (`top <= bottom
+    // + 0.6` dropped about half of them, which half shifting with any change to the terrain).
+    if (top - bottom < CANOPY_SLAB - 1e-6) continue;
+    // A canopy outline the tags leave unmeasured is a drive-through or carport roof guessed at
+    // canopy height, with no posts: built only where a mapped way runs under or beside it, which is
+    // what it shelters (an ATM's drive lane OSM leaves out left it hanging over a lot).
+    if (d.canopy && !d.f.tags['building:part'] && !d.f.tags.height && !d.f.tags.min_height && !besideWay(d.f.outer, roadways)) continue;
     solids.push({
       f: d.f, district: d.district, area: d.area, ref: d.ref, height: d.height, bottom, top, estimated: d.estimated, source: d.source,
       overhead, passage: overhead ? null : streets, ceiling, underParts: d.underParts, roof: d.roof, summit: true,
@@ -1373,7 +1395,7 @@ export function buildBuildings(
 } {
   const mesh = new MeshData('building');
   // Hand-built landmarks stand in for their OSM outlines (and so all their parts), the towers for their parts.
-  const solids = planSolids(outlines, parts, terrain, streetPoints, (f) => excluded(f) || LANDMARK_WAYS.has(f.id) || TOWER_WAYS.has(f.id), land);
+  const solids = planSolids(outlines, parts, terrain, streetPoints, streets, (f) => excluded(f) || LANDMARK_WAYS.has(f.id) || TOWER_WAYS.has(f.id), land);
   // Attach each sign to the smallest footprint that contains its door, preferring the outline
   // over a building:part (a part may cover only the ground floor the shop sits in). A big host
   // (the Market arcade, a Broadway block) may carry two boards, never more: the second sign

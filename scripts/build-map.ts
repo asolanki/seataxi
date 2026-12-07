@@ -897,7 +897,7 @@ async function main() {
     console.log(`covered freeway: ${sunk.chains} chains profiled from their open ends, ${sunk.cells} cells cut, up to ${sunk.maxCut.toFixed(1)} m @ ${sunk.at}`);
     coverSpans = spanCovers(roads, sunk.cut);
   }
-  const grounded = groundBridges(roads, terrain);
+  const grounded = groundBridges(roads, terrain, solver);
   const rough = roadRoughness(roads, terrain);
   const streetField = carveRoads(terrain, roads, lids.locked, lids.tubes, solver ? solvedStreets : undefined);
   console.log(`street surface roughness: natural ${rough} → carved ${roadRoughness(roads, terrain)}`);

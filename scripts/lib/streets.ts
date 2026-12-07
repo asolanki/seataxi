@@ -1506,7 +1506,7 @@ export function carveRoads(terrain: Float32Array, roads: Road[], locked?: Uint8A
     if (junctions.touched.length) cutUnderDecks(junctions.touched, terrain, street);
     console.log(junctions.summary);
   }
-  const trimmed = trimDeckLaps(roads);
+  const trimmed = trimDeckLaps(roads, !!solver);
   console.log(`deck laps: ${trimmed.decks} decks trimmed back off a lower deck beside them (${trimmed.stations} stations)`);
   const ledges = auditDeckLedges(roads);
   console.log(ledges.summary);
@@ -1632,11 +1632,12 @@ function directions(pts: [number, number][]): [number, number][] {
 /**
  * Run before carving: OSM bridges whose straight deck would never clear the ground under it
  * (or would sink into it), over no other street, become ground streets — carved and painted
- * like one. A bridge whose roadway lies over a deck of a lower OSM layer stays a deck: OSM stacks
- * it on that structure (I-90's layer-2 ramp over the layer-1 one at the I-5 interchange), and as
- * a street it would sit under the deck it is drawn over. Returns how many.
+ * like one. With `stackOnLower` (the road-height solver), a bridge whose roadway lies over a deck
+ * of a lower OSM layer stays a deck: OSM stacks it on that structure (I-90's layer-2 ramp over the
+ * layer-1 one at the I-5 interchange), and as a street it would sit under the deck it is drawn
+ * over. Returns how many.
  */
-export function groundBridges(roads: Road[], terrain: Float32Array): number {
+export function groundBridges(roads: Road[], terrain: Float32Array, stackOnLower = false): number {
   const ground = groundEnds(roads, terrain);
   const index = new SegmentIndex();
   for (const r of roads) index.add(r);
@@ -1690,7 +1691,7 @@ export function groundBridges(roads: Road[], terrain: Float32Array): number {
         }
       }
     });
-    if (lift < GROUNDED_BRIDGE && !over && !stacked(br)) {
+    if (lift < GROUNDED_BRIDGE && !over && !(stackOnLower && stacked(br))) {
       br.bridge = false;
       n++;
     }
@@ -4854,15 +4855,18 @@ const LAP_TRIM_KEEP = 3;
  * over the first half of the off-ramp diverging beneath it, and a car on the ramp rode up onto
  * the mainline's edge and off it. Freeway decks stacked over lanes that do not branch off them
  * there (I-5's express lanes) keep their width.
+ *
+ * With `outsideBends` (the road-height solver), a point past a segment's joint counts only on the
+ * outside of the bend; the old deck chain keeps the wider test its decks were laid against.
  */
-export function trimDeckLaps(roads: Road[]): { decks: number; stations: number } {
-  const city = trimLaps(roads.filter(isCityDeck), OVERLAP_OPEN_LEVEL, false);
-  const freeway = trimLaps(roads.filter(isFreewayDeck), UNDERPASS_HEADROOM, true);
+export function trimDeckLaps(roads: Road[], outsideBends = false): { decks: number; stations: number } {
+  const city = trimLaps(roads.filter(isCityDeck), OVERLAP_OPEN_LEVEL, false, outsideBends);
+  const freeway = trimLaps(roads.filter(isFreewayDeck), UNDERPASS_HEADROOM, true, outsideBends);
   return { decks: city.decks + freeway.decks, stations: city.stations + freeway.stations };
 }
 
 /** trimDeckLaps over one set of decks, against lower decks of the set within `level` (m) — with `gore`, only those sharing an end node. */
-function trimLaps(decks: Road[], level: number, gore: boolean): { decks: number; stations: number } {
+function trimLaps(decks: Road[], level: number, gore: boolean, outsideBends: boolean): { decks: number; stations: number } {
   const cover = new DeckCover(decks);
   const atEnd = new Map<string, Road[]>();
   for (const r of decks) {
@@ -4891,7 +4895,7 @@ function trimLaps(decks: Road[], level: number, gore: boolean): { decks: number;
       const [x, z] = road.pts[i];
       const bank = road.bank?.[i] ?? 0;
       const overLower = (o: number) =>
-        cover.lapping(x + nx * o, z + nz * o, road.heights[i] + bank * o, road, true, level).some((hit) => hit.rise <= -LAP_TRIM_STEP && (!gore || branches.has(hit.road)));
+        cover.lapping(x + nx * o, z + nz * o, road.heights[i] + bank * o, road, outsideBends ? 'outside' : 'joint', level).some((hit) => hit.rise <= -LAP_TRIM_STEP && (!gore || branches.has(hit.road)));
       // Both edges over the lower deck: this deck crosses it, which is the junction plane's to settle.
       const lapPlus = overLower(half);
       const lapMinus = overLower(-half);
@@ -4999,9 +5003,10 @@ class DeckCover {
   /**
    * Every other deck's ribbon the point lies on within `level` (m) of height h, with how far its
    * surface stands off h (`rise`: above h is positive). `bends` also counts the outside of a
-   * ribbon's bends, which a point sampled square off one segment never reaches.
+   * ribbon's bends, which a point sampled square off one segment never reaches: 'joint' any point
+   * past a segment's joint, 'outside' only one beyond both segments there.
    */
-  lapping(x: number, z: number, h: number, self: Road, bends = false, level = OVERLAP_OPEN_LEVEL): { road: Road; diff: number; rise: number }[] {
+  lapping(x: number, z: number, h: number, self: Road, bends: false | 'joint' | 'outside' = false, level = OVERLAP_OPEN_LEVEL): { road: Road; diff: number; rise: number }[] {
     const same = this.continuations(self);
     const out: { road: Road; diff: number; rise: number }[] = [];
     for (const { road, i } of this.cells.get((Math.floor(x / 16) + 4096) * 8192 + Math.floor(z / 16) + 4096) ?? []) {
@@ -5014,11 +5019,13 @@ class DeckCover {
       const len = Math.sqrt(len2);
       const t = ((x - ax) * vx + (z - az) * vz) / len2;
       // With `bends`, past a segment's end too where it bends into the next one: the ribbon turns
-      // round the joint, and a point outside the bend lies beyond both segments. A point past the
-      // joint but alongside the next segment is that segment's to judge (read at this one's end
-      // height it was a ledge that is not there, trimming Pike St's deck where Hubbell Pl meets it).
-      // A way's own first and last stations end it square.
-      if (bends ? (t < 0 && (i === 1 || alongSegment(road, i - 1, x, z) <= 1)) || (t > 1 && (i === road.pts.length - 1 || alongSegment(road, i + 1, x, z) >= 0)) : t < 0 || t > 1) continue;
+      // round the joint, and a point outside the bend lies beyond both segments. With 'outside', a
+      // point past the joint but alongside the next segment is that segment's to judge (read at
+      // this one's end height it was a ledge that is not there, trimming Pike St's deck where
+      // Hubbell Pl meets it). A way's own first and last stations end it square.
+      const first = i === 1 || (bends === 'outside' && alongSegment(road, i - 1, x, z) <= 1);
+      const last = i === road.pts.length - 1 || (bends === 'outside' && alongSegment(road, i + 1, x, z) >= 0);
+      if (bends ? (t < 0 && first) || (t > 1 && last) : t < 0 || t > 1) continue;
       const tc = Math.min(1, Math.max(0, t));
       const ox = x - ax - vx * tc;
       const oz = z - az - vz * tc;
