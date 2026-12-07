@@ -13,6 +13,7 @@
     "check:daily": "tsx scripts/daily-check.ts",
     "bench": "tsx scripts/bench/bench.ts",
     "drive": "tsx scripts/drive/drive.ts",
+    "smoke": "tsx scripts/smoke.ts",
     "storefronts": "tsx scripts/storefronts.ts",
     "storefronts:svg": "tsx scripts/storefront-svg.ts",
     "roads:check": "tsx scripts/check/roads.ts",
