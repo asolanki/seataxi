@@ -42,7 +42,7 @@ jobs:
       # changed, so a UI-only PR skips the multi-minute map build.
       - name: Restore the built map
         id: map
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: public/map
           key: map-${{ hashFiles('scripts/build-map.ts', 'scripts/area.ts', 'scripts/lib/**', 'scripts/data/**', 'data/VERSION', 'pnpm-lock.yaml') }}
@@ -60,6 +60,13 @@ jobs:
           pnpm map:build
           # The site ships only the .gz map files (scripts/release.ts); keep the cache small.
           find public/map -type f ! -name '*.gz' -delete
+      # Saved right after the build, so a later failing check doesn't throw the built map away.
+      - name: Save the built map
+        if: steps.map.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: public/map
+          key: ${{ steps.map.outputs.cache-primary-key }}
 
       # Daily shift: determinism, variety across days, handle rules (needs the built map).
       - run: pnpm check:daily
