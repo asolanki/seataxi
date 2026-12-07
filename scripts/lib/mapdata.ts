@@ -7,8 +7,6 @@ import { readFile } from 'node:fs/promises';
 import { fromArrayBuffer } from 'geotiff';
 import * as THREE from 'three';
 import { AREA, CACHE_DIR, REGION_I90 } from '../area.ts';
-import { metroDem } from './metrodem.ts';
-import { CELL_OSM_FILTER, loadOsmPbf } from './osmpbf.ts';
 
 export const CELL = 2;
 export const WATER_DEM = 0.2; // DEM at or below this is Elliott Bay
@@ -39,27 +37,10 @@ export const DEPTH = (AREA.north - AREA.south) * M_PER_DEG_LAT;
 // where it was, and the grown area is covered without moving the projection.
 const [westX, northZ] = project(AREA.west, AREA.north);
 const [eastX, southZ] = project(AREA.east, AREA.south);
-/**
- * A metro cell build gives the grid exactly, in game metres: MAP_GRID="x0,z0,x1,z1" (with MAP_AREA,
- * scripts/area.ts, the same rectangle in degrees). Rounding AREA's degrees back to metres could land
- * a cell's grid one 2 m step off its neighbour's; metres given verbatim cannot. scripts/metro-build.ts
- * puts every cell's grid on today's 8 m coarse lattice, so cell tiles crop exactly where the core's do.
- */
-const GRID = (() => {
-  const v = process.env.MAP_GRID?.split(',').map(Number);
-  if (!v) return null;
-  if (v.length !== 4 || v.some((n) => !Number.isInteger(n) || n % CELL) || v[0] >= v[2] || v[1] >= v[3]) {
-    throw new Error(`MAP_GRID must be x0,z0,x1,z1 in whole ${CELL} m steps (got "${process.env.MAP_GRID}")`);
-  }
-  if (Math.abs(v[0] - westX) > CELL || Math.abs(v[1] - northZ) > CELL || Math.abs(v[2] - eastX) > CELL || Math.abs(v[3] - southZ) > CELL) {
-    throw new Error(`MAP_GRID ${v.join(',')} is not MAP_AREA's rectangle (${[westX, northZ, eastX, southZ].map((n) => n.toFixed(1)).join(',')})`);
-  }
-  return v;
-})();
-export const X0 = GRID ? GRID[0] : Math.floor(westX / CELL) * CELL;
-export const X1 = GRID ? GRID[2] : Math.ceil(eastX / CELL) * CELL;
-export const Z0 = GRID ? GRID[1] : Math.floor(northZ / CELL) * CELL;
-export const Z1 = GRID ? GRID[3] : Math.ceil(southZ / CELL) * CELL;
+export const X0 = Math.floor(westX / CELL) * CELL;
+export const X1 = Math.ceil(eastX / CELL) * CELL;
+export const Z0 = Math.floor(northZ / CELL) * CELL;
+export const Z1 = Math.ceil(southZ / CELL) * CELL;
 export const COLS = Math.round((X1 - X0) / CELL) + 1;
 export const ROWS = Math.round((Z1 - Z0) / CELL) + 1;
 /** REGION_I90 in game metres: the region's freeway box inside AREA (area.ts). */
@@ -93,18 +74,8 @@ export const hash01 = (n: number) => {
 // ---------- terrain ----------
 interface DemTile { west: number; south: number; east: number; north: number; w: number; h: number; data: Float32Array }
 
-/**
- * Read the 2x2 tile grid fetch-data.ts wrote and stitch it into one lon/lat raster. MAP_DEM=metro
- * (metro cell builds) reads the 2 m metro tiles under data/cache/metro instead, the ones that meet
- * the grid.
- */
-async function loadDem(): Promise<(lon: number, lat: number) => number> {
-  if (process.env.MAP_DEM === 'metro') {
-    const [west, north] = unproject(X0 - CELL, Z0 - CELL);
-    const [east, south] = unproject(X1 + CELL, Z1 + CELL);
-    return metroDem(west, south, east, north);
-  }
-  if (process.env.MAP_DEM) throw new Error(`MAP_DEM must be "metro" or unset (got "${process.env.MAP_DEM}")`);
+/** Read the 2x2 tile grid fetch-data.ts wrote and stitch it into one lon/lat raster. */
+async function loadDem() {
   const { tiles } = JSON.parse(await readFile(new URL('dem.json', CACHE_DIR), 'utf8')) as {
     tiles: { file: string; bbox: [number, number, number, number] }[];
   };
@@ -215,10 +186,6 @@ export interface OsmData {
 const PARK_DETAILS = new URL('../data/osm-parks.json', import.meta.url);
 
 export async function loadOsm(): Promise<OsmData> {
-  // A metro cell build reads its own `osmium extract` of the metro PBF (scripts/metro-cells.ts):
-  // the same classes as the two Overpass queries below, parked details included.
-  const pbf = process.env.MAP_OSM_PBF;
-  if (pbf) return loadOsmPbf(pbf, CELL_OSM_FILTER);
   // Our own Overpass download (fetch-data.ts); its shape is fixed by the query, so no runtime schema.
   const osm = JSON.parse(await readFile(new URL('osm.json', CACHE_DIR), 'utf8')) as { elements: OsmElement[] };
   // The park details come after the core download, so a way both files carry keeps its tagged copy.
@@ -327,19 +294,13 @@ export function waterRings(osm: OsmData): Ring[] {
 }
 
 /**
- * Water polygons whose DEM surface stands above Elliott Bay's 0 m, by the water they hold. The DEM
- * is hydro-flattened at ~5 m over Lake Union and the Ship Canal (`lakes`: the runtime raises a
- * lake surface at LAKE_LEVEL over them) and at ~1.6 m over the tidal Duwamish (`tidal`: the sea's
- * water, dropped to the bed so the bay's surface shows, not a lake standing 6 m over its own
- * mouth), while hilltop ponds are much higher. The mean terrain height around the shoreline
- * separates lowland water from the ponds; the river's banks stand at lake-level heights too, so
- * the water inside tells the lake from the tide: nearer the lake surface than the sea's.
+ * Water polygons that sit at lake level rather than sea level. The DEM is hydro-flattened at
+ * ~5 m over Lake Union and the Ship Canal, while Elliott Bay is at 0 and hilltop ponds are much
+ * higher, so the mean terrain height around the shoreline separates them.
  */
-export function waterLevelRings(osm: OsmData, terrain: Float32Array): { lakes: Ring[]; tidal: Ring[] } {
-  const lakes: Ring[] = [];
-  const tidal: Ring[] = [];
-  for (const ring of waterRings(osm)) {
-    if (Math.abs(signedArea(ring)) < LAKE_MIN_AREA) continue;
+export function lakeLevelRings(osm: OsmData, terrain: Float32Array): Ring[] {
+  return waterRings(osm).filter((ring) => {
+    if (Math.abs(signedArea(ring)) < LAKE_MIN_AREA) return false;
     // Sample the ring outline rather than its interior: a lake's DEM surface is flat, so its
     // shoreline is as representative as its middle and line tests are enormously cheaper. Only
     // vertices inside the grid count; a lake that continues past the map edge (Lake Union does)
@@ -354,15 +315,8 @@ export function waterLevelRings(osm: OsmData, terrain: Float32Array): { lakes: R
       n++;
     }
     const mean = sum / n;
-    if (!(mean > WATER_DEM + 1 && mean < LAKE_LEVEL_MAX)) continue;
-    const inside = ringMask([ring]);
-    const surface: number[] = [];
-    for (let k = 0; k < inside.length; k++) if (inside[k]) surface.push(terrain[k]);
-    surface.sort((a, b) => a - b);
-    if (!surface.length || surface[surface.length >> 1] > (WATER_DEM + LAKE_LEVEL) / 2) lakes.push(ring);
-    else tidal.push(ring);
-  }
-  return { lakes, tidal };
+    return mean > WATER_DEM + 1 && mean < LAKE_LEVEL_MAX;
+  });
 }
 
 /**
@@ -378,71 +332,6 @@ export function waterHoles(osm: OsmData): Ring[] {
     if (rel.tags.natural === 'water') holes.push(...relationRings(rel, byId, osm.nodes, 'inner'));
   }
   return holes;
-}
-
-/** Terrain under an upland lake sits this far (m) below its surface, so the water sheet never fights the flat DEM. */
-export const UPLAND_LAKE_DEPTH = 2.5;
-/** A hydro-flattened surface: the DEM inside the shoreline spans less than this (m), 5th to 95th percentile. */
-const FLAT_SPREAD = 0.5;
-
-export interface UplandLake {
-  name: string;
-  /** The OSM way of a lake mapped as one closed way (build-map.ts keeps it out of the pools); null for a relation. */
-  way: number | null;
-  ring: Ring;
-  /** Islands: the relation's inner rings that lie inside this outer ring. */
-  holes: Ring[];
-  /** The water surface (m): the flattened DEM inside the shoreline. */
-  level: number;
-  /** Terrain cells (grid indices) under the water, islands excluded. */
-  cells: Int32Array;
-}
-
-/**
- * Lakes above lake level (Green Lake): natural=water polygons of at least LAKE_MIN_AREA whose DEM
- * is hydro-flattened at a surface above LAKE_LEVEL_MAX. The runtime's lake plane is at LAKE_LEVEL,
- * so each gets its own water sheet at its own level (build-map.ts). The level is the median of the
- * flat DEM over this build's cells inside the shoreline, so every metro cell that sees part of a
- * lake reads the same surface.
- */
-export function uplandLakes(osm: OsmData, terrain: Float32Array): UplandLake[] {
-  const byId = new Map(osm.ways.map((w) => [w.id, w]));
-  const candidates: { name: string; way: number | null; ring: Ring; holes: Ring[] }[] = [];
-  for (const way of osm.ways) {
-    if (way.tags.natural !== 'water') continue;
-    const ring = wayRing(way, osm.nodes);
-    if (ring) candidates.push({ name: way.tags.name ?? '', way: way.id, ring, holes: [] });
-  }
-  for (const rel of osm.relations) {
-    if (rel.tags.natural !== 'water') continue;
-    const inner = relationRings(rel, byId, osm.nodes, 'inner');
-    for (const ring of relationRings(rel, byId, osm.nodes, 'outer')) {
-      candidates.push({ name: rel.tags.name ?? '', way: null, ring, holes: inner.filter((h) => pointInRing(h[0][0], h[0][1], ring)) });
-    }
-  }
-  const lakes: UplandLake[] = [];
-  for (const lake of candidates) {
-    if (Math.abs(signedArea(lake.ring)) < LAKE_MIN_AREA) continue;
-    // The shoreline first, as waterLevelRings tests it: lake-level water and the sea stop here.
-    let shore = 0;
-    let n = 0;
-    for (const [x, z] of lake.ring) {
-      if (x < X0 || x > X1 || z < Z0 || z > Z1) continue;
-      shore += sampleGrid(terrain, x, z);
-      n++;
-    }
-    if (!n || shore / n < LAKE_LEVEL_MAX) continue;
-    const water = ringMask([lake.ring]);
-    const islands = lake.holes.length ? ringMask(lake.holes) : null;
-    const cells: number[] = [];
-    for (let k = 0; k < water.length; k++) if (water[k] && !islands?.[k]) cells.push(k);
-    if (!cells.length) continue;
-    const heights = Float32Array.from(cells, (k) => terrain[k]).sort();
-    const at = (q: number) => heights[Math.min(heights.length - 1, Math.floor(q * heights.length))];
-    if (at(0.95) - at(0.05) > FLAT_SPREAD) continue;
-    lakes.push({ ...lake, level: at(0.5), cells: Int32Array.from(cells) });
-  }
-  return lakes;
 }
 
 /** 0/1 raster of the terrain cells whose centre lies inside any of the rings. */

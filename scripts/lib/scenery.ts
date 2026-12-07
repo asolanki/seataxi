@@ -44,18 +44,9 @@ const NEEDLE_COLORS = ['', '#3d6560', '#477a3c', '#b4742f'].map((c) => (c ? new 
 
 /**
  * Place the scenery and group it by prop cell. Returns the cells by the stream tile (`tileSize`
- * grid, "i,j") holding each cell's centre: a cell streams in with that tile. A metro cell build
- * passes only what stands in its `owner` square (scripts/lib/tiling.ts OWNER) and writes only
- * the tiles in it, so a prop cell that square cuts rides in the owned tile nearest its centre;
- * the neighbour carries the rest of that prop cell.
+ * grid, "i,j") holding each cell's centre: a cell streams in with that tile.
  */
-export function bakeScenery(
-  trees: Tree[],
-  props: ScenePosts,
-  parkProps: number[],
-  tileSize: number,
-  owner: { x0: number; z0: number; x1: number; z1: number } | null = null,
-): Map<string, SceneryCell[]> {
+export function bakeScenery(trees: Tree[], props: ScenePosts, parkProps: number[], tileSize: number): Map<string, SceneryCell[]> {
   const cells = new Map<string, CellBuild>();
   const cellAt = (x: number, z: number) => {
     const i = Math.floor(x / SCENERY_CELL), j = Math.floor(z / SCENERY_CELL);
@@ -135,9 +126,7 @@ export function bakeScenery(
   const order = [...cells.values()].sort((a, b) => a.j - b.j || a.i - b.i);
   for (const cell of order) {
     const x = (cell.i + 0.5) * SCENERY_CELL, z = (cell.j + 0.5) * SCENERY_CELL;
-    const tx = owner ? Math.min(Math.max(x, owner.x0), owner.x1 - 1) : x;
-    const tz = owner ? Math.min(Math.max(z, owner.z0), owner.z1 - 1) : z;
-    const key = `${Math.floor(tx / tileSize)},${Math.floor(tz / tileSize)}`;
+    const key = `${Math.floor(x / tileSize)},${Math.floor(z / tileSize)}`;
     const groups = [...cell.groups].sort((a, b) => a[0] - b[0]).map(([group, list]) => {
       const matrices = new Float32Array(list.matrices);
       return { group, matrices, colors: list.colors.length ? new Float32Array(list.colors) : null, sphere: sphereOf(group, matrices) };

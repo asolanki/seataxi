@@ -22,6 +22,16 @@ import type { BinWriter } from './binpack.ts';
 import type { DistrictPlan } from './districts.ts';
 import type { StreetNetwork } from './streets.ts';
 
+/** The route graph as scripts/lib/routes.ts builds it. */
+export interface GraphBuild {
+  /** Road surface positions: x, y, z in meters. */
+  nodes: [number, number, number][];
+  /** Directed hops; a two-way street adds both. */
+  edges: [number, number][];
+  /** Typical speed (m/s) at each node. */
+  speed: number[];
+}
+
 export interface TablesInput {
   streets: StreetNetwork;
   /** OSM traffic-signal poles. */

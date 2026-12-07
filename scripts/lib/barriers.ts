@@ -8,7 +8,6 @@
  */
 import * as THREE from 'three';
 import type { MeshData } from './mapdata.ts';
-import { OWNER } from './tiling.ts';
 
 export const BARRIER_CONCRETE = new THREE.Color('#b3ada2');
 export const BARRIER_FOOT = new THREE.Color('#8f897f');
@@ -18,8 +17,6 @@ export interface BarrierRoad {
   pts: [number, number][];
   heights: number[];
   width: number;
-  /** Metro cell builds: the way's points before `pts[0]`, cut off by the grid edge (streets.ts Road.lead). */
-  lead?: readonly unknown[];
   /** Usable half width on the +n / -n side per station, where a median wall stands inside the ribbon. */
   edge?: [number[], number[]];
 }
@@ -189,10 +186,7 @@ export function barrierRuns(
     let j = i;
     while (j + 1 < n && allowed[j + 1]) j++;
     const picks: number[] = [];
-    // Every other station, counted from the way's first point in a metro cell build (OWNER), so a
-    // cell and its neighbour stand the same wall segments; today's map counts from the run.
-    const anchor = OWNER ? -(road.lead?.length ?? 0) : i;
-    for (let k = i; k <= j; k++) if (k === i || (k - anchor) % 2 === 0) picks.push(k);
+    for (let k = i; k <= j; k += 2) picks.push(k);
     if (picks[picks.length - 1] !== j) picks.push(j);
     let run: WallStation[] = [station(picks[0])];
     for (let p = 1; p < picks.length; p++) {
