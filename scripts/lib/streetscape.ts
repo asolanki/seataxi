@@ -191,6 +191,8 @@ export interface StreetscapeInput {
   features: FeatureLog;
   /** Historic districts (scripts/data/hero): their pedestrian lanterns take the district's globes. */
   historic: [number, number][][];
+  /** The hero records' kits (scripts/lib/hero.ts), [kind, x, y, z, yaw, variant] each: kept out of the lanes like the rest. */
+  heroProps: number[];
 }
 
 /** Place every street-level category the data has. */
@@ -492,6 +494,13 @@ export function buildStreetscape(input: StreetscapeInput): Streetscape {
     pads++;
   }
 
+  let heroDropped = 0;
+  for (let i = 0; i + 5 < input.heroProps.length; i += 6) {
+    const [, x, y, z] = input.heroProps.slice(i, i + 4);
+    if (roadways.inLane(x, y, z)) heroDropped++;
+    else props.push(...input.heroProps.slice(i, i + 6));
+  }
+  if (heroDropped) log.push(`hero kits: ${heroDropped} in a lane, dropped`);
   log.push(`street furniture: ${[...counts].map(([k, n]) => `${k} ${n}`).join(', ')}; bins ${bins.length}; seats ${seats.length / 6}; ramp pads ${pads}`);
   return { trees, lamps, bins, props, seats, log };
 }

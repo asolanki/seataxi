@@ -1151,7 +1151,7 @@ async function main() {
   for (const { ring } of poolRings) blockRing(occupied, ring);
   if (i90) for (let k = 0; k < occupied.length; k++) occupied[k] |= i90.ribbon[k];
   const scape = street
-    ? buildStreetscape({ data: street, osm, byId, roads, regionRoads: region?.roads ?? [], index: streetIndex, terrain, footprints: footprintCells, parkProps: parkPass.props, marks, features, historic: hero.historic })
+    ? buildStreetscape({ data: street, osm, byId, roads, regionRoads: region?.roads ?? [], index: streetIndex, terrain, footprints: footprintCells, parkProps: parkPass.props, marks, features, historic: hero.historic, heroProps: hero.props })
     : null;
   for (const line of scape?.log ?? []) console.log(`streetscape: ${line}`);
   const trees = placeTrees(osm, byId, roads, decks, ground, occupied, streetIndex, terrain, land, parkPass.blocked, scape?.trees ?? null);
@@ -1171,7 +1171,7 @@ async function main() {
     parkProps.push(...parkPass.props.slice(i, i + 6));
   }
   parkProps.push(...(scape?.seats ?? []));
-  const streetProps = [...(scape?.props ?? []), ...hero.props];
+  const streetProps = scape?.props ?? hero.props;
   // Tree grates: a dark square of soil and iron under each street tree, aligned to the street.
   const GRATE = new THREE.Color('#3f3a33');
   for (const t of trees) {

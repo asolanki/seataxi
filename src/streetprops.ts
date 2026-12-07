@@ -11,9 +11,9 @@ import { ball, box, Kit, post, rod, type PropPart } from './parkprops';
  */
 export const enum StreetProp {
   Rack = 0, PedLamp = 1, Bollard = 2, Planter = 3, PayStation = 4, Mailbox = 5, StopSign = 6, Shelter = 7,
-  PedSignal = 8, Cabinet = 9, InfoBoard = 10, Rail = 11, Door = 12, Clock = 13, Busker = 14, Globe = 15,
+  PedSignal = 8, Cabinet = 9, InfoBoard = 10, Rail = 11, Door = 12, Clock = 13, Busker = 14, Globe = 15, Stall = 16,
 }
-const LAST = StreetProp.Globe;
+const LAST = StreetProp.Stall;
 
 const c = (hex: string) => new THREE.Color(hex);
 const GALVANIZED = c('#9aa1a6');
@@ -198,6 +198,56 @@ function globe(): PropPart[] {
   return k.build();
 }
 
+const STALL_TABLE = c('#5a4630');
+const STALL_CRATE = c('#9a7a4e');
+const STALL_ICE = c('#e8eef0');
+const STALL_BUCKET = c('#3f4a45');
+const STALL_CARD = c('#f4f1e6');
+const STALL_GOODS = {
+  produce: ['#c8322a', '#e0782a', '#e8c23a', '#6fa83a', '#3f7a2e', '#8a2f5a', '#d9a14a', '#b8d04a'].map(c),
+  fish: ['#9aa6ae', '#c8706a', '#b8c0c4', '#e09a7a', '#7a8a94'].map(c),
+  flowers: ['#e84a6a', '#f0d03a', '#f28a2a', '#c84ab0', '#ffffff', '#7a5ad8', '#e8322e', '#f6a8c0'].map(c),
+};
+
+/**
+ * A market stall (scripts/lib/hero.ts): a table on four legs sloping down to the street (+z), its
+ * goods in rows. Variants 0-3 are produce crates, 4-5 fish on ice, 6-7 buckets of flowers, each
+ * with its own arrangement of the goods' colours.
+ */
+function stall(variant: number): PropPart[] {
+  const k = new Kit();
+  let seed = 7 + variant * 131;
+  const next = () => ((seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) / 4294967296);
+  const goods = variant < 4 ? STALL_GOODS.produce : variant < 6 ? STALL_GOODS.fish : STALL_GOODS.flowers;
+  const pick = () => goods[Math.floor(next() * goods.length)];
+  for (const u of [-0.85, 0.85]) for (const w of [-0.4, 0.4]) k.add(box(0.06, 0.84, 0.06, u, 0.42, w), STALL_TABLE);
+  if (variant >= 6) {
+    for (let row = 0; row < 2; row++) {
+      for (let i = 0; i < 5; i++) {
+        const u = -0.76 + i * 0.38, w = 0.22 - row * 0.44, h = 0.86 + row * 0.22;
+        k.add(box(0.26, 0.3, 0.26, u, h, w), STALL_BUCKET).add(box(0.34, 0.26, 0.34, u, h + 0.26, w), pick());
+      }
+    }
+  } else if (variant >= 4) {
+    k.add(box(1.9, 0.12, 1.0, 0, 0.92, 0, 0.18), STALL_ICE);
+    for (let i = 0; i < 6; i++) {
+      const u = -0.75 + i * 0.3;
+      k.add(box(0.16, 0.1, 0.62, u, 1.0, (next() - 0.5) * 0.5, 0.18), pick());
+      if (i % 2 === 0) k.add(box(0.14, 0.1, 0.01, u, 1.08, 0.48, 0.18), STALL_CARD);
+    }
+  } else {
+    k.add(box(1.9, 0.06, 1.0, 0, 0.88, 0, 0.2), STALL_TABLE);
+    for (let row = 0; row < 3; row++) {
+      for (let i = 0; i < 5; i++) {
+        const u = -0.76 + i * 0.38, w = 0.32 - row * 0.32;
+        k.add(box(0.34, 0.12, 0.28, u, 0.97 + row * 0.07, w, 0.2), STALL_CRATE).add(box(0.3, 0.08, 0.24, u, 1.05 + row * 0.07, w, 0.2), pick());
+      }
+      if (next() < 0.5) k.add(box(0.12, 0.08, 0.01, -0.76 + Math.floor(next() * 5) * 0.38, 1.18 + row * 0.07, 0.32 - row * 0.32, 0.2), STALL_CARD);
+    }
+  }
+  return k.build();
+}
+
 /** The kit a placed street prop draws as: `kind * 8 + variant`, or null for a kind this client lacks. */
 export function streetPropKey(kind: number, variant: number): number | null {
   if (!Number.isInteger(kind) || kind < 0 || kind > LAST) return null;
@@ -207,6 +257,7 @@ export function streetPropKey(kind: number, variant: number): number | null {
     case StreetProp.PedLamp:
     case StreetProp.Door: return kind * 8 + (v & 1);
     case StreetProp.Busker: return kind * 8 + (v & 3);
+    case StreetProp.Stall: return kind * 8 + v;
     default: return kind * 8;
   }
 }
@@ -230,6 +281,7 @@ export function streetPropParts(key: number): PropPart[] {
     case StreetProp.Door: return door(v === 1);
     case StreetProp.Clock: return clock();
     case StreetProp.Busker: return busker(v);
+    case StreetProp.Stall: return stall(v);
     default: return globe();
   }
 }

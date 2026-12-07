@@ -12,8 +12,18 @@ import type { BufferView } from './binview';
  * state: the build imports it.
  */
 
-/** Prop cells are this many metres square; each is culled, shadowed and LOD-switched as one. */
+/** Prop cells are this many metres square: the unit the build bakes and a stream tile carries, each shadowed as one. */
 export const SCENERY_CELL = 300;
+/**
+ * The camera draws a cell's instances by blocks this many metres square, each culled, ranged and
+ * LOD-switched on its own, so full canopy detail and small kits can stay near the camera.
+ */
+export const SCENERY_BLOCK = 100;
+/** Props (trees, lights, signals) are sub-pixel well before this; their blocks switch off past it. */
+export const PROP_RANGE = 950;
+/** A kit draws to this many metres per metre of its height (about two pixels of a phone's view), and at least KIT_RANGE_MIN. */
+const KIT_RANGE_PER_M = 120;
+const KIT_RANGE_MIN = 200;
 
 /** What an instance list draws. Park kits are `Group.Park + parkPropKey(kind, size)`. */
 export const enum Group {
@@ -175,6 +185,8 @@ function furniture(parts: PropPart[]): THREE.BufferGeometry {
   });
   // mergeGeometries wants every part indexed or none (the boulder is a bare polyhedron).
   const merged = mergeGeometries(geos.every((g) => g.index) ? geos : geos.map((g) => (g.index ? g.toNonIndexed() : g)))!;
+  // Indexed either way: the runtime batches every kit into one draw (src/scenery.ts), which wants all indexed.
+  if (!merged.index) merged.setIndex(Array.from({ length: merged.getAttribute('position').count }, (_, i) => i));
   merged.computeBoundingSphere();
   return merged;
 }
@@ -195,4 +207,21 @@ export function sceneryTemplates(group: number): Template[] {
       return out;
     }
   }
+}
+
+const ranges = new Map<number, number>();
+/** How far (m) a group draws: canopy to PROP_RANGE, a kit to KIT_RANGE_PER_M per metre of its height (at least KIT_RANGE_MIN). */
+export function propRange(group: number): number {
+  if (group === Group.Trunk || group === Group.Fir || group === Group.Leafy) return PROP_RANGE;
+  let range = ranges.get(group);
+  if (range === undefined) {
+    let top = 0;
+    for (const t of sceneryTemplates(group)) {
+      t.fine.computeBoundingBox();
+      top = Math.max(top, t.fine.boundingBox!.max.y);
+    }
+    range = Math.min(PROP_RANGE, Math.max(KIT_RANGE_MIN, KIT_RANGE_PER_M * top));
+    ranges.set(group, range);
+  }
+  return range;
 }

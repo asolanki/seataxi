@@ -75,26 +75,18 @@ export function loadHeroZones(): HeroZone[] {
 const c = (hex: string) => new THREE.Color(hex);
 const BRONZE = c('#7d5f3e');
 const BRONZE_RUBBED = c('#b8945c');
-const TABLE = c('#5a4630');
-const CRATE = c('#9a7a4e');
-const ICE = c('#e8eef0');
-const BUCKET = c('#3f4a45');
-const CARD = c('#f4f1e6');
-const GOODS: Record<string, string[]> = {
-  produce: ['#c8322a', '#e0782a', '#e8c23a', '#6fa83a', '#3f7a2e', '#8a2f5a', '#d9a14a', '#b8d04a'],
-  flowers: ['#e84a6a', '#f0d03a', '#f28a2a', '#c84ab0', '#ffffff', '#7a5ad8', '#e8322e', '#f6a8c0'],
-  fish: ['#9aa6ae', '#c8706a', '#b8c0c4', '#e09a7a', '#7a8a94'],
-};
+/** Stall kit variants by goods (src/streetprops.ts stall): produce 0-3, fish 4-5, flowers 6-7. */
+const STALL_VARIANTS: Record<string, [number, number]> = { produce: [0, 4], fish: [4, 2], flowers: [6, 2] };
 
 export interface HeroBuild {
   names: string[];
   /** Historic district outlines in map metres. */
   historic: [number, number][][];
-  /** src/streetprops.ts tuples: the globe strings. */
+  /** src/streetprops.ts tuples: the stalls and the globe strings. */
   props: number[];
 }
 
-/** Draw every zone's items into `mesh` (the landmarks layer) and `props` (instanced kits). */
+/** Draw every zone's items into `mesh` (the landmarks layer) and `props` (instanced kits: the many small repeated things). */
 export function buildHero(zones: HeroZone[], ctx: { osm: OsmData; byId: Map<number, OsmWay>; terrain: Float32Array; mesh: MeshData; features: FeatureLog }): HeroBuild {
   const { osm, byId, terrain, mesh, features } = ctx;
   const names: string[] = [];
@@ -177,40 +169,9 @@ export function buildHero(zones: HeroZone[], ctx: { osm: OsmData; byId: Map<numb
         p(0, y + 0.75, -0.6, v(0.05, 0.05, 0.12), BRONZE);
         features.add('hero', item.id, x, z);
       } else if (item.kit === 'stalls') {
-        const palette = (GOODS[item.goods ?? 'produce'] ?? GOODS.produce).map(c);
+        const [first, variants] = STALL_VARIANTS[item.goods ?? 'produce'] ?? STALL_VARIANTS.produce;
         const list = stations(item, item.spacing ?? 2.1, 0.75);
-        for (const s of list) {
-          const y = ground(s.x, s.z);
-          const p = local(s.x, s.z, s.yaw);
-          // A table sloping down toward the street, its goods in rows.
-          for (const u of [-0.85, 0.85]) for (const w of [-0.4, 0.4]) p(u, y + 0.42, w, v(0.06, 0.84, 0.06), TABLE);
-          if (item.goods === 'flowers') {
-            for (let row = 0; row < 2; row++) {
-              for (let k = 0; k < 5; k++) {
-                const u = -0.76 + k * 0.38, w = 0.22 - row * 0.44, h = y + 0.86 + row * 0.22;
-                p(u, h, w, v(0.26, 0.3, 0.26), BUCKET);
-                p(u, h + 0.26, w, v(0.34, 0.26, 0.34), palette[Math.floor(next() * palette.length)]);
-              }
-            }
-          } else if (item.goods === 'fish') {
-            p(0, y + 0.92, 0, v(1.9, 0.12, 1.0), ICE, 0.18);
-            for (let k = 0; k < 6; k++) {
-              const u = -0.75 + k * 0.3;
-              p(u, y + 1.0, (next() - 0.5) * 0.5, v(0.16, 0.1, 0.62), palette[Math.floor(next() * palette.length)], 0.18);
-              if (k % 2 === 0) p(u, y + 1.08, 0.48, v(0.14, 0.1, 0.01), CARD);
-            }
-          } else {
-            p(0, y + 0.88, 0, v(1.9, 0.06, 1.0), TABLE, 0.2);
-            for (let row = 0; row < 3; row++) {
-              for (let k = 0; k < 5; k++) {
-                const u = -0.76 + k * 0.38, w = 0.32 - row * 0.32;
-                p(u, y + 0.97 + row * 0.07, w, v(0.34, 0.12, 0.28), CRATE, 0.2);
-                p(u, y + 1.05 + row * 0.07, w, v(0.3, 0.08, 0.24), palette[Math.floor(next() * palette.length)], 0.2);
-              }
-              if (next() < 0.5) p(-0.76 + Math.floor(next() * 5) * 0.38, y + 1.18 + row * 0.07, 0.32 - row * 0.32, v(0.12, 0.08, 0.01), CARD, 0.2);
-            }
-          }
-        }
+        for (const s of list) props.push(StreetProp.Stall, s.x, ground(s.x, s.z), s.z, s.yaw, first + Math.floor(next() * variants));
         features.add('hero', `${item.id} (${list.length} stalls)`, list[0]?.x ?? 0, list[0]?.z ?? 0);
       } else if (item.kit === 'globes') {
         const list = stations(item, item.spacing ?? 3.2, 0.02);
@@ -244,7 +205,12 @@ export function buildHero(zones: HeroZone[], ctx: { osm: OsmData; byId: Map<numb
                 if (item.style === 'gum' && next() > 1.05 - (h - y0) / (y1 - y0) * 0.6) continue;
                 const color = item.style === 'gum' ? palette[Math.floor(next() * palette.length)] : palette[(a + b) % palette.length];
                 const s = item.style === 'gum' ? cell * (0.6 + next() * 0.5) : cell;
-                box(mesh, v(x, g + h, z), v(s * (len / nu / cell), s, 0.03), yaw, color);
+                // A flat patch on the wall, facing out (counter-clockwise seen from the street).
+                const hw = (s * (len / nu / cell)) / 2, hh = s / 2, rx = Math.cos(yaw), rz = -Math.sin(yaw), y = g + h;
+                mesh.quad(
+                  mesh.vert(x - rx * hw, y - hh, z - rz * hw, color), mesh.vert(x + rx * hw, y - hh, z + rz * hw, color),
+                  mesh.vert(x + rx * hw, y + hh, z + rz * hw, color), mesh.vert(x - rx * hw, y + hh, z - rz * hw, color),
+                );
               }
             }
           }
