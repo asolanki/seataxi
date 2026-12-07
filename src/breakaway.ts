@@ -4,14 +4,10 @@ import { DEBRIS_GROUPS } from './car';
 import { instancedDepth } from './materials';
 
 /**
- * Street furniture the taxi knocks over. The standing prop is hidden where the scenery drew it,
- * and a stand-in of the same size and colour tumbles away as a pooled dynamic body for a few
- * seconds. The original comes back once the taxi is well away from it.
- *
- * The scenery bakes a tile's furniture into one merged mesh where a build still does; nothing
- * has a per-prop handle there, so a knocked prop is hidden by collapsing its own run of vertices
- * and restored from a saved copy. Nothing changes if those meshes are not found: the stand-in
- * still flies, the original stays. A street sign is hidden by its tile's signs (StreetSigns.hide).
+ * Street furniture the taxi knocks over. The caller hides the standing prop where it is drawn
+ * (Scenery.hide for lamps, signals, hydrants and bins, StreetSigns.hide for a street sign) and
+ * hands over what puts it back; a stand-in of the same size and colour tumbles away as a pooled
+ * dynamic body for a few seconds. The original comes back once the taxi is well away from it.
  */
 
 export interface BreakSpec {
@@ -24,19 +20,12 @@ export interface BreakSpec {
   thick: number;
   color: string;
   mass: number;
-  /** Where the baked vertices are: horizontal reach from the base, and top above it (m). */
-  reach: number;
-  top: number;
 }
 
 const DEBRIS = 8;
 const DEBRIS_LIFE = 4; // s a stand-in tumbles before it is put away
 /** The original comes back once the taxi is this far away (and its stand-in is gone). */
 const RESTORE_DISTANCE = 70;
-/** Knocked props hide this far underground until restored. */
-const SINK = 50;
-/** Lamp luminaire glass: baked in the glow batch, up the pole and out along the arm. */
-const LUMINAIRE = { reach: 2.7, from: 8.3, to: 9.4 };
 
 interface Piece {
   body: RAPIER.RigidBody;
@@ -46,20 +35,12 @@ interface Piece {
   thick: number;
 }
 
-/** A run of baked vertices collapsed underground, and what it was. */
-interface Hidden {
-  attr: THREE.BufferAttribute;
-  start: number;
-  saved: Float32Array;
-}
-
 interface Knocked {
   id: number;
   x: number;
   z: number;
   piece: Piece | null;
-  hidden: Hidden[];
-  /** Puts a knocked street sign back (null: not a sign, or its tile's signs were not built). */
+  /** Puts the original back (null: it was not found where it is drawn). */
   unhide: (() => void) | null;
 }
 
@@ -69,17 +50,13 @@ export class Breakaway {
   private readonly knocked: Knocked[] = [];
   private readonly down = new Set<number>();
   private next = 0;
-  private baked: THREE.Mesh[] | null = null;
   private readonly m = new THREE.Matrix4();
   private readonly q = new THREE.Quaternion();
   private readonly p = new THREE.Vector3();
   private readonly s = new THREE.Vector3();
   private readonly color = new THREE.Color();
 
-  constructor(
-    private readonly scene: THREE.Scene,
-    physics: RAPIER.World,
-  ) {
+  constructor(scene: THREE.Scene, physics: RAPIER.World) {
     this.mesh = new THREE.InstancedMesh(new THREE.CylinderGeometry(1, 1, 1, 8), new THREE.MeshLambertMaterial(), DEBRIS);
     this.mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(DEBRIS * 3), 3);
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -106,18 +83,12 @@ export class Breakaway {
   }
 
   /**
-   * Knock prop `id` over: hide the original (`hideSign`, for a street sign, hides it and returns
-   * what puts it back) and send a stand-in tumbling the way the taxi was going (vx, vz).
+   * Knock prop `id` over: `unhide` puts back the original its caller hid, and a stand-in goes
+   * tumbling the way the taxi was going (vx, vz).
    */
-  knock(id: number, spec: BreakSpec, x: number, y: number, z: number, vx: number, vz: number, hideSign: (() => (() => void) | null) | null) {
+  knock(id: number, spec: BreakSpec, x: number, y: number, z: number, vx: number, vz: number, unhide: (() => void) | null) {
     const piece = this.launch(spec, x, y, z, vx, vz);
-    const hidden: Hidden[] = [];
-    const unhide = hideSign ? hideSign() : null;
-    if (!hideSign) {
-      this.hideBaked(x, y, z, spec.reach, -0.3, spec.top, hidden);
-      if (spec.top > LUMINAIRE.from) this.hideBaked(x, y, z, LUMINAIRE.reach, LUMINAIRE.from, LUMINAIRE.to, hidden, false);
-    }
-    this.knocked.push({ id, x, z, piece, hidden, unhide });
+    this.knocked.push({ id, x, z, piece, unhide });
     this.down.add(id);
   }
 
@@ -190,62 +161,7 @@ export class Breakaway {
     return piece;
   }
 
-  /** Scenery batches: merged furniture meshes carry the luminaire glow flag. */
-  private bakedMeshes(): THREE.Mesh[] {
-    if (!this.baked) {
-      const found: THREE.Mesh[] = [];
-      this.scene.traverse((o) => {
-        if (o instanceof THREE.Mesh && !(o instanceof THREE.InstancedMesh) && o.geometry.getAttribute('aGlow')) found.push(o);
-      });
-      this.baked = found;
-    }
-    return this.baked;
-  }
-
-  /**
-   * Collapse the run of baked vertices that belongs to the prop standing at (x, y, z): find a
-   * vertex of it inside the given band, then grow the run both ways while vertices stay within
-   * `reach` of the base. A neighbouring prop in the same batch starts outside that reach.
-   */
-  private hideBaked(x: number, y: number, z: number, reach: number, from: number, to: number, out: Hidden[], nearBase = true) {
-    for (const mesh of this.bakedMeshes()) {
-      const sphere = mesh.geometry.boundingSphere;
-      if (!sphere || Math.hypot(sphere.center.x - x, sphere.center.z - z) > sphere.radius + reach) continue;
-      const attr = mesh.geometry.getAttribute('position') as THREE.BufferAttribute;
-      const a = attr.array as Float32Array;
-      const inside = (i: number) => {
-        const dy = a[i * 3 + 1] - y;
-        return Math.hypot(a[i * 3] - x, a[i * 3 + 2] - z) <= reach && dy >= from - 0.3 && dy <= to + 0.3;
-      };
-      let seed = -1;
-      let best = Infinity;
-      for (let i = 0; i < attr.count; i++) {
-        const dy = a[i * 3 + 1] - y;
-        if (dy < from || dy > to) continue;
-        const d = Math.hypot(a[i * 3] - x, a[i * 3 + 2] - z);
-        // The pole's foot is the surest vertex of it; the glass only needs to be in reach.
-        if (d < best && d <= (nearBase ? 0.5 : reach)) { best = d; seed = i; }
-      }
-      if (seed < 0) continue;
-      let start = seed;
-      let end = seed;
-      while (start > 0 && inside(start - 1)) start--;
-      while (end + 1 < attr.count && inside(end + 1)) end++;
-      const saved = a.slice(start * 3, (end + 1) * 3);
-      for (let i = start; i <= end; i++) a[i * 3 + 1] -= SINK;
-      attr.addUpdateRange(start * 3, saved.length);
-      attr.needsUpdate = true;
-      out.push({ attr, start, saved });
-      return;
-    }
-  }
-
   private restore(prop: Knocked) {
-    for (const h of prop.hidden) {
-      (h.attr.array as Float32Array).set(h.saved, h.start * 3);
-      h.attr.addUpdateRange(h.start * 3, h.saved.length);
-      h.attr.needsUpdate = true;
-    }
     prop.unhide?.();
   }
 }
