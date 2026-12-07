@@ -6,7 +6,7 @@
 # square's measured buildings, buildings/<id>.bin).
 #
 #   pnpm data:pull      download the snapshot in data/VERSION into data/cache (the squares' asset,
-#                       219 MB, only when MAP_AREAS lists squares or with `pull areas`)
+#                       200 MB, only when MAP_AREAS lists squares or with `pull areas`)
 #   pnpm data:publish   upload data/cache as a new snapshot and pin it in data/VERSION (commit that file)
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -33,14 +33,15 @@ case "${1:-}" in
     tmp=$(mktemp -d)
     # Exactly what `pnpm map:build` reads; per-tile fetch fragments, data/cache/buildings/ (the
     # building fetch's lidar/NAIP work files) and data/cache/areas (the squares' asset, below) are left out.
-    (cd data/cache && tar -czf "$tmp/$ASSET" \
+    # --no-xattrs: macOS tar's extended attributes make GNU tar on CI warn once per file.
+    (cd data/cache && tar --no-xattrs -czf "$tmp/$ASSET" \
       osm.json dem.json dem-??.tif \
       region-osm.json region-dem.json region-dem-??.tif \
       far-osm.json far-dem.json far-dem.tif far-buildings.json \
       horizon-dem.json horizon-dem.tif \
       osm-street.json city.json \
       buildings.bin)
-    (cd data/cache/areas && tar -czf "$tmp/$AREAS_ASSET" metro.osm.pbf metro-dem.json metro-dem-*.tif buildings)
+    (cd data/cache/areas && tar --no-xattrs -czf "$tmp/$AREAS_ASSET" metro.osm.pbf metro-dem.json metro-dem-*.tif buildings)
     du -h "$tmp/$ASSET" "$tmp/$AREAS_ASSET"
     gh release create "$tag" "$tmp/$ASSET" "$tmp/$AREAS_ASSET" --prerelease --latest=false \
       --title "Map data $tag" \

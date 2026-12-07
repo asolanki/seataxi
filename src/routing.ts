@@ -261,7 +261,7 @@ class Search {
 
 /** Routing follows shared OSM junctions, never geometric crossings of overpasses. */
 export class Router {
-  /** Bumps whenever a district attaches or detaches: routes computed before may now be finer. */
+  /** Bumps whenever a district attaches or detaches, or deferred cliques arrive: routes computed before may now be finer. */
   version = 0;
   readonly transit: number;
   private readonly tNodes: NodePos[] = [];
@@ -322,6 +322,11 @@ export class Router {
   /** Drop a district's local graph (its local node ids stop resolving). */
   detach(district: number) {
     if (!this.loaded.delete(district)) return;
+    this.reorder();
+  }
+
+  /** A joined map's deferred cliques are now in the backbone (src/districts.ts completeBackbone): routes may cross those districts unloaded. */
+  cliquesArrived() {
     this.reorder();
   }
 

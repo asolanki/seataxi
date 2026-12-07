@@ -424,6 +424,12 @@ const LAP_TIMEOUT = 240;
 /** Start a shift: a free one where the taxi is, or `daily` from its start place with its seeded streams. */
 const startShift = (daily: DailyShift | null = null) => {
   audio.start();
+  // Fares are priced across the whole map: on a joined map they wait for the squares' route
+  // cliques (areas.bin), which arrive moments after the first frame.
+  if (!world.isComplete) {
+    void world.complete.then(() => startShift(daily));
+    return;
+  }
   challenges.cancel();
   stunts.reset();
   // Career perks reach free shifts only: the daily asks for the standard loadout (career.ts).
@@ -1059,7 +1065,9 @@ const challenges = new Challenges(scene, router, map.meta.places, game, car, {
   pop: (text, at, color) => juice.pop(text, at, color),
   chargeOverride: () => { override.charge = 1; },
   readyAt: (x, z) => world.readyAt(x, z),
-  holdCourse: (nodes, points) => {
+  // A timed run routes across the whole map: on a joined map it waits for the squares' cliques too.
+  holdCourse: async (nodes, points) => {
+    await world.complete;
     const held = new Set<number>();
     for (const id of nodes) held.add(router.districtOf(id));
     for (const p of points) held.add(world.districts.indexAt(p.x, p.z));

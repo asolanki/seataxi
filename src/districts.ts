@@ -1,6 +1,6 @@
 /**
- * The street network, its tables and the local route graph stream in 2 km districts (the metro
- * build's cells, 4x4 stream tiles each). Each district blob carries the roads that pass within 60 m
+ * The street network, its tables and the local route graph stream in 2 km districts (the
+ * lattice's squares, 4x4 stream tiles each). Each district blob carries the roads that pass within 60 m
  * of it with their lookup, traffic and street-life tables, and its share of the route graph, all
  * built at map build time (scripts/lib/tables.ts, src/tables.ts). Consumers read the loaded
  * districts' tables in place: a road by its global id (`roadRef`), a junction or walking node in
@@ -45,12 +45,14 @@ export interface RouteMeta {
   district: BufferView;
   /** Cross-district hops, planar (from..., to...), delta-packed. */
   cross: BufferView;
-  /** Presence bitmask over every district's clique (n x n, district order), concatenated. */
+  /** Presence bitmask over every district's clique (n x n, district order), concatenated; the deferred districts' are left out. */
   mask: BufferView;
   /** Kept entries' costs, seconds, Float64 byte planes (exact). */
   cost: BufferView;
   /** Kept entries' lengths, metres, Float64 byte planes (exact). */
   length: BufferView;
+  /** A joined map: the districts off the core, whose cliques (mask, entries alike) ride in areas.bin. */
+  deferred?: { districts: number[]; mask: BufferView; cost: BufferView; length: BufferView };
 }
 
 /** Told after a district attaches (`attached`), and after one leaves (its roads already gone from `roadRef`). */
@@ -67,33 +69,44 @@ function pairs(planar: Uint32Array): Uint32Array {
   return out;
 }
 
-/** The first-drive route graph from map.bin (copies out of `bin`, so the buffer can go). */
-export function decodeBackbone(meta: { route: RouteMeta; districts: DistrictsMeta }, bin: ArrayBuffer): RouteBackbone {
-  const { route, districts } = meta;
-  const n = route.transit;
-  const district = viewOf<Uint16Array>(bin, route.district).slice();
-  const mask = viewOf<Uint8Array>(bin, route.mask);
-  const costs = decodeFloatPlanes(bin, route.cost);
-  const lengths = decodeFloatPlanes(bin, route.length);
-  const cliques: Clique[] = [];
-  let t = 0;
+/** The kept entries of `which` districts' cliques (in district order) from one file's mask and entry planes. */
+function fillCliques(cliques: Clique[], which: number[], bin: ArrayBuffer, views: { mask: BufferView; cost: BufferView; length: BufferView }) {
+  const mask = viewOf<Uint8Array>(bin, views.mask);
+  const costs = decodeFloatPlanes(bin, views.cost);
+  const lengths = decodeFloatPlanes(bin, views.length);
   let bit = 0;
   let entry = 0;
-  for (let d = 0; d < districts.list.length; d++) {
-    const first = t;
-    while (t < n && district[t] === d) t++;
-    const m = t - first;
-    const cost = new Float64Array(m * m).fill(Infinity);
-    const length = new Float64Array(m * m).fill(Infinity);
-    for (let k = 0; k < m * m; k++, bit++) {
+  for (const d of which) {
+    const { cost, length } = cliques[d];
+    for (let k = 0; k < cost.length; k++, bit++) {
       if (!((mask[bit >> 3] >> (bit & 7)) & 1)) continue;
       cost[k] = costs[entry];
       length[k] = lengths[entry];
       entry++;
     }
-    cliques.push({ members: Uint32Array.from({ length: m }, (_, k) => first + k), cost, length });
   }
-  return {
+}
+
+/**
+ * The first-drive route graph from map.bin (copies out of `bin`, so the buffer can go). On a
+ * joined map the deferred districts' cliques stay empty (no jump across them) until
+ * `completeBackbone` reads areas.bin; pass `areas` to read both at once.
+ */
+export function decodeBackbone(meta: { route: RouteMeta; districts: DistrictsMeta }, bin: ArrayBuffer, areas?: ArrayBuffer): RouteBackbone {
+  const { route, districts } = meta;
+  const n = route.transit;
+  const district = viewOf<Uint16Array>(bin, route.district).slice();
+  const cliques: Clique[] = [];
+  let t = 0;
+  for (let d = 0; d < districts.list.length; d++) {
+    const first = t;
+    while (t < n && district[t] === d) t++;
+    const m = t - first;
+    cliques.push({ members: Uint32Array.from({ length: m }, (_, k) => first + k), cost: new Float64Array(m * m).fill(Infinity), length: new Float64Array(m * m).fill(Infinity) });
+  }
+  const later = new Set(route.deferred?.districts);
+  fillCliques(cliques, districts.list.flatMap((_, d) => (later.has(d) ? [] : [d])), bin, route);
+  const backbone: RouteBackbone = {
     pos: positions(decodeInt32(bin, route.pos), n),
     speed: viewOf<Uint8Array>(bin, route.speed).slice(),
     cross: pairs(decodeDeltas(bin, route.cross) as Uint32Array),
@@ -101,6 +114,14 @@ export function decodeBackbone(meta: { route: RouteMeta; districts: DistrictsMet
     cliques,
     districts: districts.list.map((d) => ({ first: d.first, count: d.count })),
   };
+  if (areas) completeBackbone(meta, backbone, areas);
+  return backbone;
+}
+
+/** A joined map's deferred cliques from areas.bin, into a backbone decodeBackbone made (tell its Router: `cliquesArrived`). */
+export function completeBackbone(meta: { route: RouteMeta }, backbone: RouteBackbone, areas: ArrayBuffer) {
+  const deferred = meta.route.deferred;
+  if (deferred) fillCliques(backbone.cliques, deferred.districts, areas, deferred);
 }
 
 /** Rect distance from a point to a district (0 inside). */

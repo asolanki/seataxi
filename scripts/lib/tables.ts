@@ -39,10 +39,14 @@ export interface TablesInput {
   signals: { x: number; z: number }[];
   /** What draws people onto the streets (scripts/lib/footfall.ts). */
   footfall: Footfall[];
-  /** Streets (indices into `streets.roads`) OSM marks as pedestrian-priority alleys (pedestrianPriority). */
+  /** Streets (indices into `streets.roads`) OSM marks as pedestrian-priority alleys (pedestrianPriority; exportStreets' `pp`). */
   priority: Set<number>;
-  /** The map's 2 m grid (map.json terrain): traffic and street life tell the core from the region by it. */
-  terrain: { cols: number; rows: number; cell: number; x0: number; z0: number };
+  /**
+   * The 2 m heightfields the map's ground is made of: the core's grid, and in a joined map each
+   * lattice square. Traffic and street life tell the city from the highway region by them: a
+   * point is on the city's ground when it lies inside their union, a margin in from its edge.
+   */
+  grids: { cols: number; rows: number; cell: number; x0: number; z0: number }[];
 }
 
 // ---------- traffic (src/traffic.ts) ----------
@@ -224,6 +228,17 @@ function signalNear(poles: Map<number, number[]>, x: number, z: number): boolean
 }
 
 /**
+ * Whether (x, z) lies `margin` m inside the union of `grids` (each spanning `cols + extra` cells):
+ * all four points `margin` away along the axes stand on some grid, so a margin applies at the
+ * map's edge and not along the seam between two grids.
+ */
+function groundTest(grids: TablesInput['grids'], extra: number, margin: number) {
+  const rects = grids.map((g) => ({ x0: g.x0, z0: g.z0, x1: g.x0 + (g.cols + extra) * g.cell, z1: g.z0 + (g.rows + extra) * g.cell }));
+  const on = (x: number, z: number) => rects.some((r) => x >= r.x0 && x <= r.x1 && z >= r.z0 && z <= r.z1);
+  return (x: number, z: number) => on(x - margin, z) && on(x + margin, z) && on(x, z - margin) && on(x, z + margin);
+}
+
+/**
  * Junction nodes are road ends merged within a few meters (OSM shares coordinates at most
  * intersections, but clipping and dual carriageways leave near misses). Roads that pass
  * through a junction without ending there, or that end on another road's pavement where the
@@ -241,15 +256,9 @@ function trafficGraph(input: TablesInput): TrafficGraph {
   const closedEnd = new Uint8Array(n * 2);
   // The region starts where the core terrain grid stops; any motorway point outside it marks
   // the region's motorways (the city's I-5 stays a city road with its city traffic).
-  const { x0, z0, cols, rows, cell } = input.terrain;
-  const x1 = x0 + cols * cell;
-  const z1 = z0 + rows * cell;
+  const over = groundTest(input.grids, 0, 4);
   const outside = (p: number[]) => {
-    for (let i = 0; i < p.length; i += 2) {
-      const x = p[i];
-      const z = p[i + 1];
-      if (x < x0 + 4 || x > x1 - 4 || z < z0 + 4 || z > z1 - 4) return true;
-    }
+    for (let i = 0; i < p.length; i += 2) if (!over(p[i], p[i + 1])) return true;
     return false;
   };
   roads.forEach((road, r) => {
@@ -498,14 +507,10 @@ function lifeGraph(input: TablesInput): LifeGraph {
   const sidewalk = new Float32Array(n);
   const closed: (number[] | undefined)[] = new Array(n);
   const endNode = new Int32Array(n * 2).fill(-1);
-  const { cols, rows, cell, x0, z0 } = input.terrain;
-  const gx0 = x0 + CORE_MARGIN;
-  const gx1 = x0 + (cols - 1) * cell - CORE_MARGIN;
-  const gz0 = z0 + CORE_MARGIN;
-  const gz1 = z0 + (rows - 1) * cell - CORE_MARGIN;
+  const over = groundTest(input.grids, -1, CORE_MARGIN);
   /** The whole run must be over the heightfield: a road leaving it has no ground to read. */
   const inCore = (p: number[]) => {
-    for (let i = 0; i < p.length; i += 2) if (p[i] < gx0 || p[i] > gx1 || p[i + 1] < gz0 || p[i + 1] > gz1) return false;
+    for (let i = 0; i < p.length; i += 2) if (!over(p[i], p[i + 1])) return false;
     return true;
   };
   roads.forEach((road, r) => {

@@ -12,7 +12,7 @@
 // above the baseline's, printing what is new (scripts/check/baseline.ts). --write-baseline rewrites it;
 // --ratchet (main's CI) rewrites it when the gate passes and this whole-map run differs. The report
 // opens with the key streets (scripts/check/keystreets.ts): each one's major and severe sites, gated
-// on their own against the baseline's "keyStreets" lines, which may never rise.
+// on their own against the baseline's "keyStreets" lines: neither severe nor major+severe may rise.
 // --trace prints the sampled surface heights of every track within r m of (x, z). A negative x needs
 // the = form: --near=-1009,-4419,30. Whole-map runs split the roads over --workers threads (default:
 // up to 4); the result does not depend on the count. --selftest puts a step, a launch crest, a dip,
@@ -741,7 +741,7 @@ export interface Loaded {
   roads: Road[];
   ends: ReturnType<typeof continuations>;
   prober: Prober;
-  /** Within EDGE of the core terrain's edge, where findings are dropped. */
+  /** Within EDGE of where the map ends (the terrain's edge, or a joined map's open edges), where findings are dropped. */
   atEdge: (x: number, z: number) => boolean;
   loadMs: number;
 }
@@ -755,13 +755,18 @@ async function loadScan(dir: string): Promise<Loaded> {
   const loadMs = performance.now() - t0;
   const ends = continuations(roads);
   const prober = new Prober(world);
-  // The core's edge: the ground stops there, so roads leaving it are not checked across it.
+  // Where the map ends: the ground stops there, so roads leaving it are not checked across it. A
+  // joined map ends at its open edges (map.json `openEdges`, each a barricaded line), not at its
+  // terrain's edge: the core's old edge barricades stand there only where no square joins.
   const { x0, z0, cell, cols, rows } = map.meta.terrain;
   const x1 = x0 + (cols - 1) * cell, z1 = z0 + (rows - 1) * cell;
+  const open = map.meta.openEdges;
   const atEdge = (x: number, z: number) => {
     const inside = x > x0 && x < x1 && z > z0 && z < z1;
     const d = inside ? Math.min(x - x0, x1 - x, z - z0, z1 - z) : Math.max(x0 - x, x - x1, z0 - z, z - z1, 0);
-    return d < EDGE;
+    if (d < EDGE) return true;
+    // An axis-aligned stretch [ax, az]-[bx, bz]: the distance to its nearest point.
+    return !!open?.some(([ax, az, bx, bz]) => Math.hypot(x - Math.min(Math.max(x, ax), bx), z - Math.min(Math.max(z, az), bz)) < EDGE);
   };
   return { world, labels, roads, ends, prober, atEdge, loadMs };
 }
@@ -1076,7 +1081,7 @@ if (!isMainThread) {
     const was = keyBase?.[name];
     return { name, row, was: was ? `${was.major}/${was.severe}` : '-' };
   });
-  console.log(`\nkey streets (major/severe sites; never above the baseline, target 0/0):`);
+  console.log(`\nkey streets (major/severe sites; severe and major+severe never above the baseline, target 0/0):`);
   console.log(`${'street'.padEnd(14)}${'major'.padStart(7)}${'severe'.padStart(8)}${'baseline'.padStart(10)}`);
   for (const k of keyRows) console.log(`${k.name.padEnd(14)}${String(k.row.major).padStart(7)}${String(k.row.severe).padStart(8)}${k.was.padStart(10)}`);
   const keySevere = findings.filter((f) => f.severity === 'severe' && KEY_STREETS.some((s) => s.roads.test(f.road)));

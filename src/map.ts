@@ -11,10 +11,10 @@ import { createRegion, regionStandIns, type RegionMeta } from './highways';
 import { meshDecoderReady, type PackedLayerMeta } from './meshpack';
 import {
   decodeStreamTile, StreamWorld, tileDistance,
-  type HeightSampler, type StreamStats, type StreamTileData, type StreamTileMeta,
+  type Crop, type HeightSampler, type StreamStats, type StreamTileData, type StreamTileMeta,
 } from './streamtiles';
 import { Router, type Place, type RouteBackbone } from './routing';
-import { decodeBackbone, Districts, type DistrictMeta, type DistrictsMeta, type RouteMeta } from './districts';
+import { completeBackbone, decodeBackbone, Districts, type DistrictMeta, type DistrictsMeta, type RouteMeta } from './districts';
 import { decodeDistrict, type DistrictTables } from './tables';
 import { decodeDeltas, decodeInt32, stampOf, viewOf, type BufferView } from './binview';
 import { RESIDENT_RADIUS } from './streamconfig';
@@ -26,15 +26,16 @@ import type { VectorChunksMeta } from './minimap';
  * (streamtiles.ts), the streets and the local route graph as 2 km districts (districts.ts). The
  * first drive carries only the whole-map overview rasters, the route backbone and this index; the
  * maps' vector data (vector/<id>.bin) and the street-sign atlases (signs/<id>.bin) stream per
- * district as well.
+ * district as well. A joined map's first drive carries the overview and the cliques over the core
+ * only; the lattice squares' share arrives in areas.bin just after the first frame (`areas`).
  */
 export interface MapMeta {
   /** This build's id: every file it wrote ends in it (src/binview.ts stampOf). */
   build: string;
-  /** The full 2 m grid the core was built on; heights are `y0 + u16 * yScale`. */
+  /** The full 2 m grid of the map; the core's tiles' heights are `y0 + u16 * yScale` (a lattice square's tiles carry their own: src/streamtiles.ts TileHeader.heights). */
   terrain: { cols: number; rows: number; cell: number; x0: number; z0: number; y0: number; yScale: number };
-  /** The whole-map coarse terrain in map.bin (unloaded chunks and the height fallback); heights are `terrain.y0 + q * yScale`. */
-  coarse: { cols: number; rows: number; cell: number; x0: number; z0: number; yScale: number };
+  /** The whole-map coarse terrain in map.bin (unloaded chunks and the height fallback); heights are `y0 + q * yScale`. */
+  coarse: { cols: number; rows: number; cell: number; x0: number; z0: number; y0: number; yScale: number };
   /** The whole-map ground class overview, for unloaded chunks' vertex colours. */
   ground: { cols: number; rows: number; cell: number; x0: number; z0: number };
   /** Shore heights are one byte per cell: `base + q * step` metres, clamped at the top. */
@@ -52,6 +53,12 @@ export interface MapMeta {
   bytes: number;
   /** Packed overview rasters (terrain height deltas, ground class, shore), lake rings and the route backbone. */
   buffers: Record<string, BufferView>;
+  /**
+   * A joined map's areas.bin: map.bin's three overview rasters are only their `crops` over the
+   * core (each in its own cells); areas.bin holds them whole, the crops zeroed, and the deferred
+   * districts' cliques (RouteMeta.deferred). Absent on a map of the core alone.
+   */
+  areas?: { bytes: number; crops: Record<'coarse' | 'ground' | 'shore', Crop>; buffers: Record<'heights' | 'ground' | 'shore', BufferView> };
   /** The streamed core: tile size and every tile's id, min corner and compressed size. */
   tiles: { size: number; list: StreamTileMeta[] };
   /** The streamed districts: lattice and every district's id, cell, size and route-node range. */
@@ -68,9 +75,9 @@ export interface MapMeta {
   /** The core grid and every street's extent: what the full map fits at its widest. */
   streetBounds: { x0: number; z0: number; x1: number; z1: number };
   /**
-   * Squares the far field and the highway region must not draw or collide over (a metro join's
-   * cells, which stand where the core's far field and region were built; scripts/metro-build.ts
-   * `assemble`). Absent on a whole-map build.
+   * Squares the far field and the highway region must not draw or collide over (a joined map's
+   * lattice squares, which stand where the core's far field and region were built;
+   * scripts/build-map.ts joins them). Absent on a map of the core alone.
    */
   farHoles?: { x0: number; z0: number; x1: number; z1: number }[];
   /** Where each character sits in the storefront glyph atlas, public/map/glyphs.bin (scripts/lib/glyphatlas.ts). */
@@ -202,6 +209,14 @@ export interface MapRuntime {
   districts: Districts;
   /** The streamed core (resident tiles' rasters for the minimap and water). */
   stream: StreamWorld;
+  /**
+   * Resolves once a joined map's areas.bin is in (the squares' overview and route cliques,
+   * fetched once the first drive is); at once on a map of the core alone. Fares and timed runs wait for it:
+   * they price and route across the whole map.
+   */
+  complete: Promise<void>;
+  /** True once `complete` has resolved. */
+  readonly isComplete: boolean;
 }
 
 /** Yield until just after the next animation frame, so deferred work runs as its own task between frames. */
@@ -284,7 +299,7 @@ export async function loadMap(report?: LoadReport): Promise<MapPayload> {
     const buffer = await fetchStreamTile(tile);
     tileLoaded += tile.bytes;
     report?.(Math.min(tileLoaded, tileTotal), tileTotal, 'Bringing in the city');
-    return decodeStreamTile(buffer, tile, meta.glyphs);
+    return decodeStreamTile(buffer, tile, meta.glyphs, meta.terrain);
   }));
   const districtsPromise = Promise.all(spawnDistricts.map(async ({ d, index }) => {
     const buffer = await fetchDistrict(d);
@@ -418,22 +433,46 @@ function unpack2(packed: Uint8Array, n: number): Uint8Array {
   return out;
 }
 
-/** Undo the row-major Uint16 delta encoding and scale the coarse heights in one pass. */
-function decodeHeights(meta: MapMeta, bin: ArrayBuffer): Float32Array {
-  const source = meta.buffers.heights;
-  const q = source.packed ? decodeDeltas(bin, source) as Uint16Array : viewOf<Uint16Array>(bin, source);
-  const { y0 } = meta.terrain;
-  const yScale = meta.coarse.yScale;
-  const heights = new Float32Array(q.length);
-  for (let i = 0; i < q.length; i++) heights[i] = y0 + q[i] * yScale;
-  return heights;
+/**
+ * Visit the cells of a cols x rows grid inside `crop` (`inside`) or outside it, with each one's
+ * index in the grid and in the source raster (the crop's own, or the whole grid's).
+ */
+function eachCell(cols: number, rows: number, [c0, r0, w, h]: Crop, inside: boolean, visit: (to: number, from: number) => void) {
+  for (let r = 0; r < rows; r++) {
+    const rowIn = r >= r0 && r < r0 + h;
+    if (!rowIn && inside) continue;
+    for (let c = 0; c < cols; c++) {
+      if ((rowIn && c >= c0 && c < c0 + w) !== inside) continue;
+      visit(r * cols + c, inside ? (r - r0) * w + c - c0 : r * cols + c);
+    }
+  }
 }
 
-/** Expand the packed rasters into the shapes the game code uses. */
+/** One file's share of the overview rasters into the whole-map arrays: map.bin's crops (`inside`), or areas.bin's rest. */
+function readOverview(meta: MapMeta, bin: ArrayBuffer, buffers: Record<'heights' | 'ground' | 'shore', BufferView>, data: Pick<MapData, 'heights' | 'ground' | 'shore'>, inside: boolean) {
+  const whole = (grid: { cols: number; rows: number }): Crop => [0, 0, grid.cols, grid.rows];
+  const crops = meta.areas?.crops ?? { coarse: whole(meta.coarse), ground: whole(meta.ground), shore: whole(meta.shoreGrid) };
+  // Coarse heights: row-major Uint16 deltas, scaled to metres.
+  const source = buffers.heights;
+  const q = source.packed ? decodeDeltas(bin, source) as Uint16Array : viewOf<Uint16Array>(bin, source);
+  const { y0, yScale } = meta.coarse;
+  eachCell(meta.coarse.cols, meta.coarse.rows, crops.coarse, inside, (to, from) => { data.heights[to] = y0 + q[from] * yScale; });
+  const ground = unpack2(viewOf<Uint8Array>(bin, buffers.ground), inside ? crops.ground[2] * crops.ground[3] : meta.ground.cols * meta.ground.rows);
+  eachCell(meta.ground.cols, meta.ground.rows, crops.ground, inside, (to, from) => { data.ground[to] = ground[from]; });
+  const shore = viewOf<Uint8Array>(bin, buffers.shore);
+  eachCell(meta.shoreGrid.cols, meta.shoreGrid.rows, crops.shore, inside, (to, from) => { data.shore[to] = shore[from]; });
+}
+
+/** Expand the packed rasters into the shapes the game code uses (a joined map's squares fill in from areas.bin later: buildMap). */
 function decodeMap(meta: MapMeta, bin: ArrayBuffer): MapData {
-  const ground = unpack2(viewOf<Uint8Array>(bin, meta.buffers.ground), meta.ground.cols * meta.ground.rows);
-  // A copy, so the map.bin buffer is not kept alive by a view into it.
-  const shore = viewOf<Uint8Array>(bin, meta.buffers.shore).slice();
+  // Whole-map arrays, so the map.bin buffer is not kept alive by views into it. Until areas.bin
+  // is in, a joined map's squares have no coarse terrain drawn (StreamWorld waits) and dry shore.
+  const rasters = {
+    heights: new Float32Array(meta.coarse.cols * meta.coarse.rows),
+    ground: new Uint8Array(meta.ground.cols * meta.ground.rows),
+    shore: new Uint8Array(meta.shoreGrid.cols * meta.shoreGrid.rows).fill(255),
+  };
+  readOverview(meta, bin, meta.buffers as Record<'heights' | 'ground' | 'shore', BufferView>, rasters, true);
   {
     const xs = decodeInt32(bin, meta.lakeRings.x);
     const zs = decodeInt32(bin, meta.lakeRings.z);
@@ -444,7 +483,7 @@ function decodeMap(meta: MapMeta, bin: ArrayBuffer): MapData {
       return p;
     }));
   }
-  return { heights: decodeHeights(meta, bin), ground, shore, backbone: decodeBackbone(meta, bin) };
+  return { ...rasters, backbone: decodeBackbone(meta, bin) };
 }
 
 export function buildMap(
@@ -483,6 +522,30 @@ export function buildMap(
   // Shop sign lettering: cut away until the glyph atlas (about 110 KB gzip) arrives.
   bindGlyphAtlas(meta.glyphs, fetchPacked('/map/glyphs.bin.gz', '/map/glyphs.bin'), renderer.capabilities.getMaxAnisotropy());
   performance.mark('seataxi-scene-ready');
+
+  // A joined map's squares: their overview cells and route cliques (areas.bin), fetched now the
+  // first drive is in, and retried until they arrive: fares and timed runs wait for them.
+  let complete = !meta.areas;
+  const areasIn = (async () => {
+    while (meta.areas) {
+      try {
+        const bin = await fetchPacked('/map/areas.bin.gz', '/map/areas.bin');
+        readOverview(meta, bin, meta.areas.buffers, data, false);
+        completeBackbone(meta, data.backbone, bin);
+        router.cliquesArrived();
+        stream.overviewArrived();
+        water.overviewArrived();
+        complete = true;
+        performance.mark('seataxi-areas-in');
+        return;
+      } catch (error) {
+        // A map replaced under the page never completes: the page asks for a reload instead.
+        if (mapStale) return new Promise<void>(() => {});
+        console.warn('SeaTaxi: areas.bin failed to load, retrying', error);
+        await new Promise((resolve) => setTimeout(resolve, 4000));
+      }
+    }
+  })();
 
   // Low-detail land and building masses around the playable map arrive after the first frame.
   const far: { group: THREE.Group; update(camera: THREE.Vector3): void; setRanges?(house: number, block: number, lodAngle: number): void }[] = [];
@@ -582,5 +645,9 @@ export function buildMap(
     router,
     districts: districtStore,
     stream,
+    complete: areasIn,
+    get isComplete() {
+      return complete;
+    },
   };
 }
