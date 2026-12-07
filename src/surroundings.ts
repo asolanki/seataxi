@@ -2,6 +2,8 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { Breakaway, type BreakSpec } from './breakaway';
 import { HALF, SOLID_GROUPS, type Car, type PropStrike } from './car';
+import type { Scenery } from './scenery';
+import { Group } from './scenerykit';
 import type { StreetSigns } from './signs';
 import type { TileProps, TilePropsSource } from './streamtiles';
 import type { StreetLookup } from './streets';
@@ -23,21 +25,23 @@ const LABELS = ['lamp post', 'traffic signal', 'hydrant', 'trash can', 'street t
 const POSTS = ['lamps', 'signals', 'hydrants', 'bins'] as const;
 const TREE = 4;
 const SIGN = 5;
+/** The scenery group drawing each post kind (index = kind), where a knocked one is hidden. */
+const POST_GROUPS = [Group.Lamp, Group.Signal, Group.Hydrant, Group.Bin];
 
 /** What the taxi's footprint does to each kind of breakable furniture (index = kind). */
 const BREAKABLE: (BreakSpec | null)[] = [
   // lamp post: a tall pole, a real knock
-  { radius: 0.14, cost: 0.08, height: 8.6, thick: 0.12, color: '#7d8580', mass: 140, reach: 2.6, top: 9.2 },
+  { radius: 0.14, cost: 0.08, height: 8.6, thick: 0.12, color: '#7d8580', mass: 140 },
   // traffic signal: heaviest of the lot
-  { radius: 0.11, cost: 0.1, height: 5.2, thick: 0.1, color: '#3f4a43', mass: 180, reach: 4.4, top: 5.8 },
+  { radius: 0.11, cost: 0.1, height: 5.2, thick: 0.1, color: '#3f4a43', mass: 180 },
   // hydrant
-  { radius: 0.19, cost: 0.05, height: 0.75, thick: 0.18, color: '#e0b632', mass: 90, reach: 0.45, top: 1 },
+  { radius: 0.19, cost: 0.05, height: 0.75, thick: 0.18, color: '#e0b632', mass: 90 },
   // trash can
-  { radius: 0.32, cost: 0.03, height: 1, thick: 0.32, color: '#2f4a3a', mass: 40, reach: 0.5, top: 1.2 },
+  { radius: 0.32, cost: 0.03, height: 1, thick: 0.32, color: '#2f4a3a', mass: 40 },
   // street tree: solid (a trunk collider), never breaks
   null,
   // street sign post
-  { radius: 0.06, cost: 0.03, height: 2.9, thick: 0.05, color: '#9aa0a6', mass: 15, reach: 0.2, top: 3 },
+  { radius: 0.06, cost: 0.03, height: 2.9, thick: 0.05, color: '#9aa0a6', mass: 15 },
 ];
 
 /** Round trunk colliders kept on the nearest trees around the taxi. */
@@ -87,11 +91,13 @@ export class Surroundings {
   private readonly strike: PropStrike = { cost: 0, side: 0 };
   /** The resident tiles' street signs: a knocked sign post hides its own post and blades. */
   private readonly signs: StreetSigns;
+  /** The resident tiles' scenery: a knocked lamp, signal, hydrant or bin hides its instance. */
+  private readonly scenery: Scenery;
 
   constructor(
     private readonly physics: RAPIER.World,
     private readonly streets: StreetLookup,
-    source: TilePropsSource & { readonly signs: StreetSigns },
+    source: TilePropsSource & { readonly signs: StreetSigns; readonly scenery: Scenery },
     scene: THREE.Scene,
   ) {
     for (const tile of source.residentProps()) this.addTile(tile);
@@ -100,6 +106,7 @@ export class Surroundings {
       for (const tile of added) this.addTile(tile);
     });
     this.signs = source.signs;
+    this.scenery = source.scenery;
     this.breakaway = new Breakaway(scene, physics);
     for (let i = 0; i < TRUNKS; i++) {
       const body = physics.createRigidBody(RAPIER.RigidBodyDesc.fixed().setTranslation(0, -1000, 0));
@@ -187,9 +194,14 @@ export class Surroundings {
           const lat = ox * rx + oz * rz;
           if (Math.abs(ox * fx + oz * fz) > HALF.z + spec.radius || Math.abs(lat) > HALF.x + spec.radius) continue;
           if (this.breakaway.isDown(id)) continue;
-          const sign = kind === SIGN ? this.tileOf.get(id - ((id - ID_BASE) % TILE_SPAN)) : undefined;
           const index = cell[i + 6];
-          this.breakaway.knock(id, spec, px, py, pz, vx, vz, sign !== undefined ? () => this.signs.hide(sign, index) : null);
+          let unhide: (() => void) | null;
+          if (kind !== SIGN) unhide = this.scenery.hide(POST_GROUPS[kind], px, pz);
+          else {
+            const sign = this.tileOf.get(id - ((id - ID_BASE) % TILE_SPAN));
+            unhide = sign !== undefined ? this.signs.hide(sign, index) : null;
+          }
+          this.breakaway.knock(id, spec, px, py, pz, vx, vz, unhide);
           strike.cost = Math.min(0.15, strike.cost + spec.cost);
           strike.side = lat >= 0 ? 1 : -1;
         }

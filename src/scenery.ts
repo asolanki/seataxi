@@ -17,6 +17,10 @@ const LAMP_GLOW = new THREE.Color('#ffc978'); // sodium-ish warm white
 const LAMP_GLOW_INTENSITY = 1.6;
 /** Distances are a few ulps off; a camera this close to a band edge re-checks every frame. */
 const BAND_EPSILON = 1e-6;
+/** A knocked prop's instance stands this close (m, horizontally) to where the taxi hit it. */
+const HIDE_REACH = 0.5;
+/** What a hidden instance draws: nothing (every vertex at one point). */
+const GONE = new THREE.Matrix4().makeScale(0, 0, 0).elements;
 
 /** A cell's state bits: the canopy draws its silhouette, the props cast shadows. */
 const COARSE = 2;
@@ -227,6 +231,58 @@ export class Scenery {
     if (m === this.shadowRange) return;
     this.shadowRange = m;
     this.slack = -1;
+  }
+
+  /**
+   * Hide the instance of `group` standing nearest (x, z), within HIDE_REACH (knocked over:
+   * src/breakaway.ts): its matrix in the cell goes to zero scale in every template of the group
+   * (they share it: a lamp's pole and its glass), for the camera draws and the casters alike.
+   * Returns what puts it back, or null when no instance of the group stands there. A cell whose
+   * tile leaves meanwhile is gone with its copy of the matrices; putting back then does nothing.
+   */
+  hide(group: number, x: number, z: number): (() => void) | null {
+    const draws = this.templates.get(group);
+    if (!draws) return null;
+    const half = SCENERY_CELL / 2 + HIDE_REACH;
+    let cell: Cell | null = null;
+    let at = -1;
+    let best = HIDE_REACH;
+    for (const c of this.cells) {
+      if (Math.abs(c.x - x) > half || Math.abs(c.z - z) > half) continue;
+      const run = c.runs.find((r) => r.draw === draws[0]);
+      if (!run) continue;
+      const m = run.matrix;
+      for (let i = 0; i < run.count; i++) {
+        const d = Math.hypot(m[i * 16 + 12] - x, m[i * 16 + 14] - z);
+        if (d < best) {
+          best = d;
+          cell = c;
+          at = i;
+        }
+      }
+    }
+    if (!cell) return null;
+    const runs = cell.runs.filter((r) => draws.includes(r.draw));
+    const matrix = runs[0].matrix;
+    const saved = matrix.slice(at * 16, at * 16 + 16);
+    const put = (elements: ArrayLike<number>) => {
+      matrix.set(elements, at * 16);
+      for (const run of runs) {
+        if (run.merged) {
+          run.merged.dirty = true;
+          this.dirty = true;
+        }
+        if (run.caster) {
+          run.caster.instanceMatrix.addUpdateRange(at * 16, 16);
+          run.caster.instanceMatrix.needsUpdate = true;
+        }
+      }
+    };
+    put(GONE);
+    const shown = cell;
+    return () => {
+      if (this.cells.includes(shown)) put(saved);
+    };
   }
 
   private templateDraw(template: Template, tinted: boolean): TemplateDraw {
