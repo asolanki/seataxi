@@ -4,7 +4,8 @@
 //   seam-ground  the two pieces' ground at the same point on the line (each tile's height crop
 //                carries the shared column), by how far apart;
 //   seam-road    a drivable street that runs up to the line with no street going on from there on
-//                the other side, by how far the nearest end over there is;
+//                the other side, where that side has ground (else it is the map's open edge), by
+//                how far the nearest end over there is;
 //   seam-step    a street that does go on, by the height step between its two ends;
 //   seam-prop    a tree, lamp or other post standing twice, once from each side.
 // A map of the core alone has no such lines and no findings.
@@ -118,6 +119,10 @@ export function checkSeams(world: World): Finding[] {
       const side = Math.sign(across(e)) || Math.sign(across(o));
       if (Math.sign(across(o)) !== side || Math.abs(across(o)) <= Math.abs(across(e))) continue;
       if (Math.abs(across(o) - across(e)) < 0.5 * Math.hypot(o.x - e.x, o.z - e.z)) continue;
+      // The map's open edge: the piece across has no ground there (one sample over the line), so
+      // nothing is built for the street to go on into; its piece closed it with a barricade.
+      const [gx, gz] = s.vertical ? [s.at - side * cell, e.z] : [e.x, s.at - side * cell];
+      if (Number.isNaN(cropHeight(world, side < 0 ? s.high : s.low, gx, gz))) continue;
       let best = Infinity;
       let partner: (typeof near)[number] | undefined;
       for (const f of near) {
@@ -128,8 +133,13 @@ export function checkSeams(world: World): Finding[] {
         if (d < best) { best = d; partner = f; }
       }
       const name = world.nearName(e.x, e.z);
-      // No street going on, but others meeting it at a junction by the line: it ends there, not cut.
-      if (best > GAP_LIMITS[0] && !ends.some((f) => f.road !== e.road && Math.hypot(f.x - e.x, f.z - e.z) <= GAP_LIMITS[0])) {
+      // No street going on, but others meeting it at a junction by the line (ending there or passing
+      // straight through): it ends there, not cut.
+      if (
+        best > GAP_LIMITS[0] &&
+        !ends.some((f) => f.road !== e.road && Math.hypot(f.x - e.x, f.z - e.z) <= GAP_LIMITS[0]) &&
+        !world.roads.near(e.x, e.z, () => GAP_LIMITS[0]).some((h) => h.line.id !== e.road)
+      ) {
         add('seam-road', e.x, e.z, Math.min(best, 99), GAP_LIMITS, 'm', `a street stops at the line; the nearest end across it is ${Number.isFinite(best) ? `${best.toFixed(1)} m` : 'none'} away (${name})`);
       }
       if (partner && best <= PARTNER && Number.isFinite(e.y) && Number.isFinite(partner.y)) {

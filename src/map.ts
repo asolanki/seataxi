@@ -68,9 +68,9 @@ export interface MapMeta {
   /** The core grid and every street's extent: what the full map fits at its widest. */
   streetBounds: { x0: number; z0: number; x1: number; z1: number };
   /**
-   * Squares the far field and the highway region must not draw or collide over (a metro join's
-   * cells, which stand where the core's far field and region were built; scripts/metro-build.ts
-   * `assemble`). Absent on a whole-map build.
+   * Squares the far field and the highway region must not draw or collide over (a joined map's
+   * lattice squares, which stand where the core's far field and region were built;
+   * scripts/build-map.ts joins them). Absent on a map of the core alone.
    */
   farHoles?: { x0: number; z0: number; x1: number; z1: number }[];
   /** Where each character sits in the storefront glyph atlas, public/map/glyphs.bin (scripts/lib/glyphatlas.ts). */

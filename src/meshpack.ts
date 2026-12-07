@@ -174,9 +174,9 @@ export function lodGeometry(full: THREE.BufferGeometry, lod: Uint16Array | Uint3
 /**
  * Collider `c` of a collision table as a Rapier trimesh in world space, decoded straight into the
  * arrays Rapier copies. `base` is where the table's stream offsets count from inside `bin`. With
- * `cut` (the squares a metro join's cells now cover), the triangles whose centre lies where it
+ * `cut` (the lattice squares a joined map now covers), the triangles whose centre lies where it
  * holds are left out, and null comes back when none is left: the region's ground and decks reach
- * into a cell in colliders that also cover its own ground, which would stand invisible in the cell.
+ * into a square in colliders that also cover its own ground, which would stand invisible in the square.
  *
  * The collider is massless (STATIC_DENSITY): these meshes hang off one shared fixed body, and Rapier
  * re-sums the mass of every collider on a body whenever one is added or removed. At density 1 that
