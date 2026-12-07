@@ -19,6 +19,8 @@ export interface MapMeta {
   region?: RegionMeta;
   districts: DistrictsMeta;
   route: RouteMeta;
+  /** A joined map's lattice squares (scripts/lib/join.ts), each built alone; absent for the core alone. */
+  farHoles?: { x0: number; z0: number; x1: number; z1: number }[];
   [key: string]: unknown;
 }
 

@@ -7,7 +7,7 @@ import { drivableRoads, streetNetwork, terrainGrid, tileMesh, type MapTile, type
 
 /** One world:check finding. */
 export interface Finding {
-  section: 'buildings' | 'props' | 'places' | 'water' | 'signs';
+  section: 'buildings' | 'props' | 'places' | 'water' | 'signs' | 'seams';
   kind: string;
   severity: Severity;
   /** What it is: a street, a place, a sign's text. */
