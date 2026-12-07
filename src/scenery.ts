@@ -9,7 +9,7 @@ import { coloured, PROP_RANGE, propRange, sceneryInstances, sceneryTemplates, SC
 const PROP_SHADOW_RANGE = 240;
 /** Where canopy leaves its full detail and where the coarse clusters give way to the far silhouettes (m from a block's near edge; each tier sets its own: setTreeDetail). */
 const TREE_LOD_RANGE = 200;
-const TREE_FAR_RANGE = 450;
+const TREE_FAR_RANGE = 400;
 /** A kit batch's first capacity: instances, vertices and indices (it doubles as it fills). */
 const BATCH_INSTANCES = 4096;
 const BATCH_VERTICES = 32768;
