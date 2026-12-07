@@ -145,6 +145,8 @@ export interface WorldBudget {
   /** Where canopy leaves its full detail and where the far silhouettes take over (m; src/scenery.ts setTreeDetail). */
   canopyRange: number;
   canopyFar: number;
+  /** Kits draw to this share of their range (src/scenery.ts setKitRangeScale). */
+  kitRangeScale: number;
 }
 
 export interface MapRuntime {
@@ -545,6 +547,7 @@ export function buildMap(
     districtStore.setBudget(next.loadRadius / 2, next.unloadRadius * 0.625);
     props.setShadowRange(next.propShadowRange);
     props.setTreeDetail(next.canopyRange, next.canopyFar);
+    props.setKitRangeScale(next.kitRangeScale);
     stream.signs.setShadowRange(next.propShadowRange);
     for (const part of far) part.setRanges?.(next.houseRange, next.blockRange, next.farLodAngle);
   };

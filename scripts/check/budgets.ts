@@ -36,7 +36,7 @@ const INDEX16 = 65535;
 const GROWTH = 0.05;
 /** Terrain chunk levels: index stride and switch distance (src/streamtiles.ts TERRAIN_LODS). */
 const TERRAIN_LODS: [number, number][] = [[1, 0], [2, 260], [4, 600], [8, 1150]];
-// Scenery draw ranges, canopy LOD and blocks: src/scenerykit.ts (PROP_RANGE, propRange, SCENERY_BLOCK) and each tier's canopyRange.
+// Scenery draw ranges, canopy LOD and blocks: src/scenerykit.ts (PROP_RANGE, propRange, SCENERY_BLOCK) and each tier's canopyRange, canopyFar and kitRangeScale.
 /** The far field's house and block draw ranges as built (src/farfield.ts), which a tier caps. */
 const HOUSE_RANGE = 4500;
 const BLOCK_RANGE = 8000;
@@ -244,8 +244,8 @@ for (const [name, spot] of Object.entries(SPOTS)) {
         const near = Math.hypot(Math.max(Math.abs(b.x - x) - SCENERY_BLOCK / 2, 0), Math.max(Math.abs(b.z - z) - SCENERY_BLOCK / 2, 0));
         const lod = near > tier.canopyFar ? 2 : near > tier.canopyRange ? 1 : 0;
         for (const g of b.groups) {
-          if (near >= propRange(g.group)) continue;
           const kits = batchesOf(g.group);
+          if (near >= propRange(g.group) * (kits.length ? tier.kitRangeScale : 1)) continue;
           triangles += g.count * trisOf(g.group)[kits.length ? 0 : lod];
           if (kits.length) for (const k of kits) draws.add(k);
           else draws.add(`${g.group}:${lod}`);

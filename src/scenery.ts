@@ -145,6 +145,8 @@ export class Scenery {
   /** Where canopy leaves its full detail, and where past that the far silhouettes take over from the coarse clusters. */
   private treeRange = TREE_LOD_RANGE;
   private treeFar = TREE_FAR_RANGE;
+  /** Kits draw to this share of their range (the tier's). */
+  private kitScale = 1;
   /** Per group: its templates' reach (m) from an instance's origin at scale 1. */
   private readonly reaches = new Map<number, number>();
   /** Where the cells were last placed, and how far the camera may move from there before any block changes band. */
@@ -358,6 +360,13 @@ export class Scenery {
     this.slack = -1;
   }
 
+  /** Kits draw to this share of their range (scenerykit.ts propRange). */
+  setKitRangeScale(scale: number) {
+    if (scale === this.kitScale) return;
+    this.kitScale = scale;
+    this.slack = -1;
+  }
+
   private templateDraw(template: Template, tinted: boolean, range: number): TemplateDraw {
     const material = this.materials[template.kind];
     if (!template.coarse) {
@@ -413,7 +422,7 @@ export class Scenery {
       const band = (near > this.treeFar ? FAR : near > this.treeRange ? COARSE : 0) | (near < this.shadowRange ? CAST : 0);
       slack = Math.min(slack, PROP_RANGE - centre, Math.abs(near - this.treeRange), Math.abs(near - this.treeFar), Math.abs(near - this.shadowRange));
       for (const run of cell.runs) {
-        const range = run.draw.range;
+        const range = run.draw.batch ? run.draw.range * this.kitScale : run.draw.range;
         if (range < PROP_RANGE) slack = Math.min(slack, Math.abs(near - range));
         this.move(run, near < range ? band : HIDDEN);
       }

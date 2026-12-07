@@ -208,6 +208,8 @@ export interface RenderTier {
   canopyRange: number;
   /** Past this (m, same measure) the far silhouettes (one lump, one cone) take over from the coarse clusters; at or under canopyRange the coarse band is skipped. */
   canopyFar: number;
+  /** Street furniture and park kits draw to this share of their range (src/scenerykit.ts propRange): a kit's pixels scale with the tier's rows. */
+  kitRangeScale: number;
   /** How the resolution governor reads the frame. */
   governor: Governor;
 }
@@ -235,7 +237,7 @@ export const DESKTOP_TIER: RenderTier = {
   maxPixelRatio: 1.5, msaa: 4, shadowMap: 2048, shadowHalf: 120, shadowMinPart: 0, aoTaps: 12, bloomRounds: 2,
   loadRadius: 2400, unloadRadius: 3200, decodeMs: 5, deferMs: 10, houseRange: 4500, blockRange: 8000, farLodAngle: 0, terrainLodScale: 1, propShadowRange: 240,
   // Full canopy across a downtown view, coarse clusters to the far street ends, a lump beyond.
-  canopyRange: 200, canopyFar: 400,
+  canopyRange: 200, canopyFar: 400, kitRangeScale: 1,
   governor: DESKTOP_GOVERNOR,
 };
 
@@ -245,6 +247,8 @@ export const PHONE_TIER: RenderTier = {
   loadRadius: 1700, unloadRadius: 2300, decodeMs: 3, deferMs: 24, houseRange: 2500, blockRange: 5000, farLodAngle: 0.0022, terrainLodScale: 0.75, propShadowRange: 110,
   // The City's street trees put thousands downtown: full canopy within ~140-240 m, a lump beyond.
   canopyRange: 140, canopyFar: 140,
+  // A third of the desktop's rows: a 9 m pole at 0.75 of its desktop range is still a couple of pixels tall.
+  kitRangeScale: 0.75,
   governor: PHONE_GOVERNOR,
 };
 
