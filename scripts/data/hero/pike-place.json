@@ -23,22 +23,22 @@
       "notes": "Bronze, 1986, under the Public Market clock at the Main Arcade's entrance; faces up Pike Street (OSM node 53142964, Pike St at 1st Ave)."
     },
     {
-      "id": "Pike Place Fish stall", "kit": "stalls", "goods": "fish", "wall": "w231357660", "from": "n11845798659", "to": "n2397461069", "spacing": 2.3,
+      "id": "Pike Place Fish stall", "kit": "stalls", "goods": "fish", "wall": "w231357660", "from": "n11845798659", "to": "n2397461069", "spacing": 2.3, "crowd": {"kind": "queue", "out": 2.4},
       "src": ["osm", "cm-fish"],
       "notes": "The ice beds open to the corner of Pike Place under the clock (OSM node 2397497121, Pike Place Fish Market), along the Main Arcade's south front."
     },
     {
-      "id": "Main Arcade produce row", "kit": "stalls", "goods": "produce", "wall": "w1271653801", "from": "n2397461076", "to": "n2397461070", "spacing": 2.2,
+      "id": "Main Arcade produce row", "kit": "stalls", "goods": "produce", "wall": "w1271653801", "from": "n2397461076", "to": "n2397461070", "spacing": 2.2, "crowd": {"kind": "browse", "out": 2.1},
       "src": ["osm", "mly-1039861893294045"],
       "notes": "The open stall line of the Main Arcade along Pike Place, produce tables sloped to the street."
     },
     {
-      "id": "Corner Market produce", "kit": "stalls", "goods": "produce", "wall": "w206858876", "from": "n2169065719", "to": "n2397497131", "spacing": 2.2,
+      "id": "Corner Market produce", "kit": "stalls", "goods": "produce", "wall": "w206858876", "from": "n2169065719", "to": "n2397497131", "spacing": 2.2, "crowd": {"kind": "browse", "out": 2.1},
       "src": ["osm", "mly-1039861893294045", "cm-corner"],
       "notes": "Produce stalls open to Pike Place under the Corner Market's striped awning (the awning is the storefront record's)."
     },
     {
-      "id": "Pike Place Flowers", "kit": "stalls", "goods": "flowers", "wall": "w206858876", "from": "n2397497126", "to": "n2169065719", "spacing": 2.0,
+      "id": "Pike Place Flowers", "kit": "stalls", "goods": "flowers", "wall": "w206858876", "from": "n2397497126", "to": "n2169065719", "spacing": 2.0, "crowd": {"kind": "browse", "out": 2.0},
       "src": ["osm", "mly-1118033835409396"],
       "notes": "Buckets of flowers on the Pike Street front of the Corner Market (OSM node 2397497086, Pike Place Flowers)."
     },
@@ -48,13 +48,13 @@
       "notes": "White globe lights on short brackets along the cornice and between the arched windows, on the Pike Street and Pike Place fronts."
     },
     {
-      "id": "Gum Wall (north side)", "kit": "mural", "style": "gum", "line": ["n14393499487", "n11845814836", "n11845798648", "n2397493781"], "face": "n2443738130", "y0": 0.2, "y1": 3.4,
+      "id": "Gum Wall (north side)", "kit": "mural", "style": "gum", "line": ["n14393499487", "n11845814836", "n11845798648", "n2397493781"], "face": "n2443738130", "y0": 0.2, "y1": 3.4, "crowd": {"kind": "browse", "out": 1.1},
       "palette": ["#e84a8a", "#f06aa8", "#f0d03a", "#3fb0e0", "#7ad04a", "#ffffff", "#e8322e", "#a05ad8", "#f28a2a"],
       "src": ["osm", "cm-gum", "mly-996351974642930"],
       "notes": "Chewing gum on the brick of Post Alley under the Market Theater (OSM ways 1581568667 and 1581568666), thickest at hand height."
     },
     {
-      "id": "Gum Wall (south side)", "kit": "mural", "style": "gum", "line": ["n2397493783", "n11845798649", "n11845814837", "n14393499486"], "face": "n2443738130", "y0": 0.2, "y1": 3.0,
+      "id": "Gum Wall (south side)", "kit": "mural", "style": "gum", "line": ["n2397493783", "n11845798649", "n11845814837", "n14393499486"], "face": "n2443738130", "y0": 0.2, "y1": 3.0, "crowd": {"kind": "browse", "out": 1.1},
       "palette": ["#e84a8a", "#f06aa8", "#f0d03a", "#3fb0e0", "#7ad04a", "#ffffff", "#e8322e", "#a05ad8", "#f28a2a"],
       "src": ["osm", "cm-gum", "mly-996351974642930"],
       "notes": "The alley's other wall, under the walkway."

@@ -18,9 +18,9 @@ A browser driving game over a toon-shaded Seattle: three.js r187, Rapier 0.21 (W
 
 | file | holds | read by |
 |---|---|---|
-| `map.json` | the index: build id, grid layouts, buffer views, tile, district, vector-chunk lists, spawn, places, sitters, encampments, neighbourhoods, monorail, Dick's sites, far/region layer tables, attribution | [src/map.ts](../src/map.ts) |
+| `map.json` | the index: build id, grid layouts, buffer views, tile, district, vector-chunk lists, spawn, places, sitters, encampments, neighbourhoods, monorail, Dick's sites, the Market's crowd lines, far/region layer tables, attribution | [src/map.ts](../src/map.ts) |
 | `map.bin` | whole-map overview (8 m coarse terrain, 16 m ground class and shoreline heights), lake rings, and the route backbone: transit nodes (district edges and places), cross-district hops and each district's shortcut clique with exact seconds and metres | [src/map.ts](../src/map.ts), [src/districts.ts](../src/districts.ts), [src/water.ts](../src/water.ts) |
-| `districts/<id>.bin` | one 2 km district: the streets within 60 m of it, StreetLookup's grid, traffic and street-life graphs and spawn grids, its local route graph | [src/tables.ts](../src/tables.ts), [src/districts.ts](../src/districts.ts) |
+| `districts/<id>.bin` | one 2 km district: the streets within 60 m of it, StreetLookup's grid, traffic and street-life graphs (with each walked road's footfall) and spawn grids, its local route graph | [src/tables.ts](../src/tables.ts), [src/districts.ts](../src/districts.ts) |
 | `tiles/<id>.bin` | one 500 m stream tile: buildings, markings, decks, landmarks, their collision mesh, 2 m heights, ground class and building footprints, street rasters, scenery instances, the street props and street-name posts standing in it, lettering runs, water marks | [src/streamtiles.ts](../src/streamtiles.ts) |
 | `vector/<id>.bin` | one 2 km chunk of the minimap and full map: water, parks, blocks, streets ([mapvector.ts](../scripts/lib/mapvector.ts)) | [src/vectormap.ts](../src/vectormap.ts), [src/mapgl.ts](../src/mapgl.ts) |
 | `signs/<id>.bin` | one district's street-name blade atlas | [src/signs.ts](../src/signs.ts) |

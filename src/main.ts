@@ -175,7 +175,7 @@ const game = new FareGame(router, map.meta.places, Math.random, dicks);
 const navigation = new Navigation(scene);
 const monorailTrains = new MonorailTrains(scene, map.meta.monorail ?? [], gradient);
 const ferries = new Ferries(scene, gradient);
-const streetLife = new StreetLife(scene, world.districts, world.terrain, gradient, dicks.flatMap((d) => d.queues));
+const streetLife = new StreetLife(scene, world.districts, world.terrain, gradient, dicks.flatMap((d) => d.queues), map.meta.crowds ?? []);
 /** Free drive (no shift): an ordinary weekday afternoon. */
 streetLife.setMix({ pedestrians: 130, scooters: 14, cyclists: 12, robots: 6, night: 0 });
 const traffic = new Traffic(scene, physics, world.districts, world.terrain, gradient);

@@ -86,6 +86,8 @@ export interface MapMeta {
   monorail: number[][];
   /** The Dick's Drive-Ins (scripts/lib/dicks.ts): absent from maps built before them. */
   dicks?: DicksSite[];
+  /** Where people stand at the hero records' stalls and walls (scripts/lib/hero.ts): absent from maps built before them. */
+  crowds?: CrowdLine[];
   attribution: string;
 }
 
@@ -96,6 +98,16 @@ export interface DicksSite {
   lots: number[][];
   /** One line per window: [headX, headZ, tailX, tailZ], head at the glass. */
   queues: number[][];
+}
+
+/** People standing at a stall row or a wall, busiest by day (src/streetlife.ts). */
+export interface CrowdLine {
+  /** From one end to the other, world metres: [x, z, x, z]; a queue's head is the first end. */
+  line: [number, number, number, number];
+  /** queue: one behind another, facing its head; browse: side by side, facing `face`. */
+  kind: 'queue' | 'browse';
+  /** Unit direction (x, z) toward the stalls or the wall. */
+  face: [number, number];
 }
 
 /** The decoded overview rasters. Geometry, 2 m rasters and props arrive with the stream tiles. */

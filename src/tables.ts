@@ -34,7 +34,7 @@ export const DISTRICT_SECTIONS = [
   'traffic.limit', 'traffic.freeway', 'traffic.endNode', 'traffic.closedEnd', 'traffic.escape',
   'traffic.signal', 'traffic.seed', 'traffic.linkFirst', 'traffic.linkRoad', 'traffic.linkI0', 'traffic.linkDir', 'traffic.linkS',
   'traffic.grid.box', 'traffic.grid.count', 'traffic.grid.items', 'traffic.gridFreeway',
-  'life.mask', 'life.sidewalk', 'life.walkClosed', 'life.endNode', 'life.endsFirst', 'life.ends', 'life.hop',
+  'life.mask', 'life.sidewalk', 'life.busy', 'life.walkClosed', 'life.endNode', 'life.endsFirst', 'life.ends', 'life.hop',
   'life.grid.box', 'life.grid.count', 'life.grid.items',
   'route.pos', 'route.speed', 'route.start', 'route.next',
 ] as const;
@@ -107,6 +107,8 @@ export interface LifeTables {
   mask: Uint8Array;
   /** Per road: sidewalk width per side (m). */
   sidewalk: Float32Array;
+  /** Per road: its footfall per 100 m (scripts/lib/footfall.ts: shops, food, markets), 0..255. */
+  busy: Uint8Array;
   /**
    * Per point: the closed sidewalks of the segment it starts (bit 1 its +n side, offset (-dz, dx)
    * from the road's point order, bit 2 its -n side): a freeway's shoulder, jersey wall, deck edge or water.
@@ -317,6 +319,7 @@ export function decodeDistrict(buffer: ArrayBuffer, index: number): DistrictTabl
     life: {
       mask: read('life.mask'),
       sidewalk: read('life.sidewalk'),
+      busy: read('life.busy'),
       walkClosed: read('life.walkClosed'),
       endNode: read('life.endNode'),
       endsFirst: read('life.endsFirst'),

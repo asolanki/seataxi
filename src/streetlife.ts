@@ -1,8 +1,9 @@
 import * as THREE from 'three';
 import type { Districts } from './districts';
 import { FLAG, InstanceSet, POSE, STREETLIFE_UNIFORMS, blobMesh, humanFarGeometry, humanGeometry, packLook, rigMaterial, rigMesh, vehicleGeometry } from './streetlife-rig';
+import type { CrowdLine } from './map';
 import type { HeightSampler } from './streamtiles';
-import { LIFE_CELL } from './tables';
+import { LIFE_CELL, type DistrictTables } from './tables';
 
 /**
  * Someone the taxi met this frame. `pass`: it went by within PASS_GAP of their own path and would
@@ -54,8 +55,8 @@ const enum Look {
 }
 
 const LABELS = ['pedestrian', 'scooter', 'cyclist', 'delivery robot'];
-/** Pool size per kind; mix counts are clamped to these. */
-const CAPACITY = [220, 60, 60, 40];
+/** Pool size per kind; mix counts are clamped to these (pedestrians also take a busy street's crowd and the stall lines). */
+const CAPACITY = [400, 60, 60, 40];
 const HUMAN_CAPACITY = CAPACITY[0] + CAPACITY[1] + CAPACITY[2];
 const VEHICLE_CAPACITY = CAPACITY[1] + CAPACITY[2] + CAPACITY[3];
 
@@ -71,14 +72,40 @@ const SPAWN_AHEAD_SHARE = 0.7;
 /** The taxi moving this far in one frame (reset, teleport) refills the city from scratch. */
 const TELEPORT_DISTANCE = 80;
 
-// ---- lines at the Dick's windows ----
+// ---- crowds where the streets are busy ----
+/**
+ * A road's busyness (its footfall per 100 m: shops, food, markets; scripts/lib/footfall.ts) at
+ * which it pulls BUSY_PULL times a quiet street's walkers to it.
+ */
+const BUSY_FULL = 40;
+const BUSY_PULL = 10;
+/** Walkers added to the shift's target per unit of the mean pull around the taxi above 1, at most CROWD_MAX. */
+const CROWD_PER_PULL = 40;
+const CROWD_MAX = 150;
+/** At night the crowds thin to this share (the stall lines too), never to nobody. */
+const CROWD_NIGHT = 0.3;
+/** The crowd around the taxi is re-measured this often (s) from this many points of the ring. */
+const CROWD_EVERY = 0.5;
+const CROWD_SAMPLES = 24;
+/** On a road at full busyness, this many more stop to look, and cross mid-block (living streets too). */
+const BUSY_STANDER = 0.3;
+const BUSY_JAYWALK = 0.35;
+/** On a living street walkers keep within this much (m) inside its 0.7 m edge margin, clear of the lane down the middle. */
+const LIVING_EDGE = 1;
+
+// ---- lines at the Dick's windows and the Market's stalls ----
 /** People stand this far apart in a line, the first this far from the glass. */
 const QUEUE_SPACING = 0.8;
 const QUEUE_FIRST = 0.45;
-/** Slots per line (one bit each in a 32-bit mask). */
+/** Browsers along a stall row or a wall stand this far apart, give or take BROWSE_JITTER. */
+const BROWSE_SPACING = 1.3;
+const BROWSE_JITTER = 0.25;
+/** Slots per line (one bit each in a 32-bit mask); a longer stall row is cut into several. */
 const QUEUE_MAX = 16;
 /** Share of each line filled at noon; the rest fills in with the night (Dick's is open to 2 AM). */
 const QUEUE_DAY = 0.45;
+/** Share of a stall line filled by day; at night, CROWD_NIGHT of it. */
+const STALL_DAY = 0.85;
 /** Line spots filled per frame once the city is populated. */
 const QUEUE_PER_FRAME = 2;
 
@@ -299,8 +326,11 @@ const chance = (p: number) => Math.random() < p;
  * bike-lane offsets, turn corners onto connected roads, wait at crossings (now and then cross
  * mid-block), and comedically leap out of the taxi's way — they can't be hit and have no
  * colliders. Each leap is judged against where they would have gone had they not leapt: see
- * `encounters`. Near a Dick's, some of the pedestrians stand in line at its windows instead, the
- * line growing toward 2 AM. Four instanced draws (people, distant people, vehicles, blob
+ * `encounters`. Busy streets (their footfall: shops, food, markets, from the map's tables) draw
+ * more of the walkers, add a crowd around the taxi, and see more people stop and cross mid-block;
+ * thinner at night. Near a Dick's, some of the pedestrians stand in line at its windows, the line
+ * growing toward 2 AM; at the Market they queue and browse at the stalls by day. Four instanced
+ * draws (people, distant people, vehicles, blob
  * shadows); limbs, glances and rain gear are posed in the vertex shader, so the per-agent CPU
  * work is the simulation plus a few float writes. The walking graph and spawn grid are the
  * loaded districts' tables (src/tables.ts, built with the map): an agent keeps its road by
@@ -316,6 +346,11 @@ export class StreetLife {
   private readonly pools: Agent[][];
   private readonly live = [0, 0, 0, 0];
   private readonly target = [0, 0, 0, 0];
+  /** This frame's targets: the shift's, pedestrians plus the crowd and the lines around the taxi. */
+  private readonly want = [0, 0, 0, 0];
+  /** Walkers the busy streets around the taxi add, and when it is next measured (s). */
+  private crowd = 0;
+  private crowdClock = 0;
   private night = 0;
   private nextId = 1;
   private hasCar = false;
@@ -326,8 +361,12 @@ export class StreetLife {
   private readonly vehicles: InstanceSet;
   private readonly blobs: InstanceSet;
 
-  /** The window lines: head at the glass, unit direction back along the line, slot count. */
-  private readonly queues: { hx: number; hz: number; dx: number; dz: number; slots: number }[];
+  /**
+   * The lines people stand in: a Dick's window line (`late`: it grows toward 2 AM) or a stall
+   * row's queue or browsers (busiest by day). Head end, unit direction along the line, slots,
+   * their spacing, the way its people face, and the order its slots fill in.
+   */
+  private readonly queues: { hx: number; hz: number; dx: number; dz: number; slots: number; spacing: number; fx: number; fz: number; late: boolean; order: Uint8Array }[] = [];
   /** Per line, a bit per occupied slot. */
   private readonly queueTaken: Uint32Array;
 
@@ -338,11 +377,31 @@ export class StreetLife {
     gradient: THREE.Texture,
     /** Lines at order windows, [headX, headZ, tailX, tailZ] each (the map's Dick's sites). */
     queues: readonly number[][] = [],
+    /** Where people stand at the Market's stalls and walls (the map's hero records). */
+    crowds: readonly CrowdLine[] = [],
   ) {
-    this.queues = queues.map(([hx, hz, tx, tz]) => {
+    const inOrder = (n: number) => Uint8Array.from({ length: n }, (_, i) => i);
+    for (const [hx, hz, tx, tz] of queues) {
       const len = Math.hypot(tx - hx, tz - hz) || 1;
-      return { hx, hz, dx: (tx - hx) / len, dz: (tz - hz) / len, slots: Math.min(QUEUE_MAX, Math.floor((len - QUEUE_FIRST) / QUEUE_SPACING) + 1) };
-    });
+      const dx = (tx - hx) / len, dz = (tz - hz) / len;
+      const slots = Math.min(QUEUE_MAX, Math.floor((len - QUEUE_FIRST) / QUEUE_SPACING) + 1);
+      this.queues.push({ hx: hx + dx * QUEUE_FIRST, hz: hz + dz * QUEUE_FIRST, dx, dz, slots, spacing: QUEUE_SPACING, fx: -dx, fz: -dz, late: true, order: inOrder(slots) });
+    }
+    for (const { line: [ax, az, bx, bz], kind, face } of crowds) {
+      const len = Math.hypot(bx - ax, bz - az);
+      const dx = (bx - ax) / len, dz = (bz - az) / len;
+      const queue = kind === 'queue';
+      const spacing = queue ? QUEUE_SPACING : BROWSE_SPACING;
+      const total = Math.max(1, Math.floor(len / spacing));
+      // Cut into lines of QUEUE_MAX slots; a queue only ever has the one, from its head.
+      for (let from = 0; from < (queue ? 1 : total); from += QUEUE_MAX) {
+        const slots = Math.min(QUEUE_MAX, total - from);
+        // Browsers fill a row spread out (golden-ratio order of its evenly spaced places), a queue from its head.
+        const order = queue ? inOrder(slots) : inOrder(slots).sort((i, j) => ((i * 0.618034) % 1) - ((j * 0.618034) % 1));
+        const start = (from + 0.5) * spacing;
+        this.queues.push({ hx: ax + dx * start, hz: az + dz * start, dx, dz, slots, spacing, fx: queue ? -dx : face[0], fz: queue ? -dz : face[1], late: false, order });
+      }
+    }
     this.queueTaken = new Uint32Array(this.queues.length);
 
     this.pools = CAPACITY.map((cap) => Array.from({ length: cap }, () => new Agent()));
@@ -361,7 +420,7 @@ export class StreetLife {
 
   setMix(mix: StreetLifeMix) {
     const counts = [mix.pedestrians, mix.scooters, mix.cyclists, mix.robots];
-    for (let k = 0; k < 4; k++) this.target[k] = Math.max(0, Math.min(CAPACITY[k], Math.round(counts[k])));
+    for (let k = 0; k < 4; k++) this.want[k] = this.target[k] = Math.max(0, Math.min(CAPACITY[k], Math.round(counts[k])));
     this.night = THREE.MathUtils.clamp(mix.night, 0, 1);
   }
 
@@ -376,7 +435,14 @@ export class StreetLife {
     if (fresh) {
       this.live.fill(0);
       this.queueTaken.fill(0);
+      this.crowdClock = 0;
     }
+    this.crowdClock -= dt;
+    if (this.crowdClock <= 0) {
+      this.crowdClock = CROWD_EVERY;
+      this.measureCrowd(cp);
+    }
+    this.want[Kind.Ped] = Math.min(CAPACITY[Kind.Ped], this.target[Kind.Ped] + this.crowd + this.lineWant(cp));
 
     for (let k = 0; k < 4; k++) {
       const pool = this.pools[k];
@@ -385,10 +451,10 @@ export class StreetLife {
         const a = pool[i];
         if ((a.x - cp.x) ** 2 + (a.z - cp.z) ** 2 > DESPAWN_RADIUS * DESPAWN_RADIUS) this.despawn(k, i);
       }
-      if (this.live[k] > this.target[k]) this.despawn(k, this.farthest(k, cp));
+      if (this.live[k] > this.want[k]) this.despawn(k, this.farthest(k, cp));
       if (k === Kind.Ped) this.fillQueues(cp, fresh);
-      const budget = fresh ? this.target[k] : SPAWN_PER_FRAME;
-      for (let s = 0; s < budget && this.live[k] < this.target[k]; s++) {
+      const budget = fresh ? this.want[k] : SPAWN_PER_FRAME;
+      for (let s = 0; s < budget && this.live[k] < this.want[k]; s++) {
         if (!this.spawn(k as Kind, car, fresh ? INITIAL_MIN_RADIUS : SPAWN_MIN_RADIUS)) break;
       }
     }
@@ -430,6 +496,52 @@ export class StreetLife {
     return this.districts.tables[ref >>> 16]!.life.sidewalk[ref & 0xffff];
   }
 
+  /** 0..1: how busy a road is (its footfall, scripts/lib/footfall.ts), full at BUSY_FULL. */
+  private busy(road: number) {
+    const ref = this.districts.roadRef[road];
+    return Math.min(1, this.districts.tables[ref >>> 16]!.life.busy[ref & 0xffff] / BUSY_FULL);
+  }
+
+  /**
+   * The busy streets' crowd around the taxi: the mean pull of the walked roads under a few points
+   * of the ring, above a quiet street's 1, in extra walkers; thinner at night.
+   */
+  private measureCrowd(cp: THREE.Vector3) {
+    let sum = 0;
+    let n = 0;
+    for (let t = 0; t < CROWD_SAMPLES; t++) {
+      const angle = Math.random() * Math.PI * 2;
+      const r = Math.sqrt(Math.random()) * KEEP_RADIUS;
+      const px = cp.x + Math.sin(angle) * r;
+      const pz = cp.z + Math.cos(angle) * r;
+      const d = this.districts.at(px, pz);
+      const grid = d?.life.grid;
+      const c = grid ? grid.cell(Math.floor(px / LIFE_CELL), Math.floor(pz / LIFE_CELL)) : -1;
+      if (c < 0) continue;
+      const local = d!.point[grid!.items[grid!.start[c]]];
+      if (!(d!.life.mask[local] & (1 << Kind.Ped))) continue;
+      sum += Math.min(1, d!.life.busy[local] / BUSY_FULL);
+      n++;
+    }
+    const pull = n ? ((BUSY_PULL - 1) * sum) / n : 0;
+    this.crowd = Math.round(Math.min(CROWD_MAX, pull * CROWD_PER_PULL) * (1 - (1 - CROWD_NIGHT) * this.night));
+  }
+
+  /** Share of a line's places taken now: a Dick's line longer toward 2 AM, a stall line by day. */
+  private lineShare(late: boolean) {
+    return late ? QUEUE_DAY + (1 - QUEUE_DAY) * this.night : STALL_DAY * (1 - (1 - CROWD_NIGHT) * this.night);
+  }
+
+  /** People the lines near the taxi want now. */
+  private lineWant(cp: THREE.Vector3) {
+    let want = 0;
+    for (const line of this.queues) {
+      if ((line.hx - cp.x) ** 2 + (line.hz - cp.z) ** 2 > KEEP_RADIUS * KEEP_RADIUS) continue;
+      want += Math.round(line.slots * this.lineShare(line.late));
+    }
+    return want;
+  }
+
   /** Bit `1 << Kind` set when that kind may use the road (scripts/lib/tables.ts lifeTables). */
   private mask(road: number) {
     const ref = this.districts.roadRef[road];
@@ -468,27 +580,28 @@ export class StreetLife {
   }
 
   /**
-   * Keep the lines at the Dick's windows near the taxi stood up: longer the later it gets, at
-   * night in the late crowd's clothes. They count against the pedestrian target like anyone else.
+   * Keep the lines near the taxi stood up: the Dick's windows longer the later it gets, the
+   * Market's stalls fuller by day (queues from the counter, browsers spread along the row). By
+   * night their people wear the late crowd's clothes. They count toward the pedestrians (lineWant).
    */
   private fillQueues(cp: THREE.Vector3, fresh: boolean) {
     const pool = this.pools[Kind.Ped];
-    const share = QUEUE_DAY + (1 - QUEUE_DAY) * this.night;
     let budget = fresh ? Infinity : QUEUE_PER_FRAME;
     for (let q = 0; q < this.queues.length && budget > 0; q++) {
       const line = this.queues[q];
       if ((line.hx - cp.x) ** 2 + (line.hz - cp.z) ** 2 > KEEP_RADIUS * KEEP_RADIUS) continue;
-      const want = Math.round(line.slots * share);
-      for (let s = 0; s < want && budget > 0 && this.live[Kind.Ped] < this.target[Kind.Ped]; s++) {
+      const want = Math.round(line.slots * this.lineShare(line.late));
+      for (let s = 0; s < want && budget > 0 && this.live[Kind.Ped] < this.want[Kind.Ped]; s++) {
         if (this.queueTaken[q] & (1 << s)) continue;
         const a = pool[this.live[Kind.Ped]++];
-        const along = QUEUE_FIRST + s * QUEUE_SPACING;
+        const queue = line.fx === -line.dx && line.fz === -line.dz;
+        const along = line.order[s] * line.spacing + (queue ? 0 : (Math.random() - 0.5) * 2 * BROWSE_JITTER);
         const sway = (Math.random() - 0.5) * 0.3;
         a.kind = Kind.Ped;
         a.onWalk = true;
-        // Facing the window; the walking fields stay idle (step() skips people in line).
-        a.dx = -line.dx;
-        a.dz = -line.dz;
+        // Facing the window or the stalls; the walking fields stay idle (step() skips people in line).
+        a.dx = line.fx;
+        a.dz = line.fz;
         a.road = 0;
         a.lat = 0;
         a.side = 1;
@@ -498,7 +611,7 @@ export class StreetLife {
         a.queue = q;
         a.slot = s;
         this.queueTaken[q] |= 1 << s;
-        this.dressPed(a, Math.random() < this.night ? Look.Night : Math.random() < 0.55 ? Look.Tech : Look.Tourist);
+        this.dressPed(a, Math.random() < this.night ? Look.Night : Math.random() < (line.late ? 0.55 : 0.35) ? Look.Tech : Look.Tourist);
         budget--;
       }
     }
@@ -518,6 +631,10 @@ export class StreetLife {
     return best;
   }
 
+  /**
+   * One agent of `kind` on a usable road in the ring, mostly ahead. Pedestrians take the busiest of
+   * the tries, by chance weighted with each road's pull (1, up to BUSY_PULL at full busyness).
+   */
   private spawn(kind: Kind, car: CarState, minR: number): boolean {
     const cp = car.position;
     const moving = Math.hypot(car.velocity.x, car.velocity.z) > 2;
@@ -525,41 +642,54 @@ export class StreetLife {
     const fz = moving ? car.velocity.z : car.heading.z;
     const forward = Math.atan2(fx, fz);
     const bit = 1 << kind;
+    let d: DistrictTables | null = null;
+    let seg = -1;
+    let best = -1;
     for (let t = 0; t < SPAWN_TRIES; t++) {
       const angle = Math.random() < SPAWN_AHEAD_SHARE ? forward + (Math.random() - 0.5) * 2.4 : Math.random() * Math.PI * 2;
-      const r = minR + Math.sqrt(Math.random()) * (KEEP_RADIUS - minR);
+      // The first fill puts as many walkers per metre out near the taxi as further on: the spawn's surroundings are the first thing anyone sees.
+      const r = minR + (kind === Kind.Ped && minR === INITIAL_MIN_RADIUS ? Math.random() : Math.sqrt(Math.random())) * (KEEP_RADIUS - minR);
       const px = cp.x + Math.sin(angle) * r;
       const pz = cp.z + Math.cos(angle) * r;
-      const d = this.districts.at(px, pz);
-      const grid = d?.life.grid;
+      const there = this.districts.at(px, pz);
+      const grid = there?.life.grid;
       const c = grid ? grid.cell(Math.floor(px / LIFE_CELL), Math.floor(pz / LIFE_CELL)) : -1;
       if (c < 0) continue;
-      const seg = grid!.items[grid!.start[c] + Math.floor(Math.random() * (grid!.start[c + 1] - grid!.start[c]))];
-      const local = d!.point[seg];
-      if (!(d!.life.mask[local] & bit)) continue;
-      const road = d!.roadId[local];
-      const a = this.pools[kind][this.live[kind]];
-      a.kind = kind;
-      a.onWalk = kind === Kind.Ped || kind === Kind.Robot || (kind === Kind.Scooter && Math.random() < SCOOTER_SIDEWALK_SHARE && d!.life.sidewalk[local] > 0 && (d!.life.mask[local] & (1 << Kind.Ped)) !== 0);
-      const rider = !a.onWalk;
-      const dir = rider && d!.oneway[local] === 1 ? 1 : Math.random() < 0.5 ? 1 : -1;
-      const j = seg - d!.start[local];
-      this.setSegment(a, road, dir > 0 ? j : j + 1, dir);
-      a.s = Math.random() * a.len;
-      a.side = rider ? 1 : Math.random() < 0.5 ? 1 : -1;
-      if (!rider && this.closedSide(road, a.i0, dir, a.side)) a.side = -a.side;
-      a.edge = kind === Kind.Robot ? ROBOT_EDGE : Math.random();
-      a.lat = a.side * this.latMagnitude(a, road);
-      const x = a.ax + a.dx * a.s - a.dz * a.lat;
-      const z = a.az + a.dz * a.s + a.dx * a.lat;
-      const d2 = (x - cp.x) ** 2 + (z - cp.z) ** 2;
-      if (d2 < minR * minR * 0.8 || d2 > KEEP_RADIUS * KEEP_RADIUS) continue;
-      this.initAgent(a, kind, x, z);
-      this.live[kind]++;
-      if (kind === Kind.Ped) this.spawnGroup(a);
-      return true;
+      const item = grid!.items[grid!.start[c] + Math.floor(Math.random() * (grid!.start[c + 1] - grid!.start[c]))];
+      const local = there!.point[item];
+      if (!(there!.life.mask[local] & bit)) continue;
+      // Weighted reservoir: the largest u^(1/w) is a draw in proportion to w.
+      const key = kind === Kind.Ped ? Math.random() ** (1 / (1 + (BUSY_PULL - 1) * Math.min(1, there!.life.busy[local] / BUSY_FULL))) : 1;
+      if (key > best) {
+        best = key;
+        d = there;
+        seg = item;
+      }
+      if (kind !== Kind.Ped) break;
     }
-    return false;
+    if (seg < 0) return false;
+    const local = d!.point[seg];
+    const road = d!.roadId[local];
+    const a = this.pools[kind][this.live[kind]];
+    a.kind = kind;
+    a.onWalk = kind === Kind.Ped || kind === Kind.Robot || (kind === Kind.Scooter && Math.random() < SCOOTER_SIDEWALK_SHARE && d!.life.sidewalk[local] > 0 && (d!.life.mask[local] & (1 << Kind.Ped)) !== 0);
+    const rider = !a.onWalk;
+    const dir = rider && d!.oneway[local] === 1 ? 1 : Math.random() < 0.5 ? 1 : -1;
+    const j = seg - d!.start[local];
+    this.setSegment(a, road, dir > 0 ? j : j + 1, dir);
+    a.s = Math.random() * a.len;
+    a.side = rider ? 1 : Math.random() < 0.5 ? 1 : -1;
+    if (!rider && this.closedSide(road, a.i0, dir, a.side)) a.side = -a.side;
+    a.edge = kind === Kind.Robot ? ROBOT_EDGE : Math.random();
+    a.lat = a.side * this.latMagnitude(a, road);
+    const x = a.ax + a.dx * a.s - a.dz * a.lat;
+    const z = a.az + a.dz * a.s + a.dx * a.lat;
+    const d2 = (x - cp.x) ** 2 + (z - cp.z) ** 2;
+    if (d2 < minR * minR * 0.8 || d2 > KEEP_RADIUS * KEEP_RADIUS) return false;
+    this.initAgent(a, kind, x, z);
+    this.live[kind]++;
+    if (kind === Kind.Ped) this.spawnGroup(a);
+    return true;
   }
 
   /** The state every fresh agent starts from, standing at (x, z) along its heading (dx, dz). */
@@ -583,7 +713,8 @@ export class StreetLife {
     this.resetAgent(a, kind, x, z);
     this.dress(a, kind);
     this.planNext(a);
-    if (kind === Kind.Ped && Math.random() < STANDER_SHARE) {
+    // Standers: more of them where the street is busy (window shoppers, people at the stalls).
+    if (kind === Kind.Ped && Math.random() < STANDER_SHARE + BUSY_STANDER * this.busy(a.road)) {
       a.s = Math.max(0, a.switchAt - 0.05);
       a.wait = range([4, 15]);
     }
@@ -817,8 +948,10 @@ export class StreetLife {
     if (!a.onWalk) return Math.max(0.6, half - RIDE_EDGE);
     const sw = this.sidewalk(road);
     if (sw > 0) return half + WALK_EDGE_MIN + a.edge * Math.max(0, sw - WALK_EDGE_MIN - WALK_EDGE_PAD);
-    // Pedestrian streets and living streets: walk the edge of the shared space.
-    return Math.max(0.5, half - 0.7 - a.edge * Math.max(0, half - 1.5));
+    // Pedestrian streets: anywhere across the shared space. Living streets (cyclists ride them, so
+    // cars drive them too): the metre by each edge, out of the lane down the middle.
+    const spread = this.mask(road) & (1 << Kind.Cyclist) ? LIVING_EDGE : half - 1.5;
+    return Math.max(0.5, half - 0.7 - a.edge * Math.max(0, Math.min(spread, half - 1.5)));
   }
 
   /**
@@ -855,7 +988,7 @@ export class StreetLife {
         // Scooters on the sidewalk keep to the streets people walk.
         const bit = 1 << (a.onWalk && a.kind === Kind.Scooter ? Kind.Ped : a.kind);
         let total = 0;
-        // Weighted reservoir pick, favoring straight on.
+        // Weighted reservoir pick, favoring straight on, and for walkers the busier street.
         for (let k = endsFirst[nl]; k < endsFirst[nl + 1]; k++) {
           const r = ends[k] >> 1;
           const end = ends[k] & 1;
@@ -868,7 +1001,8 @@ export class StreetLife {
           const q = end === 0 ? o + 2 : last - 2;
           const ex = t.pts[q] - t.pts[j];
           const ez = t.pts[q + 1] - t.pts[j + 1];
-          const w = 1 + 1.5 * Math.max(0, (ex * a.dx + ez * a.dz) / (Math.hypot(ex, ez) || 1));
+          let w = 1 + 1.5 * Math.max(0, (ex * a.dx + ez * a.dz) / (Math.hypot(ex, ez) || 1));
+          if (a.kind === Kind.Ped) w *= 1 + (BUSY_PULL - 1) * Math.min(1, t.life.busy[r] / BUSY_FULL);
           total += w;
           if (this.rand(a) * total < w) {
             chosen = t.roadId[r];
@@ -983,7 +1117,9 @@ export class StreetLife {
       this.planNext(a);
       a.jay = false;
       const room = a.switchAt - a.s - 2 * JAYWALK_END;
-      a.jayAt = a.kind === Kind.Ped && !a.crossing && this.sidewalk(a.road) > 0 && !this.closedSide(a.road, a.i0, a.dir, -a.side) && room > 0 && this.rand(a) < JAYWALK_CHANCE
+      // Mid-block crossings: now and then off a sidewalk, often on a busy street (a living street's shared space too).
+      const jay = a.kind === Kind.Ped ? (this.sidewalk(a.road) > 0 ? JAYWALK_CHANCE : 0) + BUSY_JAYWALK * this.busy(a.road) : 0;
+      a.jayAt = jay > 0 && !a.crossing && !this.closedSide(a.road, a.i0, a.dir, -a.side) && room > 0 && this.rand(a) < jay
         ? a.s + JAYWALK_END + this.rand(a) * room : -1;
       if (wait) {
         a.wait = WAIT_TIME[0] + this.rand(a) * (WAIT_TIME[1] - WAIT_TIME[0]);

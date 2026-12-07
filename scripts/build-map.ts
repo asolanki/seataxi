@@ -45,6 +45,7 @@ import { loadFacades, splitOutlines } from './lib/facades.ts';
 import { buildLandmarks, LANDMARK_BUILDING_NAMES, northSites, PARK_LANDMARK_WAYS, RESERVOIR_WAY, type ParkLandmarks, type PikeCorner, type PoolRing } from './lib/landmarks.ts';
 import { trollReady } from './lib/troll.ts';
 import { dicksAprons, dicksLotMarks, dicksSites } from './lib/dicks.ts';
+import { footfallPoints } from './lib/footfall.ts';
 import { buildRoutes, poiSigns } from './lib/routes.ts';
 import { buildParks } from './lib/parks.ts';
 import { Prop } from './lib/parktypes.ts';
@@ -1358,7 +1359,9 @@ async function main() {
 
   // ---------- districts: the street network and the route graph, cut into 2 km cells ----------
   const streets = region ? mergeStreets(exportStreets(roads), region.streets) : exportStreets(roads);
-  const districts = await writeDistricts(new URL('districts/', OUT_DIR), core, routes.graph, routes.places, { streets, signals, terrain: { cols: COLS, rows: ROWS, cell: CELL, x0: X0, z0: Z0 } });
+  const footfall = footfallPoints(osm);
+  console.log(`footfall: ${footfall.length} places that draw people`);
+  const districts = await writeDistricts(new URL('districts/', OUT_DIR), core, routes.graph, routes.places, { streets, signals, footfall, terrain: { cols: COLS, rows: ROWS, cell: CELL, x0: X0, z0: Z0 } });
   console.log(districts.summary);
   const districtList = districts.meta.list;
 
@@ -1541,6 +1544,8 @@ async function main() {
     monorail: landmarks.monorail,
     // Each Dick's place's lots (a drop-off in one pays a Deluxe) and the lines at its windows.
     dicks: dicksSites(),
+    // Where people stand at the hero records' stalls and walls.
+    crowds: hero.crowds,
     // The deferred highway region's geometry layers and collision mesh; its props follow in region.json.
     region: region ? { layers: regionLayers, collision: regionCollisionTable } : null,
     // Building heights, roofs and colours (buildings.bin): USGS 3DEP lidar and USDA NAIP are public

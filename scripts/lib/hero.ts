@@ -8,10 +8,13 @@
  *
  * Kits: `statue` (shape `pig`), `stalls` (a row of tables outside a wall run, goods `produce`,
  * `flowers` or `fish`), `globes` (glowing globe lights along a wall run at given heights), `mural`
- * (a painted wall along a line facing a point, palette and style `gum` or `bands`).
+ * (a painted wall along a line facing a point, palette and style `gum` or `bands`). A stall row or
+ * mural may name a `crowd`: the people who stand there (src/streetlife.ts), a queue at the counter
+ * or browsers along the row, `out` metres off the wall.
  */
 import { readdirSync, readFileSync } from 'node:fs';
 import * as THREE from 'three';
+import type { CrowdLine } from '../../src/map.ts';
 import { StreetProp } from '../../src/streetprops.ts';
 import type { FeatureLog } from './fidelity.ts';
 import { box } from './landmarks.ts';
@@ -42,6 +45,8 @@ export interface HeroItem {
   y1?: number;
   palette?: string[];
   style?: 'gum' | 'bands';
+  /** stalls, mural: who stands there, `out` metres off the wall: one behind another at a counter, or side by side along the row. */
+  crowd?: { kind: CrowdLine['kind']; out: number };
   src: string[];
   notes?: string;
 }
@@ -84,6 +89,8 @@ export interface HeroBuild {
   historic: [number, number][][];
   /** src/streetprops.ts tuples: the stalls and the globe strings. */
   props: number[];
+  /** The lines people stand in at the stalls and walls (src/streetlife.ts). */
+  crowds: CrowdLine[];
 }
 
 /** Draw every zone's items into `mesh` (the landmarks layer) and `props` (instanced kits: the many small repeated things). */
@@ -92,6 +99,13 @@ export function buildHero(zones: HeroZone[], ctx: { osm: OsmData; byId: Map<numb
   const names: string[] = [];
   const historic: [number, number][][] = [];
   const props: number[] = [];
+  const crowds: CrowdLine[] = [];
+  /** A crowd line along a→b, `out` metres toward (ox, oz), its people facing back toward the wall. */
+  const crowd = (item: HeroItem, ax: number, az: number, bx: number, bz: number, ox: number, oz: number) => {
+    if (!item.crowd || Math.hypot(bx - ax, bz - az) < 1.5) return;
+    const o = item.crowd.out;
+    crowds.push({ line: [ax + ox * o, az + oz * o, bx + ox * o, bz + oz * o], kind: item.crowd.kind, face: [-ox, -oz] });
+  };
   const point = (p: Point): [number, number] => {
     if (Array.isArray(p)) return project(p[1], p[0]);
     const q = osm.nodes.get(Number(p.replace(/^n/, '')));
@@ -173,6 +187,7 @@ export function buildHero(zones: HeroZone[], ctx: { osm: OsmData; byId: Map<numb
         const list = stations(item, item.spacing ?? 2.1, 0.75);
         for (const s of list) props.push(StreetProp.Stall, s.x, ground(s.x, s.z), s.z, s.yaw, first + Math.floor(next() * variants));
         features.add('hero', `${item.id} (${list.length} stalls)`, list[0]?.x ?? 0, list[0]?.z ?? 0);
+        for (const e of run(item)) crowd(item, e.ax, e.az, e.bx, e.bz, e.ox, e.oz);
       } else if (item.kit === 'globes') {
         const list = stations(item, item.spacing ?? 3.2, 0.02);
         for (const s of list) {
@@ -192,6 +207,7 @@ export function buildHero(zones: HeroZone[], ctx: { osm: OsmData; byId: Map<numb
             if (len < 0.3) continue;
             let ox = (bz - az) / len, oz = -(bx - ax) / len;
             if (ox * (fx - (ax + bx) / 2) + oz * (fz - (az + bz) / 2) < 0) [ox, oz] = [-ox, -oz];
+            crowd(item, ax, az, bx, bz, ox, oz);
             const yaw = Math.atan2(ox, oz);
             const cell = item.style === 'gum' ? 0.45 : 1.2;
             const nu = Math.max(1, Math.round(len / cell)), nv = Math.max(1, Math.round((y1 - y0) / cell));
@@ -220,5 +236,5 @@ export function buildHero(zones: HeroZone[], ctx: { osm: OsmData; byId: Map<numb
       names.push(`${zone.zone}: ${item.id}`);
     }
   }
-  return { names, historic, props };
+  return { names, historic, props, crowds };
 }
