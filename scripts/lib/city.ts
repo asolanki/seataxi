@@ -2554,12 +2554,24 @@ function bridgeOverhead(roads: Road[]) {
   };
 }
 
+/** A tree's crown as src/scenery.ts draws it (scripts/lib/scenery.ts bakeScenery's scales on the kit's bounds), from the foot: horizontal radius, bottom and top. */
+function canopyOf(conifer: boolean, s: number, w = 1, v = 1): { r: number; base: number; top: number } {
+  if (conifer) {
+    // Fir: cones from 1.2 m up, (7 + 7s) v tall over the kit's 2.4 m, radius 1.9 s w over its 1 m.
+    const sy = ((7 + 7 * s) * v) / 2.4;
+    return { r: 1.9 * s * w, base: 1.2 - 0.025 * sy, top: 1.2 + 2.35 * sy };
+  }
+  // Broadleaf: lumps (0.9 wide, -0.07..1.37 high) scaled 3.6 s from a trunk 2.2 s v tall, less 0.4.
+  const crown = 3.6 * s, trunk = 2.2 * s * v - 0.4;
+  return { r: 0.9 * crown * w, base: trunk - 0.07 * crown * 0.95 * v, top: trunk + 1.37 * crown * 0.95 * v };
+}
+
 /**
  * Probe for trees under the built deck mesh itself (viaducts, lids, portals, spans: the shipped
  * `decks` layer scripts/check/world-props.ts tests canopies against), which the centreline probe
  * misses where a deck is wider than its OSM way or is no OSM bridge at all (a surveyed street tree
- * under I-5's viaducts). Returns whether a deck surface over the trunk, or over the crown's inner
- * half, comes down below `y + top + DECK_DEPTH`.
+ * under I-5's viaducts). Returns whether a deck surface over the trunk, or one over the crown's
+ * inner part above its bottom, comes down below the crown's top plus the deck's structure.
  */
 function deckMeshOverhead(decks: MeshData) {
   const { pos, idx } = decks;
@@ -2598,15 +2610,13 @@ function deckMeshOverhead(decks: MeshData) {
     }
     return best;
   };
-  return (x: number, z: number, y: number, top: number, reach: number): boolean => {
-    const ceiling = y + top + DECK_DEPTH;
+  /** Crown samples (fractions of its radius): the trunk, world-props.ts's core cross, and a ring further out. */
+  const SAMPLES = [[0.35, 0], [-0.35, 0], [0, 0.35], [0, -0.35], ...[0, 1, 2, 3, 4, 5, 6, 7].map((k) => [Math.cos((k * Math.PI) / 4) * 0.7, Math.sin((k * Math.PI) / 4) * 0.7])];
+  return (x: number, z: number, y: number, canopy: { r: number; base: number; top: number }): boolean => {
+    const ceiling = y + canopy.top + DECK_DEPTH;
     if (lowest(x, z, y + 0.5) < ceiling) return true;
-    const r = reach * 0.6;
-    for (let k = 0; k < 8; k++) {
-      const a = (k * Math.PI) / 4;
-      if (lowest(x + Math.cos(a) * r, z + Math.sin(a) * r, y + DECK_HEADROOM) < ceiling) return true;
-    }
-    return false;
+    const floor = y + Math.max(canopy.base + 0.5, DECK_HEADROOM);
+    return SAMPLES.some(([dx, dz]) => lowest(x + dx * canopy.r, z + dz * canopy.r, floor) < ceiling);
   };
 }
 
@@ -2654,7 +2664,12 @@ export function placeTrees(
   };
   const overBridge = bridgeOverhead(roads);
   const overDeck = deckMeshOverhead(decks);
-  const underDeck = (x: number, z: number, y: number, top: number, reach: number) => overBridge(x, z, y, top, reach) || overDeck(x, z, y, top, reach);
+  /** Either probe: a tree's crown (scale s, width and height factors w, v) at (x, y, z) reaching a deck. */
+  const underDeck = (x: number, z: number, y: number, conifer: boolean, s: number, w = 1, v = 1) => {
+    const top = (conifer ? 8.2 + 7 * s : 6.9 * s - 0.4) * v;
+    const reach = (conifer ? 1.9 : 3.3) * s * w + 0.5;
+    return overBridge(x, z, y, top, reach) || overDeck(x, z, y, canopyOf(conifer, s, w, v));
+  };
   /** `style`: a colour class, or per-kind class lists to draw from. `surveyed`: an OSM tree or row. */
   const push = (
     x: number, z: number, seed: number, coniferBias: number, grate?: number, size = 1, out: Tree[] = trees,
@@ -2665,11 +2680,7 @@ export function placeTrees(
     const y = sampleGrid(terrain, x, z);
     const s = (0.75 + hash01(seed + 3) * 0.6) * size;
     const t = h < coniferBias ? 1 : 0;
-    // Mirrors the canopy src/map.ts draws. Fir: cones from y + 1.2 up ~(7 + 7s), radius 1.9s.
-    // Broadleaf: lumps (1.37 high, 0.9 wide) scaled 3.6s from a trunk 2.2s tall, less 0.4.
-    const top = t === 1 ? 8.2 + 7 * s : 6.9 * s - 0.4;
-    const reach = (t === 1 ? 1.9 * s : 3.3 * s) + 0.5;
-    if (underDeck(x, z, y, top, reach)) return;
+    if (underDeck(x, z, y, t === 1, s)) return;
     const list = typeof style === 'number' ? null : t === 1 ? style.needle : style.leaf;
     const c = typeof style === 'number' ? style : list?.length ? list[Math.floor(hash01(seed + 11) * list.length)] : 0;
     out.push({ x, y, z, s, t, r: hash01(seed + 7) * Math.PI * 2, g: grate, ...(c ? { c } : {}) });
@@ -2703,9 +2714,7 @@ export function placeTrees(
   for (const t of surveyed ?? []) {
     if (blocked(t.x, t.z, true, 2)) continue;
     const y = sampleGrid(terrain, t.x, t.z);
-    const top = (t.conifer ? 8.2 + 7 * t.s : 6.9 * t.s - 0.4) * t.v;
-    const reach = (t.conifer ? 1.9 : 3.3) * t.s * t.w + 0.5;
-    if (underDeck(t.x, t.z, y, top, reach)) continue;
+    if (underDeck(t.x, t.z, y, t.conifer, t.s, t.w, t.v)) continue;
     real.push({ x: t.x, y, z: t.z, s: t.s, t: t.conifer ? 1 : 0, r: hash01(t.seed + 7) * Math.PI * 2, g: t.grate, ...(t.style ? { c: t.style } : {}), w: t.w, v: t.v });
     realCells.add(realKey(t.x, t.z));
     markMapped(t.x, t.z);
