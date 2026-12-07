@@ -211,10 +211,11 @@ export function deriveLook(input: LookInput, signText: string, attempt = 0): Loo
     return entries[0][0];
   };
   const between = (a: number, b: number) => a + (b - a) * rand();
-  const sourced = { src: DERIVED_SOURCE, date: '' };
   const r = input.record;
   const category = categoryOf(input.kind);
   const brand = BRANDS.find((b) => b.re.test(input.name));
+  // A chain's sign is read from its branding; every other derived sign from nothing but its category.
+  const sourced: { src: string; date: string; basis?: 'brand' } = brand ? { src: DERIVED_SOURCE, date: '', basis: 'brand' } : { src: DERIVED_SOURCE, date: '' };
   // The wall behind wall-mounted lettering: the record's ground-floor paint or facade, else a mid tone.
   const wall = r?.storefront?.surround ?? r?.upper?.colour;
   const wallDark = wall ? luminance(wall) < 0.25 : rand() < 0.5;

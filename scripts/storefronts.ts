@@ -47,7 +47,7 @@ const byKey = new Map(businesses.map((b) => [b.key, b]));
 const lookMap = looksOf(frontages, looks.records);
 /** What a shown sign was read from: the street photo, the business's branding, or derived (signlook.ts). */
 const basisOf = (zone: Zone, l: Look, s: SignRecord) => {
-  if (l.derived) return 'derived';
+  if (l.derived) return s.basis === 'brand' ? 'brand' : 'derived';
   if (s.basis) return s.basis;
   const src = zone.sources[s.src];
   return s.art?.length || src?.mapillary || src?.image || /mapillary|wikimedia/.test(src?.url ?? '') ? 'photo' : 'brand';
