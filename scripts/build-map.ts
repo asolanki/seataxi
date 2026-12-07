@@ -70,7 +70,7 @@ import type { SignData, StreetNetwork } from './lib/streets.ts';
 import type { Tree } from './lib/city.ts';
 import { BinWriter, container, MAP_BUILD, packBits, packDeltas, restamped, stamped, type Section } from './lib/binpack.ts';
 import { packLakes } from './lib/districts.ts';
-import { packOverview, writeDistricts } from './lib/mapindex.ts';
+import { type Crop, packOverview, writeDistricts } from './lib/mapindex.ts';
 import { cellOf, cellSpawn, CORE_TILES, inCoreTile, JOINED_HEIGHT_RANGE, METRO_X0, METRO_Z0, OPEN_EDGES, OWNER, owns, squareAt } from './lib/lattice.ts';
 import { STAMP_BYTES } from '../src/binview.ts';
 import { DISTRICT_SIZE, RESIDENT_RADIUS, STREAM_TILE } from '../src/streamconfig.ts';
@@ -1386,7 +1386,22 @@ async function main() {
     };
     console.log(`areas: ${cellPieces.map((p) => p.id).join(' ')} joined with the core on a ${joined.cols}x${joined.rows} grid from ${gx0},${gz0}`);
   }
-  const { coarseBytes } = packOverview(core, { coarse: overview.coarse.values, ground: overview.ground.values, shore: overview.shore.values });
+  // A joined map's first drive carries the overview over the core's grid alone (each raster's
+  // cells within one of its cells of that rect); the squares' share, and the cliques of districts
+  // off the core (writeDistricts below), ride in areas.bin, which the page fetches after the first
+  // frame: the first drive stays the core's however many squares join.
+  const later = cellPieces.length ? new BinWriter() : null;
+  const cropOf = (raster: { cols: number; rows: number }, cell: number): Crop => {
+    const c0 = Math.max(0, Math.ceil((X0 - cell - overview.grid.x0) / cell));
+    const r0 = Math.max(0, Math.ceil((Z0 - cell - overview.grid.z0) / cell));
+    const c1 = Math.min(raster.cols - 1, Math.floor((X1 + cell - overview.grid.x0) / cell));
+    const r1 = Math.min(raster.rows - 1, Math.floor((Z1 + cell - overview.grid.z0) / cell));
+    return [c0, r0, c1 - c0 + 1, r1 - r0 + 1];
+  };
+  const crops = later ? { coarse: cropOf(overview.coarse, COARSE_CELL), ground: cropOf(overview.ground, GROUND_CELL), shore: cropOf(overview.shore, SHORE_CELL) } : null;
+  const { coarseBytes } = packOverview(core, { coarse: overview.coarse.values, ground: overview.ground.values, shore: overview.shore.values }, later && crops
+    ? { later, crops, cols: { coarse: overview.coarse.cols, ground: overview.ground.cols, shore: overview.shore.cols } }
+    : undefined);
   // Building footprints ride in each stream tile (the encampments); the maps draw the vector chunks.
   // ---------- deferred far field: own file, fetched after the first frame ----------
   // Both deferred files are draw units of meshopt-encoded streams (scripts/lib/meshpack.ts).
@@ -1522,7 +1537,7 @@ async function main() {
     );
   }
   const grids = [coreOverview.grid, ...cellPieces.map((p) => ({ cols: (p.owner.x1 - p.owner.x0) / CELL + 1, rows: (p.owner.z1 - p.owner.z0) / CELL + 1, cell: CELL, x0: p.owner.x0, z0: p.owner.z0 }))];
-  const districts = await writeDistricts(new URL('districts/', OUT_DIR), core, graph, places, { streets, signals: mapSignals, grids });
+  const districts = await writeDistricts(new URL('districts/', OUT_DIR), core, graph, places, { streets, signals: mapSignals, grids }, later ? { later, core: { x0: X0, z0: Z0, x1: X1, z1: Z1 } } : undefined);
   console.log(districts.summary);
   const districtList = districts.meta.list;
   // A lattice square's build also writes what the join needs to redo the split and the overview
@@ -1702,6 +1717,7 @@ async function main() {
   // packed into map.bin as integers.
   const lakeRings = packLakes(cellPieces.length ? joinLakes([allLakes, ...cellPieces.map((p) => p.join.lakes)]) : allLakes, core);
   const coreBytes = stamped(core.buffer());
+  const laterBytes = later ? stamped(later.buffer()) : null;
   const farBytes = stamped(farBin.buffer());
   const regionBytes = stamped(regionBin.buffer());
   // The region's sparse props and collider boxes ride with region.bin, fetched after the first frame.
@@ -1758,6 +1774,12 @@ async function main() {
     shore: { base: SHORE_BASE, step: SHORE_STEP },
     shoreGrid: { cols: overview.shore.cols, rows: overview.shore.rows, cell: SHORE_CELL, x0: overview.grid.x0, z0: overview.grid.z0 },
     bytes: coreBytes.length,
+    // A joined map's areas.bin, fetched after the first frame: each overview raster whole, its
+    // crop over the core zeroed (map.bin's rasters are those crops), and the cliques of the
+    // districts off the core (route.deferred).
+    ...(laterBytes && crops && {
+      areas: { bytes: laterBytes.length, crops, buffers: Object.fromEntries(Object.entries(later!.sections).filter(([name]) => !name.includes('.'))) },
+    }),
     // Lake planes' rings (decoded into `lakes` by the page); every lake plane is flat.
     lakeRings,
     lakeLevel: LAKE_LEVEL,
@@ -1812,6 +1834,7 @@ async function main() {
 
   const json = Buffer.from(JSON.stringify(meta));
   const coreGz = gzipSync(coreBytes, { level: 9 });
+  const laterGz = laterBytes ? gzipSync(laterBytes, { level: 9 }) : null;
   const jsonGz = gzipSync(json, { level: 9 });
   const farGz = gzipSync(farBytes, { level: 9 });
   const regionGz = gzipSync(regionBytes, { level: 9 });
@@ -1821,6 +1844,13 @@ async function main() {
   await writeFile(new URL('map.bin.gz', OUT_DIR), coreGz);
   await writeFile(new URL('map.json', OUT_DIR), json);
   await writeFile(new URL('map.json.gz', OUT_DIR), jsonGz);
+  if (laterBytes && laterGz) {
+    await writeFile(new URL('areas.bin', OUT_DIR), laterBytes);
+    await writeFile(new URL('areas.bin.gz', OUT_DIR), laterGz);
+  } else {
+    await rm(new URL('areas.bin', OUT_DIR), { force: true });
+    await rm(new URL('areas.bin.gz', OUT_DIR), { force: true });
+  }
   if (farLayers.length) {
     await writeFile(new URL('far.bin', OUT_DIR), farBytes);
     await writeFile(new URL('far.bin.gz', OUT_DIR), farGz);
@@ -1912,6 +1942,13 @@ async function main() {
     const bytes = coreBytes.subarray(section.offset, section.offset + section.length * width);
     console.log(`bytes: map.bin ${name} | ${kb(bytes.length)} | ${kb(gzLength(bytes))} | area`);
   }
+  if (later && laterBytes) {
+    for (const [name, section] of Object.entries(later.sections)) {
+      const width = section.type === 'Uint16Array' || section.type === 'Int16Array' ? 2 : section.type === 'Uint8Array' ? 1 : 4;
+      const bytes = laterBytes.subarray(section.offset, section.offset + section.length * width);
+      console.log(`bytes: areas.bin ${name} | ${kb(bytes.length)} | ${kb(gzLength(bytes))} | area`);
+    }
+  }
   const areaKm2 = ((COLS - 1) * (ROWS - 1) * CELL * CELL) / 1e6;
   const METRO_KM2 = 793.3;
   const scaling = coreGz.length + gzLength(Buffer.from(JSON.stringify(proportionalJson)));
@@ -1936,7 +1973,7 @@ async function main() {
     `districts: ${districtList.length} at ${DISTRICT_SIZE} m, ${mb(districts.gzTotal)} MB gzip total (max ${kb(Math.max(...districtList.map((d) => d.bytes)))} KB), ` +
       `${districts.roads} road entries for ${streets.roads.length} roads; resident ${residentDistricts.map((d) => d.id).join(' ')} ${mb(residentDistrictBytes)} MB gzip`,
   );
-  console.log(`deferred: far.bin ${mb(farGz.length)} MB gzip, region.bin ${mb(regionGz.length)} MB gzip (fetched after the near ring)`);
+  console.log(`deferred: far.bin ${mb(farGz.length)} MB gzip, region.bin ${mb(regionGz.length)} MB gzip (fetched after the near ring)${laterGz ? `; areas.bin ${mb(laterGz.length)} MB gzip (the squares' overview and cliques, fetched after the first frame)` : ''}`);
   // Neither the vector map nor the sign atlases load at boot: their chunks follow the views and the tiles.
   const vectorGz = vectorChunks.reduce((n, c) => n + c.gzip.length, 0);
   console.log(`streamed, not at boot: vector chunks ${mb(vectorGz)} MB gzip (${(vectorGz / 1e3 / areaKm2).toFixed(2)} KB/km² of today's grid), sign atlases ${mb(signGz)} MB gzip`);

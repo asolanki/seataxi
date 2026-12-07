@@ -171,8 +171,8 @@ values[`meshes over ${INDEX16} vertices`] = over16;
 notes[`meshes over ${INDEX16} vertices`] = 'tile layers and far/region units drawn with 32-bit indices';
 
 // ---- the benchmark spots, per tier
-// The streamed router with every district attached routes exactly as the whole graph does.
-const router = new Router(decodeBackbone(map.meta, map.file('map.bin')));
+// The streamed router with every district attached (and a joined map's deferred cliques) routes exactly as the whole graph does.
+const router = new Router(decodeBackbone(map.meta, map.file('map.bin'), map.meta.route.deferred ? map.file('areas.bin') : undefined));
 map.districts().forEach((d) => router.attach(d.route));
 const places = map.meta.places as Place[];
 const node = (name: string) => places.find((p) => p.name === name)!.node;

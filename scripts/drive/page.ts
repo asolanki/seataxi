@@ -79,7 +79,7 @@ interface Game {
   };
   physics: RAPIER.World;
   router: FlatRouter | DistrictRouter;
-  world: { streamStats(): StreamStats; readyAt(x: number, z: number): boolean; districts?: Districts };
+  world: { streamStats(): StreamStats; readyAt(x: number, z: number): boolean; districts?: Districts; complete?: Promise<void> };
   stunts: { onCrash?: (impact: number, ...rest: never[]) => void };
   traffic: { setMix(mix: object): void };
   streetLife: { setMix(mix: object): void };
@@ -312,6 +312,8 @@ function legs(view: GraphView, { wps, straight = [] }: RouteSpec) {
 
 async function plan(spec: RouteSpec): Promise<Planned | { err: string }> {
   const game = g!;
+  // A joined map's squares' cliques (areas.bin) arrive after the first frame; routes need them.
+  await game.world.complete;
   const router = game.router;
   let ids: number[];
   let view: GraphView;
