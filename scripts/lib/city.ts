@@ -986,9 +986,9 @@ export interface StreetProbe {
  * A stretch of street centerline under a footprint, padded by one sample each side so it crosses the walls.
  * `walk`: its sidewalk width each side. `cover`: the road is a freeway, or tagged covered or as a
  * tunnel (building passages too), so the building over it is that road's tunnel (portal faces, a
- * lit soffit: see tunnelShell).
+ * lit soffit: see tunnelShell); `freeway`: a motorway or trunk, which runs in a cut.
  */
-export interface StreetRun { pts: { x: number; z: number; h: number }[]; half: number; walk: number; way: number; cover: boolean }
+export interface StreetRun { pts: { x: number; z: number; h: number }[]; half: number; walk: number; way: number; cover: boolean; freeway: boolean }
 
 /** Street centerline samples, bucketed so footprints can ask "does a street run under me?". */
 export class StreetPoints {
@@ -1027,8 +1027,9 @@ export class StreetPoints {
     const runs: StreetRun[] = [];
     for (const [road, idx] of hits) {
       const { tags } = road.way;
+      const freeway = /^(motorway|trunk)(_link)?$/.test(tags.highway ?? '');
       // A freeway, or a road tagged covered or as a tunnel: the building over it is its tunnel.
-      const cover = /^(motorway|trunk)(_link)?$/.test(tags.highway ?? '') || (!!tags.tunnel && tags.tunnel !== 'no') || (!!tags.covered && tags.covered !== 'no');
+      const cover = freeway || (!!tags.tunnel && tags.tunnel !== 'no') || (!!tags.covered && tags.covered !== 'no');
       idx.sort((a, b) => a - b);
       let start = 0;
       for (let k = 1; k <= idx.length; k++) {
@@ -1037,7 +1038,7 @@ export class StreetPoints {
         const hi = Math.min(road.pts.length - 1, idx[k - 1] + 1);
         const pts = [];
         for (let i = lo; i <= hi; i++) pts.push({ x: road.pts[i][0], z: road.pts[i][1], h: road.heights[i] });
-        runs.push({ pts, half: road.width / 2, walk: road.sidewalk, way: road.way.id, cover });
+        runs.push({ pts, half: road.width / 2, walk: road.sidewalk, way: road.way.id, cover, freeway });
         start = k;
       }
     }
@@ -1607,8 +1608,8 @@ function offRun(x: number, z: number, run: StreetRun): { d: number; h: number } 
 /**
  * The tunnel a covered road runs through under a building (I-5 under the Convention Center): a
  * concrete soffit over its roadway and sidewalks at the passage lintel (road + PASSAGE_CLEARANCE)
- * with rows of lights, and, on a road without sidewalks, walls at its edges from below the road up
- * to the building's passage ceiling, so no cut bank or daylight shows from the lanes. Clipped to the footprint. A wall is left out where it
+ * with rows of lights, and, on a freeway, walls at its edges from below the road up to the
+ * building's passage ceiling, so no cut bank or daylight shows from the lanes. Clipped to the footprint. A wall is left out where it
  * would stand on another roadway (lanes merging, carriageways side by side), and the whole shell
  * where another road under the building passes within the clearance. Visual only, like the
  * region's bores (highways.ts addTunnel).
@@ -1632,10 +1633,10 @@ function tunnelShell(mesh: MeshData, s: Solid, covers: StreetRun[], outer: Ring,
   const lampKind = facadeW(Facade.Neon, 0);
   const others = s.passage!;
   for (const run of covers) {
-    // The soffit spans its sidewalks too. Only a road without them (a freeway, a ramp) gets walls:
-    // it runs in a cut whose banks they hide, where a street with sidewalks runs on the building's floor.
+    // The soffit spans its sidewalks too. Only a freeway gets walls: it runs in a cut whose banks
+    // they hide, where a street or an alley through a building runs on the building's floor.
     const half = run.half + Math.max(PASSAGE_MARGIN, run.walk + 0.5);
-    const walled = run.walk === 0;
+    const walled = run.freeway;
     const stations: Station[] = [];
     for (let i = 1; i < run.pts.length; i++) {
       const a = run.pts[i - 1];
@@ -1700,7 +1701,7 @@ function tunnelShell(mesh: MeshData, s: Solid, covers: StreetRun[], outer: Ring,
           const [ax, az] = [a.x + nax * half * side, a.z + naz * half * side];
           const [bx, bz] = [b.x + nbx * half * side, b.z + nbz * half * side];
           const [wx, wz] = [(ax + bx) / 2, (az + bz) / 2];
-          if (streets.clearance(wx, wz, run.way) < 0.5 || covers.some((o) => o !== run && offRun(wx, wz, o).d < PASSAGE_MARGIN)) continue;
+          if (streets.clearance(wx, wz, run.way) < 0.5 || others.some((o) => o.way !== run.way && offRun(wx, wz, o).d < Math.max(PASSAGE_MARGIN, o.walk + 1))) continue;
           // Down past the road and the ground at its foot, so no cut bank shows under it.
           const fa = Math.min(a.h, sampleGrid(terrain, ax, az)) - TUNNEL_WALL_SINK;
           const fb = Math.min(b.h, sampleGrid(terrain, bx, bz)) - TUNNEL_WALL_SINK;
