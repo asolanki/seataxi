@@ -167,14 +167,25 @@ const normInf = (a: Float64Array) => {
   return m;
 };
 
-/** Bend coefficients at station i (1 ≤ i ≤ n−2): h''(s_i) ≈ a·h[i−1] + b·h[i] + c·h[i+1]. */
-function bendAt(s: Float64Array, i: number): [number, number, number] {
-  const d1 = Math.max(1e-3, s[i] - s[i - 1]);
-  const d2 = Math.max(1e-3, s[i + 1] - s[i]);
+/**
+ * Bend coefficients at station i (1 ≤ i ≤ n−2): h''(s_i) ≈ a·h[i−1] + b·h[i] + c·h[i+1], with
+ * station spacings taken as at least `spacing` (m).
+ */
+function bendAt(s: Float64Array, i: number, spacing = 1e-3): [number, number, number] {
+  const d1 = Math.max(spacing, s[i] - s[i - 1]);
+  const d2 = Math.max(spacing, s[i + 1] - s[i]);
   const a = 2 / (d1 * (d1 + d2));
   const c = 2 / (d2 * (d1 + d2));
   return [a, -a - c, c];
 }
+
+/**
+ * The bending cost reads stations closer than this (m) as this far apart. OSM puts nodes a few
+ * centimetres apart; their curvature terms (∝ spacing⁻³) would otherwise be the objective's
+ * largest by orders of magnitude, and with the objective scaled to its largest term, a profile
+ * held only weakly to its target (a covered freeway) would sit wherever the barrier left it.
+ */
+const BEND_SPACING = 2;
 
 export function solveHeights(problem: Problem, options: SolveOptions = {}): Solution {
   const { profiles, joins, relations } = problem;
@@ -236,7 +247,7 @@ export function solveHeights(problem: Problem, options: SolveOptions = {}): Solu
     }
     if (p.stiff > 0) {
       for (let i = 1; i < m - 1; i++) {
-        const coef = bendAt(p.s, i);
+        const coef = bendAt(p.s, i, BEND_SPACING);
         const ds = (p.s[i + 1] - p.s[i - 1]) / 2;
         const ids = [v(k, i - 1), v(k, i), v(k, i + 1)];
         for (let a = 0; a < 3; a++) for (let b = 0; b < 3; b++) P.add(ids[a], ids[b], 2 * p.stiff * ds * coef[a] * coef[b]);

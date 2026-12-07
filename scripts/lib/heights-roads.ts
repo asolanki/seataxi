@@ -437,7 +437,15 @@ export function solveRoadHeights<R extends NetRoad>(roads: R[], input: NetworkIn
 
   const solution = solveHeights({ profiles, joins, relations }, { log: process.env.ROAD_SOLVER_LOG ? console.log : undefined });
   if (process.env.ROAD_SOLVER_DEBUG) {
+    // ROAD_SOLVER_DEBUG=<way ids>: each such road's target, bounds and solved heights (every 16th
+    // station), and every relation it takes part in.
     const ids = new Set(process.env.ROAD_SOLVER_DEBUG.split(',').map(Number));
+    const every16 = (a: ArrayLike<number> | undefined) => (a ? Array.from(a).filter((_, i) => i % 16 === 0).map((v) => v.toFixed(1)).join(' ') : '-');
+    roads.forEach((r, p) => {
+      if (!ids.has(r.way.id)) return;
+      const pr = profiles[p];
+      console.log(`DEBUG ${r.way.id} weight ${pr.weight[0]} target ${every16(pr.target)} upper ${every16(pr.upper)} lower ${every16(pr.lower)} solved ${every16(solution.heights[p])}`);
+    });
     for (const rel of relations) {
       if (!rel.terms.some((t) => ids.has(roads[t.ref.p].way.id))) continue;
       console.log(`DEBUG ${rel.weight !== undefined ? `soft ${rel.weight.toFixed(1)}` : `hard [${rel.lo}, ${rel.hi}]`} ${rel.terms.map((t) => { const r = roads[t.ref.p]; const [x, z] = r.pts[t.ref.i]; return `${t.c > 0 ? '+' : '-'}${r.name || r.way.tags.highway} ${r.way.id}${r.bridge ? 'B' : ''}L${levels[t.ref.p]}@${Math.round(x)},${Math.round(z)}=${heightAt(solution.heights, t.ref).toFixed(2)}`; }).join(' ')}`);

@@ -1214,14 +1214,15 @@ const COVER_SPAN_CUT = 1;
 
 /**
  * Streets over a covered freeway are decks. OSM tags I-5 under the Convention Center and Freeway
- * Park as tunnel=yes, layer -1, and the streets above as plain ground ways. sinkCoveredFreeway
- * cuts the freeway's ribbon down to the grade of its open ends, so a street carved into it would
- * meet the freeway at freeway level. Each stretch of a street whose ribbon lies over ground that
- * cut removed (`cut`, m per terrain cell), plus a margin, is split off as a bridge run; the deck
- * solve then carries it over the trench at street level. Run after sinkCoveredFreeway, before
+ * Park as tunnel=yes, layer -1, and the streets above as plain ground ways. Each stretch of a
+ * street whose ribbon lies over a covered freeway's, plus a margin, is split off as a bridge run.
+ * With `cut` (sinkCoveredFreeway's, m per terrain cell) only stretches over ground that cut removed
+ * are: over a real tunnel nothing is removed and the street stays a street, and the deck solve
+ * carries the rest over the trench at street level. Without it (the road-height solver) every
+ * stretch is, and the solve keeps each deck's clearance over the freeway under it. Run before
  * groundBridges and carving. Returns the spans made.
  */
-export function spanCovers(roads: Road[], cut: Float32Array): number {
+export function spanCovers(roads: Road[], cut?: Float32Array): number {
   const covers = roads.filter((r) => isTunnel(r.way.tags) && isDrivableCover(r.way.tags));
   if (!covers.length) return 0;
   const box = (pts: [number, number][], pad: number) => {
@@ -1298,8 +1299,9 @@ export function spanCovers(roads: Road[], cut: Float32Array): number {
       pts.push(at(s1));
       return pts;
     };
-    // Only stretches over ground the sink removed are decks.
+    // With the sink's cut, only stretches over ground it removed are decks.
     const runs = mergeGaps(merged).filter(([s0, s1]) => {
+      if (!cut) return true;
       for (let s = s0; s <= s1; s += 1) {
         const [x, z] = at(s);
         const [x2, z2] = at(Math.min(s1, s + 0.5));

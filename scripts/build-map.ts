@@ -887,13 +887,19 @@ async function main() {
   console.log(`roadbeds: ${beds.roads} roads moved off their OSM line carry their DEM roadbed, ${beds.cells} cells resampled`);
   const lids = raiseLids(terrain, tubes, roads);
   console.log(`tunnels: ${lids.tubes.length} tubes (${lids.tubes.filter((t) => t.lid).length} lidded), ${lids.cells} lid cells, raised up to ${lids.maxRaise.toFixed(1)} m, ${lids.portals.length} mouths`);
-  const sunk = sinkCoveredFreeway(roads, terrain);
-  console.log(`covered freeway: ${sunk.chains} chains profiled from their open ends, ${sunk.cells} cells cut, up to ${sunk.maxCut.toFixed(1)} m @ ${sunk.at}`);
-  const coverSpans = spanCovers(roads, sunk.cut);
+  // ROAD_SOLVER=1: every road's heights from one network solve (scripts/lib/heights-roads.ts),
+  // which also sets the covered freeway's grade and keeps every street span over it clear.
+  const solver = process.env.ROAD_SOLVER === '1';
+  let coverSpans: number;
+  if (solver) coverSpans = spanCovers(roads);
+  else {
+    const sunk = sinkCoveredFreeway(roads, terrain);
+    console.log(`covered freeway: ${sunk.chains} chains profiled from their open ends, ${sunk.cells} cells cut, up to ${sunk.maxCut.toFixed(1)} m @ ${sunk.at}`);
+    coverSpans = spanCovers(roads, sunk.cut);
+  }
   const grounded = groundBridges(roads, terrain);
   const rough = roadRoughness(roads, terrain);
-  // ROAD_SOLVER=1: every road's heights from one network solve (scripts/lib/heights-roads.ts).
-  const streetField = carveRoads(terrain, roads, lids.locked, lids.tubes, process.env.ROAD_SOLVER === '1' ? solvedStreets : undefined);
+  const streetField = carveRoads(terrain, roads, lids.locked, lids.tubes, solver ? solvedStreets : undefined);
   console.log(`street surface roughness: natural ${rough} → carved ${roadRoughness(roads, terrain)}`);
   console.log(`roads: ${roads.length} ways (${roads.filter((r) => r.bridge).length} bridges, ${grounded} OSM bridges on the ground, ${coverSpans} street spans over covered freeway), ${parks.length} parks`);
 
