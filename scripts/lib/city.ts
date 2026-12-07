@@ -2497,60 +2497,64 @@ const CANOPY_STYLE = (name: string): CanopyStyle => {
   return { step: 7, conifer: 0.48, scale: 1, leaf: [1, 3, 4, 0], needle: [0, 0, 1, 2] };
 };
 
-/** Bucket size (m) for the bridge-deck probe. */
-const DECK_BUCKET = 32;
+/** Bucket size (m) for the deck probe. */
+const DECK_BUCKET = 8;
 /** A deck's structure below its road surface (slab and girders, m): a canopy must stay under this. */
 const DECK_DEPTH = 2.5;
-/** And this much air (m) between them: the centreline's height misses a deck's crossfall and a parallel deck beside it. */
-const CROWN_AIR = 1.5;
-
-/** Freeway classes no crown may overhang at its own level: their jersey walls and fill-raised ramps stand at the roadway's edge. */
-const CROWN_FREE = /^(motorway|motorway_link)$/;
+/** Off the trunk, a surface lower than this over the foot is a barrier, curb or wall top beside the tree, not a deck over it. */
+const DECK_HEADROOM = 2.5;
 
 /**
- * Probe for trees under bridge decks. The street index skips bridges, so without this a tree on the
- * bank under a low approach (the Aurora Bridge over the Fremont Troll) grows up through the deck.
- * Freeways and their ramps count at grade too: a fir by a ramp raised on fill or walled off would
- * reach over the wall into the lanes. Returns whether a deck (or freeway) passes within `reach` of
- * its edge over (x, z), below `y + top`.
+ * Probe for trees under decks: the built deck mesh itself (bridges, viaducts, lids, portals; the
+ * shipped `decks` layer that scripts/check/world-props.ts tests canopies against), so a tree on the
+ * bank under a low approach (the Aurora Bridge over the Fremont Troll) or a surveyed street tree
+ * under I-5 does not grow up through it. Returns whether a deck surface over the trunk, or over the
+ * crown's inner half, comes down below `y + top + DECK_DEPTH`.
  */
-function deckOverhead(roads: Road[]) {
-  type Seg = { ax: number; az: number; bx: number; bz: number; ha: number; hb: number; half: number };
-  const cells = new Map<number, Seg[]>();
-  const key = (c: number, r: number) => c * 65536 + r;
-  const PAD = 7;
-  for (const road of roads) {
-    if (!(road.bridge || CROWN_FREE.test(road.way.tags.highway ?? '')) || road.heights.length !== road.pts.length) continue;
-    const half = road.width / 2;
-    for (let i = 1; i < road.pts.length; i++) {
-      const [ax, az] = road.pts[i - 1];
-      const [bx, bz] = road.pts[i];
-      const seg = { ax, az, bx, bz, ha: road.heights[i - 1], hb: road.heights[i], half };
-      const pad = half + PAD;
-      const c0 = Math.floor((Math.min(ax, bx) - pad) / DECK_BUCKET);
-      const c1 = Math.floor((Math.max(ax, bx) + pad) / DECK_BUCKET);
-      const r0 = Math.floor((Math.min(az, bz) - pad) / DECK_BUCKET);
-      const r1 = Math.floor((Math.max(az, bz) + pad) / DECK_BUCKET);
-      for (let c = c0; c <= c1; c++) {
-        for (let r = r0; r <= r1; r++) {
-          const list = cells.get(key(c, r));
-          if (list) list.push(seg);
-          else cells.set(key(c, r), [seg]);
-        }
+function deckOverhead(decks: MeshData) {
+  const { pos, idx } = decks;
+  const cells = new Map<number, number[]>();
+  const key = (c: number, r: number) => (c + 32768) * 65536 + r + 32768;
+  for (let i = 0; i < idx.length; i += 3) {
+    const a = idx[i] * 3, b = idx[i + 1] * 3, c = idx[i + 2] * 3;
+    const ux = pos[b] - pos[a], uy = pos[b + 1] - pos[a + 1], uz = pos[b + 2] - pos[a + 2];
+    const vx = pos[c] - pos[a], vy = pos[c + 1] - pos[a + 1], vz = pos[c + 2] - pos[a + 2];
+    const ny = uz * vx - ux * vz;
+    // Walls and barrier faces cover no ground.
+    if (Math.abs(ny) < 0.15 * Math.hypot(uy * vz - uz * vy, ny, ux * vy - uy * vx)) continue;
+    const c0 = Math.floor(Math.min(pos[a], pos[b], pos[c]) / DECK_BUCKET), c1 = Math.floor(Math.max(pos[a], pos[b], pos[c]) / DECK_BUCKET);
+    const r0 = Math.floor(Math.min(pos[a + 2], pos[b + 2], pos[c + 2]) / DECK_BUCKET), r1 = Math.floor(Math.max(pos[a + 2], pos[b + 2], pos[c + 2]) / DECK_BUCKET);
+    for (let cc = c0; cc <= c1; cc++) {
+      for (let r = r0; r <= r1; r++) {
+        const list = cells.get(key(cc, r));
+        if (list) list.push(i);
+        else cells.set(key(cc, r), [i]);
       }
     }
   }
+  /** The lowest deck surface over (x, z) above `floor`, or Infinity. */
+  const lowest = (x: number, z: number, floor: number): number => {
+    let best = Infinity;
+    for (const i of cells.get(key(Math.floor(x / DECK_BUCKET), Math.floor(z / DECK_BUCKET))) ?? []) {
+      const a = idx[i] * 3, b = idx[i + 1] * 3, c = idx[i + 2] * 3;
+      const d = (pos[b + 2] - pos[c + 2]) * (pos[a] - pos[c]) + (pos[c] - pos[b]) * (pos[a + 2] - pos[c + 2]);
+      if (d === 0) continue;
+      const wa = ((pos[b + 2] - pos[c + 2]) * (x - pos[c]) + (pos[c] - pos[b]) * (z - pos[c + 2])) / d;
+      const wb = ((pos[c + 2] - pos[a + 2]) * (x - pos[c]) + (pos[a] - pos[c]) * (z - pos[c + 2])) / d;
+      const wc = 1 - wa - wb;
+      if (wa < 0 || wb < 0 || wc < 0) continue;
+      const h = wa * pos[a + 1] + wb * pos[b + 1] + wc * pos[c + 1];
+      if (h > floor && h < best) best = h;
+    }
+    return best;
+  };
   return (x: number, z: number, y: number, top: number, reach: number): boolean => {
-    const list = cells.get(key(Math.floor(x / DECK_BUCKET), Math.floor(z / DECK_BUCKET)));
-    if (!list) return false;
-    for (const s of list) {
-      const dx = s.bx - s.ax;
-      const dz = s.bz - s.az;
-      const l2 = dx * dx + dz * dz || 1;
-      const t = Math.min(1, Math.max(0, ((x - s.ax) * dx + (z - s.az) * dz) / l2));
-      if (Math.hypot(x - (s.ax + dx * t), z - (s.az + dz * t)) > s.half + Math.min(reach, PAD)) continue;
-      const deck = s.ha + (s.hb - s.ha) * t;
-      if (deck > y - 1 && deck - DECK_DEPTH - CROWN_AIR < y + top) return true;
+    const ceiling = y + top + DECK_DEPTH;
+    if (lowest(x, z, y + 0.5) < ceiling) return true;
+    const r = reach * 0.6;
+    for (let k = 0; k < 8; k++) {
+      const a = (k * Math.PI) / 4;
+      if (lowest(x + Math.cos(a) * r, z + Math.sin(a) * r, y + DECK_HEADROOM) < ceiling) return true;
     }
     return false;
   };
@@ -2567,6 +2571,8 @@ export function placeTrees(
   osm: OsmData,
   byId: Map<number, OsmWay>,
   roads: Road[],
+  /** The built deck mesh: no canopy grows up through a bridge, viaduct or lid. */
+  decks: MeshData,
   ground: Uint8Array,
   occupied: Uint8Array,
   streets: StreetProbe,
@@ -2596,7 +2602,7 @@ export function placeTrees(
     if (!surveyed && parkBlocked[r * COLS + c] === 1) return true;
     return occupied[r * COLS + c] === 1 || streets.clearance(x, z, -1) < 0.8;
   };
-  const underDeck = deckOverhead(roads);
+  const underDeck = deckOverhead(decks);
   /** `style`: a colour class, or per-kind class lists to draw from. `surveyed`: an OSM tree or row. */
   const push = (
     x: number, z: number, seed: number, coniferBias: number, grate?: number, size = 1, out: Tree[] = trees,

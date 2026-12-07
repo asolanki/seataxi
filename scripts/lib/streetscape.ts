@@ -104,6 +104,57 @@ class Curbs {
   }
 }
 
+/** How far inside a roadway's edge (m) an item may stand before it counts as in the lane (scripts/check/world-props.ts LANE_LIMITS less a margin). */
+const LANE_DEPTH = 0.3;
+/** An item at a roadway's level: its foot within this of the road surface (world-props.ts LEVEL). */
+const ROAD_LEVEL = 1.5;
+
+/**
+ * Every roadway, decks included, with its surface height: Curbs pushes items off the ground-level
+ * streets, but a data point on a bridge, an overpass or a span over a covered freeway lands on the
+ * ground under it, which can be another road's lanes (I-5 under the James St overpass) or just
+ * under a low deck (the NE 45th St viaduct). Such an item is dropped, never stood in a lane.
+ */
+class Roadways {
+  private readonly cells = new Map<string, number[]>();
+  private readonly segs: { road: Road; i: number }[] = [];
+
+  constructor(roads: Road[], private readonly terrain: Float32Array) {
+    for (const road of roads) {
+      const pad = road.width / 2;
+      for (let i = 1; i < road.pts.length; i++) {
+        const [ax, az] = road.pts[i - 1];
+        const [bx, bz] = road.pts[i];
+        const id = this.segs.push({ road, i }) - 1;
+        for (let cz = Math.floor((Math.min(az, bz) - pad) / 16); cz <= Math.floor((Math.max(az, bz) + pad) / 16); cz++) {
+          for (let cx = Math.floor((Math.min(ax, bx) - pad) / 16); cx <= Math.floor((Math.max(ax, bx) + pad) / 16); cx++) {
+            const list = this.cells.get(`${cx},${cz}`);
+            if (list) list.push(id);
+            else this.cells.set(`${cx},${cz}`, [id]);
+          }
+        }
+      }
+    }
+  }
+
+  /** Whether (x, y, z) stands more than LANE_DEPTH inside some roadway at that roadway's level. */
+  inLane(x: number, y: number, z: number): boolean {
+    for (const id of this.cells.get(`${Math.floor(x / 16)},${Math.floor(z / 16)}`) ?? []) {
+      const { road, i } = this.segs[id];
+      const [ax, az] = road.pts[i - 1];
+      const [bx, bz] = road.pts[i];
+      const vx = bx - ax, vz = bz - az;
+      const t = THREE.MathUtils.clamp(((x - ax) * vx + (z - az) * vz) / (vx * vx + vz * vz || 1), 0, 1);
+      if (road.width / 2 - Math.hypot(x - ax - vx * t, z - az - vz * t) <= LANE_DEPTH) continue;
+      const h = road.heights.length === road.pts.length
+        ? road.heights[i - 1] + (road.heights[i] - road.heights[i - 1]) * t
+        : sampleGrid(this.terrain, x, z);
+      if (Math.abs(h - y) <= ROAD_LEVEL) return true;
+    }
+    return false;
+  }
+}
+
 export interface StreetscapeInput {
   data: StreetData;
   osm: OsmData;
@@ -126,6 +177,7 @@ export interface StreetscapeInput {
 export function buildStreetscape(input: StreetscapeInput): Streetscape {
   const { data, osm, roads, index, terrain, footprints, features } = input;
   const curbs = new Curbs(roads);
+  const roadways = new Roadways(roads, terrain);
   const log: string[] = [];
   const inBuilding = (x: number, z: number) => {
     const c = Math.round((x - X0) / CELL), r = Math.round((z - Z0) / CELL);
@@ -135,7 +187,7 @@ export function buildStreetscape(input: StreetscapeInput): Streetscape {
    * Where a curbside item stands: the data point, or pushed back to `setback` behind the nearest
    * curb when the data puts it closer (our street widths are modelled, the inventory surveyed);
    * `face` is the yaw that points the kit's front (+z) at the street. Null when no spot clears
-   * every roadway and building.
+   * every roadway (decks included) and building.
    */
   const spot = (x: number, z: number, setback: number) => {
     const n = curbs.nearest(x, z);
@@ -153,11 +205,14 @@ export function buildStreetscape(input: StreetscapeInput): Streetscape {
     const after = curbs.nearest(px, pz);
     const clear = Math.min(setback, 0.4) - 0.05;
     if ((after && after.d < clear) || index.clearance(px, pz, -1) < clear || inBuilding(px, pz)) return null;
-    return { x: px, z: pz, y: sampleGrid(terrain, px, pz), face, along, deep: !n || n.d > DEEP };
+    const y = sampleGrid(terrain, px, pz);
+    if (roadways.inLane(px, y, pz)) return null;
+    return { x: px, z: pz, y, face, along, deep: !n || n.d > DEEP };
   };
   const props: number[] = [];
   const counts = new Map<string, number>();
   const put = (cat: string, kind: StreetProp, x: number, z: number, y: number, r: number, variant: number, label: string) => {
+    if (roadways.inLane(x, y, z)) return;
     props.push(kind, x, y, z, r, variant);
     features.add(cat, label, x, z);
     counts.set(cat, (counts.get(cat) ?? 0) + 1);

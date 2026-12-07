@@ -1154,7 +1154,7 @@ async function main() {
     ? buildStreetscape({ data: street, osm, byId, roads, index: streetIndex, terrain, footprints: footprintCells, parkProps: parkPass.props, marks, features, historic: hero.historic })
     : null;
   for (const line of scape?.log ?? []) console.log(`streetscape: ${line}`);
-  const trees = placeTrees(osm, byId, roads, ground, occupied, streetIndex, terrain, land, parkPass.blocked, scape?.trees ?? null);
+  const trees = placeTrees(osm, byId, roads, decks, ground, occupied, streetIndex, terrain, land, parkPass.blocked, scape?.trees ?? null);
   // Park trees were placed before the region existed; none may stand on its I-90.
   trees.push(...(i90 ? parkPass.trees.filter((t) => !i90.ribbon[Math.round((t.z - Z0) / CELL) * COLS + Math.round((t.x - X0) / CELL)]) : parkPass.trees));
   const { signs, signals, lamps, hydrants, bins } = placeFurniture(roads, osm.nodes, osm.nodeTags, terrain, streetIndex, freeways, !!scape);
