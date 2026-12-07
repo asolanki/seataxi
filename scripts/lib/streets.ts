@@ -5395,11 +5395,16 @@ class DeckCover {
     return set;
   }
 
-  /** True when the point (x, z) at height h lies on another deck's ribbon within OVERLAP_OPEN_LEVEL of it. */
+  /**
+   * True when the point (x, z) at height h lies on another deck's ribbon within OVERLAP_OPEN_LEVEL
+   * of it. A way of the same name is the same deck split at a joint, except two street spans over a
+   * covered freeway: those are a street's carriageways side by side on its lid (Montlake Blvd over
+   * SR 520), whose parapets stood in each other's lanes.
+   */
   covers(x: number, z: number, h: number, self: Road): boolean {
     const same = this.continuations(self);
     for (const { road, i } of this.cells.get((Math.floor(x / 16) + 4096) * 8192 + Math.floor(z / 16) + 4096) ?? []) {
-      if (road === self || road.way.id === self.way.id || same.has(road) || (self.name !== '' && road.name === self.name)) continue;
+      if (road === self || road.way.id === self.way.id || same.has(road) || (self.name !== '' && road.name === self.name && !(self.overCover && road.overCover))) continue;
       const [ax, az] = road.pts[i - 1];
       const [bx, bz] = road.pts[i];
       const vx = bx - ax;
@@ -5429,7 +5434,7 @@ class DeckCover {
     const same = this.continuations(self);
     const out: { road: Road; diff: number; rise: number }[] = [];
     for (const { road, i } of this.cells.get((Math.floor(x / 16) + 4096) * 8192 + Math.floor(z / 16) + 4096) ?? []) {
-      if (road === self || road.way.id === self.way.id || same.has(road) || (self.name !== '' && road.name === self.name)) continue;
+      if (road === self || road.way.id === self.way.id || same.has(road) || (self.name !== '' && road.name === self.name && !(self.overCover && road.overCover))) continue;
       const [ax, az] = road.pts[i - 1];
       const [bx, bz] = road.pts[i];
       const vx = bx - ax;
