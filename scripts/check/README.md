@@ -8,6 +8,12 @@ baseline site of the same kind and the same or a worse severity within 8 m for r
 world), or on a kind/severity count above the baseline's, so one fix cannot hide one new defect. A
 PR that changes a check itself rewrites that check's baseline with `--write-baseline` and says why.
 
+Fixes don't edit baselines: on main CI runs the gate with `--ratchet`, and when a run passes and
+differs from its baseline (lower counts, or sites re-measured) a bot commit (`[skip ci]`) writes
+the run's baseline to main, so counts only go down and PRs don't conflict over these files. Kinds a
+run didn't measure (the lidar check without `data/cache/buildings.bin`) keep their baseline lines.
+The budgets baseline is not ratcheted: its numbers move both ways within their 5%.
+
 - `pnpm roads:check`: the road-surface audit. See the header of `roads.ts`.
 - `pnpm world:check`: buildings, props and people, places and water (below).
 - `pnpm budgets:check`: download, mesh and per-spot draw budgets (below).
@@ -29,7 +35,7 @@ Ave's gap and its 5-storey guess, #51's 65 m lettering, signals on their OSM jun
 through the Aurora approach, #52's sidewalks on I-5's shoulder, and a few synthetic cases) and
 reports which each check catches. A whole-map run takes about two minutes.
 
-Lowering a count after a fix: edit its line in `world.baseline.json`, or rerun with `--write-baseline`.
+Lowering a count after a fix: nothing to do; main's CI ratchets the baseline after the merge.
 
 ## budgets:check
 

@@ -25,9 +25,14 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    outputs:
+      ratchet: ${{ steps.ratchet.outputs.changed }}
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+      # On main the gated checks rewrite a baseline the run came in under (scripts/check/baseline.ts);
+      # the ratchet job below commits it.
+      RATCHET: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && '--ratchet' || '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -75,11 +80,11 @@ jobs:
       # Road surfaces: every lane driven over the map's colliders for steps, launches, dips, things
       # in the lane and holes (scripts/check/roads.ts). Fails on a finding site
       # scripts/check/roads.baseline.json does not hold, or a kind/severity count above it, printing
-      # what is new; lower its counts when defects are fixed.
-      - run: pnpm roads:check --top 10 --baseline scripts/check/roads.baseline.json
+      # what is new. On main, --ratchet lowers the baseline to the run (job `ratchet`).
+      - run: pnpm roads:check --top 10 --baseline scripts/check/roads.baseline.json $RATCHET
       # Buildings, props, places and water (scripts/check/world.ts) and the download/draw budgets
       # (scripts/check/budgets.ts), each gated by its committed baseline (scripts/check/README.md).
-      - run: pnpm world:check --top 10 --baseline scripts/check/world.baseline.json
+      - run: pnpm world:check --top 10 --baseline scripts/check/world.baseline.json $RATCHET
       - run: pnpm budgets:check --baseline scripts/check/budgets.baseline.json
       - name: Build the site
         run: pnpm exec vite build
@@ -107,3 +112,62 @@ jobs:
       - name: Deploy to production
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         run: pnpm exec tsx scripts/release.ts
+
+      - name: Hand the ratcheted baselines to the ratchet job
+        id: ratchet
+        if: env.RATCHET != ''
+        run: |
+          if git diff --quiet -- 'scripts/check/*.baseline.json'; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            git diff --stat -- 'scripts/check/*.baseline.json'
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.ratchet.outputs.changed == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: baselines
+          path: scripts/check/*.baseline.json
+          retention-days: 7
+
+  # main: commit the baselines its run came in under (lower counts, or sites re-measured), so the
+  # counts only go down and no PR edits a baseline to lower it. Its own job, so only it holds a token
+  # that can push; GITHUB_TOKEN's pushes start no workflow run, and [skip ci] says so too.
+  ratchet:
+    needs: build
+    if: needs.build.outputs.ratchet == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/download-artifact@v4
+        with:
+          name: baselines
+          path: scripts/check
+      - name: Commit the ratcheted baselines to main
+        env:
+          SHA: ${{ github.sha }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add 'scripts/check/*.baseline.json'
+          if git diff --cached --quiet; then echo "main already holds these baselines"; exit 0; fi
+          git diff --cached --stat
+          git commit -q -m "Checks: ratchet the baselines to main's run [skip ci]" \
+            -m "The gated checks on ${SHA::7} came in under their baselines (scripts/check/baseline.ts --ratchet):" \
+            -m "$(git diff --cached -U0 -- 'scripts/check/*.baseline.json' | grep -E '^[-+] +"[a-z-]+": \{' || echo 'Sites re-measured; counts unchanged.')"
+          for try in 1 2 3; do
+            git fetch -q origin "+refs/heads/main:refs/remotes/origin/main" "$SHA"
+            # A main that has changed a baseline since this run wins: its own run ratchets from there.
+            if ! git diff --quiet "$SHA" origin/main -- 'scripts/check/*.baseline.json'; then
+              echo "main changed the baselines after ${SHA::7}; leaving them"
+              exit 0
+            fi
+            git rebase -q origin/main && git push -q origin HEAD:main && exit 0
+            sleep 5
+          done
+          exit 1

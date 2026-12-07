@@ -5,10 +5,11 @@
 // holes in the surface. Needs a built map (map.json, tables.bin, region.bin, tiles/, plain or .gz).
 //
 //   pnpm roads:check [--map public/map] [--json out.json] [--near x,z,r] [--top 25]
-//                    [--baseline scripts/check/roads.baseline.json] [--write-baseline] [--trace x,z,r]
+//                    [--baseline scripts/check/roads.baseline.json] [--write-baseline | --ratchet] [--trace x,z,r]
 //
 // With --baseline it exits 1 on a finding site the baseline does not hold, or a kind/severity count
-// above the baseline's, printing what is new (scripts/check/baseline.ts). --write-baseline rewrites it.
+// above the baseline's, printing what is new (scripts/check/baseline.ts). --write-baseline rewrites it;
+// --ratchet (main's CI) rewrites it when the gate passes and this whole-map run differs.
 // --trace prints the sampled surface heights of every track within r m of (x, z). A negative x needs
 // the = form: --near=-1009,-4419,30. Whole-map runs split the roads over --workers threads (default:
 // up to 4); the result does not depend on the count.
@@ -949,6 +950,7 @@ const parsed = parseArgs({
     top: { type: 'string', default: '25' },
     baseline: { type: 'string' },
     'write-baseline': { type: 'boolean', default: false },
+    ratchet: { type: 'boolean', default: false },
     trace: { type: 'string' },
     workers: { type: 'string' },
   },
@@ -963,6 +965,7 @@ if (!isMainThread) {
   const started = performance.now();
   const near = args.near?.split(',').map(Number);
   const trace = args.trace?.split(',').map(Number);
+  if (args.ratchet && near) throw new Error('roads:check: --ratchet needs a whole-map run, not --near');
   // A whole-map run splits the roads over worker threads, each with its own copy of the world.
   const parts = near || trace ? 1 : Number(args.workers ?? Math.min(4, availableParallelism()));
   const scans = parts === 1
@@ -1038,7 +1041,7 @@ if (!isMainThread) {
   if (args.baseline || args['write-baseline']) {
     process.exitCode = gate({
       path: args.baseline ?? 'scripts/check/roads.baseline.json',
-      write: args['write-baseline'],
+      mode: args['write-baseline'] ? 'write' : args.ratchet ? 'ratchet' : 'check',
       kinds: KINDS,
       findings,
       // A site's reported point is its worst finding, so a change that leaves a defect as it was
