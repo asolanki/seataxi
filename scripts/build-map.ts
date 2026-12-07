@@ -55,7 +55,7 @@ import { buildRegion, REG_X0, REG_X1, REG_Z0, REG_Z1, type RegionBuild } from '.
 import { buildVectorChunks, type VectorField, type VectorMapInput } from './lib/mapvector.ts';
 import { buildSignAtlas, type SignAtlas } from './lib/signatlas.ts';
 import { buildGlyphAtlas } from './lib/glyphatlas.ts';
-import { drawStorefronts, loadZones, lookCredit, matchOverrides, packRuns, pageArt, wallColoursOf, type ArtPage, type LetterRun } from './lib/storefrontkit.ts';
+import { drawStorefronts, loadZones, lookCredit, matchOverrides, packRuns, pageArt, wallColoursOf, type ArtPage, type LetterRun, type PlacedSign } from './lib/storefrontkit.ts';
 import { builtUp, collectBusinesses, frontageHosts, matchFrontages, namedStreets, packNamedStreets } from './lib/storefronts.ts';
 import { placeSitters } from './lib/sitters.ts';
 import { buildStadiums, onStadiumSite, type StadiumBuild } from './lib/stadiums.ts';
@@ -1575,6 +1575,13 @@ async function main() {
   const namedBytes = packNamedStreets(shopStreets);
   await writeFile(new URL('named-streets.bin', OUT_DIR), namedBytes);
   await writeFile(new URL('named-streets.bin.gz', OUT_DIR), gzipSync(namedBytes, { level: 9 }));
+  // Every recorded storefront sign as drawn, or why it was not, for world:check's signs section; the game never loads it.
+  const unplaced = fronts.unmatched.flatMap(({ business: b, reason }) => (looks.records[b.key]?.signs ?? []).map((s, i): PlacedSign => ({
+    key: b.key, name: b.name, sign: i, kind: s.kind, text: s.lines?.map((l) => l.text).join(' / ') || 'art', x: b.x, z: b.z, nx: 0, nz: 0, why: `on no frontage: ${reason}`,
+  })));
+  const placedBytes = new TextEncoder().encode(JSON.stringify([...kit.placed, ...unplaced], (_, v) => (typeof v === 'number' ? Math.round(v * 1000) / 1000 : v)));
+  await writeFile(new URL('storefront-signs.json', OUT_DIR), placedBytes);
+  await writeFile(new URL('storefront-signs.json.gz', OUT_DIR), gzipSync(placedBytes, { level: 9 }));
   features.write(`${new Date().toISOString().slice(0, 16)}Z`);
 
   const mb = (n: number) => (n / 1e6).toFixed(2);
