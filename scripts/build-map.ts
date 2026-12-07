@@ -1204,6 +1204,12 @@ async function main() {
     const len = road.pts.reduce((s, p, i) => (i ? s + Math.hypot(p[0] - road.pts[i - 1][0], p[1] - road.pts[i - 1][1]) : 0), 0);
     features.add('roadSurface', SURFACES[surfaceOf(road.way.tags)], mid[0], mid[1], len);
   }
+  // The fidelity report (scripts/fidelity.ts) only needs what was drawn: stop before packing the map.
+  if (process.env.MAP_FEATURES_ONLY) {
+    features.write(`${new Date().toISOString().slice(0, 16)}Z`);
+    console.log('MAP_FEATURES_ONLY: feature log written, map not packed');
+    return;
+  }
   // Every terrain edit is done: compare the street grades the car drives against the raw lidar.
   const grades = auditGrades(roads, terrain, dem);
   console.log(grades.summary);
