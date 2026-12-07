@@ -292,7 +292,11 @@ async function runBuild(planFile: URL, logFile: URL): Promise<RunStats> {
   const [code] = (await once(child, 'close')) as [number | null];
   const log = Buffer.concat(chunks).toString();
   await writeFile(logFile, log);
-  if (code !== 0) throw new Error(`build-map.ts --cell=${fileURLToPath(planFile)} exited ${code}; log ${fileURLToPath(logFile)}:\n${log.split('\n').slice(-25).join('\n')}`);
+  if (code !== 0) {
+    // The build's own last lines: /usr/bin/time's report (tab-indented on Linux, padded on macOS) comes after them.
+    const own = log.split('\n').filter((l) => !/^(\t|\s+\d)|^Command (exited|being timed)/.test(l));
+    throw new Error(`build-map.ts --cell=${fileURLToPath(planFile)} exited ${code}; log ${fileURLToPath(logFile)}:\n${own.slice(-40).join('\n')}`);
+  }
   // macOS: "  12.34 real ..." and "123456789  maximum resident set size" (bytes); GNU time -v:
   // "Elapsed (wall clock) time (h:mm:ss or m:ss): 1:02.03", "Maximum resident set size (kbytes): 123".
   const wallS = mac ? Number(/^\s*([\d.]+) real\s+[\d.]+ user/m.exec(log)?.[1]) : (/Elapsed \(wall clock\) time .*: ([\d:.]+)/.exec(log)?.[1] ?? '0').split(':').reduce((s, v) => s * 60 + Number(v), 0);
