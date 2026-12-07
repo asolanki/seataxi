@@ -25,7 +25,7 @@ import { availableParallelism } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Worker } from 'node:worker_threads';
 import { fromUrl, type GeoTIFFImage } from 'geotiff';
-import { AREA, CACHE_DIR, REGION_RECTS } from '../area.ts';
+import { AREA, AREAS_CACHE, BUILD_CELL, CACHE_DIR, REGION_RECTS } from '../area.ts';
 import { BUILDINGS_FILE, BuildingUse, encodeBuildings, ringCentroid, RoofKind, type BuildingRecord } from './buildingdata.ts';
 import { collectFootprints } from './city.ts';
 import { farFootprints, readOverpass } from './farfield.ts';
@@ -92,7 +92,8 @@ async function targets(): Promise<Target[]> {
     add(f.outer, f.tags, Math.abs(a / 2), true);
   }
   const core = out.size;
-  if (existsSync(new URL('far-buildings.json', CACHE_DIR))) {
+  // A lattice square measures its own buildings only; the core's also measures the far ring's.
+  if (!BUILD_CELL && existsSync(new URL('far-buildings.json', CACHE_DIR))) {
     for (const f of farFootprints(await readOverpass('far-buildings.json'))) {
       const [lon, lat] = unproject(...ringCentroid(f.ring));
       add(f.ring, f.tags, f.area, REGION_RECTS.some((r) => inRect(r, lon, lat)) || inRect(AREA, lon, lat));
@@ -676,12 +677,15 @@ export async function fetchBuildings(): Promise<void> {
     'King County Assessor building records (King County: free to copy and redistribute, not to sell)',
   ];
   const buf = encodeBuildings(records, sources);
-  await writeFile(`${new URL(BUILDINGS_FILE, CACHE_DIR).pathname}.tmp`, buf);
-  await rename(`${new URL(BUILDINGS_FILE, CACHE_DIR).pathname}.tmp`, new URL(BUILDINGS_FILE, CACHE_DIR));
+  // A lattice square's go to data/cache/areas/buildings/<id>.bin, pinned with the snapshot.
+  const file = BUILD_CELL ? new URL(`buildings/${BUILD_CELL.id}.bin`, AREAS_CACHE) : new URL(BUILDINGS_FILE, CACHE_DIR);
+  await mkdir(new URL('.', file), { recursive: true });
+  await writeFile(`${file.pathname}.tmp`, buf);
+  await rename(`${file.pathname}.tmp`, file);
   const pct = (n: number, of: number) => `${((n / Math.max(1, of)) * 100).toFixed(1)}%`;
   const near = list.filter((t) => t.near).length;
   console.log(
-    `${BUILDINGS_FILE}: ${(buf.length / 1e6).toFixed(2)} MB, ${records.length} records in ${((performance.now() - t0) / 60000).toFixed(1)} min; ` +
+    `${BUILD_CELL ? `${BUILD_CELL.id} ` : ''}${BUILDINGS_FILE}: ${(buf.length / 1e6).toFixed(2)} MB, ${records.length} records in ${((performance.now() - t0) / 60000).toFixed(1)} min; ` +
       `lidar height ${count.lidar} (${pct(count.lidar, list.length)}), roof shape ${count.shapes} (${pct(count.shapes, near)} of near), ` +
       `roof colour ${count.colour} (${pct(count.colour, near)} of near), assessor ${count.assessor} (${pct(count.assessor, list.length)})`,
   );

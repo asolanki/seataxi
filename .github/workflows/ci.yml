@@ -58,6 +58,22 @@ jobs:
         run: scripts/data.sh pull
         env:
           GH_TOKEN: ${{ github.token }}
+      # The lattice squares of scripts/area.ts MAP_AREAS build as pieces keyed by their own inputs and
+      # code (scripts/lib/cellplan.ts): the newest saved set comes back, and only squares whose key
+      # moved rebuild. Their extracts are cut from the metro OSM extract with osmium.
+      - name: Restore the lattice squares' pieces
+        if: steps.map.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: data/cache/areas-build
+          key: areas-${{ github.sha }}
+          restore-keys: areas-
+      - name: Install osmium
+        if: steps.map.outputs.cache-hit != 'true'
+        run: |
+          if grep -Eq "^export const MAP_AREAS.*(CELL_GROUPS|'d[0-9])" scripts/area.ts; then
+            sudo apt-get install -y --no-install-recommends osmium-tool > /dev/null
+          fi
       - name: Build the map
         if: steps.map.outputs.cache-hit != 'true'
         # Peak 2.4 GB locally; Node sizes its default heap from the runner's 7 GB, so set it explicitly.
@@ -67,6 +83,8 @@ jobs:
           pnpm map:build
           # The site ships only the .gz map files (scripts/release.ts); keep the cache small.
           find public/map -type f ! -name '*.gz' -delete
+          # The join reads a piece's plain files; its gzip copies are never read.
+          find data/cache/areas-build -type f -name '*.gz' -delete 2>/dev/null || true
       # Saved right after the build, so a later failing check doesn't throw the built map away.
       - name: Save the built map
         if: steps.map.outputs.cache-hit != 'true'
@@ -74,6 +92,12 @@ jobs:
         with:
           path: public/map
           key: ${{ steps.map.outputs.cache-primary-key }}
+      - name: Save the lattice squares' pieces
+        if: steps.map.outputs.cache-hit != 'true' && hashFiles('data/cache/areas-build/**') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: data/cache/areas-build
+          key: areas-${{ github.sha }}
 
       # Daily shift: determinism, variety across days, handle rules (needs the built map).
       - run: pnpm check:daily

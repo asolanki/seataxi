@@ -5,7 +5,7 @@
  * Mirrored by the decoders in src/binview.ts, src/map.ts, src/streamtiles.ts and src/tables.ts.
  */
 import { randomBytes } from 'node:crypto';
-import { SECTION_TYPES, stampBytes } from '../../src/binview.ts';
+import { SECTION_TYPES, STAMP_BYTES, stampBytes } from '../../src/binview.ts';
 
 /**
  * This build's id (map.json `build`), stamped at the end of every map file it writes
@@ -18,6 +18,11 @@ const STAMP = stampBytes(MAP_BUILD);
 /** A map file's bytes with this build's stamp after them. */
 export function stamped(bytes: Uint8Array): Buffer {
   return Buffer.concat([bytes, STAMP]);
+}
+
+/** A map file another build wrote (a lattice square's piece), stamped as this build's instead. */
+export function restamped(file: Uint8Array): Buffer {
+  return stamped(file.subarray(0, file.length - STAMP_BYTES));
 }
 
 /** Byte planes of cumulative integer deltas: gzip sees smooth high bytes instead of noise. */
