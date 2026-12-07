@@ -47,18 +47,30 @@ building holds its point, and never hide a wall from the street. Fix a single od
   building behind: the Main Arcade's tenants front the low arcade along Pike Place).
 - `signs[]`: one per sign the photo shows (a shop often has a board and a blade, or a channel sign and door
   vinyl), each
-  - `kind`: `fascia` (a painted or printed board), `box` (a lightbox cabinet; `lit`, its rim `frame`),
+  - `kind`: `fascia` (a painted or printed board; with `board`, `width` and `height` and no lines, a plain
+    coloured band), `box` (a lightbox cabinet; `lit`, its rim `frame`),
     `channel` (letters built out from the wall: `depth`, m, default 0.08; `raceway` colour when they sit on
     one; `lit` when their faces glow), `wall` (lettering painted on the wall, unlit), `neon` (neon lettering on
     the wall, or in the window with `mount: "window"`; a `board` is its backing), `window` (vinyl or gold
     leaf on the glass), `blade` (projecting on a bracket; `width` is how far it reaches out), `marquee`;
   - `lines[]` (`text`, `style`: `sans`/`serif`/`slab`/`script`/`display`, `colour`, `size` = cap height m as
-    measured in the photo (drawn at that size; an unsized line fills the sign band), `neon`, `tracking`
-    (letter spacing, em, for tracked-out capitals));
-  - `board`, `lit` (glows after dark: lightbox faces, lit channel faces), `lamps` (gooseneck lamps over a
-    painted board, their glow colour), `tube` (neon outline colour);
+    measured in the photo (drawn at that size, scaled down only to fit the sign's `width` and `height`; an
+    unsized line takes its kind's real size, below), `neon`, `tracking` (letter spacing, em, for
+    tracked-out capitals));
+  - `board`, `lit` (glows after dark: lightbox faces, lit channel faces; `"bright"` where the night photo
+    shows it outshining the shop windows), `lamps` (gooseneck lamps over a painted board, their glow
+    colour), `tube` (neon outline colour);
+  - `mount`: `window` (neon hung behind the glass) or `awning` (any kind lettered on the awning's front: its
+    valance, or a canopy's fascia, grows to hold it);
   - `at` (centre along the frontage, 0..1 from its left seen from the street), `width`, `height`, `y`
     (bottom, m);
+  - `sized`: how `width`, `height`, `y` and the lines' sizes were measured. `photo`: scaled off the photo
+    `src` cites, against the storefront in it (the door, 2.1 m, or the glass head; for a camera square on,
+    pixels per metre at the wall's distance). `site`: the business's own dimensions. Without it the sizes
+    are the record's reading of the photo, and what the record leaves out is the kind's real size
+    (`SIGN_SIZES` in `scripts/lib/storefrontkit.ts`: the medians of the pilot's measured signs; a fascia
+    board's letters 0.43 m on a 0.8 m board, a lightbox's 0.34 m on 0.65 m, channel letters 0.4 m, a blade
+    reaching 1.2 m, 1.1 m tall, its letters 0.2 m);
   - `basis`: `photo` (read from the street photo `src` cites) or `brand` (the photo is unreadable or blocked:
     type, font and colours from the business's own site and logo, which `src` cites);
   - the traced sign: `art`, `artSource`, `artFrom` (below).
@@ -68,7 +80,10 @@ building holds its point, and never hide a wall from the street. Fix a single od
   it never changes between builds and no two neighbours on a wall share a template (type, type style,
   board), unless its awning carries the name (`valance`). An empty `signs` list draws none (a door with no
   sign, like the Pink Door's, or one whose sign the map builds by hand, like a theatre's marquee).
-- `awning`: `type` (`none`/`fixed`/`retractable`), `colour`, `stripe`, `valance` (a line), `from`/`to`.
+- `awning`: `type` (`none`/`fixed`/`retractable`/`canopy`: a flat slab with a tall fascia, as a corner
+  bank's or the college bookstore's), `colour`, `stripe`, `valance` (a line), `from`/`to`, and measured from
+  the photo: `depth` (how far it reaches out, m), `height` (its valance or fascia), `y` (the valance's
+  bottom over the sidewalk, m).
 - `storefront`: `glazing` (0..1), `door` (0..1), `head` (top of glass, m), `bulkhead` {`material`, `colour`,
   `height`}, `frame`, `surround`.
 - `upper`: facade `material`, `colour`; `host: true` when it is the whole building's colour.
@@ -140,4 +155,8 @@ against at least two sources where they exist, with `notes` on anything not draw
   with the reason, malformed records, and stale ones (OSM re-surveyed after `checked`, renamed or gone);
   then, city-wide, how many distinct sign looks the streets show and how many neighbours share a template.
 - `pnpm storefronts --sheet <zone> [out.html]`: the traced-sign review page.
+- `pnpm storefronts:shots --url <dev server> --out <dir> --street 'Broadway East:100-699' [--keys …]`: each
+  business's sign by day and by night, seen from the street-side spot at eye height that sees most of it
+  (rays cast from spots across the street, and along the sidewalk for a blade, through the trees, props and
+  buildings), for checking records against their photos.
 - The map build stops on any malformed record.
