@@ -26,13 +26,13 @@
  * city grows.
  *
  * Coordinates: meters, origin pinned at the original city centre, +x east, +z south, +y up (NAVD88).
- * Run: pnpm map:build (after pnpm map:fetch)
+ * Run: pnpm map:build (after scripts/data.sh pull; it refuses a data/cache that is not data/VERSION's snapshot)
  */
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { gzipSync } from 'node:zlib';
 import * as THREE from 'three';
 import { existsSync } from 'node:fs';
-import { CACHE_DIR, OUT_DIR } from './area.ts';
+import { assertPinnedData, CACHE_DIR, OUT_DIR } from './area.ts';
 import {
   buildTerrain, CELL, COLS, DEPTH, LAKE_LEVEL, lakeLevelRings, MeshData, pointInRing, project, rawDem, ringBounds, ringMask, ROWS, sampleGrid, SEABED, waterHoles, WIDTH, wayRing, X0, X1, Z0, Z1, loadOsm,
   type Ring,
@@ -855,6 +855,7 @@ function packTile(
 }
 
 async function main() {
+  assertPinnedData();
   const t0 = performance.now();
   const osm = await loadOsm();
   const terrain = await buildTerrain();

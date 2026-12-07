@@ -19,6 +19,8 @@ case "${1:-}" in
     gh release download "$tag" --pattern "$ASSET" --output - | tar -xzf - -C data/cache
     mkdir -p data/cache/areas
     gh release download "$tag" --pattern "$AREAS_ASSET" --output - | tar -xzf - -C data/cache/areas
+    # What the cache now holds: pnpm map:build refuses a cache whose tag is not data/VERSION's.
+    echo "$tag" > data/cache/VERSION
     echo "data/cache <- $tag"
     ;;
   publish)
@@ -39,6 +41,7 @@ case "${1:-}" in
       --title "Map data $tag" \
       --notes "Source data for \`pnpm map:build\` (OpenStreetMap © contributors, ODbL; USGS 3DEP elevation and lidar, USDA NAIP imagery, public domain; King County Assessor building records, free to redistribute, not to sell; City of Seattle (SDOT, Seattle City Light, SPU) and King County Metro asset inventories, open data). Pinned by data/VERSION; fetched by \`pnpm data:pull\`."
     echo "$tag" > data/VERSION
+    echo "$tag" > data/cache/VERSION
     rm -rf "$tmp"
     echo "published $tag; commit data/VERSION"
     ;;

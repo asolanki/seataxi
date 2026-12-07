@@ -1,3 +1,5 @@
+import { existsSync, readFileSync } from 'node:fs';
+
 /**
  * The playable slice of Seattle: Pike Place and the waterfront, downtown,
  * First Hill, Pike/Pine up to 15th Ave and Cal Anderson — plus the northwest
@@ -115,6 +117,18 @@ export const CELL_GROUPS = {
 export const MAP_AREAS: readonly ('core' | CellId)[] = ['core'];
 
 export const CACHE_DIR = new URL('../data/cache/', import.meta.url);
+/**
+ * Refuse to build from inputs other than the pinned snapshot: `scripts/data.sh pull` writes the tag
+ * it unpacked into data/cache/VERSION, and a map built from any other cache is not the map CI builds.
+ */
+export function assertPinnedData(): void {
+  const pinned = readFileSync(new URL('../data/VERSION', import.meta.url), 'utf8').trim();
+  const pulledFile = new URL('VERSION', CACHE_DIR);
+  const pulled = existsSync(pulledFile) ? readFileSync(pulledFile, 'utf8').trim() : null;
+  if (pulled !== pinned) {
+    throw new Error(`data/cache holds ${pulled ? `snapshot ${pulled}` : 'no pulled snapshot'}, data/VERSION pins ${pinned}: run scripts/data.sh pull`);
+  }
+}
 /** The lattice squares' inputs, pinned with the rest of the data snapshot (scripts/data.sh). */
 export const AREAS_CACHE = new URL('areas/', CACHE_DIR);
 export const OUT_DIR = new URL('../public/map/', import.meta.url);
