@@ -17,6 +17,7 @@
     "roads:check": "tsx scripts/check/roads.ts",
     "world:check": "tsx scripts/check/world.ts",
     "budgets:check": "tsx scripts/check/budgets.ts",
+    "fidelity:report": "tsx scripts/fidelity.ts",
     "map:fetch": "tsx scripts/fetch-data.ts",
     "map:build": "tsx scripts/build-map.ts",
     "release": "pnpm build && tsx scripts/release.ts",
