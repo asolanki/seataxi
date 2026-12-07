@@ -56,7 +56,7 @@ const enum Look {
 
 const LABELS = ['pedestrian', 'scooter', 'cyclist', 'delivery robot'];
 /** Pool size per kind; mix counts are clamped to these (pedestrians also take a busy street's crowd and the stall lines). */
-const CAPACITY = [600, 60, 60, 40];
+const CAPACITY = [700, 60, 60, 40];
 const HUMAN_CAPACITY = CAPACITY[0] + CAPACITY[1] + CAPACITY[2];
 const VEHICLE_CAPACITY = CAPACITY[1] + CAPACITY[2] + CAPACITY[3];
 
@@ -81,13 +81,15 @@ const BUSY_FULL = 40;
 const BUSY_PULL = 10;
 /**
  * The crowd the busy streets around the taxi add: this many walkers per metre of a road at full
- * busyness, SHARED_GAIN times as many on a shared street, at most CROWD_MAX.
+ * busyness, SHARED_GAIN times as many on a shared street, thinning to CROWD_EDGE of that at the
+ * ring's edge (what the camera sees is near), at most CROWD_MAX.
  */
 const CROWD_DENSITY = 0.12;
-const SHARED_GAIN = 3;
-const CROWD_MAX = 320;
+const SHARED_GAIN = 5;
+const CROWD_EDGE = 0.25;
+const CROWD_MAX = 400;
 /** At night the crowds thin to this share (the stall lines too), never to nobody. */
-const CROWD_NIGHT = 0.3;
+const CROWD_NIGHT = 0.4;
 /** The busy streets around the taxi are re-measured this often (s). */
 const CROWD_EVERY = 0.5;
 /** Out of the camera's sight, a refill may appear this close (m) to the taxi. */
@@ -611,6 +613,7 @@ export class StreetLife {
         if (c < 0) continue;
         const { mask, busy } = d!.life;
         const p = d!.pts;
+        const near = 1 - (1 - CROWD_EDGE) * Math.min(1, Math.hypot((cx + 0.5) * LIFE_CELL - cp.x, (cz + 0.5) * LIFE_CELL - cp.z) / KEEP_RADIUS);
         for (let i = grid!.start[c]; i < grid!.start[c + 1]; i++) {
           const seg = grid!.items[i];
           const road = d!.point[seg];
@@ -618,7 +621,7 @@ export class StreetLife {
           const j = seg * 2;
           // A long segment is listed in every cell it crosses: a cell's worth of it in each.
           const len = Math.min(LIFE_CELL, Math.hypot(p[j + 2] - p[j], p[j + 3] - p[j + 1]));
-          total += len * Math.min(1, busy[road] / BUSY_FULL) * (mask[road] & LIFE_SHARED ? SHARED_GAIN : 1);
+          total += len * near * Math.min(1, busy[road] / BUSY_FULL) * (mask[road] & LIFE_SHARED ? SHARED_GAIN : 1);
           if (n === this.crowdSeg.length) {
             const seg2 = new Int32Array(n * 2);
             const sum2 = new Float64Array(n * 2);
@@ -855,7 +858,7 @@ export class StreetLife {
     a.lag = 0;
     a.edgeOff = 0;
     a.faceYaw = NaN;
-    a.wander = Math.random() * WANDER_TIME[1];
+    a.wander = Math.random() * WANDER_TIME[0];
   }
 
   private initAgent(a: Agent, kind: Kind, x: number, z: number) {

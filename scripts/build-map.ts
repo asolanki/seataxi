@@ -69,6 +69,7 @@ import type { Tree } from './lib/city.ts';
 import { BinWriter, container, MAP_BUILD, packBits, packDeltas, stamped, type Section } from './lib/binpack.ts';
 import { packLakes } from './lib/districts.ts';
 import { packOverview, writeDistricts } from './lib/mapindex.ts';
+import { pedestrianPriority } from './lib/tables.ts';
 import { cellOf, METRO_X0, METRO_Z0 } from './lib/lattice.ts';
 import { DISTRICT_SIZE, RESIDENT_RADIUS, STREAM_TILE } from '../src/streamconfig.ts';
 import { seatRegionI90 } from './lib/i90cut.ts';
@@ -1360,8 +1361,10 @@ async function main() {
   // ---------- districts: the street network and the route graph, cut into 2 km cells ----------
   const streets = region ? mergeStreets(exportStreets(roads), region.streets) : exportStreets(roads);
   const footfall = footfallPoints(osm);
-  console.log(`footfall: ${footfall.length} places that draw people`);
-  const districts = await writeDistricts(new URL('districts/', OUT_DIR), core, routes.graph, routes.places, { streets, signals, footfall, terrain: { cols: COLS, rows: ROWS, cell: CELL, x0: X0, z0: Z0 } });
+  // exportStreets keeps the roads' order: the core's street i is roads[i].
+  const priority = new Set(roads.flatMap((r, i) => (pedestrianPriority(r.way.tags) ? [i] : [])));
+  console.log(`footfall: ${footfall.length} places that draw people; ${priority.size} pedestrian-priority alleys`);
+  const districts = await writeDistricts(new URL('districts/', OUT_DIR), core, routes.graph, routes.places, { streets, signals, footfall, priority, terrain: { cols: COLS, rows: ROWS, cell: CELL, x0: X0, z0: Z0 } });
   console.log(districts.summary);
   const districtList = districts.meta.list;
 

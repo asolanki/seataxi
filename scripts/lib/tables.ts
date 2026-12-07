@@ -39,6 +39,8 @@ export interface TablesInput {
   signals: { x: number; z: number }[];
   /** What draws people onto the streets (scripts/lib/footfall.ts). */
   footfall: Footfall[];
+  /** Streets (indices into `streets.roads`) OSM marks as pedestrian-priority alleys (pedestrianPriority). */
+  priority: Set<number>;
   /** The map's 2 m grid (map.json terrain): traffic and street life tell the core from the region by it. */
   terrain: { cols: number; rows: number; cell: number; x0: number; z0: number };
 }
@@ -101,6 +103,19 @@ const FOOTFALL_MIN_LENGTH = 60;
 const SHARED_ROADS: Record<string, true> = { living_street: true, pedestrian: true };
 /** An alley (service road) with at least this much footfall per 100 m is a shared street too: walked, and walked anywhere. */
 const SHARED_ALLEY_FOOTFALL = 40;
+
+/**
+ * OSM's pedestrian-priority alley, a shared street whatever its footfall: open on foot (`foot=yes`
+ * or `designated`) and closed to motor traffic, open only for access, or held to 15 mph or less
+ * (Post Alley through the Market; the alley end of Pike Street).
+ */
+export function pedestrianPriority(tags: Record<string, string | undefined>): boolean {
+  if (tags.highway !== 'service' || (tags.service && tags.service !== 'alley') || (tags.foot !== 'yes' && tags.foot !== 'designated')) return false;
+  const mv = tags.motor_vehicle ?? tags.vehicle ?? tags.access;
+  if (mv === 'no' || mv === 'destination' || mv === 'delivery' || mv === 'private') return true;
+  const mph = /^(\d+)\s*mph$/.exec(tags.maxspeed ?? '');
+  return !!mph && Number(mph[1]) <= 15;
+}
 
 /** A road must not reach this far past a district for the district's lookup cells (scripts/lib/districts.ts ROAD_MARGIN, less a cell's diagonal). */
 const LOOKUP_REACH = 60 - LOOKUP_CELL * Math.SQRT2;
@@ -472,9 +487,9 @@ interface LifeGraph {
  * Who may use each road and which stretches of its sidewalks are closed (a freeway's shoulder,
  * jersey wall, deck edge or water: scripts/lib/streets.ts closeSidewalks); a street with a segment
  * closed on both sides is walked by nobody, there being no side to cross to. Shared streets
- * (LIFE_SHARED: living and pedestrian streets, alleys with a shopping street's footfall) are walked
- * anywhere across. Road ends at one point share a node; a dead end within HOP_RADIUS of another
- * node hops to it.
+ * (LIFE_SHARED: living and pedestrian streets, pedestrian-priority alleys and alleys with a
+ * shopping street's footfall) are walked anywhere across. Road ends at one point share a node; a
+ * dead end within HOP_RADIUS of another node hops to it.
  */
 function lifeGraph(input: TablesInput): LifeGraph {
   const roads = input.streets.roads;
@@ -541,8 +556,8 @@ function lifeGraph(input: TablesInput): LifeGraph {
       }
     }
     busy[r] = Math.min(255, Math.round((sum * 100) / Math.max(len, FOOTFALL_MIN_LENGTH)));
-    // Shared streets: OSM's living and pedestrian streets, and an alley as busy as a shopping street.
-    if (road.h === 'service' && busy[r] >= SHARED_ALLEY_FOOTFALL) mask[r] |= PED | LIFE_SHARED;
+    // Shared streets: OSM's living and pedestrian streets, and an alley that puts people first or is as busy as a shopping street.
+    if (road.h === 'service' && (input.priority.has(r) || busy[r] >= SHARED_ALLEY_FOOTFALL)) mask[r] |= PED | LIFE_SHARED;
     else if (!(mask[r] & PED)) busy[r] = 0;
     else if (SHARED_ROADS[road.h]) mask[r] |= LIFE_SHARED;
   });
