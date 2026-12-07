@@ -25,11 +25,11 @@
     "sign-in-facade": { "minor": 0, "major": 0, "severe": 0 },
     "sign-behind-awning": { "minor": 6, "major": 0, "severe": 0 },
     "sign-hidden": { "minor": 0, "major": 1, "severe": 0 },
-    "tree-hidden": { "minor": 24, "major": 12, "severe": 0 },
+    "tree-hidden": { "minor": 25, "major": 12, "severe": 0 },
     "seam-ground": { "minor": 1, "major": 0, "severe": 0 },
     "seam-road": { "minor": 0, "major": 0, "severe": 1 },
     "seam-step": { "minor": 0, "major": 0, "severe": 0 },
-    "seam-prop": { "minor": 0, "major": 0, "severe": 0 }
+    "seam-prop": { "minor": 1, "major": 0, "severe": 0 }
   },
   "findings": [
     "buried major 44,-5007",
@@ -2508,6 +2508,7 @@
     "walk-on-freeway minor -177,1239",
     "seam-ground minor 2000,-6142",
     "seam-road severe 298,-8497",
+    "seam-prop minor -1500,-5035",
     "sign-behind-awning minor 74,-5392",
     "sign-behind-awning minor 626,-5388",
     "sign-behind-awning minor 1455,-5703",
@@ -2536,6 +2537,7 @@
     "tree-hidden major 955,-637",
     "tree-hidden major 1534,-5252",
     "tree-hidden major 954,-869",
+    "tree-hidden minor 879,-331",
     "tree-hidden minor 1537,-5534",
     "tree-hidden minor 1046,-154",
     "tree-hidden minor 1557,-5538",

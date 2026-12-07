@@ -93,6 +93,8 @@ export interface MapMeta {
   monorail: number[][];
   /** The Dick's Drive-Ins (scripts/lib/dicks.ts): absent from maps built before them. */
   dicks?: DicksSite[];
+  /** Where people stand at the hero records' stalls and walls (scripts/lib/hero.ts): absent from maps built before them. */
+  crowds?: CrowdLine[];
   attribution: string;
 }
 
@@ -103,6 +105,16 @@ export interface DicksSite {
   lots: number[][];
   /** One line per window: [headX, headZ, tailX, tailZ], head at the glass. */
   queues: number[][];
+}
+
+/** People standing at a stall row or a wall, busiest by day (src/streetlife.ts). */
+export interface CrowdLine {
+  /** From one end to the other, world metres: [x, z, x, z]; a queue's head is the first end. */
+  line: [number, number, number, number];
+  /** queue: one behind another, facing its head; browse: side by side, facing `face`. */
+  kind: 'queue' | 'browse';
+  /** Unit direction (x, z) toward the stalls or the wall. */
+  face: [number, number];
 }
 
 /** The decoded overview rasters. Geometry, 2 m rasters and props arrive with the stream tiles. */
@@ -149,6 +161,11 @@ export interface WorldBudget {
   terrainLodScale: number;
   /** How far from the taxi (m) trees and street furniture still cast shadows. */
   propShadowRange: number;
+  /** Where canopy leaves its full detail and where the far silhouettes take over (m; src/scenery.ts setTreeDetail). */
+  canopyRange: number;
+  canopyFar: number;
+  /** Kits draw to this share of their range (src/scenery.ts setKitRangeScale). */
+  kitRangeScale: number;
 }
 
 export interface MapRuntime {
@@ -604,6 +621,8 @@ export function buildMap(
     // they scale with the tile rings (desktop 1200 / 2000 m).
     districtStore.setBudget(next.loadRadius / 2, next.unloadRadius * 0.625);
     props.setShadowRange(next.propShadowRange);
+    props.setTreeDetail(next.canopyRange, next.canopyFar);
+    props.setKitRangeScale(next.kitRangeScale);
     stream.signs.setShadowRange(next.propShadowRange);
     for (const part of far) part.setRanges?.(next.houseRange, next.blockRange, next.farLodAngle);
   };

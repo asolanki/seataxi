@@ -4994,6 +4994,9 @@ export class SegmentIndex {
 const CROSSWALK_LENGTH = 3;
 const CROSSWALK_BAR = 0.6;
 const CROSSWALK_PITCH = 1.2;
+/** SDOT's brick crosswalks (Pioneer Square, the Market) and its rainbow ones (Capitol Hill). */
+const CROSSWALK_BRICK = new THREE.Color('#8e4c3a');
+const RAINBOW = ['#d8342c', '#ee8a2a', '#f0cf34', '#3f9a4a', '#2f62b5', '#7a3f9a'].map((c) => new THREE.Color(c));
 
 interface Station {
   x: number;
@@ -5514,6 +5517,8 @@ export function buildStreetMesh(
   roads: Road[], markings: MeshData, decks: MeshData, freeways?: Set<Road>,
   /** Each crosswalk painted, at its centre (for the fidelity log). */
   painted?: { x: number; z: number; kind: string }[],
+  /** The marking a crosswalk centred here gets (scripts/lib/streetscape.ts); every approach is a ladder without it. */
+  crosswalkStyle?: (x: number, z: number) => 'ladder' | 'parallel' | 'brick' | 'rainbow' | 'none',
 ): { openings: number; runs: number } {
   const index = new SegmentIndex();
   for (const road of roads) index.add(road);
@@ -5614,12 +5619,12 @@ export function buildStreetMesh(
     // Continental crosswalk where the street meets a junction, with a stop bar behind it.
     // A freeway has no corners to cross: painting one across the lanes reads as a surface street.
     if (road.rank >= 1 && !/^(motorway|trunk)/.test(road.way.tags.highway)) {
-      const quad = (cx: number, cz: number, y: number, s: Station, halfAlong: number, o0: number, o1: number) =>
+      const quad = (cx: number, cz: number, y: number, s: Station, halfAlong: number, o0: number, o1: number, color = WHITE) =>
         markings.quad(
-          markings.vert(cx + s.nx * o0 - s.dx * halfAlong, y, cz + s.nz * o0 - s.dz * halfAlong, WHITE),
-          markings.vert(cx + s.nx * o0 + s.dx * halfAlong, y, cz + s.nz * o0 + s.dz * halfAlong, WHITE),
-          markings.vert(cx + s.nx * o1 + s.dx * halfAlong, y, cz + s.nz * o1 + s.dz * halfAlong, WHITE),
-          markings.vert(cx + s.nx * o1 - s.dx * halfAlong, y, cz + s.nz * o1 - s.dz * halfAlong, WHITE),
+          markings.vert(cx + s.nx * o0 - s.dx * halfAlong, y, cz + s.nz * o0 - s.dz * halfAlong, color),
+          markings.vert(cx + s.nx * o0 + s.dx * halfAlong, y, cz + s.nz * o0 + s.dz * halfAlong, color),
+          markings.vert(cx + s.nx * o1 + s.dx * halfAlong, y, cz + s.nz * o1 + s.dz * halfAlong, color),
+          markings.vert(cx + s.nx * o1 - s.dx * halfAlong, y, cz + s.nz * o1 - s.dz * halfAlong, color),
         );
       for (let i = 1; i < st.length; i++) {
         const prev = st[i - 1];
@@ -5631,11 +5636,22 @@ export function buildStreetMesh(
         // `toward` points into the junction along the street.
         const toward = enters ? 1 : -1;
         const y = base.h + MARK_LIFT;
-        const bars = Math.max(2, Math.floor((road.width - 0.6) / CROSSWALK_PITCH));
-        painted?.push({ x: base.x, z: base.z, kind: 'ladder' });
-        for (let k = 0; k < bars; k++) {
-          const o = -road.width / 2 + 0.3 + (k + 0.5) * ((road.width - 0.6) / bars);
-          quad(base.x, base.z, y, base, CROSSWALK_LENGTH / 2, o - CROSSWALK_BAR / 2, o + CROSSWALK_BAR / 2);
+        const style = crosswalkStyle?.(base.x, base.z) ?? 'ladder';
+        if (style === 'none') continue;
+        painted?.push({ x: base.x, z: base.z, kind: style });
+        const span: [number, number] = [-road.width / 2 + 0.3, road.width / 2 - 0.3];
+        if (style === 'parallel') {
+          // Two transverse lines, the crossing between them.
+          for (const along of [-1, 1]) quad(base.x + base.dx * along * (CROSSWALK_LENGTH / 2), base.z + base.dz * along * (CROSSWALK_LENGTH / 2), y, base, 0.15, span[0], span[1]);
+        } else if (style === 'brick') {
+          quad(base.x, base.z, y, base, CROSSWALK_LENGTH / 2, span[0], span[1], CROSSWALK_BRICK);
+          for (const along of [-1, 1]) quad(base.x + base.dx * along * (CROSSWALK_LENGTH / 2), base.z + base.dz * along * (CROSSWALK_LENGTH / 2), y + 0.002, base, 0.1, span[0], span[1]);
+        } else {
+          const bars = Math.max(2, Math.floor((road.width - 0.6) / CROSSWALK_PITCH));
+          for (let k = 0; k < bars; k++) {
+            const o = -road.width / 2 + 0.3 + (k + 0.5) * ((road.width - 0.6) / bars);
+            quad(base.x, base.z, y, base, CROSSWALK_LENGTH / 2, o - CROSSWALK_BAR / 2, o + CROSSWALK_BAR / 2, style === 'rainbow' ? RAINBOW[k % RAINBOW.length] : WHITE);
+          }
         }
         // Stop bar across the approach lanes (right half on two-way streets).
         if (road.rank >= 2 && road.width >= 6) {
@@ -6388,12 +6404,13 @@ export interface StreetNetwork {
   /**
    * n: name index (-1 unnamed), k: rank, w: roadway width, b: bridge, o: one-way, h: highway class, p: flat x,z list (0.1 m),
    * c: closed sidewalks per segment of p (Road.walkClosed; bit 1 its +n side, (-dz, dx) from p's direction, bit 2 its -n side),
-   * absent when none.
+   * absent when none; pp: 1 on a pedestrian-priority alley (exportStreets' `priority`), absent otherwise. Both ride
+   * through join.ts cutStreets and a joined map's pieces.
    */
-  roads: { n: number; k: number; w: number; b: number; o: number; h: string; p: number[]; c?: number[] }[];
+  roads: { n: number; k: number; w: number; b: number; o: number; h: string; p: number[]; c?: number[]; pp?: 1 }[];
 }
 
-export function exportStreets(roads: Road[]): StreetNetwork {
+export function exportStreets(roads: Road[], priority?: (road: Road) => boolean): StreetNetwork {
   const names: string[] = [];
   const index = new Map<string, number>();
   const out: StreetNetwork['roads'] = [];
@@ -6416,7 +6433,10 @@ export function exportStreets(roads: Road[]): StreetNetwork {
       for (let i = keep[j]; i < b; i++) bits |= wc[i] & wc[i + 1];
       return bits;
     });
-    out.push({ n, k: r.rank, w: Math.round(r.width * 10) / 10, b: r.bridge ? 1 : 0, o: r.oneway ? 1 : 0, h: r.way.tags.highway, p, ...(c?.some((v) => v) ? { c } : {}) });
+    out.push({
+      n, k: r.rank, w: Math.round(r.width * 10) / 10, b: r.bridge ? 1 : 0, o: r.oneway ? 1 : 0, h: r.way.tags.highway, p,
+      ...(c?.some((v) => v) ? { c } : {}), ...(priority?.(r) ? { pp: 1 as const } : {}),
+    });
   }
   return { names, roads: out };
 }
@@ -6520,6 +6540,11 @@ export function placeFurniture(
   terrain: Float32Array,
   index: SegmentIndex,
   freeways?: Set<Road>,
+  /**
+   * The City's streetlight and litter-can inventories place those (scripts/lib/streetscape.ts):
+   * skip the street-light spacing, the OSM lamp fill and the corner cans here.
+   */
+  surveyed = false,
 ): Furniture {
   const junctions = findJunctions(roads, nodes);
   const near = (list: { x: number; z: number }[], x: number, z: number, r: number) => list.some((p) => Math.hypot(p.x - x, p.z - z) < r);
@@ -6563,7 +6588,7 @@ export function placeFurniture(
 
   // Street lights: a cobra head every ~32 m, alternating sides, just behind the curb.
   const lamps: Post[] = [];
-  for (const road of roads) {
+  for (const road of surveyed ? [] : roads) {
     if (road.bridge || road.rank < 2 || road.sidewalk === 0) continue;
     const at = alongStart(road, LAMP_SPACING);
     let travelled = at.travelled;
@@ -6613,7 +6638,7 @@ export function placeFurniture(
     }
   }
   // OSM-mapped lights fill gaps, but only where they really stand on a sidewalk.
-  for (const [id, tags] of nodeTags) {
+  for (const [id, tags] of surveyed ? [] : nodeTags) {
     if (tags.highway !== 'street_lamp') continue;
     const p = nodes.get(id);
     if (!p || !onSidewalk(index, p[0], p[1]) || near(lamps, p[0], p[1], 12)) continue;
@@ -6635,7 +6660,7 @@ export function placeFurniture(
       const z = spots[0][1] + a.dz * 2.2;
       if (onSidewalk(index, x, z)) hydrants.push({ x, y: sampleGrid(terrain, x, z), z, r: h * 6 });
     }
-    if (spots[1] && h > 0.25) bins.push({ x: spots[1][0], y: sampleGrid(terrain, spots[1][0], spots[1][1]), z: spots[1][1], r: h * 9 });
+    if (!surveyed && spots[1] && h > 0.25) bins.push({ x: spots[1][0], y: sampleGrid(terrain, spots[1][0], spots[1][1]), z: spots[1][1], r: h * 9 });
   }
   return { signs, signals, lamps, hydrants, bins };
 }

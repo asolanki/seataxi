@@ -21,6 +21,12 @@ export const ROAD_SCALE = 10;
 export const LOOKUP_CELL = 24;
 export const TRAFFIC_CELL = 40;
 export const LIFE_CELL = 40;
+/**
+ * A walking-mask bit above the agent kinds' `1 << Kind`: a shared street, where people walk, stand
+ * and cross anywhere across the carriageway (scripts/lib/tables.ts lifeGraph: OSM living and
+ * pedestrian streets, and alleys as busy as a shopping street).
+ */
+export const LIFE_SHARED = 1 << 4;
 
 /** The district a junction or walking node belongs to, and its index there. */
 export const nodeDistrict = (node: number) => node >>> 16;
@@ -34,7 +40,7 @@ export const DISTRICT_SECTIONS = [
   'traffic.limit', 'traffic.freeway', 'traffic.endNode', 'traffic.closedEnd', 'traffic.escape',
   'traffic.signal', 'traffic.seed', 'traffic.linkFirst', 'traffic.linkRoad', 'traffic.linkI0', 'traffic.linkDir', 'traffic.linkS',
   'traffic.grid.box', 'traffic.grid.count', 'traffic.grid.items', 'traffic.gridFreeway',
-  'life.mask', 'life.sidewalk', 'life.walkClosed', 'life.endNode', 'life.endsFirst', 'life.ends', 'life.hop',
+  'life.mask', 'life.sidewalk', 'life.busy', 'life.walkClosed', 'life.endNode', 'life.endsFirst', 'life.ends', 'life.hop',
   'life.grid.box', 'life.grid.count', 'life.grid.items',
   'route.pos', 'route.speed', 'route.start', 'route.next',
 ] as const;
@@ -103,10 +109,12 @@ export interface TrafficTables {
 
 /** StreetLife's walking graph (scripts/lib/tables.ts lifeGraph). */
 export interface LifeTables {
-  /** Per road: bit `1 << Kind` set when that kind may use it. */
+  /** Per road: bit `1 << Kind` set when that kind may use it, and LIFE_SHARED on a shared street. */
   mask: Uint8Array;
   /** Per road: sidewalk width per side (m). */
   sidewalk: Float32Array;
+  /** Per road: its footfall per 100 m (scripts/lib/footfall.ts: shops, food, markets), 0..255. */
+  busy: Uint8Array;
   /**
    * Per point: the closed sidewalks of the segment it starts (bit 1 its +n side, offset (-dz, dx)
    * from the road's point order, bit 2 its -n side): a freeway's shoulder, jersey wall, deck edge or water.
@@ -317,6 +325,7 @@ export function decodeDistrict(buffer: ArrayBuffer, index: number): DistrictTabl
     life: {
       mask: read('life.mask'),
       sidewalk: read('life.sidewalk'),
+      busy: read('life.busy'),
       walkClosed: read('life.walkClosed'),
       endNode: read('life.endNode'),
       endsFirst: read('life.endsFirst'),

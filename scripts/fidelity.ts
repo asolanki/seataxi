@@ -4,7 +4,8 @@
  * what the last map build drew there (its feature log, data/build/features.json.gz), as a Markdown
  * table. "Matched" is the share of data points with a drawn feature of the category close by;
  * "invented" counts drawn features with no data point near them (the old dice). Run it on an area
- * before and after a rule change; without --box it covers the whole map.
+ * before and after a rule change; without --box it covers the whole map. `MAP_FEATURES_ONLY=1 pnpm
+ * map:build` writes the feature log and stops before packing the map.
  *
  *   pnpm fidelity:report [--box lat0,lon0,lat1,lon1] [--out report.md] [--title "Pike Place"]
  */

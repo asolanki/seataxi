@@ -18,9 +18,9 @@
  * binary with a small JSON header. Each tile carries its collision mesh separately from what it
  * draws (scripts/lib/collision.ts: buildings, decks and landmarks welded and simplified, drawn-only
  * detail left out), its own 2 m heights (with a one-cell halo), ground class, the street-field
- * and surface-kind raster crops for its terrain chunk, and the instance matrices of the trees,
+ * and surface-kind raster crops for its terrain chunk, and the instance poses of the trees,
  * street furniture and park kits of the 300 m prop cells centred in it (scripts/lib/scenery.ts),
- * which the page uploads as they are. The runtime builds a
+ * which the page turns into instance matrices. The runtime builds a
  * heightfield collider per resident tile, fetches the spawn ring before the first frame, then
  * streams by distance and releases tiles behind the taxi, so the first drive stays small as the
  * city grows.
@@ -48,6 +48,7 @@ import { loadFacades, splitOutlines } from './lib/facades.ts';
 import { buildLandmarks, LANDMARK_BUILDING_NAMES, northSites, PARK_LANDMARK_WAYS, RESERVOIR_WAY, type ParkLandmarks, type PikeCorner, type PoolRing } from './lib/landmarks.ts';
 import { trollReady } from './lib/troll.ts';
 import { dicksAprons, dicksLotMarks, dicksSites } from './lib/dicks.ts';
+import { footfallPoints } from './lib/footfall.ts';
 import { starbucksArt, STARBUCKS_WAY } from './lib/starbucks.ts';
 import { buildRoutes, poiSigns } from './lib/routes.ts';
 import { buildParks } from './lib/parks.ts';
@@ -72,13 +73,17 @@ import type { Tree } from './lib/city.ts';
 import { BinWriter, container, MAP_BUILD, packBits, packDeltas, restamped, stamped, type Section } from './lib/binpack.ts';
 import { packLakes } from './lib/districts.ts';
 import { type Crop, packOverview, writeDistricts } from './lib/mapindex.ts';
+import { pedestrianPriority } from './lib/tables.ts';
 import { cellOf, cellSpawn, CORE_TILES, inCoreTile, JOINED_HEIGHT_RANGE, METRO_X0, METRO_Z0, OPEN_EDGES, OWNER, owns, squareAt } from './lib/lattice.ts';
 import { STAMP_BYTES } from '../src/binview.ts';
 import { DISTRICT_SIZE, RESIDENT_RADIUS, STREAM_TILE } from '../src/streamconfig.ts';
 import { seatRegionI90 } from './lib/i90cut.ts';
-import { bakeScenery, packScenery, type SceneryCell, type SceneryTileView } from './lib/scenery.ts';
+import { bakeScenery, packScenery, runCount, type SceneryCell, type SceneryTileView } from './lib/scenery.ts';
 import { placeEncampments } from './lib/encampments.ts';
 import { FeatureLog } from './lib/fidelity.ts';
+import { loadStreetData } from './lib/streetdata.ts';
+import { buildStreetscape, crosswalkStyles } from './lib/streetscape.ts';
+import { buildHero, loadHeroZones } from './lib/hero.ts';
 
 /**
  * Terrain ground classes, 2 bits per cell in map.bin (src/materials.ts GROUND_COLORS paints them).
@@ -327,7 +332,7 @@ interface TileHeader {
   letters?: { lines: number; origin: Section; line: Section; ink: Section; kind: Section; glyph: Section };
   /** The tile's traced-sign fields, one byte per texel (storefrontkit.ts pageArt). */
   art?: Section & { width: number; height: number };
-  /** Instance matrices and colours of the prop cells centred in the tile (scripts/lib/scenery.ts). */
+  /** Instance poses and colours of the prop cells centred in the tile (scripts/lib/scenery.ts). */
   scenery?: SceneryTileView;
 }
 
@@ -938,6 +943,11 @@ async function main() {
   // Awaited in the output section; a failing piece must not surface first as an unhandled rejection.
   piecesReady.catch(() => {});
   const osm = await loadOsm();
+  // The City's street inventories and the OSM street supplement (scripts/lib/streetdata.ts).
+  const street = await loadStreetData();
+  // What the street rules and hero records drew, for the fidelity report (scripts/fidelity.ts); never shipped.
+  const features = new FeatureLog();
+  console.log(street ? `street data: fetched ${street.fetched}, ${Object.entries(street.city).map(([k, v]) => `${k} ${v.length}`).join(', ')}, OSM ${street.osm.length}` : 'street data: none (MAP_FETCH=street pnpm map:fetch); street furniture by the old dice');
   const terrain = await buildTerrain();
   console.log(`terrain: ${COLS}x${ROWS} @ ${CELL} m (${WIDTH.toFixed(0)} x ${DEPTH.toFixed(0)} m) in ${((performance.now() - t0) / 1000).toFixed(1)}s`);
 
@@ -1001,7 +1011,7 @@ async function main() {
   // I-5 and its ramps: the walls and markings that must continue the region's at E Roanoke.
   const freeways = freewayRoads(roads);
   const crosswalks: { x: number; z: number; kind: string }[] = [];
-  const deckGaps = buildStreetMesh(roads, marks, decks, freeways, crosswalks);
+  const deckGaps = buildStreetMesh(roads, marks, decks, freeways, crosswalks, street ? crosswalkStyles(street, osm) : undefined);
   const barrierAudit = buildCoreFreewayBarriers(roads, freeways, decks);
   console.log(
     `core freeway barriers: ${freeways.size} roads in the set, ${Math.round(barrierAudit.walls / 1000)}k tris, ` +
@@ -1202,6 +1212,9 @@ async function main() {
   await trollReady;
   const landmarks = buildLandmarks(terrain, piers, monorailLines, canStand, pioneer, poolRings, park, northSites(osm, roads), { mesh: buildings.mesh, dem });
   console.log(`landmarks: ${landmarks.names.join(', ')}`);
+  // Hero records (scripts/data/hero): the one-of-a-kind things where the player starts.
+  const hero = buildHero(loadHeroZones(), { osm, byId, terrain, mesh: landmarks.mesh, features });
+  console.log(`hero: ${hero.names.join('; ')}`);
 
   // The park pass: footpaths, plazas, courts, playgrounds, furniture and the hand-built park sites.
   // Decals go to the street marks, solids to the landmarks layer; props and canopy ride in map.json.
@@ -1247,10 +1260,20 @@ async function main() {
   const occupied = footprintRaster([...outlines, ...parts], true);
   for (const { ring } of poolRings) blockRing(occupied, ring);
   if (i90) for (let k = 0; k < occupied.length; k++) occupied[k] |= i90.ribbon[k];
-  const trees = placeTrees(osm, byId, roads, ground, occupied, streetIndex, terrain, land, parkPass.blocked);
+  const scape = street
+    ? buildStreetscape({ data: street, osm, byId, roads, regionRoads: region?.roads ?? [], index: streetIndex, terrain, footprints: footprintCells, parkProps: parkPass.props, marks, features, historic: hero.historic, heroProps: hero.props, owns })
+    : null;
+  for (const line of scape?.log ?? []) console.log(`streetscape: ${line}`);
+  // The survey's trees another build owns: an OSM tree beside one is left to that build's surveyed tree.
+  const elsewhereTrees = street ? street.city.trees.filter((r) => !owns(r.x, r.z)).map((r) => [r.x, r.z] as const) : [];
+  const trees = placeTrees(osm, byId, roads, decks, ground, occupied, streetIndex, terrain, land, parkPass.blocked, scape?.trees ?? null, elsewhereTrees);
   // Park trees were placed before the region existed; none may stand on its I-90.
   trees.push(...(i90 ? parkPass.trees.filter((t) => !i90.ribbon[Math.round((t.z - Z0) / CELL) * COLS + Math.round((t.x - X0) / CELL)]) : parkPass.trees));
-  const { signs, signals, lamps, hydrants, bins } = placeFurniture(roads, osm.nodes, osm.nodeTags, terrain, streetIndex, freeways);
+  const { signs, signals, lamps, hydrants, bins } = placeFurniture(roads, osm.nodes, osm.nodeTags, terrain, streetIndex, freeways, !!scape);
+  if (scape) {
+    lamps.push(...scape.lamps);
+    bins.push(...scape.bins);
+  }
   bins.push(...parkPass.bins);
   // A park lamp within a few metres of a street light is the same light.
   const parkProps: number[] = [];
@@ -1259,6 +1282,8 @@ async function main() {
     if (kind === Prop.Globe && lamps.some((l) => Math.hypot(l.x - x, l.z - z) < 4)) continue;
     parkProps.push(...parkPass.props.slice(i, i + 6));
   }
+  parkProps.push(...(scape?.seats ?? []));
+  const streetProps = scape?.props ?? hero.props;
   // Tree grates: a dark square of soil and iron under each street tree, aligned to the street.
   const GRATE = new THREE.Color('#3f3a33');
   for (const t of trees) {
@@ -1274,8 +1299,6 @@ async function main() {
   // Dick's lots: the stall lines, painted after every terrain edit like the grates.
   console.log(`Dick's: ${dicksLotMarks(marks, terrain)} stall lines on ${dicksSites().length} lots`);
   console.log(`trees: ${trees.length}, signals: ${signals.length}, lamps: ${lamps.length}, signs: ${signs.length}, hydrants: ${hydrants.length}, bins: ${bins.length}`);
-  // What the street rules drew, for the fidelity report (scripts/fidelity.ts); never shipped.
-  const features = new FeatureLog();
   for (const t of trees) if (t.t !== 2) features.add('trees', t.t === 1 ? 'conifer' : 'broadleaf', t.x, t.z);
   for (const [cat, kind, list] of [['lights', 'cobra', lamps], ['signals', 'mast arm', signals], ['hydrants', 'hydrant', hydrants], ['bins', 'can', bins]] as const) {
     for (const p of list) features.add(cat, kind, p.x, p.z);
@@ -1292,6 +1315,12 @@ async function main() {
     const mid = road.pts[Math.floor(road.pts.length / 2)];
     const len = road.pts.reduce((s, p, i) => (i ? s + Math.hypot(p[0] - road.pts[i - 1][0], p[1] - road.pts[i - 1][1]) : 0), 0);
     features.add('roadSurface', SURFACES[surfaceOf(road.way.tags)], mid[0], mid[1], len);
+  }
+  // The fidelity report (scripts/fidelity.ts) only needs what was drawn: stop before packing the map.
+  if (process.env.MAP_FEATURES_ONLY) {
+    features.write(`${new Date().toISOString().slice(0, 16)}Z`);
+    console.log('MAP_FEATURES_ONLY: feature log written, map not packed');
+    return;
   }
   // Every terrain edit is done: compare the street grades the car drives against the raw lidar.
   const grades = auditGrades(roads, terrain, dem);
@@ -1508,7 +1537,8 @@ async function main() {
   // ---------- districts: the street network and the route graph, cut into 2 km cells ----------
   // A lattice square's build exports only the stretches of streets in its square (ownedRuns; the
   // core exports every street whole); the joined map's build joins the pieces' streets and graphs.
-  const ownStreets = exportStreets(ownedRuns(roads));
+  // Each street carries its pedestrian-priority flag (`pp`) through the cuts and the join.
+  const ownStreets = exportStreets(ownedRuns(roads), (r) => pedestrianPriority(r.way.tags));
   const coreStreets = region ? mergeStreets(ownStreets, region.streets) : ownStreets;
   // A joined map's streets, signal poles and route graph: each piece's own, the core's outside the
   // squares (a street by its first point), the graphs joined across the piece lines (join.ts).
@@ -1539,8 +1569,12 @@ async function main() {
         `${a.unresolved.length} unresolved${a.unresolved.length ? ` at ${a.unresolved.slice(0, 8).join(' ')}` : ''}); ${places.length} places (${a.movedPlaces} moved onto the joined graph, ${a.lostPlaces} lost)`,
     );
   }
+  // What draws people onto the streets: the core's OSM (a joined map's squares have none yet).
+  const footfall = footfallPoints(osm);
+  const priority = new Set(streets.roads.flatMap((r, i) => (r.pp ? [i] : [])));
+  console.log(`footfall: ${footfall.length} places that draw people; ${priority.size} pedestrian-priority alleys`);
   const grids = [coreOverview.grid, ...cellPieces.map((p) => ({ cols: (p.owner.x1 - p.owner.x0) / CELL + 1, rows: (p.owner.z1 - p.owner.z0) / CELL + 1, cell: CELL, x0: p.owner.x0, z0: p.owner.z0 }))];
-  const districts = await writeDistricts(new URL('districts/', OUT_DIR), core, graph, places, { streets, signals: mapSignals, grids }, later ? { later, core: { x0: X0, z0: Z0, x1: X1, z1: Z1 } } : undefined);
+  const districts = await writeDistricts(new URL('districts/', OUT_DIR), core, graph, places, { streets, signals: mapSignals, footfall, priority, grids }, later ? { later, core: { x0: X0, z0: Z0, x1: X1, z1: Z1 } } : undefined);
   console.log(districts.summary);
   const districtList = districts.meta.list;
   // A lattice square's build also writes what the join needs to redo the split and the overview
@@ -1572,10 +1606,13 @@ async function main() {
     Float32Array.from(list.filter((p) => owns(p.x, p.z)).flatMap((p) => [p.x + 0, p.y + 0, p.z + 0, p.r + 0]));
   const ownParkProps: number[] = [];
   for (let k = 0; k + 5 < parkProps.length; k += 6) if (owns(parkProps[k + 1], parkProps[k + 3])) ownParkProps.push(...parkProps.slice(k, k + 6));
+  const ownStreetProps: number[] = [];
+  for (let k = 0; k + 5 < streetProps.length; k += 6) if (owns(streetProps[k + 1], streetProps[k + 3])) ownStreetProps.push(...streetProps.slice(k, k + 6));
   const scenery = bakeScenery(
     trees.filter((t) => owns(t.x, t.z)),
     { lamps: posts(lamps), signals: posts(signals), hydrants: posts(hydrants), bins: posts(bins) },
     ownParkProps,
+    ownStreetProps,
     STREAM_TILE,
     owns,
   );
@@ -1598,7 +1635,7 @@ async function main() {
       return (a * (1 - tx) + b * tx) * (1 - tz) + (d * (1 - tx) + e * tx) * tz;
     },
   });
-  const sceneryInstances = [...scenery.values()].flat().reduce((n, cell) => n + cell.groups.reduce((m, g) => m + g.matrices.length / 16, 0), 0);
+  const sceneryInstances = [...scenery.values()].flat().reduce((n, cell) => n + cell.groups.reduce((m, g) => m + runCount(g), 0), 0);
   console.log(`scenery: ${sceneryInstances} instances in ${[...scenery.values()].flat().length} prop cells over ${scenery.size} tiles; encampments: ${encampments.sites.map((site) => site.states.map((state) => state.items.length).join('/')).join(', ')} items per sweep state`);
   // ---------- streamed core city: one small binary per 500 m tile ----------
   const tileDir = new URL('tiles/', OUT_DIR);
@@ -1819,6 +1856,8 @@ async function main() {
     monorail: landmarks.monorail,
     // Each Dick's place's lots (a drop-off in one pays a Deluxe) and the lines at its windows.
     dicks: dicksSites(),
+    // Where people stand at the hero records' stalls and walls.
+    crowds: hero.crowds,
     // The deferred highway region's geometry layers and collision mesh; its props follow in region.json.
     region: region ? { layers: regionLayers, collision: regionCollisionTable } : null,
     // A joined map's squares: the far field and the highway region step aside there (src/farfield.ts,
