@@ -5,7 +5,7 @@
  * metres and stays stable across data vintages and rebuilds.
  */
 import { DISTRICT_SIZE, STREAM_TILE } from '../../src/streamconfig.ts';
-import { BUILD_CELL, type CellId, type Rect } from '../area.ts';
+import { BUILD_CELL, CORE_AREA, MAP_AREAS, type CellId, type Rect } from '../area.ts';
 import { project } from './mapdata.ts';
 
 /** The metro rectangle the lattice covers: SeaTac's south runway to Golden Gardens, Discovery Park to Microsoft. */
@@ -77,11 +77,44 @@ export function cellGrid(rect: Rect, anchor: { x: number; z: number }, halo = HA
   return { x0: down(rect.x0 - halo, anchor.x), z0: down(rect.z0 - halo, anchor.z), x1: up(rect.x1 + halo, anchor.x), z1: up(rect.z1 + halo, anchor.z) };
 }
 
-/** The square this process builds (scripts/area.ts BUILD_CELL), or null: the core, which writes all it builds. */
+/** The square this process builds (scripts/area.ts BUILD_CELL), or null: the core. */
 export const OWNER: Rect | null = BUILD_CELL?.owner ?? null;
 
-/** Whether this build writes what stands at (x, z): always for the core; inside its square for a lattice square. */
-export const owns = (x: number, z: number) => !OWNER || (x >= OWNER.x0 && x < OWNER.x1 && z >= OWNER.z0 && z < OWNER.z1);
+/**
+ * The core's stream tiles: every 500 m tile wholly inside CORE_AREA, as [i0, i1) x [j0, j1) tile
+ * indices. A joined map keeps the core's build of these whatever squares are listed, so the core is
+ * never rebuilt from a square's inputs; a listed square owns the rest of its square, the tiles
+ * CORE_AREA's edge cuts included.
+ */
+const [coreWest, coreNorth] = project(CORE_AREA.west, CORE_AREA.north);
+const [coreEast, coreSouth] = project(CORE_AREA.east, CORE_AREA.south);
+export const CORE_TILES = {
+  i0: Math.ceil(coreWest / STREAM_TILE),
+  j0: Math.ceil(coreNorth / STREAM_TILE),
+  i1: Math.floor(coreEast / STREAM_TILE),
+  j1: Math.floor(coreSouth / STREAM_TILE),
+};
+
+/** Whether (x, z) lies in one of the core's own tiles (CORE_TILES). */
+export const inCoreTile = (x: number, z: number) => {
+  const i = Math.floor(x / STREAM_TILE);
+  const j = Math.floor(z / STREAM_TILE);
+  return i >= CORE_TILES.i0 && i < CORE_TILES.i1 && j >= CORE_TILES.j0 && j < CORE_TILES.j1;
+};
+
+/** The listed squares (scripts/area.ts MAP_AREAS) in game metres. */
+const LISTED = MAP_AREAS.filter((a): a is CellId => a !== 'core').map((id) => ({ id, rect: cellRect(id) }));
+
+/** The listed square that owns (x, z), or null where the core does: its square, less the core's own tiles. */
+export const squareAt = (x: number, z: number): CellId | null =>
+  inCoreTile(x, z) ? null : (LISTED.find(({ rect: r }) => x >= r.x0 && x < r.x1 && z >= r.z0 && z < r.z1)?.id ?? null);
+
+/**
+ * Whether this build writes what stands at (x, z): a lattice square's build, its square less the
+ * core's own tiles; the core's, everywhere no listed square owns (everywhere on a core-only map).
+ */
+export const owns = (x: number, z: number) =>
+  OWNER ? x >= OWNER.x0 && x < OWNER.x1 && z >= OWNER.z0 && z < OWNER.z1 && !inCoreTile(x, z) : squareAt(x, z) === null;
 
 /** The stretches of this square's sides with no map beyond (CellPlan.edges); none for the core, whose open sides are its grid's own. */
 export const OPEN_EDGES: readonly [number, number, number, number][] = BUILD_CELL?.edges ?? [];

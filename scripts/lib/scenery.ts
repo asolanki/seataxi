@@ -44,17 +44,17 @@ const NEEDLE_COLORS = ['', '#3d6560', '#477a3c', '#b4742f'].map((c) => (c ? new 
 
 /**
  * Place the scenery and group it by prop cell. Returns the cells by the stream tile (`tileSize`
- * grid, "i,j") holding each cell's centre: a cell streams in with that tile. A lattice square's build
- * passes only what stands in its `owner` square (scripts/lib/lattice.ts OWNER) and writes only
- * the tiles in it, so a prop cell that square cuts rides in the owned tile nearest its centre;
- * the neighbour carries the rest of that prop cell.
+ * grid, "i,j") holding each cell's centre: a cell streams in with that tile. A build that writes
+ * only some tiles (scripts/lib/lattice.ts `owns`: a lattice square's, or the core's beside listed
+ * squares) passes only what stands in its tiles, so a prop cell its line cuts rides in the owned
+ * tile nearest its centre; the neighbour carries the rest of that prop cell.
  */
 export function bakeScenery(
   trees: Tree[],
   props: ScenePosts,
   parkProps: number[],
   tileSize: number,
-  owner: { x0: number; z0: number; x1: number; z1: number } | null = null,
+  owns: (x: number, z: number) => boolean = () => true,
 ): Map<string, SceneryCell[]> {
   const cells = new Map<string, CellBuild>();
   const cellAt = (x: number, z: number) => {
@@ -135,9 +135,7 @@ export function bakeScenery(
   const order = [...cells.values()].sort((a, b) => a.j - b.j || a.i - b.i);
   for (const cell of order) {
     const x = (cell.i + 0.5) * SCENERY_CELL, z = (cell.j + 0.5) * SCENERY_CELL;
-    const tx = owner ? Math.min(Math.max(x, owner.x0), owner.x1 - 1) : x;
-    const tz = owner ? Math.min(Math.max(z, owner.z0), owner.z1 - 1) : z;
-    const key = `${Math.floor(tx / tileSize)},${Math.floor(tz / tileSize)}`;
+    const key = ownedTileNear(x, z, tileSize, owns);
     const groups = [...cell.groups].sort((a, b) => a[0] - b[0]).map(([group, list]) => {
       const matrices = new Float32Array(list.matrices);
       return { group, matrices, colors: list.colors.length ? new Float32Array(list.colors) : null, sphere: sphereOf(group, matrices) };
@@ -147,6 +145,31 @@ export function bakeScenery(
     tile.push({ x, z, groups });
   }
   return byTile;
+}
+
+/**
+ * The stream tile ("i,j") a prop cell centred at (x, z) rides in: the tile holding its centre when
+ * this build owns it, else the owned tile the cell overlaps nearest its centre (the cell's props all
+ * stand in owned tiles, so there is one).
+ */
+function ownedTileNear(x: number, z: number, tileSize: number, owns: (x: number, z: number) => boolean): string {
+  const ci = Math.floor(x / tileSize), cj = Math.floor(z / tileSize);
+  if (owns(ci * tileSize, cj * tileSize)) return `${ci},${cj}`;
+  const half = SCENERY_CELL / 2;
+  let best: string | null = null;
+  let bestD = Infinity;
+  for (let j = Math.floor((z - half) / tileSize); j <= Math.floor((z + half - 1e-6) / tileSize); j++) {
+    for (let i = Math.floor((x - half) / tileSize); i <= Math.floor((x + half - 1e-6) / tileSize); i++) {
+      if (!owns(i * tileSize, j * tileSize)) continue;
+      const d = Math.hypot(Math.max(i * tileSize - x, x - (i + 1) * tileSize, 0), Math.max(j * tileSize - z, z - (j + 1) * tileSize, 0));
+      if (d < bestD) {
+        bestD = d;
+        best = `${i},${j}`;
+      }
+    }
+  }
+  if (!best) throw new Error(`scenery: the prop cell at ${x},${z} overlaps no tile this build writes`);
+  return best;
 }
 
 /** A tile header's `scenery` (src/scenerykit.ts SceneryView). */
