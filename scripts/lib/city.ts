@@ -2504,13 +2504,18 @@ const DECK_BUCKET = 8;
 const DECK_DEPTH = 2.5;
 /** Off the crown's core, a surface lower than this over the foot is a barrier, curb or wall top beside the tree, not a deck over it. */
 const DECK_HEADROOM = 2.5;
+/** And this much air (m) between a crown and a deck's structure: the centreline's height misses a deck's crossfall and a parallel deck beside it. */
+const CROWN_AIR = 1.5;
+/** Freeway classes no crown may overhang at its own level: their jersey walls and fill-raised ramps stand at the roadway's edge. */
+const CROWN_FREE = /^(motorway|motorway_link)$/;
 
 /**
  * Probe for trees at or under bridge decks, by the bridges' centrelines. The street index skips
  * bridges, so without this a tree on the bank under a low approach (the Aurora Bridge over the
  * Fremont Troll) grows up through the deck, and one beside a bridge that runs at grade stands in
- * its lanes. Returns whether a deck passes within `reach` of the deck's edge over (x, z), from 1 m
- * below the foot up to `y + top`.
+ * its lanes. Freeways and their ramps count at grade too: a fir by a ramp raised on fill or walled
+ * off would reach over the wall into the lanes. Returns whether a deck (or freeway) passes within
+ * `reach` of its edge over (x, z), from 1 m below the foot up to `y + top`.
  */
 function bridgeOverhead(roads: Road[]) {
   type Seg = { ax: number; az: number; bx: number; bz: number; ha: number; hb: number; half: number };
@@ -2518,7 +2523,7 @@ function bridgeOverhead(roads: Road[]) {
   const key = (c: number, r: number) => c * 65536 + r;
   const PAD = 7;
   for (const road of roads) {
-    if (!road.bridge || road.heights.length !== road.pts.length) continue;
+    if (!(road.bridge || CROWN_FREE.test(road.way.tags.highway ?? '')) || road.heights.length !== road.pts.length) continue;
     const half = road.width / 2;
     for (let i = 1; i < road.pts.length; i++) {
       const [ax, az] = road.pts[i - 1];
@@ -2548,7 +2553,7 @@ function bridgeOverhead(roads: Road[]) {
       const t = Math.min(1, Math.max(0, ((x - s.ax) * dx + (z - s.az) * dz) / l2));
       if (Math.hypot(x - (s.ax + dx * t), z - (s.az + dz * t)) > s.half + Math.min(reach, PAD)) continue;
       const deck = s.ha + (s.hb - s.ha) * t;
-      if (deck > y - 1 && deck - DECK_DEPTH < y + top) return true;
+      if (deck > y - 1 && deck - DECK_DEPTH - CROWN_AIR < y + top) return true;
     }
     return false;
   };
