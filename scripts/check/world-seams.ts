@@ -102,11 +102,11 @@ export function checkSeams(world: World): Finding[] {
   }
   // Streets: every drivable street's end at a line, and what meets it from the other side.
   const roads = drivableRoads(world.map);
-  const ends: { x: number; z: number; y: number; road: number; ox: number; oz: number }[] = [];
+  const ends: { x: number; z: number; y: number; road: number; ox: number; oz: number; oy: number }[] = [];
   for (const r of roads) {
     const n = r.pts.length / 2;
     if (n < 2) continue;
-    for (const [i, j] of [[0, 1], [n - 1, n - 2]]) ends.push({ x: r.pts[i * 2], z: r.pts[i * 2 + 1], y: r.hint[i], road: r.index, ox: r.pts[j * 2], oz: r.pts[j * 2 + 1] });
+    for (const [i, j] of [[0, 1], [n - 1, n - 2]]) ends.push({ x: r.pts[i * 2], z: r.pts[i * 2 + 1], y: r.hint[i], road: r.index, ox: r.pts[j * 2], oz: r.pts[j * 2 + 1], oy: r.hint[j] });
   }
   for (const s of lines) {
     const along = (e: { x: number; z: number }) => (s.vertical ? e.z : e.x);
@@ -143,7 +143,13 @@ export function checkSeams(world: World): Finding[] {
         add('seam-road', e.x, e.z, Math.min(best, 99), GAP_LIMITS, 'm', `a street stops at the line; the nearest end across it is ${Number.isFinite(best) ? `${best.toFixed(1)} m` : 'none'} away (${name})`);
       }
       if (partner && best <= PARTNER && Number.isFinite(e.y) && Number.isFinite(partner.y)) {
-        add('seam-step', e.x, e.z, Math.abs(e.y - partner.y), STEP_LIMITS, 'm', `the street's two ends meet ${Math.abs(e.y - partner.y).toFixed(2)} m apart in height`);
+        // The two ends can lie metres apart on a steep street: the step is from the height this
+        // street's last segment would reach at the other end, carried on at its own grade.
+        const run = Math.hypot(e.x - e.ox, e.z - e.oz);
+        const grade = Number.isFinite(e.oy) && run > 0 ? (e.y - e.oy) / run : 0;
+        const ahead = run > 0 ? ((partner.x - e.x) * (e.x - e.ox) + (partner.z - e.z) * (e.z - e.oz)) / run : 0;
+        const step = Math.abs(partner.y - (e.y + grade * ahead));
+        add('seam-step', e.x, e.z, step, STEP_LIMITS, 'm', `the street's two ends meet ${step.toFixed(2)} m apart in height, at its grade`);
       }
     }
   }
