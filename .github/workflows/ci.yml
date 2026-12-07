@@ -77,6 +77,9 @@ jobs:
 
       # Daily shift: determinism, variety across days, handle rules (needs the built map).
       - run: pnpm check:daily
+      # roads:check itself first: it still catches each kind it is for, a step, a launch crest, a dip,
+      # a post in a lane and a hole put into the loaded map (scripts/check/roads-selftest.ts; seconds).
+      - run: pnpm roads:check --selftest
       # Road surfaces: every lane driven over the map's colliders for steps, launches, dips, things
       # in the lane and holes (scripts/check/roads.ts). Its log opens with the key streets' major and
       # severe sites (scripts/check/keystreets.ts; also in the job summary), which may never rise.

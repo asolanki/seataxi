@@ -6,6 +6,7 @@
 //
 //   pnpm roads:check [--map public/map] [--json out.json] [--near x,z,r] [--top 25]
 //                    [--baseline scripts/check/roads.baseline.json] [--write-baseline | --ratchet] [--trace x,z,r]
+//   pnpm roads:check --selftest [--map public/map]
 //
 // With --baseline it exits 1 on a finding site the baseline does not hold, or a kind/severity count
 // above the baseline's, printing what is new (scripts/check/baseline.ts). --write-baseline rewrites it;
@@ -14,7 +15,9 @@
 // on their own against the baseline's "keyStreets" lines, which may never rise.
 // --trace prints the sampled surface heights of every track within r m of (x, z). A negative x needs
 // the = form: --near=-1009,-4419,30. Whole-map runs split the roads over --workers threads (default:
-// up to 4); the result does not depend on the count.
+// up to 4); the result does not depend on the count. --selftest puts a step, a launch crest, a dip,
+// a post in a lane and a hole into the loaded map at a quiet street and exits 1 unless the check
+// catches each one (scripts/check/roads-selftest.ts); a few seconds.
 //
 // It then sums up the findings where roads at different levels meet: a finding is multi-level when
 // another road within LEVEL_REACH m runs more than LEVEL_GAP m above or below it all along that reach;
@@ -27,6 +30,7 @@ import { isMainThread, parentPort, Worker, workerData } from 'node:worker_thread
 import * as THREE from 'three';
 import { baselineGroups, countFindings, gate, printCounts, SEVERITIES, type GroupCounts, type Severity } from './baseline.ts';
 import { KEY_STREETS } from './keystreets.ts';
+import { runSelfTest } from './roads-selftest.ts';
 import { collisionWorld, drivableRoads, openMap, type MapRoad as Road } from './loadmap.ts';
 
 // src/car.ts pulls in src/perf.ts, which reads matchMedia at load: stub it before the import runs.
@@ -729,8 +733,20 @@ interface Scan {
   loadMs: number;
 }
 
-/** Check every `parts`-th road starting at `part` (all of them near `near`, when given). */
-async function scan(dir: string, part: number, parts: number, near?: number[], trace?: number[]): Promise<Scan> {
+/** The map's collision world and drivable roads, loaded once for any number of scans. */
+export interface Loaded {
+  world: RAPIER.World;
+  /** What each collider is (collider handle to label), for the reports. */
+  labels: Map<number, string>;
+  roads: Road[];
+  ends: ReturnType<typeof continuations>;
+  prober: Prober;
+  /** Within EDGE of the core terrain's edge, where findings are dropped. */
+  atEdge: (x: number, z: number) => boolean;
+  loadMs: number;
+}
+
+async function loadScan(dir: string): Promise<Loaded> {
   const t0 = performance.now();
   const map = openMap(dir);
   const { world, labels } = await collisionWorld(map);
@@ -747,6 +763,13 @@ async function scan(dir: string, part: number, parts: number, near?: number[], t
     const d = inside ? Math.min(x - x0, x1 - x, z - z0, z1 - z) : Math.max(x0 - x, x - x1, z0 - z, z - z1, 0);
     return d < EDGE;
   };
+  return { world, labels, roads, ends, prober, atEdge, loadMs };
+}
+
+/** Check every `parts`-th road starting at `part` (all of them near `near`, when given). */
+function scanLoaded(loaded: Loaded, part: number, parts: number, near?: number[], trace?: number[]): Scan {
+  const { world, labels, roads, ends, prober, atEdge, loadMs } = loaded;
+  const rays = prober.rays;
   const samples: Sample[] = [];
   const levelXzy: number[] = [], levelRoad: number[] = [];
   const names: [number, string][] = [];
@@ -822,7 +845,11 @@ async function scan(dir: string, part: number, parts: number, near?: number[], t
       keep(found, 'track');
     }
   });
-  return { samples, levels: { xzy: new Float32Array(levelXzy), road: new Int32Array(levelRoad), names }, roads: checked, laneKm, rays: prober.rays, loadMs };
+  return { samples, levels: { xzy: new Float32Array(levelXzy), road: new Int32Array(levelRoad), names }, roads: checked, laneKm, rays: prober.rays - rays, loadMs };
+}
+
+async function scan(dir: string, part: number, parts: number, near?: number[], trace?: number[]): Promise<Scan> {
+  return scanLoaded(await loadScan(dir), part, parts, near, trace);
 }
 
 /** Severity of a finding. */
@@ -956,6 +983,7 @@ const parsed = parseArgs({
     ratchet: { type: 'boolean', default: false },
     trace: { type: 'string' },
     workers: { type: 'string' },
+    selftest: { type: 'boolean', default: false },
   },
   args: isMainThread ? process.argv.slice(2) : [],
 });
@@ -963,6 +991,20 @@ const parsed = parseArgs({
 if (!isMainThread) {
   const { dir, part, parts } = workerData as { dir: string; part: number; parts: number };
   parentPort!.postMessage(await scan(dir, part, parts));
+} else if (parsed.values.selftest) {
+  // Each kind of defect put back into the loaded map, and caught (scripts/check/roads-selftest.ts).
+  const loaded = await loadScan(parsed.values.map);
+  process.exitCode = runSelfTest({
+    world: loaded.world,
+    labels: loaded.labels,
+    roads: loaded.roads,
+    lanes: lanesOf,
+    core: CORE,
+    scan: (x, z, r) => scanLoaded(loaded, 0, 1, [x, z, r]).samples.flatMap((f) => {
+      const sev = severity(f);
+      return sev && Math.hypot(f.x - x, f.z - z) <= r ? [{ ...f, severity: sev }] : [];
+    }),
+  });
 } else {
   const args = parsed.values;
   const started = performance.now();
