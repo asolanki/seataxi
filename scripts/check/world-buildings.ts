@@ -89,7 +89,8 @@ export function decodeLetterLines(tile: MapTile): LetterLine[] {
       glyphs.push(glyph[g]);
       width += glyph[g + 1] / 128;
     }
-    out.push({ x: origin[i * 3], y: origin[i * 3 + 1], z: origin[i * 3 + 2], fx: Math.sin(turn), fz: Math.cos(turn), em: line[i * 3 + 1] / 1000, style: kind[i] >> 4, glyphs, width });
+    // The style index rides in bits 4-6 of the kind byte (bit 7 marks a bright lit face).
+    out.push({ x: origin[i * 3], y: origin[i * 3 + 1], z: origin[i * 3 + 2], fx: Math.sin(turn), fz: Math.cos(turn), em: line[i * 3 + 1] / 1000, style: (kind[i] >> 4) & 7, glyphs, width });
   }
   return out;
 }
