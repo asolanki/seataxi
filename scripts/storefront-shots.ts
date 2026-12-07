@@ -48,8 +48,8 @@ const picked = frontages.filter((f) => (only ? only.has(f.business.key) : ranges
 const signLooks = looksOf(picked, looks.records, undefined, builtUp(outlines));
 const sourceOf = new Map(looks.zones.flatMap((z) => Object.entries(z.sources)));
 
-/** The sign a passer-by reads first: the biggest on the wall, else a blade, the awning, the window. */
-const rank = (s: SignRecord) => (s.kind === 'window' || s.mount === 'window' ? 0 : s.kind === 'blade' ? 2 : 3);
+/** The sign a passer-by reads first: a record lists it first; window vinyl only when there is nothing else. */
+const isWindow = (s: SignRecord) => s.kind === 'window' || s.mount === 'window';
 interface Target {
   key: string; name: string; addr: string; secondary: boolean; share: number; kind: string;
   /** The wall point under the sign, the wall's outward normal and its direction (right, seen from the street). */
@@ -63,7 +63,7 @@ interface Target {
 const targets: Target[] = picked.map((f) => {
   const look = signLooks.get(f)!;
   const r = looks.records[f.business.key];
-  const s = [...look.signs].sort((a, b) => rank(b) - rank(a))[0];
+  const s = look.signs.find((x) => !isWindow(x)) ?? look.signs[0];
   const share = f.t1 - f.t0;
   const { run } = f;
   const t = f.t0 + share * (s?.at ?? 0.5);
@@ -153,7 +153,9 @@ const PICK = `(t) => {
   };
   const sees = (eye, p) => first(eye, p) >= eye.distanceTo(p) - 0.6;
   // A wall sign is read from across the street, near square on; a blade from along the sidewalk.
-  const angles = blade ? [-75, -65, -55, -40, -25, 25, 40, 55, 65, 75] : [0, -12, 12, -24, 24, -36, 36];
+  // Close in, between the street trees and the wall, a wall sign is read obliquely (scored down by its
+  // foreshortening) where every view from across the street is blocked.
+  const angles = blade ? [-75, -65, -55, -40, -25, 25, 40, 55, 65, 75] : [0, -12, 12, -24, 24, -36, 36, -50, 50, -62, 62];
   let best = null;
   for (const d of [2.5, 4, 6, 8, 10, 13, 16, 20]) {
     for (const a of angles) {
@@ -165,7 +167,8 @@ const PICK = `(t) => {
       const clear = pts.filter((p) => sees(eye, p)).length / pts.length;
       if (clear === 0) continue;
       const facing = blade ? Math.sin((Math.abs(a) * Math.PI) / 180) : Math.cos((a * Math.PI) / 180);
-      if (!blade && d < 6) continue;
+      if (!blade && d < 6 && Math.abs(a) < 45) continue;
+      if (!blade && d >= 6 && Math.abs(a) > 40) continue;
       const near = Math.exp(-(((eye.distanceTo(S) - 9) / 6) ** 2));
       const score = clear * clear * facing * near * (sees(eye, front) ? 1 : 0.6);
       if (!best || score > best.score) best = { score, clear, d, a, eye: [eye.x, eye.y, eye.z] };
@@ -194,11 +197,13 @@ for (const t of targets) {
   // Aim between the sign and the shop front; widen the view to hold the front's width and the sign.
   // A blade fills more of the frame: seen along the sidewalk, the front beside it is foreshortened.
   const blade = t.kind === 'blade';
-  const look: [number, number, number] = blade ? [sx, sy - 0.6, sz] : [sx + t.dx * t.mid * 0.3, (sy + res.ground + 1.4) / 2 + 0.3, sz + t.dz * t.mid * 0.3];
+  // A plaque by an upstairs door is framed close.
+  const tight = blade || t.secondary;
+  const look: [number, number, number] = tight ? [sx, sy - 0.3, sz] : [sx + t.dx * t.mid * 0.3, (sy + res.ground + 1.4) / 2 + 0.3, sz + t.dz * t.mid * 0.3];
   const dist = Math.hypot(sx - eye[0], sz - eye[2]);
-  const span = blade ? 5 : Math.max(7, t.share * 0.9, t.width + 3);
+  const span = blade ? 6 : t.secondary ? 4 : Math.max(7, t.share * 0.9, t.width + 3);
   const hfov = 2 * Math.atan(span / 2 / dist);
-  const vNeed = blade ? 0 : 2 * Math.atan((t.top + 1 - 1.6) / dist) + 0.15;
+  const vNeed = tight ? 0 : 2 * Math.atan((t.top + 1 - 1.6) / dist) + 0.15;
   const fov = Math.min(70, Math.max(24, (Math.max(2 * Math.atan(Math.tan(hfov / 2) / 1.6), vNeed) * 180) / Math.PI));
   for (const [time, n] of [['day', 0], ['night', 1]] as const) {
     await tab.eval(`(() => { const g = __game; g.camera.fov = ${fov}; g.camera.updateProjectionMatrix();

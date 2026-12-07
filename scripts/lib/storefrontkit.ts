@@ -850,25 +850,35 @@ function drawFrontage(
   // wall sign's letters fill about half its sign band, as Broadway's shop signs do.
   const cap = ground ? THREE.MathUtils.clamp((ground.band - ground.head) * 0.45, MIN_CAP, 0.6) : MIN_CAP;
   const awning = r?.awning ?? look.awning;
-  const ownAwning = awning && awning.type !== 'none' && !ground?.awnings ? awning : undefined;
+  let ownAwning = awning && awning.type !== 'none' && !ground?.awnings ? awning : undefined;
   const onAwning: AwningSign[] = [];
   for (const s of look.signs) {
     const t = at(s.at ?? 0.5);
     if (s.mount === 'awning') {
-      // Lettered on the awning: the record's own, or the facade's awning spanning the sign on this wall.
-      if (ownAwning) { onAwning.push({ s, t }); continue; }
-      const x = f.ax + f.dx * t;
-      const z = f.az + f.dz * t;
-      const fa = ground?.awnings?.find((a) => {
-        const along = (x - a.ax) * a.dx + (z - a.az) * a.dz;
-        return a.dx * f.dx + a.dz * f.dz > 0.99 && Math.abs((x - a.ax) * a.dz - (z - a.az) * a.dx) < 0.5 && along > a.t0 && along < a.t1;
-      });
-      if (fa) {
-        const list = facadeLettering.get(fa) ?? [];
-        list.push({ s, t: (x - fa.ax) * fa.dx + (z - fa.az) * fa.dz });
-        facadeLettering.set(fa, list);
-        continue;
+      // Lettered on the awning: the record's own, or the facade's awning on this wall nearest the sign
+      // (within 3 m of it; the sign slides along to sit on it). With no facade awning there, the
+      // record's own awning carries it after all: nothing of the facade's stands in its place.
+      if (!ownAwning) {
+        const x = f.ax + f.dx * t;
+        const z = f.az + f.dz * t;
+        let best: { fa: NonNullable<FacadeGround['awnings']>[number]; along: number; off: number } | null = null;
+        for (const fa of ground?.awnings ?? []) {
+          if (fa.dx * f.dx + fa.dz * f.dz < 0.99 || Math.abs((x - fa.ax) * fa.dz - (z - fa.az) * fa.dx) > 1.5) continue;
+          const along = (x - fa.ax) * fa.dx + (z - fa.az) * fa.dz;
+          const off = Math.max(fa.t0 - along, along - fa.t1, 0);
+          if (off < 3 && (!best || off < best.off)) best = { fa, along, off };
+        }
+        if (best) {
+          const { fa } = best;
+          const half = Math.min((s.width ?? 0) / 2, (fa.t1 - fa.t0) / 2);
+          const list = facadeLettering.get(fa) ?? [];
+          list.push({ s, t: THREE.MathUtils.clamp(best.along, fa.t0 + half, fa.t1 - half) });
+          facadeLettering.set(fa, list);
+          continue;
+        }
+        if (awning && awning.type !== 'none') ownAwning = awning;
       }
+      if (ownAwning) { onAwning.push({ s, t }); continue; }
     }
     drawSign(kit, f, s, t, head, wallHeight, share, cap);
   }
