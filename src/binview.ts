@@ -79,6 +79,16 @@ export function decodePlanes(bin: ArrayBuffer, b: BufferView, base = 0): Uint16A
   return signed ? out : new Uint32Array(out.buffer);
 }
 
+/** A section of Float64 byte planes (scripts/lib/binpack.ts floatPlanes) back as the exact doubles. */
+export function decodeFloatPlanes(bin: ArrayBuffer, b: BufferView, base = 0): Float64Array {
+  const n = b.length / 8;
+  const planes = new Uint8Array(bin, base + b.offset, b.length);
+  const out = new Float64Array(n);
+  const bytes = new Uint8Array(out.buffer);
+  for (let i = 0; i < n; i++) for (let k = 0; k < 8; k++) bytes[i * 8 + k] = planes[k * n + i];
+  return out;
+}
+
 /** Split a self-describing payload (u32 header length, JSON header, padding) into header and data base. */
 export function openContainer<H>(buffer: ArrayBuffer): { header: H; base: number } {
   const length = new DataView(buffer).getUint32(0, true);

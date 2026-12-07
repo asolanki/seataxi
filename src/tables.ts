@@ -205,9 +205,9 @@ function exact(q: ArrayLike<number>, scale: number, stride = 1): Float64Array {
   return out;
 }
 
-/** Planar centimetre integers -> interleaved Float32 metres (the build computes the same values). */
-export function positions(cm: Int32Array, count: number): Float32Array {
-  const out = new Float32Array(count * 3);
+/** Planar centimetre integers -> interleaved metres, the same doubles the whole-graph router read. */
+export function positions(cm: Int32Array, count: number): Float64Array {
+  const out = new Float64Array(count * 3);
   for (let k = 0; k < count; k++) for (let c = 0; c < 3; c++) out[k * 3 + c] = cm[c * count + k] / 100;
   return out;
 }

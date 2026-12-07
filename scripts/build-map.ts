@@ -647,10 +647,7 @@ function packProps(writer: BinWriter, i: number, j: number, props: TileProps): R
     // Each blade carries its slot in the district's atlas, so the tile builds its quads before the
     // atlas pixels arrive.
     out.signAtlas = { id, width: atlas.width, height: atlas.height, slot: atlas.slot };
-    out.signs = props.signs.map((s) => ({
-      x: Math.round(s.x * 100) / 100, y: Math.round(s.y * 100) / 100, z: Math.round(s.z * 100) / 100,
-      blades: s.blades.map((b) => ({ text: b.text, yaw: Math.round(b.yaw * 1e4) / 1e4, slot: atlas.slots[b.text] })),
-    }));
+    out.signs = props.signs.map((s) => ({ x: s.x, y: s.y, z: s.z, blades: s.blades.map((b) => ({ text: b.text, yaw: b.yaw, slot: atlas.slots[b.text] })) }));
   }
   return Object.keys(out).length ? out : undefined;
 }

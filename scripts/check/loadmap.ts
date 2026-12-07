@@ -1,22 +1,55 @@
-// The shipped map, read in Node for the headless checks (scripts/check/*): map.json, tables.bin,
-// region.bin and the stream tiles, plain or .gz (CI keeps only the .gz files), and the static
-// colliders the page builds from them, in one Rapier world.
+// The shipped map, read in Node for the headless checks (scripts/check/*): map.json, map.bin,
+// districts/, region.bin, region.json and the stream tiles, plain or .gz (CI keeps only the .gz
+// files), and the static colliders the page builds from them, in one Rapier world.
 import RAPIER from '@dimforge/rapier3d-compat';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import type { RegionMeta } from '../../src/highways.ts';
 import { COLLISION_WORDS, colliderDesc, meshDecoderReady } from '../../src/meshpack.ts';
-import type { BufferView, StreamTileMeta } from '../../src/streamtiles.ts';
-import { decodeDeltas, decodeTables, viewOf, type MapTables, type TablesMeta } from '../../src/tables.ts';
+import { decodeDeltas, decodeInt32, viewOf, type BufferView } from '../../src/binview.ts';
+import type { DistrictsMeta, RouteMeta } from '../../src/districts.ts';
+import type { StreamTileMeta } from '../../src/streamtiles.ts';
+import { decodeDistrict, nodeDistrict, positions, type DistrictTables } from '../../src/tables.ts';
 
 /** The parts of map.json the checks read; the rest is there as the page sees it. */
 export interface MapMeta {
   terrain: { cell: number; cols: number; rows: number; x0: number; z0: number; y0: number; yScale: number };
   tiles: { size: number; list: StreamTileMeta[] };
   region?: RegionMeta;
-  tables: TablesMeta;
+  districts: DistrictsMeta;
+  route: RouteMeta;
   [key: string]: unknown;
+}
+
+/**
+ * The whole map's street and route tables, put back together from the districts the page streams:
+ * roads by their global id (each from its first district copy), the route graph over global node
+ * ids (transit nodes, then every district's local range) with every hop, and the per-road and
+ * per-point traffic and street-life columns the checks read.
+ */
+export interface CheckTables {
+  graph: { count: number; pos: Float64Array; speed: Float64Array; first: Uint32Array; next: Uint32Array };
+  streets: {
+    count: number;
+    /** Road r's points are start[r] .. start[r + 1] - 1. */
+    start: Uint32Array;
+    pts: Float64Array;
+    name: string[];
+    kind: string[];
+    rank: Uint8Array;
+    width: Float64Array;
+    oneway: Uint8Array;
+    bridge: Uint8Array;
+  };
+  traffic: {
+    freeway: Uint8Array;
+    /** Per road end (road * 2 + end): its junction, numbered across the map, or -1. */
+    endNode: Int32Array;
+    /** Per junction: an OSM signal stands there. */
+    signal: Uint8Array;
+  };
+  life: { mask: Uint8Array; sidewalk: Float32Array; walkClosed: Uint8Array };
 }
 
 /** A section view inside a stream tile, with the crop's placement where it has one. */
@@ -43,7 +76,9 @@ export interface ShippedMap {
   meta: MapMeta;
   /** A map file's bytes (`tiles/x0z0.bin`, `region.bin`, …), from the plain file or its .gz. */
   file(name: string): ArrayBuffer;
-  tables(): MapTables;
+  /** Every district's street tables, in map.json's district order. */
+  districts(): DistrictTables[];
+  tables(): CheckTables;
   tile(meta: StreamTileMeta): MapTile;
   /** A tile section as its typed array (delta-packed sections unpacked). */
   section<T extends Int8Array | Int16Array | Uint16Array | Uint8Array | Int32Array | Uint32Array | Float32Array | Float64Array>(tile: MapTile, view: BufferView): T;
@@ -56,19 +91,120 @@ export function openMap(dir: string): ShippedMap {
     return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer;
   };
   const meta = JSON.parse(new TextDecoder().decode(file('map.json'))) as MapMeta;
-  let tables: MapTables | undefined;
-  return {
+  // As the page decodes them (src/map.ts): the lake rings from map.bin, and the street-name posts
+  // from the tiles they stand in.
+  const lakeRings = meta.lakeRings as { counts: number[]; x: BufferView; z: BufferView };
+  const bin = file('map.bin');
+  const xs = decodeInt32(bin, lakeRings.x), zs = decodeInt32(bin, lakeRings.z);
+  let at = 0;
+  meta.lakes = lakeRings.counts.map((n) => Array.from({ length: n }, () => [xs[at] / 10, zs[at++] / 10]));
+  let signs: unknown[] | undefined;
+  Object.defineProperty(meta, 'signs', {
+    get: () => (signs ??= meta.tiles.list.flatMap((t) => (map.tile(t).header.props as { signs?: unknown[] } | undefined)?.signs ?? [])),
+  });
+  let districts: DistrictTables[] | undefined;
+  let tables: CheckTables | undefined;
+  const map: ShippedMap = {
     dir,
     meta,
     file,
-    tables: () => (tables ??= decodeTables(meta.tables, file('tables.bin'))),
+    districts: () => (districts ??= meta.districts.list.map((d, k) => decodeDistrict(file(`districts/${d.id}.bin`), k))),
+    tables: () => (tables ??= joinTables(map)),
     tile(tileMeta) {
       const buffer = file(`tiles/${tileMeta.id}.bin`);
       const headerLength = new DataView(buffer).getUint32(0, true);
       const header = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 4, headerLength))) as MapTile['header'];
       return { meta: tileMeta, header, buffer, base: (4 + headerLength + 3) & ~3 };
     },
-    section: (tile, view) => (view.packed ? decodeDeltas(tile.buffer, tile.base, view) : viewOf(tile.buffer, tile.base, view)) as never,
+    section: (tile, view) => (view.packed ? decodeDeltas(tile.buffer, view, tile.base) : viewOf(tile.buffer, view, tile.base)) as never,
+  };
+  return map;
+}
+
+function joinTables(map: ShippedMap): CheckTables {
+  const { districts: meta, route } = map.meta;
+  const list = map.districts();
+  // Roads: each from the first district that carries it (every copy is the same).
+  const count = meta.roads;
+  const home = new Int32Array(count).fill(-1);
+  const local = new Int32Array(count);
+  list.forEach((d, k) => d.roadId.forEach((id, r) => { if (home[id] < 0) { home[id] = k; local[id] = r; } }));
+  const start = new Uint32Array(count + 1);
+  for (let id = 0; id < count; id++) {
+    if (home[id] < 0) throw new Error(`loadmap: road ${id} is in no district`);
+    const d = list[home[id]];
+    start[id + 1] = start[id] + d.start[local[id] + 1] - d.start[local[id]];
+  }
+  const pts = new Float64Array(start[count] * 2);
+  const walkClosed = new Uint8Array(start[count]);
+  const name: string[] = [];
+  const kind: string[] = [];
+  const rank = new Uint8Array(count), oneway = new Uint8Array(count), bridge = new Uint8Array(count), freeway = new Uint8Array(count), mask = new Uint8Array(count);
+  const width = new Float64Array(count);
+  const sidewalk = new Float32Array(count);
+  const endNode = new Int32Array(count * 2).fill(-1);
+  // Junctions are numbered `district << 16 | local` in the blobs; here densely, in road-end order.
+  const junction = new Map<number, number>();
+  const signals: number[] = [];
+  for (let id = 0; id < count; id++) {
+    const d = list[home[id]];
+    const r = local[id];
+    const a = d.start[r], b = d.start[r + 1];
+    pts.set(d.pts.subarray(a * 2, b * 2), start[id] * 2);
+    walkClosed.set(d.life.walkClosed.subarray(a, b), start[id]);
+    name.push(d.name[r] >= 0 ? d.names.get(d.name[r]) : '');
+    kind.push(meta.kinds[d.kind[r]]);
+    rank[id] = d.rank[r]; oneway[id] = d.oneway[r]; bridge[id] = d.bridge[r]; width[id] = d.width[r];
+    freeway[id] = d.traffic.freeway[r]; mask[id] = d.life.mask[r]; sidewalk[id] = d.life.sidewalk[r];
+    for (const end of [0, 1]) {
+      const node = d.traffic.endNode[r * 2 + end];
+      if (node < 0) continue;
+      let j = junction.get(node);
+      if (j === undefined) {
+        j = signals.length;
+        junction.set(node, j);
+        signals.push(list[nodeDistrict(node)].traffic.signal[node & 0xffff]);
+      }
+      endNode[id * 2 + end] = j;
+    }
+  }
+  // The route graph over global ids: transit nodes from map.bin, then each district's local range.
+  const transit = route.transit;
+  const nodes = transit + list.reduce((n, d) => n + d.route.pos.length / 3, 0);
+  const pos = new Float64Array(nodes * 3);
+  const speed = new Float64Array(nodes);
+  const bin = map.file('map.bin');
+  pos.set(positions(decodeInt32(bin, route.pos), transit));
+  const tSpeed = viewOf<Uint8Array>(bin, route.speed);
+  for (let i = 0; i < transit; i++) speed[i] = tSpeed[i] / 2;
+  const tDistrict = viewOf<Uint16Array>(bin, route.district);
+  const hops: [number, number][] = [];
+  const cross = decodeDeltas(bin, route.cross) as Uint32Array;
+  for (let k = 0; k < cross.length / 2; k++) hops.push([cross[k], cross[cross.length / 2 + k]]);
+  list.forEach((d, k) => {
+    const { first } = meta.list[k];
+    const o = d.route;
+    pos.set(o.pos, first * 3);
+    for (let i = 0; i < o.speed.length; i++) speed[first + i] = o.speed[i] / 2;
+    // Search slots: the local nodes, then the district's transit members in id order.
+    const members: number[] = [];
+    for (let t = 0; t < transit; t++) if (tDistrict[t] === k) members.push(t);
+    const localCount = o.pos.length / 3;
+    for (let s = 0; s + 1 < o.start.length; s++) {
+      const from = s < localCount ? first + s : members[s - localCount];
+      for (let e = o.start[s]; e < o.start[s + 1]; e++) hops.push([from, o.next[e]]);
+    }
+  });
+  hops.sort((x, y) => x[0] - y[0] || x[1] - y[1]);
+  const firstHop = new Uint32Array(nodes + 1);
+  for (const [a] of hops) firstHop[a + 1]++;
+  for (let i = 0; i < nodes; i++) firstHop[i + 1] += firstHop[i];
+  const next = Uint32Array.from(hops, ([, b]) => b);
+  return {
+    graph: { count: nodes, pos, speed, first: firstHop, next },
+    streets: { count, start, pts, name, kind, rank, width, oneway, bridge },
+    traffic: { freeway, endNode, signal: Uint8Array.from(signals) },
+    life: { mask, sidewalk, walkClosed },
   };
 }
 
@@ -99,7 +235,7 @@ export async function collisionWorld(map: ShippedMap): Promise<CollisionWorld> {
     const tile = map.tile(meta);
     const { groundCollision, heights, collision } = tile.header;
     if (groundCollision) {
-      const t = viewOf<Int32Array>(tile.buffer, tile.base, groundCollision);
+      const t = viewOf<Int32Array>(tile.buffer, groundCollision, tile.base);
       for (let c = 0; c < t.length / COLLISION_WORDS; c++) add(colliderDesc(tile.buffer, tile.base, t, c), `ground ${meta.id}`);
     } else if (heights) {
       // As StreamWorld.addGroundCollider: the crop's inner cells, column-major, centred.
@@ -118,7 +254,7 @@ export async function collisionWorld(map: ShippedMap): Promise<CollisionWorld> {
       );
     }
     if (collision) {
-      const t = viewOf<Int32Array>(tile.buffer, tile.base, collision);
+      const t = viewOf<Int32Array>(tile.buffer, collision, tile.base);
       for (let c = 0; c < t.length / COLLISION_WORDS; c++) add(colliderDesc(tile.buffer, tile.base, t, c), `tile ${meta.id}`);
     }
   }
@@ -127,7 +263,9 @@ export async function collisionWorld(map: ShippedMap): Promise<CollisionWorld> {
     const bin = map.file('region.bin');
     const t = new Int32Array(bin, region.collision.offset, region.collision.length);
     for (let c = 0; c < t.length / COLLISION_WORDS; c++) add(colliderDesc(bin, 0, t, c), 'region');
-    for (const b of region.blocks) {
+    // The region's collider boxes ride in region.json, fetched with region.bin.
+    const { blocks } = JSON.parse(new TextDecoder().decode(map.file('region.json'))) as { blocks: RegionMeta['blocks'] };
+    for (const b of blocks) {
       add(
         RAPIER.ColliderDesc.cuboid(b.hz, (b.y1 - b.y0) / 2, b.hx)
           .setTranslation(b.x, (b.y0 + b.y1) / 2, b.z)
@@ -172,8 +310,8 @@ export function streetNetwork(map: ShippedMap): StreetNetwork {
   for (let r = 0; r < s.count; r++) {
     streets.push({
       id: r,
-      name: s.name[r] >= 0 ? s.names[s.name[r]] : '',
-      kind: s.kinds[s.kind[r]],
+      name: s.name[r],
+      kind: s.kind[r],
       rank: s.rank[r],
       width: s.width[r],
       oneway: s.oneway[r] === 1,
@@ -452,8 +590,8 @@ export function tileMesh(map: ShippedMap, tile: MapTile, layer: 'buildings' | 'm
   }
   return {
     pos,
-    col: viewOf<Uint8Array>(tile.buffer, tile.base, v.col),
-    attr: v.attr ? viewOf<Uint16Array>(tile.buffer, tile.base, v.attr) : undefined,
+    col: viewOf<Uint8Array>(tile.buffer, v.col, tile.base),
+    attr: v.attr ? viewOf<Uint16Array>(tile.buffer, v.attr, tile.base) : undefined,
     idx: map.section<Uint16Array | Uint32Array>(tile, v.idx),
     lod: v.lod ? map.section<Uint16Array | Uint32Array>(tile, v.lod) : undefined,
   };

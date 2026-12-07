@@ -8,7 +8,7 @@ import { decodeBuildings } from '../lib/buildingdata.ts';
 import { project } from '../lib/mapdata.ts';
 import { unpackNamedStreets } from '../lib/storefronts.ts';
 import type { GlyphAtlasMeta } from '../../src/lettering.ts';
-import { viewOf } from '../../src/tables.ts';
+import { viewOf } from '../../src/binview.ts';
 import type { MapTile, TileMesh } from './loadmap.ts';
 import { mergeNear, SegmentGrid, severityOf, type Finding, type LineFeature, type SurfaceGrid, type World } from './worldgeo.ts';
 
@@ -69,10 +69,10 @@ export interface LetterLine {
 export function decodeLetterLines(tile: MapTile): LetterLine[] {
   const view = tile.header.letters as { lines: number; origin: never; line: never; glyph: never; kind: never } | undefined;
   if (!view) return [];
-  const origin = viewOf<Float32Array>(tile.buffer, tile.base, view.origin);
-  const line = viewOf<Uint16Array>(tile.buffer, tile.base, view.line);
-  const kind = viewOf<Uint8Array>(tile.buffer, tile.base, view.kind);
-  const glyph = viewOf<Uint8Array>(tile.buffer, tile.base, view.glyph);
+  const origin = viewOf<Float32Array>(tile.buffer, view.origin, tile.base);
+  const line = viewOf<Uint16Array>(tile.buffer, view.line, tile.base);
+  const kind = viewOf<Uint8Array>(tile.buffer, view.kind, tile.base);
+  const glyph = viewOf<Uint8Array>(tile.buffer, view.glyph, tile.base);
   const out: LetterLine[] = [];
   for (let i = 0, g = 0; i < view.lines; i++) {
     const turn = (line[i * 3] / 65536) * 2 * Math.PI;

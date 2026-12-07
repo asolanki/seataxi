@@ -6,7 +6,7 @@
  */
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { gzipSync } from 'node:zlib';
-import { type BinWriter, bytePlanes, packBits, packDeltas } from './binpack.ts';
+import { type BinWriter, floatPlanes, packBits, packDeltas } from './binpack.ts';
 import { packDistrict, partitionRoutes, planarPairs, planDistricts, splitRoads } from './districts.ts';
 import { buildTables, type TablesInput } from './tables.ts';
 import type { RouteGraphData } from '../../src/routing.ts';
@@ -65,25 +65,20 @@ export async function writeDistricts(
     roads += districtRoads[k].length;
   }
   // Half the clique entries are pruned (a detour through another member beats them), so the
-  // cliques ship as a presence bitmask over the concatenated n x n matrices plus the kept entries:
-  // lengths, and costs as their difference from the length at street speed (round(length * 20 /
-  // 19) tenths), which is mostly small.
+  // cliques ship as a presence bitmask over the concatenated n x n matrices plus the kept entries'
+  // exact seconds and metres (Float64 byte planes): a jump costs to the bit what the same streets
+  // cost the whole-graph search, so routes and fares never depend on what is loaded.
   const { backbone } = split;
-  const kept: number[] = [];
+  const costs: number[] = [];
+  const lengths: number[] = [];
   const cliqueBits: number[] = [];
   for (const c of backbone.cliques) {
     for (let k = 0; k < c.cost.length; k++) {
-      const on = c.cost[k] !== 0xffff;
+      const on = Number.isFinite(c.cost[k]);
       cliqueBits.push(on ? 1 : 0);
-      if (on) kept.push(c.cost[k], c.length[k]);
+      if (on) { costs.push(c.cost[k]); lengths.push(c.length[k]); }
     }
   }
-  const cliqueLength = Uint16Array.from({ length: kept.length / 2 }, (_, k) => kept[2 * k + 1]);
-  const cliqueCost = Int16Array.from({ length: kept.length / 2 }, (_, k) => {
-    const residual = kept[2 * k] - Math.round((kept[2 * k + 1] * 20) / 19);
-    if (residual < -32768 || residual > 32767) throw new Error(`districts: clique cost residual ${residual} out of Int16`);
-    return residual;
-  });
   const route = {
     transit: backbone.speed.length,
     pos: core.addDeltas('route.pos', split.transitCm),
@@ -91,8 +86,8 @@ export async function writeDistricts(
     district: core.add('route.district', backbone.district),
     cross: core.addDeltas('route.cross', planarPairs(backbone.cross)),
     mask: core.add('route.mask', packBits(Uint8Array.from(cliqueBits), 1)),
-    cost: core.add('route.cost', bytePlanes(cliqueCost)),
-    length: core.add('route.length', bytePlanes(cliqueLength)),
+    cost: core.add('route.cost', floatPlanes(Float64Array.from(costs))),
+    length: core.add('route.length', floatPlanes(Float64Array.from(lengths))),
   };
   return {
     meta: { size: plan.size, x0: plan.x0, z0: plan.z0, cols: plan.cols, rows: plan.rows, roads: input.streets.roads.length, kinds: tables.kinds, list },

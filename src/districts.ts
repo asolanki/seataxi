@@ -7,7 +7,7 @@
  * the district its id names, a grid cell in the district under it. The router gets each
  * district's local graph as it attaches.
  */
-import { decodeDeltas, decodeInt32, viewOf, type BufferView } from './binview';
+import { decodeDeltas, decodeFloatPlanes, decodeInt32, viewOf, type BufferView } from './binview';
 import type { Clique, RouteBackbone, Router } from './routing';
 import { decodeDistrict, positions, roadPoints, type DistrictTables } from './tables';
 
@@ -47,9 +47,9 @@ export interface RouteMeta {
   cross: BufferView;
   /** Presence bitmask over every district's clique (n x n, district order), concatenated. */
   mask: BufferView;
-  /** Kept entries' costs, Int16 byte planes: tenths of a second minus round(length * 20 / 19). */
+  /** Kept entries' costs, seconds, Float64 byte planes (exact). */
   cost: BufferView;
-  /** Kept entries' lengths, Uint16 byte planes, metres. */
+  /** Kept entries' lengths, metres, Float64 byte planes (exact). */
   length: BufferView;
 }
 
@@ -73,9 +73,8 @@ export function decodeBackbone(meta: { route: RouteMeta; districts: DistrictsMet
   const n = route.transit;
   const district = viewOf<Uint16Array>(bin, route.district).slice();
   const mask = viewOf<Uint8Array>(bin, route.mask);
-  const costPlanes = viewOf<Uint8Array>(bin, route.cost);
-  const lengthPlanes = viewOf<Uint8Array>(bin, route.length);
-  const kept = lengthPlanes.length / 2;
+  const costs = decodeFloatPlanes(bin, route.cost);
+  const lengths = decodeFloatPlanes(bin, route.length);
   const cliques: Clique[] = [];
   let t = 0;
   let bit = 0;
@@ -84,14 +83,12 @@ export function decodeBackbone(meta: { route: RouteMeta; districts: DistrictsMet
     const first = t;
     while (t < n && district[t] === d) t++;
     const m = t - first;
-    const cost = new Uint16Array(m * m).fill(0xffff);
-    const length = new Uint16Array(m * m).fill(0xffff);
+    const cost = new Float64Array(m * m).fill(Infinity);
+    const length = new Float64Array(m * m).fill(Infinity);
     for (let k = 0; k < m * m; k++, bit++) {
       if (!((mask[bit >> 3] >> (bit & 7)) & 1)) continue;
-      const l = lengthPlanes[entry] | (lengthPlanes[kept + entry] << 8);
-      const residual = (costPlanes[entry] | (costPlanes[kept + entry] << 8)) << 16 >> 16;
-      length[k] = l;
-      cost[k] = residual + Math.round((l * 20) / 19);
+      cost[k] = costs[entry];
+      length[k] = lengths[entry];
       entry++;
     }
     cliques.push({ members: Uint32Array.from({ length: m }, (_, k) => first + k), cost, length });

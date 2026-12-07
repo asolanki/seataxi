@@ -20,7 +20,6 @@ import type { Clique, Place, RouteBackbone, RouteGraphData, RouteOverlay } from 
 const ROAD_MARGIN = 60;
 /** The slowest a hop is costed at (m/s); mirrors src/routing.ts. */
 const MIN_SPEED = 3;
-const NONE = 0xffff;
 
 export interface DistrictPlan {
   size: number;
@@ -82,8 +81,8 @@ export interface PartitionedRoutes {
   summary: string;
 }
 
-/** Positions ship as whole centimetres; this is the exact Float32 the runtime decodes. */
-const fromCm = (q: number) => Math.fround(q / 100);
+/** Positions ship as whole centimetres; this is the exact double the runtime decodes. */
+const fromCm = (q: number) => q / 100;
 
 export function partitionRoutes(graph: RouteGraphData, places: { name: string; node: number }[], plan: DistrictPlan): PartitionedRoutes {
   const n = graph.nodes.length;
@@ -117,7 +116,7 @@ export function partitionRoutes(graph: RouteGraphData, places: { name: string; n
     districts.push({ first: next, count: ids.length });
     for (const id of ids) remap[id] = next++;
   }
-  // Positions as whole centimetres and the Float32 the runtime will decode from them; speeds in
+  // Positions as whole centimetres and the doubles the runtime will decode from them; speeds in
   // half m/s (every typical speed the router uses is a multiple of 0.5).
   const cm = (v: number) => Math.round(v * 100);
   const half = (v: number) => {
@@ -138,7 +137,7 @@ export function partitionRoutes(graph: RouteGraphData, places: { name: string; n
   };
   const transitIds = transitOf.flat();
   const transitCm = planar(transitIds);
-  const tPos = new Float32Array(transit * 3);
+  const tPos = new Float64Array(transit * 3);
   const tSpeed = new Uint8Array(transit);
   const tDistrict = new Uint16Array(transit);
   for (let t = 0; t < transit; t++) {
@@ -227,37 +226,28 @@ export function partitionRoutes(graph: RouteGraphData, places: { name: string; n
         }
       }
     }
-    // Quantize (0.1 s, 1 m), then drop every entry a two-step detour through another member beats
-    // outright: the router reaches it that way, and the clique ships half as many numbers.
-    const cost = new Uint16Array(members * members).fill(NONE);
-    const length = new Uint16Array(members * members).fill(NONE);
-    for (let k = 0; k < costs.length; k++) {
-      if (!Number.isFinite(costs[k])) continue;
-      cost[k] = Math.min(NONE - 1, Math.max(1, Math.round(costs[k] * 10)));
-      length[k] = Math.min(NONE - 1, Math.round(lengths[k]));
-    }
-    const pruned = cost.slice();
+    // Exact seconds and metres; then drop every entry a two-step detour through another member
+    // beats outright: the router reaches it that way, and the clique ships half as many numbers.
+    const pruned = costs.slice();
     for (let s = 0; s < members; s++) {
       for (let v = 0; v < members; v++) {
-        const c = cost[s * members + v];
-        if (c === NONE) continue;
+        const c = costs[s * members + v];
+        if (c === Infinity) continue;
         entries++;
         for (let w = 0; w < members; w++) {
           if (w === s || w === v) continue;
-          const a = cost[s * members + w];
-          const b = cost[w * members + v];
-          if (a !== NONE && b !== NONE && a + b < c) {
-            pruned[s * members + v] = NONE;
+          if (costs[s * members + w] + costs[w * members + v] < c) {
+            pruned[s * members + v] = Infinity;
             break;
           }
         }
       }
     }
     for (let k = 0; k < pruned.length; k++) {
-      if (pruned[k] === NONE) length[k] = NONE;
+      if (pruned[k] === Infinity) lengths[k] = Infinity;
       else kept++;
     }
-    cliques.push({ members: Uint32Array.from({ length: members }, (_, k) => first + k), cost: pruned, length });
+    cliques.push({ members: Uint32Array.from({ length: members }, (_, k) => first + k), cost: pruned, length: lengths });
   });
 
   const overlays: RouteOverlay[] = [];
@@ -265,7 +255,7 @@ export function partitionRoutes(graph: RouteGraphData, places: { name: string; n
   plan.list.forEach((_, d) => {
     const ids = localOf[d];
     const { first, count } = districts[d];
-    const p = new Float32Array(count * 3);
+    const p = new Float64Array(count * 3);
     const s = new Uint8Array(count);
     for (let k = 0; k < count; k++) {
       for (let c = 0; c < 3; c++) p[k * 3 + c] = pos[(first + k) * 3 + c];
@@ -379,47 +369,16 @@ export function splitRoads(streets: StreetNetwork, plan: DistrictPlan): number[]
   return out;
 }
 
-/** Douglas-Peucker on an x, z polyline (flat pairs), keeping both ends. */
-export function simplifyFlat(p: number[], tol: number): number[] {
-  const n = p.length / 2;
-  if (n <= 2) return p.slice();
-  const keep = new Uint8Array(n);
-  keep[0] = keep[n - 1] = 1;
-  const stack: [number, number][] = [[0, n - 1]];
-  while (stack.length) {
-    const [a, b] = stack.pop()!;
-    if (b <= a + 1) continue;
-    const ax = p[2 * a], az = p[2 * a + 1];
-    const vx = p[2 * b] - ax, vz = p[2 * b + 1] - az;
-    const len = Math.hypot(vx, vz);
-    let worst = -1;
-    let at = -1;
-    for (let i = a + 1; i < b; i++) {
-      const dx = p[2 * i] - ax, dz = p[2 * i + 1] - az;
-      const d = len > 0 ? Math.abs(dx * vz - dz * vx) / len : Math.hypot(dx, dz);
-      if (d > worst) { worst = d; at = i; }
-    }
-    if (worst > tol) {
-      keep[at] = 1;
-      stack.push([a, at], [at, b]);
-    }
-  }
-  const out: number[] = [];
-  for (let i = 0; i < n; i++) if (keep[i]) out.push(p[2 * i], p[2 * i + 1]);
-  return out;
-}
-
-/** Lake rings simplified to 0.5 m, whole decimetres, planar delta-packed Int32 (the planes are flat). */
+/** Lake rings in whole decimetres (as map.json carried them), planar delta-packed Int32. */
 export function packLakes(rings: [number, number][][], writer: BinWriter) {
   const counts: number[] = [];
   const xs: number[] = [];
   const zs: number[] = [];
   for (const ring of rings) {
-    const p = simplifyFlat(ring.flat(), 0.5);
-    counts.push(p.length / 2);
-    for (let i = 0; i < p.length; i += 2) {
-      xs.push(Math.round(p[i] * 10));
-      zs.push(Math.round(p[i + 1] * 10));
+    counts.push(ring.length);
+    for (const [x, z] of ring) {
+      xs.push(Math.round(x * 10));
+      zs.push(Math.round(z * 10));
     }
   }
   return { counts, x: writer.addDeltas('lakes.x', Int32Array.from(xs)), z: writer.addDeltas('lakes.z', Int32Array.from(zs)) };

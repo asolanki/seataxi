@@ -38,14 +38,6 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
 
-      # A metro join preview: a pull request on a branch that pins prebuilt metro cells
-      # (data/METRO_CELLS, only on the metro branch and its PRs). Main, PRs into main without the
-      # pin and the production deploy never take this path.
-      - name: Metro join preview?
-        id: metro
-        run: |
-          if [ "${{ github.event_name }}" = pull_request ] && [ -f data/METRO_CELLS ]; then echo "on=yes" >> "$GITHUB_OUTPUT"; else echo "on=no" >> "$GITHUB_OUTPUT"; fi
-
       # The map only depends on the build scripts and the pinned source data: reuse it when neither
       # changed, so a UI-only PR skips the multi-minute map build.
       - name: Restore the built map
@@ -53,32 +45,20 @@ jobs:
         uses: actions/cache@v4
         with:
           path: public/map
-          key: ${{ steps.metro.outputs.on == 'yes' && format('map-metro-{0}', hashFiles('scripts/build-map.ts', 'scripts/area.ts', 'scripts/lib/**', 'scripts/data/**', 'data/VERSION', 'pnpm-lock.yaml', 'data/METRO_CELLS', 'scripts/metro-build.ts')) || format('map-{0}', hashFiles('scripts/build-map.ts', 'scripts/area.ts', 'scripts/lib/**', 'scripts/data/**', 'data/VERSION', 'pnpm-lock.yaml')) }}
+          key: map-${{ hashFiles('scripts/build-map.ts', 'scripts/area.ts', 'scripts/lib/**', 'scripts/data/**', 'data/VERSION', 'pnpm-lock.yaml') }}
       - name: Download the map data snapshot
         if: steps.map.outputs.cache-hit != 'true'
         run: scripts/data.sh pull
         env:
           GH_TOKEN: ${{ github.token }}
       - name: Build the map
-        if: steps.map.outputs.cache-hit != 'true' && steps.metro.outputs.on != 'yes'
+        if: steps.map.outputs.cache-hit != 'true'
         # Peak 2.4 GB locally; Node sizes its default heap from the runner's 7 GB, so set it explicitly.
         env:
           NODE_OPTIONS: --max-old-space-size=5120
         run: |
           pnpm map:build
           # The site ships only the .gz map files (scripts/release.ts); keep the cache small.
-          find public/map -type f ! -name '*.gz' -delete
-      - name: Build the joined metro map (core + pinned cells)
-        if: steps.map.outputs.cache-hit != 'true' && steps.metro.outputs.on == 'yes'
-        env:
-          NODE_OPTIONS: --max-old-space-size=5120
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          scripts/data.sh metro-pull
-          pnpm -s exec tsx scripts/metro-build.ts core
-          pnpm -s exec tsx scripts/metro-build.ts assemble joined core $(cd scratch/metro && ls -d c-*/ | tr -d /)
-          rm -rf public/map
-          cp -R scratch/metro/joined/map public/map
           find public/map -type f ! -name '*.gz' -delete
 
       # Daily shift: determinism, variety across days, handle rules (needs the built map).

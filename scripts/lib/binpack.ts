@@ -125,6 +125,15 @@ export function packBits(values: Uint8Array, bits: 1 | 2): Uint8Array {
 }
 
 /** 16-bit values as two byte planes (all low bytes, then all high bytes): gzip sees the high bytes' runs. */
+/** Float64 values as their 8 byte planes (low byte first): the sign/exponent planes gzip away. */
+export function floatPlanes(values: Float64Array): Uint8Array {
+  const n = values.length;
+  const bytes = new Uint8Array(values.buffer, values.byteOffset, values.byteLength);
+  const out = new Uint8Array(n * 8);
+  for (let i = 0; i < n; i++) for (let b = 0; b < 8; b++) out[b * n + i] = bytes[i * 8 + b];
+  return out;
+}
+
 export function bytePlanes(values: Uint16Array | Int16Array): Uint8Array {
   const n = values.length;
   const out = new Uint8Array(n * 2);

@@ -26,16 +26,16 @@ export interface RouteGraphData {
 export interface Clique {
   /** Global transit ids in this district, ascending. */
   members: Uint32Array;
-  /** Tenths of a second, 0xffff = no shortcut (unreachable or never the cheapest). */
-  cost: Uint16Array;
+  /** Seconds, exactly as the whole-graph search sums the same streets; Infinity = no shortcut (unreachable or never the cheapest). */
+  cost: Float64Array;
   /** Metres, same layout. */
-  length: Uint16Array;
+  length: Float64Array;
 }
 
 /** The first-drive part of the graph. */
 export interface RouteBackbone {
   /** Transit node positions, x y z. */
-  pos: Float32Array;
+  pos: Float64Array;
   /** Transit node typical speeds, half metres per second. */
   speed: Uint8Array;
   /** Directed hops between transit nodes of different districts, as (from, to) pairs. */
@@ -52,7 +52,7 @@ export interface RouteBackbone {
 export interface RouteOverlay {
   district: number;
   /** Local node positions (ids first .. first + count - 1), x y z. */
-  pos: Float32Array;
+  pos: Float64Array;
   /** Local node typical speeds, half metres per second. */
   speed: Uint8Array;
   /**
@@ -77,7 +77,6 @@ export type NodePos = readonly [number, number, number];
 
 /** The slowest a hop is costed at (m/s). */
 const MIN_SPEED = 3;
-const NONE = 0xffff;
 
 /** Side (m) of the nearest-node grids' cells. */
 const CELL = 100;
@@ -89,7 +88,7 @@ const CACHED_SOURCES = 8;
  * one per loaded district.
  */
 interface Grid {
-  pos: Float32Array;
+  pos: Float64Array;
   /** Global id of the grid's node 0. */
   first: number;
   minX: number;
@@ -103,7 +102,7 @@ interface Grid {
   cellNodes: Int32Array;
 }
 
-function makeGrid(pos: Float32Array, count: number, first: number): Grid {
+function makeGrid(pos: Float64Array, count: number, first: number): Grid {
   let minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity;
   for (let i = 0; i < count; i++) {
     const x = pos[i * 3], z = pos[i * 3 + 2];
@@ -175,7 +174,7 @@ interface Loaded {
   count: number;
   /** Search-array slot of local node 0; transit nodes use their own id as slot. */
   base: number;
-  pos: Float32Array;
+  pos: Float64Array;
   speed: Uint8Array;
   /** Local node positions as tuples, each made when first asked for. */
   nodes: NodePos[];
@@ -463,8 +462,8 @@ export class Router {
     if (d !== this.backbone.district[b]) return null;
     const clique = this.backbone.cliques[d];
     const k = this.member[a] * clique.members.length + this.member[b];
-    if (clique.cost[k] === NONE) return null;
-    return [clique.cost[k] / 10, clique.length[k]];
+    if (clique.cost[k] === Infinity) return null;
+    return [clique.cost[k], clique.length[k]];
   }
 
   /** Metres along a route; jumps across unloaded districts count their street length. */
@@ -495,7 +494,7 @@ export class Router {
         const clique = this.backbone.cliques[this.backbone.district[id]];
         const n = clique.members.length;
         const row = this.member[id] * n;
-        for (let m = 0; m < n; m++) if (clique.cost[row + m] !== NONE) out.push(clique.members[m]);
+        for (let m = 0; m < n; m++) if (clique.cost[row + m] !== Infinity) out.push(clique.members[m]);
         return out;
       }
     }
@@ -614,7 +613,7 @@ export class Router {
   }
 
   /** Relax the hop at -> node (search slot `s`, position pos[i * 3..]) at total cost `c`. */
-  private relax(search: Search, at: number, node: number, s: number, c: number, pos: Float32Array, i: number) {
+  private relax(search: Search, at: number, node: number, s: number, c: number, pos: Float64Array, i: number) {
     if (search.closed[s] === search.stamp) return;
     if (search.seen[s] === search.stamp && c >= search.cost[s]) return;
     search.seen[s] = search.stamp;
@@ -663,9 +662,9 @@ export class Router {
           const r = member[at] * n;
           for (let m = 0; m < n; m++) {
             const c = clique.cost[r + m];
-            if (c === NONE) continue;
+            if (c === Infinity) continue;
             const node = clique.members[m];
-            this.relax(search, at, node, node, atCost + c / 10, tpos, node);
+            this.relax(search, at, node, node, atCost + c, tpos, node);
           }
           continue;
         }
