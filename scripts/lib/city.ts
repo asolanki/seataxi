@@ -1689,8 +1689,9 @@ function tunnelShell(mesh: MeshData, s: Solid, covers: StreetRun[], outer: Ring,
         }
         const [nax, naz] = normal(i - 1);
         const [nbx, nbz] = normal(i);
-        const ya = Math.min(a.h + PASSAGE_CLEARANCE, s.ceiling);
-        const yb = Math.min(b.h + PASSAGE_CLEARANCE, s.ceiling);
+        // At the lintel the walls open to (passageLintel), so the soffit meets the portal face's top.
+        const ya = Math.min(passageLintel(a.x, a.z, others) ?? a.h + PASSAGE_CLEARANCE, s.ceiling);
+        const yb = Math.min(passageLintel(b.x, b.z, others) ?? b.h + PASSAGE_CLEARANCE, s.ceiling);
         mesh.quad(
           mesh.vert(a.x - nax * half, ya, a.z - naz * half, TUNNEL_SOFFIT, 0, 0, 0, soffitKind),
           mesh.vert(b.x - nbx * half, yb, b.z - nbz * half, TUNNEL_SOFFIT, 0, 0, 0, soffitKind),
