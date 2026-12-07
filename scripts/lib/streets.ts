@@ -4619,8 +4619,9 @@ export class SegmentIndex {
   private readonly cells = new Map<string, number[]>();
   private readonly segs: { x1: number; z1: number; x2: number; z2: number; half: number; way: number; h1: number; h2: number; layer: number }[] = [];
 
-  add(road: Road) {
-    if (road.bridge) return;
+  /** A ground road's segments; with `decks`, a deck's too (an index of the roadways props must stay out of). */
+  add(road: Road, decks = false) {
+    if (road.bridge && !decks) return;
     const layer = parseInt(road.way.tags.layer ?? '0', 10);
     for (let i = 1; i < road.pts.length; i += 4) {
       const [x1, z1] = road.pts[i - 1];
@@ -4640,9 +4641,10 @@ export class SegmentIndex {
 
   /**
    * How far (m) the point clears the edge of the nearest road that isn't `way` (-1: any road).
-   * With `across` (a unit direction), only roads that cross it count, not ones running alongside.
+   * With `across` (a unit direction), only roads that cross it count, not ones running alongside;
+   * with `level`, only roads whose surface there is within `level.reach` of `level.y`.
    */
-  clearance(x: number, z: number, way: number, across?: [number, number]): number {
+  clearance(x: number, z: number, way: number, across?: [number, number], level?: { y: number; reach: number }): number {
     let best = Infinity;
     const cx = Math.floor(x / this.cellSize);
     const cz = Math.floor(z / this.cellSize);
@@ -4656,6 +4658,7 @@ export class SegmentIndex {
           const vz = s.z2 - s.z1;
           const len2 = vx * vx + vz * vz || 1;
           const t = THREE.MathUtils.clamp(((x - s.x1) * vx + (z - s.z1) * vz) / len2, 0, 1);
+          if (level && !(Math.abs(s.h1 + (s.h2 - s.h1) * t - level.y) <= level.reach)) continue;
           const d = Math.hypot(x - (s.x1 + vx * t), z - (s.z1 + vz * t)) - s.half;
           if (d < best) best = d;
         }
@@ -6107,12 +6110,18 @@ export interface SignData { x: number; y: number; z: number; blades: { text: str
 /**
  * Posts (signs, signals, lamps, hydrants, bins) only ever stand on a sidewalk: clear of
  * every roadway, but within reach of one. Anything that fails this is moved or dropped —
- * a pole in the lane is a wall for a car at 80 mph.
+ * a pole in the lane is a wall for a car at 80 mph. With `decks` (an index of the decks) and the
+ * post's height, a deck whose roadway is at the post's level is a roadway too: a street span laid
+ * over a freeway lid, a ramp stretch lifted beside the freeway, a bridge's end on the street.
  */
-export function onSidewalk(index: SegmentIndex, x: number, z: number): boolean {
+export function onSidewalk(index: SegmentIndex, x: number, z: number, decks?: SegmentIndex, y = 0): boolean {
   const c = index.clearance(x, z, -1);
-  return c > 0.6 && c < 4.5;
+  return c > CURB_CLEAR && c < 4.5 && !(decks && decks.clearance(x, z, -1, undefined, { y, reach: POST_LEVEL }) <= CURB_CLEAR);
 }
+/** A post stands at least this far (m) outside a roadway's edge… */
+const CURB_CLEAR = 0.6;
+/** …of a deck whose surface is within this (m) of the post's foot (world:check's props LEVEL). */
+const POST_LEVEL = 1.5;
 
 interface Junction {
   x: number;
@@ -6195,6 +6204,9 @@ export function placeFurniture(
 ): Furniture {
   const junctions = findJunctions(roads, nodes);
   const near = (list: { x: number; z: number }[], x: number, z: number, r: number) => list.some((p) => Math.hypot(p.x - x, p.z - z) < r);
+  const decks = new SegmentIndex();
+  for (const road of roads) if (road.bridge) decks.add(road, true);
+  const walk = (x: number, z: number) => onSidewalk(index, x, z, decks, sampleGrid(terrain, x, z));
 
   // Street-name signs: one post per named intersection, on the first corner that's a sidewalk.
   const signs: SignData[] = [];
@@ -6204,7 +6216,7 @@ export function placeFurniture(
     const key = j.streets.map((s) => s.road.name).sort().join('|');
     // Divided streets meet at several nodes; one sign per intersection is enough.
     if (signed.some((p) => p.key === key && Math.hypot(p.x - j.x, p.z - j.z) < 40)) continue;
-    const spot = corners(j, 1.6).find(([x, z]) => onSidewalk(index, x, z));
+    const spot = corners(j, 1.6).find(([x, z]) => walk(x, z));
     if (!spot) continue;
     signs.push({
       x: spot[0], y: sampleGrid(terrain, spot[0], spot[1]), z: spot[1],
@@ -6226,7 +6238,7 @@ export function placeFurniture(
     signalled.push({ x: p[0], z: p[1] });
     const spots = corners(j, 1.0);
     for (const pair of [[0, 3], [1, 2]]) {
-      const ok = pair.map((i) => spots[i]).filter(([x, z]) => onSidewalk(index, x, z));
+      const ok = pair.map((i) => spots[i]).filter(([x, z]) => walk(x, z));
       if (!ok.length) continue;
       for (const [x, z] of ok) signals.push({ x, y: sampleGrid(terrain, x, z), z, r: Math.atan2(-(j.z - z), j.x - x) });
       break;
@@ -6252,7 +6264,7 @@ export function placeFurniture(
       const off = road.width / 2 + 0.7;
       const x = bx + nx * off * side;
       const z = bz + nz * off * side;
-      if (onSidewalk(index, x, z) && !near(lamps, x, z, 14)) lamps.push({ x, y: road.heights[i], z, r: Math.atan2(-nx * side, -nz * side) });
+      if (walk(x, z) && !near(lamps, x, z, 14)) lamps.push({ x, y: road.heights[i], z, r: Math.atan2(-nx * side, -nz * side) });
     }
   }
   // Freeway shoulder lights: the region puts a cobra head just inside the jersey wall every
@@ -6286,7 +6298,7 @@ export function placeFurniture(
   for (const [id, tags] of nodeTags) {
     if (tags.highway !== 'street_lamp') continue;
     const p = nodes.get(id);
-    if (!p || !onSidewalk(index, p[0], p[1]) || near(lamps, p[0], p[1], 12)) continue;
+    if (!p || !walk(p[0], p[1]) || near(lamps, p[0], p[1], 12)) continue;
     lamps.push({ x: p[0], y: sampleGrid(terrain, p[0], p[1]), z: p[1], r: hash01Local(id) * Math.PI * 2 });
   }
 
@@ -6297,13 +6309,13 @@ export function placeFurniture(
   for (const [id, j] of junctions) {
     if (j.streets.some((st) => st.road.rank < 2) || near(done, j.x, j.z, 30)) continue;
     done.push({ x: j.x, z: j.z });
-    const spots = corners(j, 0.9).filter(([x, z]) => onSidewalk(index, x, z));
+    const spots = corners(j, 0.9).filter(([x, z]) => walk(x, z));
     const h = hash01Local(id);
     if (spots[0] && h < 0.7) {
       const [a] = j.streets;
       const x = spots[0][0] + a.dx * 2.2;
       const z = spots[0][1] + a.dz * 2.2;
-      if (onSidewalk(index, x, z)) hydrants.push({ x, y: sampleGrid(terrain, x, z), z, r: h * 6 });
+      if (walk(x, z)) hydrants.push({ x, y: sampleGrid(terrain, x, z), z, r: h * 6 });
     }
     if (spots[1] && h > 0.25) bins.push({ x: spots[1][0], y: sampleGrid(terrain, spots[1][0], spots[1][1]), z: spots[1][1], r: h * 9 });
   }

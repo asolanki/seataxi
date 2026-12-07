@@ -56,7 +56,10 @@ const GRADE: Record<string, number> = { motorway: 0.08, trunk: 0.08, motorway_li
 const STREET_GRADE = 0.3;
 /**
  * A ground road's target is the bare earth along it smoothed by a Gaussian this wide (m): lidar
- * noise, curbs and parked cars go, hills stay. Freeways smooth over more road.
+ * noise, curbs and parked cars go, hills stay. Freeways smooth over more road. The smoothing is
+ * locally linear (a weighted line fit at each station, not a weighted mean), so a road's end on a
+ * slope keeps the slope's height: OSM splits a street at every junction, and a mean taken from one
+ * side only would sink the top end of every block and lift the bottom one by most of σ·grade.
  */
 const SMOOTH: Record<string, number> = { motorway: 30, trunk: 30, motorway_link: 20, trunk_link: 20 };
 const STREET_SMOOTH = 10;
@@ -116,20 +119,22 @@ const LAPPING_LEVEL = 2;
  * The terrain grid stands a wall between two levels over about two cells (m). Ground roads at one
  * OSM level whose lanes have less room than that between them (a split-level street drawn as two
  * ways, OSM's widths lapping) share a level whatever the bare earth's step, up to WALL_STEP (and
- * not from twice that): a wall there would stand in their lanes.
+ * not from WALL_FADE more): a wall there would stand in their lanes. A taller step is a real
+ * retaining wall between two streets (31st Ave S's upper and lower ways at S King St, 8 m).
  */
 const WALL_ROOM = 4;
 const WALL_STEP = 6;
+const WALL_FADE = 2;
 /** A car's lanes reach to this far (m) inside its roadway's edge, and at least this far out from its centreline. */
 const LANE_MARGIN = 1.9;
 const LANE_REACH = 1.8;
 /** …with this weight, as do overlapping roads at one level. */
 const SHARE_WEIGHT = 30;
-/** A deck within this far (m) of an end it lands on is landing: a freeway under it rides up to it instead of passing under. */
+/** A deck within this far (m) of an end it lands on is landing: a road under it rides up to it instead of passing under. */
 const LANDING = 8;
-/** …when the two grounds there are within this (m): a deck landing a kerb's height over the freeway, not one passing over it. */
+/** …when the two grounds there are within this (m): a deck landing a kerb's height over the road, not one passing over it. */
 const RIDE_LEVEL = 1.5;
-/** Freeways and their ramps: the roads a landing deck is ridden onto. */
+/** Freeways and their ramps. */
 const FREEWAY = /^(motorway|trunk)(_link)?$/;
 /** Street cells blend the roads covering them whose heights there are this close (m); further apart they are another level. */
 const BLEND_LEVEL = 1;
@@ -273,16 +278,25 @@ export function solveRoadHeights<R extends NetRoad>(roads: R[], input: NetworkIn
     const ground = bare[p];
     const sigma = SMOOTH[hw] ?? STREET_SMOOTH;
     const target = Float64Array.from(s, (si) => {
-      let sum = 0;
-      let total = 0;
+      // Weighted least squares of ground = a + b·(s - si); the target is a.
+      let w0 = 0;
+      let w1 = 0;
+      let w2 = 0;
+      let g0 = 0;
+      let g1 = 0;
       for (let j = 0; j < n; j++) {
         const d = s[j] - si;
         if (Math.abs(d) > 3 * sigma) continue;
         const w = Math.exp((-d * d) / (2 * sigma * sigma));
-        sum += w * ground[j];
-        total += w;
+        w0 += w;
+        w1 += w * d;
+        w2 += w * d * d;
+        g0 += w * ground[j];
+        g1 += w * d * ground[j];
       }
-      return sum / total;
+      const det = w0 * w2 - w1 * w1;
+      // Too few stations spread along the road to fit a line (a short stub): the mean.
+      return det > 1e-6 * w0 * w0 * sigma * sigma ? (g0 * w2 - g1 * w1) / det : g0 / w0;
     });
     const weight = new Float64Array(n).fill(free ? DECK_WEIGHT : covered ? COVERED_WEIGHT : GROUND_WEIGHT);
     const profile: Profile = {
@@ -504,7 +518,7 @@ export function solveRoadHeights<R extends NetRoad>(roads: R[], input: NetworkIn
           const level = edgeGap < 0 ? LAPPING_LEVEL : NEAR_LEVEL;
           const near = (1 - smoothstep(0, NEAR_GAP, Math.max(0, edgeGap))) * (1 - smoothstep(level, 2 * level, step));
           const laneGap = hit.d - Math.max(LANE_REACH, road.width / 2 - LANE_MARGIN) - Math.max(LANE_REACH, other.width / 2 - LANE_MARGIN);
-          const walled = FREEWAY.test(highway(road)) || FREEWAY.test(highway(other)) ? 0 : (1 - smoothstep(WALL_ROOM - 1, WALL_ROOM + 1, laneGap)) * (1 - smoothstep(WALL_STEP, 2 * WALL_STEP, step));
+          const walled = FREEWAY.test(highway(road)) || FREEWAY.test(highway(other)) ? 0 : (1 - smoothstep(WALL_ROOM - 1, WALL_ROOM + 1, laneGap)) * (1 - smoothstep(WALL_STEP, WALL_STEP + WALL_FADE, step));
           const weight = Math.max(atJoin, near, walled);
           if (weight > 0) soft({ p, i }, hit.ref, SHARE_WEIGHT * weight);
           continue;
@@ -528,8 +542,16 @@ export function solveRoadHeights<R extends NetRoad>(roads: R[], input: NetworkIn
         if (!roads[up].bridge) continue;
         const upRef: Ref = up === p ? { p, i } : hit.ref;
         const downRef: Ref = up === p ? hit.ref : { p, i };
-        // A freeway under a deck's landing rides up onto it.
-        if (FREEWAY.test(highway(roads[down])) && !isTunnel(roads[down].way.tags)) {
+        // A deck over a road OSM draws as a bridge at the deck's own layer (one groundBridges laid
+        // on the ground: Edgar Martinez Dr S under the I-90 ramp it meets) is beside it, not over it.
+        const lower = roads[down];
+        if (!lower.bridge && lower.way.tags.bridge && lower.way.tags.bridge !== 'no' && Math.max(1, lower.layer) >= levels[up]) {
+          if (inside) soft(upRef, downRef, SHARE_WEIGHT);
+          continue;
+        }
+        // A road under a deck's landing (a freeway, the street a ramp lands beside) rides up onto
+        // it: the deck is at its level there, not over it.
+        if (!isTunnel(roads[down].way.tags)) {
           const us = up === p ? s[i] : profiles[q].s[hit.ref.i] + (hit.ref.t ?? 0) * (profiles[q].s[hit.ref.i + 1] - profiles[q].s[hit.ref.i]);
           const ut = profiles[up].s[profiles[up].s.length - 1];
           const kerb = Math.abs(heightAt(estimate, upRef) - heightAt(estimate, downRef)) <= RIDE_LEVEL;
@@ -749,52 +771,56 @@ export function solvedStreets(terrain: Float32Array, roads: Road[], cells: reado
       ground.push({ ...road, bridge: false, pts: road.pts.slice(a, b + 1), heights: road.heights.slice(a, b + 1) });
     }
   }
-  const visit = (pass: 0 | 1) => {
-    for (const road of ground) {
-      const level = levelOf(road);
-      const half = road.width / 2;
-      const outer = half + road.sidewalk + CELL;
-      for (let i = 1; i < road.pts.length; i++) {
-        const [ax, az] = road.pts[i - 1];
-        const [bx, bz] = road.pts[i];
-        const dx = bx - ax;
-        const dz = bz - az;
-        const len2 = dx * dx + dz * dz || 1;
-        const c0 = Math.max(0, Math.floor((Math.min(ax, bx) - outer - X0) / CELL));
-        const c1 = Math.min(COLS - 1, Math.ceil((Math.max(ax, bx) + outer - X0) / CELL));
-        const r0 = Math.max(0, Math.floor((Math.min(az, bz) - outer - Z0) / CELL));
-        const r1 = Math.min(ROWS - 1, Math.ceil((Math.max(az, bz) + outer - Z0) / CELL));
-        for (let r = r0; r <= r1; r++) {
-          const z = Z0 + r * CELL;
-          for (let c = c0; c <= c1; c++) {
-            const k = r * COLS + c;
-            if (!isCell[k]) continue;
-            const x = X0 + c * CELL;
-            const t = Math.min(1, Math.max(0, ((x - ax) * dx + (z - az) * dz) / len2));
-            const d = Math.hypot(x - ax - dx * t, z - az - dz * t);
-            if (d > outer) continue;
-            const h = road.heights[i - 1] + (road.heights[i] - road.heights[i - 1]) * t;
-            if (pass === 0) {
-              // The cell is the road's whose roadway it lies in, the higher level first (a street
-              // crossing over a covered freeway), then the one it lies deeper in; off every
-              // roadway, the nearest roadway's.
-              const rank = d <= half ? -10 * level + d / half : 100 + d - half;
-              if (rank < nearD[k]) {
-                nearD[k] = rank;
-                nearH[k] = h;
-              }
-            } else if (Math.abs(h - nearH[k]) <= BLEND_LEVEL) {
-              const w = (1 - smoothstep(half, outer, d)) / (0.5 + d) ** 2 + 1e-9;
-              sum[k] += w * h;
-              total[k] += w;
-            }
-          }
+  /** Every street cell within `reach` (m) of a road's centreline: its index, distance, segment and place along it. */
+  const eachCell = (road: Road, reach: number, visitCell: (k: number, d: number, i: number, t: number) => void) => {
+    for (let i = 1; i < road.pts.length; i++) {
+      const [ax, az] = road.pts[i - 1];
+      const [bx, bz] = road.pts[i];
+      const dx = bx - ax;
+      const dz = bz - az;
+      const len2 = dx * dx + dz * dz || 1;
+      const c0 = Math.max(0, Math.floor((Math.min(ax, bx) - reach - X0) / CELL));
+      const c1 = Math.min(COLS - 1, Math.ceil((Math.max(ax, bx) + reach - X0) / CELL));
+      const r0 = Math.max(0, Math.floor((Math.min(az, bz) - reach - Z0) / CELL));
+      const r1 = Math.min(ROWS - 1, Math.ceil((Math.max(az, bz) + reach - Z0) / CELL));
+      for (let r = r0; r <= r1; r++) {
+        const z = Z0 + r * CELL;
+        for (let c = c0; c <= c1; c++) {
+          const k = r * COLS + c;
+          if (!isCell[k]) continue;
+          const x = X0 + c * CELL;
+          const t = Math.min(1, Math.max(0, ((x - ax) * dx + (z - az) * dz) / len2));
+          const d = Math.hypot(x - ax - dx * t, z - az - dz * t);
+          if (d <= reach) visitCell(k, d, i, t);
         }
       }
     }
   };
-  visit(0);
-  visit(1);
+  // Lay the ground roads' heights on the street cells.
+  for (const pass of [0, 1] as const) {
+    for (const road of ground) {
+      const level = levelOf(road);
+      const half = road.width / 2;
+      const outer = half + road.sidewalk + CELL;
+      eachCell(road, outer, (k, d, i, t) => {
+        const h = road.heights[i - 1] + (road.heights[i] - road.heights[i - 1]) * t;
+        if (pass === 0) {
+          // The cell is the road's whose roadway it lies in, the higher level first (a street
+          // crossing over a covered freeway), then the one it lies deeper in; off every
+          // roadway, the nearest roadway's.
+          const rank = d <= half ? -10 * level + d / half : 100 + d - half;
+          if (rank < nearD[k]) {
+            nearD[k] = rank;
+            nearH[k] = h;
+          }
+        } else if (Math.abs(h - nearH[k]) <= BLEND_LEVEL) {
+          const w = (1 - smoothstep(half, outer, d)) / (0.5 + d) ** 2 + 1e-9;
+          sum[k] += w * h;
+          total[k] += w;
+        }
+      });
+    }
+  }
   let out = terrain.slice();
   for (const k of cells) out[k] = total[k] > 0 ? sum[k] / total[k] : Math.max(QUAY_LEVEL, terrain[k]);
   // Where the roadways of two roads at one level lap (OSM's widths often do), the cells change
