@@ -98,9 +98,11 @@ interface DistrictRouter {
   node(id: number): readonly [number, number, number] | undefined;
   districtOf(id: number): number;
   isLoaded(district: number): boolean;
-  // Private in the class: the planner reads the speeds and walks the hops route() does.
+  neighbours(id: number): number[];
+  // Private in the class: the planner reads the speeds and prices the hops route() does.
   speedOf(id: number): number;
-  expand(id: number, oracle: boolean, visit: (to: number, seconds: number) => void): void;
+  hop(a: number, b: number): number;
+  jump(a: number, b: number): [number, number] | null;
 }
 
 interface Districts {
@@ -196,11 +198,11 @@ function districtView(r: DistrictRouter): GraphView {
     speed: (id) => r.speedOf(id),
     out(id, visit) {
       const from = id < r.transit ? r.backbone.district[id] : -1;
-      r.expand(id, false, (to, seconds) => {
+      for (const to of r.neighbours(id)) {
         // Between two transit nodes of one district that is not loaded: its shortcut clique.
         const jump = from >= 0 && to < r.transit && r.backbone.district[to] === from && !r.isLoaded(from) ? from : -1;
-        visit(to, seconds, jump);
-      });
+        visit(to, jump >= 0 ? r.jump(id, to)![0] : r.hop(id, to), jump);
+      }
     },
     fastest: 40,
   };
