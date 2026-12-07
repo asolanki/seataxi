@@ -18,6 +18,7 @@ import { ARENA, blockText, LANDMARK_CLEARINGS, LANDMARK_WAYS, MASSINGS, SPHERES,
 import { downtownStructures, TOWER_WAYS, type Piece, type PieceFacade } from './downtown.ts';
 import { poiSigns } from './routes.ts';
 import { speciesOf } from './species.ts';
+import { drawFacade, type FacadeAssignment, type FacadeGround } from './facades.ts';
 import type { Road } from './streets.ts';
 
 /** Hand-built massings by the OSM way they stand in for. */
@@ -164,8 +165,11 @@ export const districtAt = (x: number, z: number): District => {
 };
 
 // ---------- footprints ----------
-/** `data`: the footprint's measured record (lidar, NAIP, assessor), when buildings.bin has one. */
-export interface Footprint { outer: Ring; holes: Ring[]; tags: Tags; id: number; data?: BuildingRecord }
+/**
+ * `data`: the footprint's measured record (lidar, NAIP, assessor), when buildings.bin has one.
+ * `facade`: its facade zone's key and record (facades.ts), inside a facade zone.
+ */
+export interface Footprint { outer: Ring; holes: Ring[]; tags: Tags; id: number; data?: BuildingRecord; facade?: FacadeAssignment }
 
 /** Stitch relation member ways into closed rings of projected points. */
 function stitch(members: OsmWay[], nodes: Map<number, [number, number]>): Ring[] {
@@ -713,6 +717,7 @@ export const enum Facade {
   Lit = 11, // a sculpture's baked light: u = daylight lift, v = night floodlight, both x1000 (the Fremont Troll)
   ShopGlass = 12, // a storefront kit's glazing: frame, mullions, transom and door; lit inside at night (storefrontkit.ts)
   Lettering = 13, // sign lettering, traced sign art and sign board faces: a field's texels in u/v, flags in the high bits (storefrontkit.ts)
+  Recorded = 14, // a facade record's wall band: material and window grid packed per band (facades.ts)
 }
 
 /**
@@ -1243,6 +1248,8 @@ export function buildBuildings(
   mesh: MeshData; total: number; estimated: number; lifted: number; houses: number; storefronts: number; sources: Record<HeightSource, number>; audit: BuildingAudit[];
   /** Each drawn outline's roof height, and whether it bridges a street (no shopfront under a passage). */
   hosts: Map<number, { top: number; skip: boolean }>;
+  /** Recorded facades' storefront bands (facades.ts), by footprint: the storefront kit hangs signs and awnings on them. */
+  grounds: Map<number, FacadeGround>;
 } {
   const mesh = new MeshData('building');
   // Hand-built landmarks stand in for their OSM outlines (and so all their parts), the towers for their parts.
@@ -1280,11 +1287,15 @@ export function buildBuildings(
   const sources: Record<HeightSource, number> = { tagged: 0, lidar: 0, assessor: 0, estimated: 0 };
   const audit: BuildingAudit[] = [];
   const hosts = new Map<number, { top: number; skip: boolean }>();
+  const grounds = new Map<number, FacadeGround>();
   for (const s of solids) {
     const style = styleFor(s.f, s.height, s.district, !!signed.get(s.f.id)?.length || storefrontHosts.has(s.host), s.house, s.storefront);
     const recorded = wallColours.get(s.host);
     if (recorded) style.wall = new THREE.Color(recorded);
-    const facade = extrude(mesh, s, terrain, streets, style, signed.get(s.f.id), storefrontHosts.has(s.host));
+    // A facade record (facades.ts) is the building as photographed: its wall, its own storefronts.
+    const look = s.f.facade?.record;
+    if (look) Object.assign(style, { wall: new THREE.Color(look.wall.colour), facade: Facade.Recorded, awning: null });
+    const facade = extrude(mesh, s, terrain, streets, style, signed.get(s.f.id), storefrontHosts.has(s.host), grounds);
     // Outlines, and parts tagged buildings themselves (a storefront host when no outline holds them: frontageHosts).
     if (!s.f.tags['building:part'] || (s.f.tags.building && s.f.tags.building !== 'no')) {
       hosts.set(s.f.id, { top: Math.max(s.top, hosts.get(s.f.id)?.top ?? -Infinity), skip: !!s.passage || s.overhead });
@@ -1322,6 +1333,7 @@ export function buildBuildings(
     sources,
     audit,
     hosts,
+    grounds,
   };
 }
 
@@ -1413,7 +1425,10 @@ function passageLintel(x: number, z: number, runs: StreetRun[]): number | null {
   return lintel;
 }
 
-function extrude(mesh: MeshData, s: Solid, terrain: Float32Array, streets: StreetProbe, style: Style, signs?: StorefrontSign[], kitFront = false): Facade {
+function extrude(
+  mesh: MeshData, s: Solid, terrain: Float32Array, streets: StreetProbe, style: Style, signs?: StorefrontSign[], kitFront = false,
+  grounds?: Map<number, FacadeGround>,
+): Facade {
   const { f, area, height, bottom, roof } = s;
   const massing = MASSING.get(f.id);
   if (massing) {
@@ -1475,7 +1490,16 @@ function extrude(mesh: MeshData, s: Solid, terrain: Float32Array, streets: Stree
       u += len;
     }
   };
-  if (split) {
+  // A facade record draws its own walls (facades.ts), unless the building bridges a street; an outline
+  // drawn under its parts leaves them to its parts.
+  const look = f.facade?.record && !s.passage && !s.underParts && !split && !(s.overhead && !f.tags['building:part']) ? f.facade.record : null;
+  if (!look && style.facade === Facade.Recorded) style.facade = Facade.Storefront;
+  if (look) {
+    const parapet = roof.shape === 'flat' && !s.underParts ? (height > 45 ? 1.6 : 0.9) : 0;
+    const part = !!f.tags['building:part'];
+    const ground = drawFacade(look, { mesh, outer, holes, bottom, eaves, parapet, terrain, streets, seed: style.seed, part, raised: s.overhead });
+    if (ground) grounds?.set(f.facade!.host ?? f.id, ground);
+  } else if (split) {
     walls(split.core, eaves);
     for (const w of wings!) walls(w.ring, w.eaves);
   } else {

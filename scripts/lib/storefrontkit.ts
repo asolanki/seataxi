@@ -23,6 +23,7 @@ import { Facade } from './city.ts';
 import { foldText, LETTER_STYLES, packFields, type GlyphAtlas, type LetterStyle } from './glyphatlas.ts';
 import { MeshData, sampleGrid } from './mapdata.ts';
 import { artLayers, artSize, parsePath, type ArtLayer, type ArtPiece } from './storefrontart.ts';
+import type { FacadeGround } from './facades.ts';
 import type { Frontage, FrontageOverride, ZoneBlock, ZoneBox } from './storefronts.ts';
 
 // ---------- the record ----------
@@ -554,7 +555,9 @@ export interface Drawn {
 
 /**
  * Draw every frontage's parts into `mesh` (visual only: the taxi drives under awnings and blades).
- * `hosts` gives each host outline's roof height and whether it stands over a passage.
+ * `hosts` gives each host outline's roof height and whether it stands over a passage. On a host with
+ * a recorded facade (`grounds`, facades.ts) the facade has drawn the shopfronts: its businesses keep
+ * their signs, hung over its glass, and the facade's awnings (when it records any) replace theirs.
  */
 export function drawStorefronts(
   mesh: MeshData,
@@ -563,6 +566,7 @@ export function drawStorefronts(
   glyphs: GlyphAtlas,
   terrain: Float32Array,
   hosts: Map<number, HostInfo>,
+  grounds: Map<number, FacadeGround> = new Map(),
 ): Drawn {
   const kit = new Kit(mesh, glyphs);
   let drawn = 0;
@@ -586,20 +590,25 @@ export function drawStorefronts(
       if (host.top - g < 3) continue;
       const f: Frame = { ax: run.ax, az: run.az, dx: run.dx, dz: run.dz, nx, nz, g, t0: fr.t0, t1: fr.t1 };
       const r = records[fr.business.key];
-      drawFrontage(kit, f, fr, r, host.top - g);
+      drawFrontage(kit, f, fr, r, host.top - g, grounds.get(fr.run.host));
       drawn++;
       if (r) recorded++;
       if (r?.signs?.some((s) => s.art?.length)) traced++;
+    }
+    for (const ground of grounds.values()) {
+      for (const a of ground.awnings ?? []) {
+        drawAwning(kit, { ax: a.ax, az: a.az, dx: a.dx, dz: a.dz, nx: -a.dz, nz: a.dx, g: a.g, t0: a.t0, t1: a.t1 }, a.awning, a.t0, a.t1, ground.head);
+      }
     }
   });
   return { drawn, recorded, traced, quads: kit.quads, runs: kit.runs, layers: kit.layers, artVerts: kit.artVerts };
 }
 
-function drawFrontage(kit: Kit, f: Frame, fr: Frontage, r: StorefrontRecord | undefined, wallHeight: number) {
+function drawFrontage(kit: Kit, f: Frame, fr: Frontage, r: StorefrontRecord | undefined, wallHeight: number, ground?: FacadeGround) {
   const share = f.t1 - f.t0;
   const at = (x: number) => f.t0 + share * x;
-  const sf = r?.storefront;
-  const head = Math.min(sf?.head ?? DEFAULT_HEAD, wallHeight - 1.2);
+  const sf = ground ? undefined : r?.storefront;
+  const head = ground ? ground.head : Math.min(sf?.head ?? DEFAULT_HEAD, wallHeight - 1.2);
   const g = f.g;
   if (fr.secondary) {
     // A basement or upstairs door: a plaque beside it.
@@ -641,15 +650,17 @@ function drawFrontage(kit: Kit, f: Frame, fr: Frontage, r: StorefrontRecord | un
 
   // Signs: the record's (an empty list: the door carries no sign, like the Pink Door's, or its sign is
   // built by hand, like a theatre's marquee), or (unless its awning carries the name) the name on a
-  // dark fascia board.
+  // dark fascia board. On a recorded facade a wall sign's letters fill about half its sign band, as
+  // Broadway's shop signs do, so they read from the far kerb.
+  const cap = ground ? THREE.MathUtils.clamp((ground.band - ground.head) * 0.45, MIN_CAP, 0.6) : MIN_CAP;
   const signs: SignRecord[] = r?.signs
     ? r.signs
     : r?.awning?.valance && r.awning.type !== 'none'
       ? []
-      : [{ kind: 'fascia', lines: [{ text: signName(fr.business.name), style: 'sans', colour: FALLBACK_INK, size: 0.36 }], board: FALLBACK_BOARD, src: 'osm', date: '' }];
-  for (const s of signs) drawSign(kit, f, s, at(s.at ?? 0.5), head, wallHeight, share);
+      : [{ kind: 'fascia', lines: [{ text: signName(fr.business.name), style: 'sans', colour: FALLBACK_INK, size: Math.max(0.36, cap) }], board: FALLBACK_BOARD, src: 'osm', date: '' }];
+  for (const s of signs) drawSign(kit, f, s, at(s.at ?? 0.5), head, wallHeight, share, cap);
 
-  if (r?.awning && r.awning.type !== 'none') drawAwning(kit, f, r.awning, at(r.awning.from ?? 0.04), at(r.awning.to ?? 0.96), head);
+  if (r?.awning && r.awning.type !== 'none' && !ground?.awnings) drawAwning(kit, f, r.awning, at(r.awning.from ?? 0.04), at(r.awning.to ?? 0.96), head);
   for (const e of r?.extras ?? []) {
     const t0 = at(e.from ?? 0.05);
     const t1 = at(e.to ?? 0.95);
@@ -668,7 +679,7 @@ function drawFrontage(kit: Kit, f: Frame, fr: Frontage, r: StorefrontRecord | un
   }
 }
 
-function drawSign(kit: Kit, f: Frame, s: SignRecord, t: number, head: number, wallHeight: number, share: number) {
+function drawSign(kit: Kit, f: Frame, s: SignRecord, t: number, head: number, wallHeight: number, share: number, minCap = MIN_CAP) {
   const g = f.g;
   const art = s.art?.length ? s.art : null;
   const [artW, artH] = art ? artSize(art) : [0, 0];
@@ -721,7 +732,7 @@ function drawSign(kit: Kit, f: Frame, s: SignRecord, t: number, head: number, wa
   const window = s.kind === 'window';
   const flat = s.kind === 'channel' || window;
   const maxW = Math.min(s.width ?? share - 0.4, share - 0.2);
-  const sizes = fitLines(kit, signLines, maxW - (flat ? 0 : 0.3), window ? 0.18 : 0.34, window ? 0 : MIN_CAP) ?? [];
+  const sizes = fitLines(kit, signLines, maxW - (flat ? 0 : 0.3), window ? 0.18 : 0.34, window ? 0 : minCap) ?? [];
   const lines = sizes.length ? signLines : [];
   if (!lines.length && !art) return;
   const textH = sizes.reduce((a, x) => a + x * 1.55, 0);

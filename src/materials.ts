@@ -193,6 +193,55 @@ const FACADE_GLSL = /* glsl */ `
   } else if (kind > 3.5 && kind < 4.5) {
     // ---- parapet: plain, with a light coping on top ----
     diffuseColor.rgb = mix(base, base * 1.25, smoothstep(wallH - 0.2, wallH - 0.15, v));
+  } else if (kind > 13.5) {
+    // ---- recorded facade band (kind 14, scripts/lib/facades.ts): the wall's material and its window grid,
+    // packed per band: the seed carries the window kind, bay width, glass width and height shares and the
+    // frame tone; w's high bits the floor height, the material and whether v counts from the sidewalk ----
+    float packedS = floor(seed * 1000.0 + 0.5);
+    float wkind = mod(packedS, 8.0);
+    float bay = 1.0 + mod(floor(packedS / 8.0), 32.0) * 0.2;
+    float gw = 0.25 + mod(floor(packedS / 256.0), 8.0) * 0.1;
+    float gh = 0.3 + mod(floor(packedS / 2048.0), 8.0) * 0.09;
+    float tone = floor(packedS / 16384.0);
+    float floorH = (mod(wallH, 64.0) + 20.0) * 0.1;
+    float material = mod(floor(wallH / 64.0), 8.0);
+    float streetBand = mod(floor(wallH / 512.0), 2.0);
+    diffuseColor.rgb = recordedWall(base, u, v, material, floorH, bay);
+    vec2 g = vec2(u / bay, v / floorH);
+    vec2 f = fract(g);
+    vec2 id = floor(g);
+    vec2 aa = fwidth(g) * 1.2 + 0.01;
+    float detail = 1.0 - smoothstep(0.22, 0.8, max(aa.x, aa.y));
+    bool windowed = wkind < 4.5;
+    // Glass from a sill a little under the floor's middle; frames a few centimetres round it.
+    float y0 = wkind > 3.5 ? 0.22 : (1.0 - gh) * 0.42;
+    float y1 = wkind > 3.5 ? 0.98 : y0 + gh;
+    vec2 e = vec2(0.06 / bay, 0.06 / floorH);
+    float glassM = recordedWindows(f, aa, wkind, gw, y0, y1, vec2(0.0));
+    float frameM = clamp(recordedWindows(f, aa, wkind, gw, y0, y1, e) - glassM, 0.0, 1.0);
+    float sill = wkind < 2.5 ? box1(f.x, 0.5 - gw * 0.5 - 2.0 * e.x, 0.5 + gw * 0.5 + 2.0 * e.x, aa.x) * box1(f.y, y0 - 3.5 * e.y, y0 - e.y, aa.y) : 0.0;
+    float lintel = material < 0.5 && wkind < 2.5 ? box1(f.x, 0.5 - gw * 0.5 - e.x, 0.5 + gw * 0.5 + e.x, aa.x) * box1(f.y, y1 + e.y, y1 + 4.0 * e.y, aa.y) : 0.0;
+    float onWall = windowed ? step(0.0, v) : 0.0;
+    glassM *= onWall; frameM *= onWall; sill *= onWall; lintel *= onWall;
+    float pane = h21(id + seed * 17.0);
+    vec3 glass = mix(darkGlass, skyGlass, clamp(f.y * 0.8 + 0.1, 0.0, 1.0)) * mix(0.78, 1.12, pane);
+    if (pane > 0.84) glass = mix(glass, vec3(0.86, 0.82, 0.72), 0.5); // drawn blinds
+    vec3 frameCol = tone < 0.5 ? diffuseColor.rgb * 1.22 : tone < 1.5 ? vec3(0.9, 0.89, 0.84) : vec3(0.15, 0.14, 0.13);
+    vec3 col = diffuseColor.rgb;
+    col = mix(col, diffuseColor.rgb * 0.8, lintel);
+    col = mix(col, tone > 1.5 ? diffuseColor.rgb * 1.2 : vec3(0.86, 0.85, 0.81), sill);
+    col = mix(col, frameCol, frameM);
+    col = mix(col, glass, glassM);
+    // Far away the grid averages into the wall: its glass share.
+    float share = windowed ? (wkind > 3.5 ? 0.7 : gw * gh * (wkind > 2.5 ? 1.6 : 1.0)) : 0.0;
+    col = mix(mix(diffuseColor.rgb, glass, share * 0.8 * onWall), col, detail);
+    // Night: half the rooms lit, as on the other windowed kinds; far away the wall glows at that average.
+    // The packed seed runs to 65; its golden-ratio fraction keeps the hash's argument as small as
+    // the other kinds' (seeds 0..1), so the lit rooms scatter alike on every GPU.
+    float roomSeed = fract(packedS * 0.618034);
+    glow = mix(0.5 * share, glassM * step(0.5, h21(id * 1.3 + roomSeed * 9.0)), detail) * onWall;
+    if (streetBand > 0.5) col *= mix(0.84, 1.0, smoothstep(0.0, 5.0, v));
+    diffuseColor.rgb = col;
   } else if (kind > 12.5) {
     // ---- storefront lettering, traced sign art and sign board faces (kind 13). w's high bits are flags:
     // 1 neon ink, 2 lit from behind, 4 a board face (solid, its vertex colour), 8 traced art (the tile's
@@ -387,6 +436,79 @@ const FACADE_HELPERS = /* glsl */ `
   float h21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
   // Anti-aliased 1D box: 1 inside [a, b].
   float box1(float x, float a, float b, float w) { return smoothstep(a - w, a + w, x) * (1.0 - smoothstep(b - w, b + w, x)); }
+  // A recorded wall's material (facades.ts MATERIAL_CODE): brick, terracotta, stucco, concrete, panel, wood
+  // siding, glass. Joints fade into the paint once they fall under a pixel.
+  vec3 recordedWall(vec3 base, float u, float v, float material, float floorH, float bay) {
+    if (material < 0.5) {
+      // Running-bond brick: 21.5 x 7.5 cm courses, pale mortar.
+      float course = v / 0.075;
+      float row = floor(course);
+      float bu = u / 0.215 + 0.5 * mod(row, 2.0);
+      vec2 w = vec2(fwidth(bu), fwidth(course));
+      float joint = max(1.0 - box1(fract(course), 0.14, 1.0, w.y), 1.0 - box1(fract(bu), 0.05, 1.0, w.x));
+      vec3 brick = base * mix(0.86, 1.1, h21(vec2(floor(bu), row)));
+      return mix(base, mix(brick, mix(base, vec3(0.8, 0.78, 0.74), 0.5), joint), 1.0 - smoothstep(0.1, 0.4, max(w.x, w.y)));
+    }
+    if (material < 1.5) {
+      // Glazed terracotta blocks, 60 x 45 cm, with fine pale joints and a little sheen.
+      vec2 t = vec2(u / 0.6, v / 0.45);
+      vec2 w = fwidth(t);
+      float joint = max(1.0 - box1(fract(t.y), 0.04, 1.0, w.y), 1.0 - box1(fract(t.x + 0.5 * mod(floor(t.y), 2.0)), 0.03, 1.0, w.x));
+      vec3 block = base * mix(0.95, 1.06, h21(floor(t)));
+      return mix(base, mix(block, base * 1.12, joint), 1.0 - smoothstep(0.1, 0.4, max(w.x, w.y)));
+    }
+    if (material < 2.5) {
+      // Stucco: a soft, blotchy trowel finish.
+      vec2 t = vec2(u, v) * 1.3;
+      float n = h21(floor(t)) * 0.5 + h21(floor(t * 2.7)) * 0.5;
+      return base * mix(1.0, mix(0.95, 1.04, n), 1.0 - smoothstep(0.3, 0.9, max(fwidth(t.x), fwidth(t.y))));
+    }
+    if (material < 3.5) {
+      // Board-formed or precast concrete: lifts every 1.2 m and faint tie holes.
+      vec2 t = vec2(u / 2.4, v / 1.2);
+      vec2 w = fwidth(t);
+      float joint = 1.0 - box1(fract(t.y), 0.02, 1.0, w.y);
+      float ties = box1(fract(t.x * 4.0), 0.47, 0.53, w.x * 4.0) * box1(fract(t.y * 2.0), 0.45, 0.55, w.y * 2.0);
+      vec3 c = base * mix(0.95, 1.04, h21(floor(t)));
+      return mix(base, mix(c, base * 0.82, max(joint, ties * 0.6)), 1.0 - smoothstep(0.1, 0.4, max(w.x, w.y)));
+    }
+    if (material < 4.5) {
+      // Metal or fibre-cement panels: a grid of dark reveals, two panels a floor.
+      vec2 t = vec2(u / (bay * 0.5), v / (floorH * 0.5));
+      vec2 w = fwidth(t);
+      float joint = max(1.0 - box1(fract(t.y), 0.02, 0.98, w.y), 1.0 - box1(fract(t.x), 0.015, 0.985, w.x));
+      vec3 c = base * mix(0.96, 1.05, h21(floor(t)));
+      return mix(base, mix(c, base * 0.55, joint), 1.0 - smoothstep(0.1, 0.4, max(w.x, w.y)));
+    }
+    if (material < 5.5) {
+      // Lap siding, 18 cm boards.
+      float lap = fract(v / 0.18);
+      return mix(base, mix(base * 1.05, base * 0.88, lap), 1.0 - smoothstep(0.05, 0.2, fwidth(v)));
+    }
+    // Glass wall: the colour leans to the sky upward.
+    return mix(base, vec3(0.5, 0.62, 0.72), clamp(v / 30.0, 0.0, 0.4));
+  }
+  // A floor cell's window mask (f in the bay x floor grid): punched, paired, triple, ribbon, curtain;
+  // grown by e (bay and floor units) for the frame round it.
+  float recordedWindows(vec2 f, vec2 aa, float wkind, float gw, float y0, float y1, vec2 e) {
+    float rows = box1(f.y, y0 - e.y, y1 + e.y, aa.y);
+    float x0 = 0.5 - gw * 0.5 - e.x;
+    float x1 = 0.5 + gw * 0.5 + e.x;
+    if (wkind < 0.5) return box1(f.x, x0, x1, aa.x) * rows;
+    if (wkind < 1.5) {
+      float gap = 0.05 - e.x;
+      return (box1(f.x, x0, 0.5 - gap, aa.x) + box1(f.x, 0.5 + gap, x1, aa.x)) * rows;
+    }
+    if (wkind < 2.5) {
+      float third = (x1 - x0) / 3.0;
+      float gap = 0.025 - e.x;
+      return (box1(f.x, x0, x0 + third - gap, aa.x) + box1(f.x, x0 + third + gap, x1 - third - gap, aa.x) + box1(f.x, x1 - third + gap, x1, aa.x)) * rows;
+    }
+    // Ribbon and curtain: glass across the whole bay, broken by mullions at the bay edges and its middle.
+    float mullW = 0.035 - e.x;
+    float mull = 1.0 - box1(fract(f.x * 2.0), mullW * 2.0, 1.0 - mullW * 2.0, aa.x * 2.0);
+    return (1.0 - mull) * rows;
+  }
 `;
 
 /**
@@ -412,7 +534,7 @@ export function buildingMaterial(gradient: THREE.Texture, art: ArtUniforms = NO_
     shader.fragmentShader = `${FACADE_HELPERS}\n${shader.fragmentShader}`.replace('#include <color_fragment>', `#include <color_fragment>\n${FACADE_GLSL}`);
   };
   // Cache key changes whenever FACADE_GLSL does; the shader is patched in, so three.js can't tell.
-  material.customProgramCacheKey = () => 'seataxi-facade-v10';
+  material.customProgramCacheKey = () => 'seataxi-facade-v11';
   return material;
 }
 
