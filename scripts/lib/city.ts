@@ -982,8 +982,13 @@ export interface StreetProbe {
   clearance(x: number, z: number, way: number): number;
 }
 
-/** A stretch of street centerline under a footprint, padded by one sample each side so it crosses the walls. */
-export interface StreetRun { pts: { x: number; z: number; h: number }[]; half: number }
+/**
+ * A stretch of street centerline under a footprint, padded by one sample each side so it crosses the walls.
+ * `walk`: its sidewalk width each side. `cover`: the road is a freeway, or tagged covered or as a
+ * tunnel (building passages too), so the building over it is that road's tunnel (portal faces, a
+ * lit soffit: see tunnelShell); `freeway`: a motorway or trunk, which runs in a cut.
+ */
+export interface StreetRun { pts: { x: number; z: number; h: number }[]; half: number; walk: number; way: number; cover: boolean; freeway: boolean }
 
 /** Street centerline samples, bucketed so footprints can ask "does a street run under me?". */
 export class StreetPoints {
@@ -1021,6 +1026,10 @@ export class StreetPoints {
     if (!hits.size) return null;
     const runs: StreetRun[] = [];
     for (const [road, idx] of hits) {
+      const { tags } = road.way;
+      const freeway = /^(motorway|trunk)(_link)?$/.test(tags.highway ?? '');
+      // A freeway, or a road tagged covered or as a tunnel: the building over it is its tunnel.
+      const cover = freeway || (!!tags.tunnel && tags.tunnel !== 'no') || (!!tags.covered && tags.covered !== 'no');
       idx.sort((a, b) => a - b);
       let start = 0;
       for (let k = 1; k <= idx.length; k++) {
@@ -1029,7 +1038,7 @@ export class StreetPoints {
         const hi = Math.min(road.pts.length - 1, idx[k - 1] + 1);
         const pts = [];
         for (let i = lo; i <= hi; i++) pts.push({ x: road.pts[i][0], z: road.pts[i][1], h: road.heights[i] });
-        runs.push({ pts, half: road.width / 2 });
+        runs.push({ pts, half: road.width / 2, walk: road.sidewalk, way: road.way.id, cover, freeway });
         start = k;
       }
     }
@@ -1043,6 +1052,26 @@ const PASSAGE_CLEARANCE = 6;
 const PASSAGE_MARGIN = 1;
 /** Wall pieces along an edge, when deciding where a passage opens. */
 const PASSAGE_STEP = 1;
+/**
+ * A building over a covered road (a freeway, a tunnel, a building passage) is that road's tunnel:
+ * its wall within this many meters of the roadway is the portal face, bare concrete up to the
+ * passage ceiling.
+ */
+const PORTAL_REACH = 4;
+/** The portal faces and retaining walls: the concrete of the core's tunnel headwalls (structures.ts). */
+const PORTAL_CONCRETE = new THREE.Color('#b3ada2');
+/** The concrete facing stands this far (m) off the wall it covers, clear of its depth. */
+const PORTAL_FACING = 0.06;
+/** Inside the tunnel: a darker soffit over the lanes, concrete walls, and warm rows of lights (the real I-5 under the Convention Center). */
+const TUNNEL_SOFFIT = new THREE.Color('#6f6b64');
+const TUNNEL_WALL = new THREE.Color('#99948a');
+const TUNNEL_LAMP = new THREE.Color('#ffc679');
+/** Tunnel shell stations along the road, the lights' spacing along a row, and about one row per this width of roadway (m). */
+const TUNNEL_STEP = 2;
+const TUNNEL_LAMP_SPACING = 7;
+const TUNNEL_LAMP_ROW = 7;
+/** Tunnel walls reach this far below the road and the ground at their foot. */
+const TUNNEL_WALL_SINK = 3;
 /** Walls reach this far below the lowest ground under the footprint (coarse terrain LODs sag). */
 const GROUND_SINK = 1.5;
 /** Parts must cover this share of their outline, or the outline is drawn too (with the parts on it). */
@@ -1372,6 +1401,8 @@ export function buildBuildings(
   hosts: Map<number, { top: number; skip: boolean; passage?: StreetRun[] }>;
   /** Recorded facades' storefront bands (facades.ts), by footprint: the storefront kit hangs signs and awnings on them. */
   grounds: Map<number, FacadeGround>;
+  /** Solids over a covered road (tunnelShell), with their passage ceiling: nothing tall stands under them. */
+  portals: { id: number; name: string; x: number; z: number; outer: Ring; holes: Ring[]; ceiling: number }[];
 } {
   const mesh = new MeshData('building');
   // Hand-built landmarks stand in for their OSM outlines (and so all their parts), the towers for their parts.
@@ -1460,6 +1491,10 @@ export function buildBuildings(
     audit,
     hosts,
     grounds,
+    portals: solids.filter((s) => s.passage?.some((r) => r.cover)).map((s) => {
+      const [x, z] = centroid(s.f.outer);
+      return { id: s.f.id, name: s.f.tags.name ?? '', x, z, outer: s.f.outer, holes: s.f.holes, ceiling: s.ceiling };
+    }),
   };
 }
 
@@ -1551,6 +1586,154 @@ export function passageLintel(x: number, z: number, runs: StreetRun[]): number |
   return lintel;
 }
 
+/** How far (m) a point stands off a run's roadway edge (negative: over the roadway), and the road's height abreast of it. */
+function offRun(x: number, z: number, run: StreetRun): { d: number; h: number } {
+  let d = Infinity;
+  let h = 0;
+  for (let i = 1; i < run.pts.length; i++) {
+    const a = run.pts[i - 1];
+    const b = run.pts[i];
+    const vx = b.x - a.x;
+    const vz = b.z - a.z;
+    const t = THREE.MathUtils.clamp(((x - a.x) * vx + (z - a.z) * vz) / (vx * vx + vz * vz || 1), 0, 1);
+    const e = Math.hypot(x - (a.x + vx * t), z - (a.z + vz * t)) - run.half;
+    if (e < d) {
+      d = e;
+      h = a.h + (b.h - a.h) * t;
+    }
+  }
+  return { d, h };
+}
+
+/**
+ * The tunnel a covered road runs through under a building (I-5 under the Convention Center): a
+ * concrete soffit over its roadway and sidewalks at the passage lintel (road + PASSAGE_CLEARANCE)
+ * with rows of lights, and, on a freeway, walls at its edges from below the road up to the
+ * building's passage ceiling, so no cut bank or daylight shows from the lanes. Clipped to the footprint. A wall is left out where it
+ * would stand on another roadway (lanes merging, carriageways side by side), and the whole shell
+ * where another road under the building passes within the clearance. Visual only, like the
+ * region's bores (highways.ts addTunnel).
+ */
+function tunnelShell(mesh: MeshData, s: Solid, covers: StreetRun[], outer: Ring, holes: Ring[], terrain: Float32Array, streets: StreetProbe) {
+  type Station = { x: number; z: number; h: number };
+  const inside = (x: number, z: number) => pointInRing(x, z, outer) && !holes.some((r) => pointInRing(x, z, r));
+  /** Where the run crosses the footprint's edge between a station inside and one outside. */
+  const crossing = (a: Station, b: Station): Station => {
+    let lo = 0;
+    let hi = 1;
+    for (let k = 0; k < 8; k++) {
+      const t = (lo + hi) / 2;
+      if (inside(a.x + (b.x - a.x) * t, a.z + (b.z - a.z) * t)) lo = t;
+      else hi = t;
+    }
+    return { x: a.x + (b.x - a.x) * lo, z: a.z + (b.z - a.z) * lo, h: a.h + (b.h - a.h) * lo };
+  };
+  const soffitKind = facadeW(Facade.Plain, 0);
+  const wallKind = facadeW(Facade.Parapet, 0);
+  const lampKind = facadeW(Facade.Neon, 0);
+  const others = s.passage!;
+  for (const run of covers) {
+    // The soffit spans its sidewalks too. Only a freeway gets walls: it runs in a cut whose banks
+    // they hide, where a street or an alley through a building runs on the building's floor.
+    const half = run.half + Math.max(PASSAGE_MARGIN, run.walk + 0.5);
+    const walled = run.freeway;
+    const stations: Station[] = [];
+    for (let i = 1; i < run.pts.length; i++) {
+      const a = run.pts[i - 1];
+      const b = run.pts[i];
+      const n = Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.z - a.z) / TUNNEL_STEP));
+      for (let k = i === 1 ? 0 : 1; k <= n; k++) stations.push({ x: a.x + ((b.x - a.x) * k) / n, z: a.z + ((b.z - a.z) * k) / n, h: a.h + ((b.h - a.h) * k) / n });
+    }
+    const pieces: Station[][] = [];
+    let piece: Station[] | null = null;
+    for (let i = 0; i < stations.length; i++) {
+      const p = stations[i];
+      if (inside(p.x, p.z)) {
+        if (!piece) {
+          piece = i > 0 ? [crossing(p, stations[i - 1])] : [];
+          pieces.push(piece);
+        }
+        piece.push(p);
+      } else if (piece) {
+        piece.push(crossing(stations[i - 1], p));
+        piece = null;
+      }
+    }
+    const rows = Math.max(1, Math.round((run.half * 2) / TUNNEL_LAMP_ROW));
+    for (const pts of pieces) {
+      if (pts.length < 2) continue;
+      const normal = (i: number): [number, number] => {
+        const a = pts[Math.max(0, i - 1)];
+        const b = pts[Math.min(pts.length - 1, i + 1)];
+        const len = Math.hypot(b.x - a.x, b.z - a.z) || 1;
+        return [-(b.z - a.z) / len, (b.x - a.x) / len];
+      };
+      let along = 0;
+      let nextLamp = TUNNEL_LAMP_SPACING / 2;
+      for (let i = 1; i < pts.length; i++) {
+        const a = pts[i - 1];
+        const b = pts[i];
+        const len = Math.hypot(b.x - a.x, b.z - a.z);
+        along += len;
+        const [mx, mz] = [(a.x + b.x) / 2, (a.z + b.z) / 2];
+        const low = Math.min(a.h, b.h);
+        // Another road under the building passes through this stretch's clearance (a ramp over it).
+        const over = others.some((o) => {
+          if (o.way === run.way) return false;
+          const { d, h } = offRun(mx, mz, o);
+          return d < 0 && h > low + 1 && h < low + PASSAGE_CLEARANCE + 1;
+        });
+        if (over) {
+          nextLamp = along + TUNNEL_LAMP_SPACING / 2;
+          continue;
+        }
+        const [nax, naz] = normal(i - 1);
+        const [nbx, nbz] = normal(i);
+        // At the lintel the walls open to (passageLintel), so the soffit meets the portal face's top.
+        const ya = Math.min(passageLintel(a.x, a.z, others) ?? a.h + PASSAGE_CLEARANCE, s.ceiling);
+        const yb = Math.min(passageLintel(b.x, b.z, others) ?? b.h + PASSAGE_CLEARANCE, s.ceiling);
+        mesh.quad(
+          mesh.vert(a.x - nax * half, ya, a.z - naz * half, TUNNEL_SOFFIT, 0, 0, 0, soffitKind),
+          mesh.vert(b.x - nbx * half, yb, b.z - nbz * half, TUNNEL_SOFFIT, 0, 0, 0, soffitKind),
+          mesh.vert(b.x + nbx * half, yb, b.z + nbz * half, TUNNEL_SOFFIT, 0, 0, 0, soffitKind),
+          mesh.vert(a.x + nax * half, ya, a.z + naz * half, TUNNEL_SOFFIT, 0, 0, 0, soffitKind),
+        );
+        for (const side of walled ? [1, -1] : []) {
+          const [ax, az] = [a.x + nax * half * side, a.z + naz * half * side];
+          const [bx, bz] = [b.x + nbx * half * side, b.z + nbz * half * side];
+          const [wx, wz] = [(ax + bx) / 2, (az + bz) / 2];
+          if (streets.clearance(wx, wz, run.way) < 0.5 || others.some((o) => o.way !== run.way && offRun(wx, wz, o).d < Math.max(PASSAGE_MARGIN, o.walk + 1))) continue;
+          // Down past the road and the ground at its foot, so no cut bank shows under it.
+          const fa = Math.min(a.h, sampleGrid(terrain, ax, az)) - TUNNEL_WALL_SINK;
+          const fb = Math.min(b.h, sampleGrid(terrain, bx, bz)) - TUNNEL_WALL_SINK;
+          mesh.quad(
+            mesh.vert(ax, fa, az, TUNNEL_WALL, 0, 0, 0, wallKind), mesh.vert(bx, fb, bz, TUNNEL_WALL, 0, 0, 0, wallKind),
+            mesh.vert(bx, s.ceiling, bz, TUNNEL_WALL, 0, 0, 0, wallKind), mesh.vert(ax, s.ceiling, az, TUNNEL_WALL, 0, 0, 0, wallKind),
+          );
+        }
+        // Rows of lights down the lanes, just under the soffit.
+        for (; nextLamp <= along; nextLamp += TUNNEL_LAMP_SPACING) {
+          const t = len > 0 ? 1 - (along - nextLamp) / len : 0;
+          const [x, z] = [a.x + (b.x - a.x) * t, a.z + (b.z - a.z) * t];
+          const y = ya + (yb - ya) * t - 0.05;
+          const [ux, uz] = len > 0 ? [(b.x - a.x) / len, (b.z - a.z) / len] : [-naz, nax];
+          for (let r = 0; r < rows; r++) {
+            const v = -run.half + ((r + 0.5) * 2 * run.half) / rows;
+            const [cx, cz] = [x + nax * v, z + naz * v];
+            const [la, lb] = [0.7, 0.18];
+            mesh.quad(
+              mesh.vert(cx - ux * la - nax * lb, y, cz - uz * la - naz * lb, TUNNEL_LAMP, 0, 0, 0, lampKind),
+              mesh.vert(cx + ux * la - nax * lb, y, cz + uz * la - naz * lb, TUNNEL_LAMP, 0, 0, 0, lampKind),
+              mesh.vert(cx + ux * la + nax * lb, y, cz + uz * la + naz * lb, TUNNEL_LAMP, 0, 0, 0, lampKind),
+              mesh.vert(cx - ux * la + nax * lb, y, cz - uz * la + naz * lb, TUNNEL_LAMP, 0, 0, 0, lampKind),
+            );
+          }
+        }
+      }
+    }
+  }
+}
+
 function extrude(
   mesh: MeshData, s: Solid, terrain: Float32Array, streets: StreetProbe, style: Style, signs?: StorefrontSign[], kitFront = false,
   grounds?: Map<number, FacadeGround>,
@@ -1583,6 +1766,8 @@ function extrude(
   // Under a low eave or on the uphill side a wing would come out a kerb: that house keeps one roof.
   if (wings?.some((w) => w.eaves < w.ground + 2.2)) split = null;
 
+  const covers = s.passage?.filter((r) => r.cover) ?? [];
+  const inSolid = (x: number, z: number) => pointInRing(x, z, outer) && !holes.some((r) => pointInRing(x, z, r));
   const walls = (ring: Ring, eaves: number) => {
     let u = 0;
     for (let i = 0; i < ring.length; i++) {
@@ -1597,7 +1782,8 @@ function extrude(
       const w = facadeW(style.facade, Math.max(0, eaves - street));
       // Over a passage the wall is cut into pieces, open below the lintel where the street passes.
       const n = s.passage ? Math.max(1, Math.ceil(len / PASSAGE_STEP)) : 1;
-      const foot = (k: number) => (s.passage ? passageLintel(ax + ((bx - ax) * (k + 0.5)) / n, az + ((bz - az) * (k + 0.5)) / n, s.passage) ?? bottom : bottom);
+      const mid = (k: number): [number, number] => [ax + ((bx - ax) * (k + 0.5)) / n, az + ((bz - az) * (k + 0.5)) / n];
+      const foot = (k: number) => (s.passage ? passageLintel(...mid(k), s.passage) ?? bottom : bottom);
       let k0 = 0;
       let y0 = foot(0);
       for (let k = 1; k <= n; k++) {
@@ -1614,6 +1800,42 @@ function extrude(
         y0 = y;
       }
       u += len;
+      if (!covers.length) continue;
+      // Over a covered road the building is its tunnel: below the passage ceiling, the wall at the
+      // road's mouth (its portal face) and wherever it stands down in the cut, below every street
+      // under the building (retaining walls), is faced in bare concrete with no windows. The facing
+      // stands just off the wall, outside the building, and is drawn only: the wall itself is unchanged.
+      const bare = (k: number) => {
+        const [x, z] = mid(k);
+        const ground = sampleGrid(terrain, x, z);
+        return foot(k) < s.ceiling && ground < s.ceiling && (ground < s.ceiling - PASSAGE_CLEARANCE - 1 || covers.some((r) => offRun(x, z, r).d <= PORTAL_REACH));
+      };
+      const [mx, mz] = mid(0);
+      const [ex, ez] = [-(bz - az) / len, (bx - ax) / len];
+      const out = inSolid(mx + ex * 0.3, mz + ez * 0.3) ? -PORTAL_FACING : PORTAL_FACING;
+      const kind = facadeW(Facade.Parapet, 0);
+      mesh.visualOnly(() => {
+        let k1 = 0;
+        let y1 = foot(0);
+        let c1 = bare(0);
+        for (let k = 1; k <= n; k++) {
+          const y = k < n ? foot(k) : NaN;
+          const c = k < n && bare(k);
+          if (y === y1 && c === c1) continue;
+          if (c1) {
+            const [px, pz] = [ax + ((bx - ax) * k1) / n + ex * out, az + ((bz - az) * k1) / n + ez * out];
+            const [qx, qz] = [ax + ((bx - ax) * k) / n + ex * out, az + ((bz - az) * k) / n + ez * out];
+            const top = Math.min(s.ceiling, eaves);
+            mesh.quad(
+              mesh.vert(px, y1, pz, PORTAL_CONCRETE, 0, 0, 0, kind), mesh.vert(qx, y1, qz, PORTAL_CONCRETE, 0, 0, 0, kind),
+              mesh.vert(qx, top, qz, PORTAL_CONCRETE, 0, 0, 0, kind), mesh.vert(px, top, pz, PORTAL_CONCRETE, 0, 0, 0, kind),
+            );
+          }
+          k1 = k;
+          y1 = y;
+          c1 = c;
+        }
+      });
     }
   };
   // A facade record draws its own walls (facades.ts), unless the building bridges a street; an outline
@@ -1632,8 +1854,10 @@ function extrude(
     for (const ring of [outer, ...holes]) walls(ring, eaves);
   }
 
-  // The passage ceiling: the underside of the floors above the street.
-  if (s.passage) cap(mesh, outer, holes, s.ceiling, style.wall.clone().multiplyScalar(0.55), 0, facadeW(Facade.Plain, 0));
+  // The passage ceiling: the underside of the floors above the street; over a covered road, the
+  // tunnel's own soffit and walls inside it.
+  if (s.passage) cap(mesh, outer, holes, s.ceiling, covers.length ? TUNNEL_SOFFIT : style.wall.clone().multiplyScalar(0.55), 0, facadeW(Facade.Plain, 0));
+  if (covers.length) mesh.visualOnly(() => tunnelShell(mesh, s, covers, outer, holes, terrain, streets));
 
   // Awnings over street-facing ground floors (over the sidewalk, above the taxi's roof).
   const awning = style.awning;

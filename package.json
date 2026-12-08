@@ -21,6 +21,7 @@
     "facades": "tsx scripts/facades.ts",
     "roads:check": "tsx scripts/check/roads.ts",
     "world:check": "tsx scripts/check/world.ts",
+    "traffic:check": "tsx scripts/check/traffic.ts",
     "budgets:check": "tsx scripts/check/budgets.ts",
     "fidelity:report": "tsx scripts/fidelity.ts",
     "map:fetch": "tsx scripts/fetch-data.ts",

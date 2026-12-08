@@ -112,6 +112,10 @@ jobs:
       # hold, or on a count above it (per kind, severe, major and worse, all; a severe site now major
       # is a downgrade, not a rise). On main, --ratchet lowers the baseline to the run (job `ratchet`).
       - run: pnpm roads:check --top 10 --baseline scripts/check/roads.baseline.json $RATCHET
+      # Traffic's cars against the road they drive (scripts/check/traffic.ts): each lane at the height
+      # src/traffic.ts gives its cars (terrain grid or deck profile) against the surface under it,
+      # gated by scripts/check/traffic.baseline.json.
+      - run: pnpm traffic:check --top 10 --baseline scripts/check/traffic.baseline.json $RATCHET
       # Buildings, props, places and water (scripts/check/world.ts), gated by its committed baseline
       # (scripts/check/README.md).
       - run: pnpm world:check --top 10 --baseline scripts/check/world.baseline.json $RATCHET
