@@ -988,10 +988,11 @@ async function main() {
   console.log(`roadbeds: ${beds.roads} roads moved off their OSM line carry their DEM roadbed, ${beds.cells} cells resampled`);
   const lids = raiseLids(terrain, tubes, roads);
   console.log(`tunnels: ${lids.tubes.length} tubes (${lids.tubes.filter((t) => t.lid).length} lidded), ${lids.cells} lid cells, raised up to ${lids.maxRaise.toFixed(1)} m, ${lids.portals.length} mouths`);
-  // ROAD_SOLVER=1: every road's heights from one network solve (scripts/lib/heights-roads.ts),
-  // which also sets the covered freeway's grade and keeps every street span over it clear. The
-  // core's build only: a lattice square's piece and a long-structure solve keep the chain below.
-  const solver = process.env.ROAD_SOLVER === '1' && !BUILD_CELL;
+  // Every road's heights from one network solve (scripts/lib/heights-roads.ts), which also sets
+  // the covered freeway's grade and keeps every street span over it clear. ROAD_SOLVER=0 builds
+  // with the chain below instead (the rollback until that chain is deleted). The core's build
+  // only: a lattice square's piece and a long-structure solve keep the chain below.
+  const solver = process.env.ROAD_SOLVER !== '0' && !BUILD_CELL;
   let coverSpans: number;
   if (solver) coverSpans = spanCovers(roads);
   else {
