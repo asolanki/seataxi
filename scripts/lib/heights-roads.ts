@@ -609,6 +609,19 @@ export function solveRoadHeights<R extends NetRoad>(roads: R[], input: NetworkIn
   });
 
   // Where one road's ribbon lies on another's.
+  /** Arc length (m) along its road at a ref. */
+  const arcAt = (ref: Ref) => {
+    const s = profiles[ref.p].s;
+    return ref.t ? s[ref.i] + ref.t * (s[ref.i + 1] - s[ref.i]) : s[ref.i];
+  };
+  /** Road p ends within JOINED_NEAR of arc length `at`, at a point whose roadway laps road q's. */
+  const endsOn = (p: number, q: number, at: number) => ([0, 1] as const).some((e) => {
+    const s = profiles[p].s;
+    if ((e === 0 ? at : s[s.length - 1] - at) >= JOINED_NEAR) return false;
+    const [x, z] = roads[p].pts[e === 0 ? 0 : roads[p].pts.length - 1];
+    const hit = hash.nearest(x, z, p, (o) => (o === roads[q] ? (o.width + roads[p].width) / 2 : -1)).get(q);
+    return !!hit && !hit.beyond;
+  });
   const isShipCanal = (r: NetRoad) => r.name.includes('Ship Canal Bridge');
   /** The roads whose centrelines pass within END_SNAP of deck p's end e: they leave the junction it lands in. */
   const leaving = new Map<number, Set<number>>();
@@ -622,7 +635,6 @@ export function solveRoadHeights<R extends NetRoad>(roads: R[], input: NetworkIn
     return near.has(q);
   };
   roads.forEach((road, p) => {
-    const s = profiles[p].s;
     road.pts.forEach(([x, z], i) => {
       const [ax, az] = road.pts[Math.max(0, i - 1)];
       const [bx, bz] = road.pts[Math.min(road.pts.length - 1, i + 1)];
@@ -678,9 +690,25 @@ export function solveRoadHeights<R extends NetRoad>(roads: R[], input: NetworkIn
           continue;
         }
         const [up, down] = levels[p] > levels[q] ? [p, q] : [q, p];
-        if (!roads[up].bridge) continue;
         const upRef: Ref = up === p ? { p, i } : hit.ref;
         const downRef: Ref = up === p ? hit.ref : { p, i };
+        // A road at grade crossing a covered freeway (spanCovers leaves ramps at grade) lies on the
+        // lid over it. Where the bare earth has it well over the freeway (the E Lake Washington Blvd
+        // ramp over the Montlake ramp under the SR 520 lid) it keeps a deck's clearance, as a street
+        // span does: otherwise both followed the bare earth to 2.5 m apart, under the car's roof.
+        // Where the bare earth has them at one level the lid is newer than the lidar (the ramps
+        // meeting on the lid at 24th Ave E; lifting them over the freeway stood that junction on a
+        // 2.6 m embankment): the road stays at grade, open over the freeway, and at the freeway's
+        // level where it crosses it just short of an end that lies on it, a junction on the lid at
+        // the freeway's level. Left free, the E Lake Washington Blvd ramp came down off its clearance
+        // over the Montlake ramp a metre over SR 520, 8 m short of the 24th Ave E junction.
+        if (!roads[up].bridge) {
+          if (alongside || !isTunnel(roads[down].way.tags) || !isDrivableCover(roads[down].way.tags)) continue;
+          if (Math.abs(heightAt(estimate, upRef) - heightAt(estimate, downRef)) <= RIDE_LEVEL) {
+            if (inside && endsOn(up, down, arcAt(upRef))) relations.push({ terms: [{ ref: upRef, c: 1 }, { ref: downRef, c: -1 }], lo: 0, hi: 0, penalty: BEND_PENALTY });
+            continue;
+          }
+        }
         // A deck over a road OSM draws as a bridge at the deck's own layer (one groundBridges laid
         // on the ground: Edgar Martinez Dr S under the I-90 ramp it meets) is beside it, not over it.
         const lower = roads[down];
@@ -694,7 +722,7 @@ export function solveRoadHeights<R extends NetRoad>(roads: R[], input: NetworkIn
         // over I-5 from a node 3 m short of Eastlake Ave's, where the express-lane ramp leaves, and
         // keeping its clearance over that ramp stood the deck's landing 6 m over the junction.
         if (!isTunnel(roads[down].way.tags)) {
-          const us = up === p ? s[i] : profiles[q].s[hit.ref.i] + (hit.ref.t ?? 0) * (profiles[q].s[hit.ref.i + 1] - profiles[q].s[hit.ref.i]);
+          const us = arcAt(upRef);
           const ut = profiles[up].s[profiles[up].s.length - 1];
           const step = Math.abs(heightAt(estimate, upRef) - heightAt(estimate, downRef));
           // A deck whose run passes within MEETS_LEVEL of the road under it meets that road there,
@@ -956,6 +984,30 @@ export function solvedStreets(terrain: Float32Array, roads: Road[], cells: reado
       }
     }
   };
+  // Nothing stands up through a lifted stretch's deck. Its cells go to the lower road, and one no
+  // roadway holds falls back to the terrain, which stood through the deck where the road had been
+  // cut into a hill (the E Lake Washington Blvd ramp's deck over the Montlake ramp, 1.8 m under the
+  // hill's edge beside it); a ground stub's flat end under a deck that descends from it did too.
+  // Such a cell keeps under the deck's surface. A cell in a roadway (past its square ends: off it)
+  // is that road's, whatever stands over it.
+  const inRoadway = new Uint8Array(N);
+  const sweep = (road: Road, visit: (k: number, i: number, t: number) => void) => {
+    const last = road.pts.length - 1;
+    eachCell(road, road.width / 2, (k, _, i, t) => {
+      if ((i > 1 || t > 0) && (i < last || t < 1)) visit(k, i, t);
+    });
+  };
+  for (const road of ground) sweep(road, (k) => (inRoadway[k] = 1));
+  /** Clamp `grid` under every lifted deck, off every roadway, to the deck's surface. */
+  const underLifted = (grid: Float32Array) => {
+    for (const deck of lifted) {
+      sweep(deck, (k, i, t) => {
+        if (!inRoadway[k]) grid[k] = Math.min(grid[k], deck.heights[i - 1] + (deck.heights[i] - deck.heights[i - 1]) * t);
+      });
+    }
+    return grid;
+  };
+  const fallback = underLifted(terrain.slice());
   /**
    * Lay the ground roads' heights on the street cells. With `cross` (a smoothed bare earth), a
    * cell off a road's centreline takes the road's height plus the rise of `cross` from the
@@ -994,7 +1046,7 @@ export function solvedStreets(terrain: Float32Array, roads: Road[], cells: reado
       }
     }
     const laid = terrain.slice();
-    for (const k of cells) laid[k] = total[k] > 0 ? sum[k] / total[k] : Math.max(QUAY_LEVEL, terrain[k]);
+    for (const k of cells) laid[k] = total[k] > 0 ? sum[k] / total[k] : Math.max(QUAY_LEVEL, fallback[k]);
     return laid;
   };
   /** `passes` of a 3x3 blur of `src` over the street cells, each among its neighbours within BLEND_LEVEL of it in `guide` (`src` itself if absent). */
@@ -1027,7 +1079,7 @@ export function solvedStreets(terrain: Float32Array, roads: Road[], cells: reado
   // levels laid without it have a level shelf wherever a street crosses a slope, so the first
   // smoothing is kept apart only by real walls once the shelves are graded out, and the second by
   // the surface the first laid.
-  const bare = terrain.slice();
+  const bare = fallback.slice();
   for (const k of cells) bare[k] = Math.max(QUAY_LEVEL, bare[k]);
   let laid = blurLevels(lay(), SEAM_PASSES);
   for (let round = 0; round < 2; round++) laid = lay(blurLevels(bare, CROSS_PASSES, laid));
@@ -1051,8 +1103,11 @@ export function solvedStreets(terrain: Float32Array, roads: Road[], cells: reado
   }
   // Where the roadways of two roads at one level lap (OSM's widths often do), the cells change
   // hands along a seam: a few passes of a blur among street cells within BLEND_LEVEL of each
-  // other grade it out, while the cliff to another level (the retaining wall) stays.
-  const out = blurLevels(laid, SEAM_PASSES);
+  // other grade it out, while the cliff to another level (the retaining wall) stays. Cells under a
+  // lifted deck are clamped first, so the blur grades a road into its deck's descent from it, not
+  // into the flat end its stub lays under the deck (a 0.6 m lip where the E Lake Washington Blvd
+  // ramp's deck starts down over the Montlake ramp).
+  const out = blurLevels(underLifted(laid), SEAM_PASSES);
   // The street surface is the roads' blend, a few centimetres off each road's own solve: a deck
   // landing on a ground road eases onto the surface there, not onto the solve.
   for (const road of roads) {
@@ -1069,5 +1124,5 @@ export function solvedStreets(terrain: Float32Array, roads: Road[], cells: reado
       road.heights = road.heights.map((h, j) => h + by * (1 - smoothstep(0, reach, e === 0 ? s[j] : total - s[j])));
     }
   }
-  return out;
+  return underLifted(out);
 }
