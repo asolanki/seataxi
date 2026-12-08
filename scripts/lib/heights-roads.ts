@@ -6,7 +6,7 @@
  * over its twin) or the upper one, a deck, keeps its clearance over the lower one. Ground roads
  * follow the bare earth (a covered freeway hardly: the DEM over it is the street or the building),
  * decks are as straight as their landings and clearances allow, and every road keeps the grade and
- * the crest and sag limits of its class at its design speed. Built with ROAD_SOLVER=1.
+ * the crest and sag limits of its class at its design speed. On by default (ROAD_SOLVER=0: off).
  *
  * The terrain then follows the solved roads: each street cell takes the height of the roads at its
  * level whose ribbon covers it, weighted toward the nearest, so a junction is one surface and a
