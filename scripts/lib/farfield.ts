@@ -10,7 +10,9 @@
  * the Ship Canal, the Duwamish), dropped to the seabed so the global water plane shows there.
  *
  * Buildings: OSM footprints outside the playable map as plain extruded masses (oriented boxes,
- * or the outline itself for L- and U-shapes), sized from tags or by type.
+ * or the outline itself for L- and U-shapes), sized from tags or by type. The core's own
+ * footprints (standInFootprints) and the lattice squares' are massed the same way: they stand in
+ * for a stream tile's buildings while that tile is not resident (src/farfield.ts).
  *
  * All three layers are emitted with their triangles sorted into tile squares; the tile table lets
  * the game frustum- and distance-cull each square on its own.
@@ -20,11 +22,12 @@ import { readFile } from 'node:fs/promises';
 import { fromArrayBuffer } from 'geotiff';
 import * as THREE from 'three';
 import { CACHE_DIR, REGION, REGION_RECTS } from '../area.ts';
-import { CELL, COLS, hash01, M_PER_DEG_LAT, M_PER_DEG_LON, project, ROWS, SEABED, smoothstep, unproject, WATER_DEM, X0, Z0 } from './mapdata.ts';
+import { CELL, COLS, hash01, M_PER_DEG_LAT, M_PER_DEG_LON, project, ROWS, sampleGrid, SEABED, smoothstep, unproject, WATER_DEM, X0, Z0 } from './mapdata.ts';
 import { BuildingUse, ringCentroid, RoofKind, type BuildingIndex } from './buildingdata.ts';
 import { houseRidge, roofFromPhoto, wallFromRecord } from './buildinglook.ts';
 import { joinLines } from './rings.ts';
 import { onStadiumSite } from './stadiums.ts';
+import { standInTag } from '../../src/streamconfig.ts';
 
 /** How far the low-detail ring reaches past the highway region on every side. */
 const FAR_MARGIN = 7000;
@@ -93,6 +96,8 @@ const BIG_RANGE = 8000;
 const TALL_RANGE = 18000;
 const TALL_BUILDING = 40; // m: taller masses are the skyline and are kept to the horizon
 const SMALL_RANGE = 4500;
+/** Keep one representative low-rise mass per block of this size in unloaded playable tiles. */
+const STAND_IN_CELL = 45;
 /** The horizon layer is a frame of coarse land; it is always in view and drawn in a few tiles. */
 const HORIZON_RANGE = 60000;
 const HORIZON_TILE = 20000;
@@ -136,6 +141,8 @@ export interface FarLayer {
   pos: Float32Array;
   col: Uint8Array;
   idx: Uint32Array;
+  /** Per vertex: the stream tile its building stands in for (src/streamconfig.ts standInTag), 0 for none. */
+  tag: Int16Array;
   /** Per tile: index start, index count, bounds min xyz, bounds max xyz, draw distance. */
   tiles: Float32Array;
 }
@@ -145,9 +152,13 @@ class Soup {
   readonly pos: number[] = [];
   readonly col: number[] = [];
   readonly idx: number[] = [];
+  readonly tag: number[] = [];
+  /** The stand-in tag the next vertices carry (FarLayer.tag): set per building, 0 for land. */
+  standsIn = 0;
 
   vert(x: number, y: number, z: number, c: THREE.Color): number {
     this.pos.push(x, y, z);
+    this.tag.push(this.standsIn);
     this.col.push(Math.round(c.r * 255), Math.round(c.g * 255), Math.round(c.b * 255));
     return this.pos.length / 3 - 1;
   }
@@ -747,13 +758,30 @@ export function farFootprints(elements: OverpassElement[]): FarFootprint[] {
   return out;
 }
 
+/**
+ * The core's building outlines as far masses: what the page draws over the core's tiles until
+ * they stream in. Sheds and garages are left out as in farFootprints, and so are the outlines a
+ * hand-built landmark replaces (`skip`, by name): a mass would stand where the landmark's own
+ * shape is not.
+ */
+export function standInFootprints(outlines: readonly { id: number; outer: [number, number][]; tags: Record<string, string> }[], skip: ReadonlySet<string>): FarFootprint[] {
+  const out: FarFootprint[] = [];
+  for (const { id, outer, tags } of outlines) {
+    if (outer.length < 3 || (tags.name && skip.has(tags.name))) continue;
+    const area = Math.abs(ringArea(outer));
+    if (area >= MIN_FOOTPRINT) out.push({ id, ring: outer, tags, area });
+  }
+  return out;
+}
+
 function buildBuildings(
-  elements: OverpassElement[],
+  footprints: readonly FarFootprint[],
+  standIns: readonly FarFootprint[],
   groundAt: (x: number, z: number) => number,
   region?: FarRegion,
   measured?: BuildingIndex,
 ): {
-  big: Soup; tall: Soup; small: Soup; count: number; blocks: FarBlock[]; stadiumParts: number;
+  big: Soup; tall: Soup; small: Soup; count: number; standInCount: number; blocks: FarBlock[]; stadiumParts: number;
   sources: Record<'tagged' | 'lidar' | 'assessor' | 'estimated', number>;
 } {
   const big = new Soup();
@@ -762,8 +790,15 @@ function buildBuildings(
   const blocks: FarBlock[] = [];
   const sources = { tagged: 0, lidar: 0, assessor: 0, estimated: 0 };
   let count = 0;
+  let standInCount = 0;
   let stadiumParts = 0;
-  for (const { id, tags, area, ring: outline } of farFootprints(elements)) {
+  const lowStandIns = new Map<string, {
+    id: number; score: number; corners: [number, number][]; base: number; top: number;
+    tag: number; wall: THREE.Color; roof: THREE.Color; source: keyof typeof sources;
+  }>();
+  for (let i = 0; i < footprints.length + standIns.length; i++) {
+    const standIn = i >= footprints.length;
+    const { id, tags, area, ring: outline } = standIn ? standIns[i - footprints.length] : footprints[i];
     // Lumen Field and T-Mobile Park are built whole in the region (stadiums.ts): their stands,
     // roof parts and annexes in OSM would stand inside them as plain blocks.
     const [mx, mz] = outline.reduce((s, [x, z]) => [s[0] + x / outline.length, s[1] + z / outline.length], [0, 0]);
@@ -802,17 +837,12 @@ function buildBuildings(
       source = 'assessor';
     }
     top = Math.max(top, base + 2);
-    sources[source]++;
     const h = top - base - 1;
     const type = tags.building;
     const residential = type === 'house' || type === 'detached' || type === 'semidetached_house' || type === 'terrace' || type === 'bungalow' || type === 'residential';
     // Tagged or not, a small low mass on a residential footprint is a house: same siding and
     // pitched roof. Untagged small blocks in the suburbs are the bulk of the far field.
     const house = area < BIG_FOOTPRINT && h < 14 && (residential || !est.tagged);
-    const colors = buildingColors(tags, h, house, seed);
-    const wall = wallFromRecord(data, house, seed) ?? colors.wall;
-    const roof = (data?.colour ? roofFromPhoto(data.colour, house) : null) ?? colors.roof;
-    const mass = house ? small : h >= TALL_BUILDING ? tall : big;
     // A house's roof: the measured gable or hip, else a gable along the long walls; flat where
     // the lidar saw a flat roof. A measured top is the ridge, so the walls stop below it.
     let pitched: FarRoof | null = null;
@@ -824,7 +854,31 @@ function buildBuildings(
       pitched = { kind: shaped && lidar.roof === RoofKind.Hip ? 'hip' : 'gable', bearing: shaped ? lidar.bearing : null, rise };
       if (source === 'lidar' || source === 'assessor') eave = Math.max(base + 2, top - rise);
     }
-    extrude(mass, ring, base, eave, wall, roof, pitched);
+    if (standIn && h < TALL_BUILDING) {
+      // At distance, building volume reads before the roofline. Retain the strongest silhouette
+      // in each neighbourhood cell as a box; surveyed towers still use their full outline.
+      const key = `${Math.floor(cx / STAND_IN_CELL)},${Math.floor(cz / STAND_IN_CELL)}`;
+      const score = area * h;
+      const previous = lowStandIns.get(key);
+      if (!previous || score > previous.score || (score === previous.score && id < previous.id)) {
+        const colors = buildingColors(tags, h, house, seed);
+        lowStandIns.set(key, {
+          id, score, corners: box.corners, base, top, tag: standInTag(cx, cz), source,
+          wall: wallFromRecord(data, house, seed) ?? colors.wall,
+          roof: (data?.colour ? roofFromPhoto(data.colour, house) : null) ?? colors.roof,
+        });
+      }
+    } else {
+      const colors = buildingColors(tags, h, house, seed);
+      const wall = wallFromRecord(data, house, seed) ?? colors.wall;
+      const roof = (data?.colour ? roofFromPhoto(data.colour, house) : null) ?? colors.roof;
+      const mass = house ? small : h >= TALL_BUILDING ? tall : big;
+      mass.standsIn = standInTag(cx, cz);
+      extrude(mass, ring, base, eave, wall, roof, pitched);
+      count++;
+      sources[source]++;
+      if (standIn) standInCount++;
+    }
     // A building the car can reach from a highway gets a plain box collider. Far from a road it
     // is scenery only: the car cannot get there.
     if (region && inRegion && ring.some(([x, z]) => region.nearRoad(x, z, 80))) {
@@ -839,9 +893,13 @@ function buildBuildings(
         yaw: Math.atan2(ux, uz),
       });
     }
-    count++;
   }
-  return { big, tall, small, count, blocks, stadiumParts, sources };
+  for (const { corners, base, top, tag, wall, roof, source } of lowStandIns.values()) {
+    small.standsIn = tag;
+    extrude(small, corners, base, top, wall, roof);
+    sources[source]++;
+  }
+  return { big, tall, small, count: count + lowStandIns.size, standInCount: standInCount + lowStandIns.size, blocks, stadiumParts, sources };
 }
 
 // ---------- packing ----------
@@ -855,6 +913,7 @@ function pack(layers: {
   const verts = layers.reduce((n, l) => n + l.soup.pos.length / 3, 0);
   const pos = new Float32Array(verts * 3);
   const col = new Uint8Array(verts * 3);
+  const tag = new Int16Array(verts);
   const idx = new Uint32Array(layers.reduce((n, l) => n + l.soup.idx.length, 0));
   const tiles: number[] = [];
   let base = 0;
@@ -863,6 +922,7 @@ function pack(layers: {
     const p = soup.pos;
     pos.set(p, base * 3);
     col.set(soup.col, base * 3);
+    tag.set(soup.tag, base);
     const byTile = new Map<string, number[]>();
     for (let t = 0; t < soup.idx.length; t += 3) {
       const [a, b, c] = [soup.idx[t] * 3, soup.idx[t + 1] * 3, soup.idx[t + 2] * 3];
@@ -890,19 +950,21 @@ function pack(layers: {
     }
     base += p.length / 3;
   }
-  return { pos, col, idx, tiles: new Float32Array(tiles) };
+  return { pos, col, idx, tag, tiles: new Float32Array(tiles) };
 }
 
 /**
  * `terrain`/`ground`: the finished playable terrain grid and its ground classes; the far field's
  * inner edge copies them so the two meet exactly. The horizon ring is a third, coarser layer from
- * the far field's edge out to HORIZON_AREA, so the far shores are real ground.
+ * the far field's edge out to HORIZON_AREA, so the far shores are real ground. `standIns`: the
+ * core's footprints (standInFootprints), massed with the far buildings on the playable terrain.
  */
 export async function buildFarField(
   terrain: Float32Array,
   ground: Uint8Array,
   region?: FarRegion,
   measured?: BuildingIndex,
+  standIns: readonly FarFootprint[] = [],
 ): Promise<{ ground: FarLayer; buildings: FarLayer; horizon: FarLayer | null; summary: string; blocks: FarBlock[] }> {
   const dem = await readDem('far-dem.json');
   const [fx0, fz0] = project(FAR_AREA.west, FAR_AREA.north);
@@ -1003,8 +1065,9 @@ export async function buildFarField(
     )
     : null;
 
-  const groundAt = (x: number, z: number) => (isWater(x, z) ? 0 : elev(x, z));
-  const { big, tall, small, count, blocks, stadiumParts, sources } = buildBuildings(elements, groundAt, region, measured);
+  // Far footprints never touch the playable grid (farFootprints); the core's stand on its terrain.
+  const groundAt = (x: number, z: number) => (inPlayable(x, z) ? sampleGrid(terrain, x, z) : isWater(x, z) ? 0 : elev(x, z));
+  const { big, tall, small, count, standInCount, blocks, stadiumParts, sources } = buildBuildings(farFootprints(elements), standIns, groundAt, region, measured);
   const groundLayer = pack([{ soup: groundBuilt.soup, range: GROUND_RANGE }]);
   const buildingLayer = pack([
     { soup: tall, range: TALL_RANGE },
@@ -1012,9 +1075,9 @@ export async function buildFarField(
     { soup: small, range: SMALL_RANGE },
   ]);
   const horizonLayer = horizonSoup ? pack([{ soup: horizonSoup, range: HORIZON_RANGE, tileSize: HORIZON_TILE }]) : null;
-  const summary = `far field: ground ${(groundLayer.idx.length / 3 / 1000).toFixed(0)}k tris, ${count} buildings (${stadiumParts} on the stadium sites left to stadiums.ts; `
+  const summary = `far field: ground ${(groundLayer.idx.length / 3 / 1000).toFixed(0)}k tris, ${count} buildings (${standInCount}/${standIns.length} stand-ins kept, ${stadiumParts} on the stadium sites left to stadiums.ts; `
     + `heights: lidar ${sources.lidar}, assessor ${sources.assessor}, tagged ${sources.tagged}, estimated ${sources.estimated}) `
-    + `${(buildingLayer.idx.length / 3 / 1000).toFixed(0)}k tris (${(small.idx.length / 3 / 1000).toFixed(0)}k house-tier with pitched roofs, `
+    + `${(buildingLayer.idx.length / 3 / 1000).toFixed(0)}k tris (${(small.idx.length / 3 / 1000).toFixed(0)}k small-tier, `
     + `${(tall.idx.length / 3 / 1000).toFixed(1)}k skyline), `
     + `${groundLayer.tiles.length / 9 + buildingLayer.tiles.length / 9} tiles`
     + (horizonLayer

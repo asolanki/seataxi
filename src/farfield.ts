@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { flatMaterial, standIn } from './materials';
 import { UNIT_BOUNDS, UnitMeshes, decodeUnit, dequantize, discardHoles, holeTest, lodGeometry, unitBounds, unitGeometry, unitWords, type Hole, type PackedLayerMeta } from './meshpack';
+import { STAND_IN_SPAN } from './streamconfig';
+import type { ResidentTiles } from './streamtiles';
 
 /**
  * Draw distances of the two building tiers the build writes (SMALL_RANGE and BIG_RANGE in
@@ -53,8 +55,44 @@ const carriesSeaSkirt = (bounds: Float32Array) => {
   return false;
 };
 
+/**
+ * The far layer whose masses also stand in for the streamed map's own buildings: the build masses
+ * the core's footprints and the lattice squares' with the far ones (scripts/lib/farfield.ts
+ * standInFootprints), so a district out of load range shows its blocks, not bare ground. Each
+ * mass's vertices carry the stream tile its footprint stands on (src/streamconfig.ts
+ * standInTag); while that tile is resident the vertex shader collapses the whole mass out of the
+ * clip volume, so nothing rasterises under the tile's own buildings. A unit standing wholly on
+ * resident tiles is not drawn at all. Every other far layer steps aside in the squares
+ * (MapMeta.farHoles) for good.
+ */
+const STAND_IN_LAYER = 'farBuildings';
+
+/** Patch a stand-in layer's vertex shader to drop the masses whose tile `resident` marks. */
+function collapseResident(shader: THREE.WebGLProgramParametersWithUniforms, resident: ResidentTiles) {
+  shader.uniforms.residentTiles = { value: resident.texture };
+  shader.uniforms.residentGrid = { value: resident.grid };
+  const span = STAND_IN_SPAN.toFixed(1);
+  shader.vertexShader = shader.vertexShader
+    .replace('#include <common>', `#include <common>
+attribute float standInTag;
+uniform sampler2D residentTiles;
+uniform vec4 residentGrid;
+bool standsOnResident() {
+  if (standInTag < 0.5) return false;
+  float k = standInTag - 1.0;
+  vec2 tile = vec2(floor(k / ${span}), mod(k, ${span})) - ${(STAND_IN_SPAN / 2).toFixed(1)};
+  vec2 c = tile - residentGrid.xy / ${resident.size.toFixed(1)};
+  return all(greaterThanEqual(c, vec2(0.0))) && all(lessThan(c, residentGrid.zw)) && texelFetch(residentTiles, ivec2(c), 0).r > 0.5;
+}`)
+    .replace('#include <project_vertex>', '#include <project_vertex>\n\tif (standsOnResident()) gl_Position = vec4(0.0, 0.0, 2.0, 1.0);');
+}
+
+/** What a layer steps aside for: the stand-in layer for the resident tiles, the others for the squares. */
+const layerCut = (layer: PackedLayerMeta, holes: readonly Hole[], resident: ResidentTiles | null) =>
+  (layer.name === STAND_IN_LAYER && resident ? resident : holeTest(holes) || null);
+
 /** A layer's material: vertex colours, flat-shaded unless it ships normals, dequantized, in the far haze. */
-function layerMaterial(layer: PackedLayerMeta, gradient: THREE.Texture, test: string | null): THREE.Material {
+function layerMaterial(layer: PackedLayerMeta, gradient: THREE.Texture, cut: string | ResidentTiles | null): THREE.Material {
   // three honours flatShading on any lit material; MeshToonMaterial's parameter type omits it.
   const material = Object.assign(flatMaterial(gradient, { fog: false }), { flatShading: !layer.normals });
   material.onBeforeCompile = (shader) => {
@@ -64,10 +102,12 @@ function layerMaterial(layer: PackedLayerMeta, gradient: THREE.Texture, test: st
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <fog_pars_fragment>', FAR_HAZE_PARS)
       .replace('#include <fog_fragment>', FAR_HAZE);
-    if (test) discardHoles(shader, test);
+    if (typeof cut === 'string') discardHoles(shader, cut);
+    else if (cut) collapseResident(shader, cut);
   };
   // The holes are baked into the shader source: programs with different holes must not share.
-  if (test) material.customProgramCacheKey = () => `farfield-holes:${test}`;
+  if (typeof cut === 'string') material.customProgramCacheKey = () => `farfield-holes:${cut}`;
+  else if (cut) material.customProgramCacheKey = () => 'farfield-resident';
   return material;
 }
 
@@ -75,9 +115,8 @@ function layerMaterial(layer: PackedLayerMeta, gradient: THREE.Texture, test: st
  * Stand-ins for the far field's materials, so their programs compile behind the loading screen
  * instead of stalling the frame each layer first shows (PostFX.warm).
  */
-export function farStandIns(layers: PackedLayerMeta[], gradient: THREE.Texture, holes: readonly Hole[]): THREE.Object3D[] {
-  const test = holeTest(holes);
-  return [...layers.map((layer) => standIn(layerMaterial(layer, gradient, test), { color: true, normal: layer.normals })), seaSkirt()];
+export function farStandIns(layers: PackedLayerMeta[], gradient: THREE.Texture, holes: readonly Hole[], resident: ResidentTiles | null): THREE.Object3D[] {
+  return [...layers.map((layer) => standIn(layerMaterial(layer, gradient, layerCut(layer, holes, resident)), { color: true, normal: layer.normals })), seaSkirt()];
 }
 
 function seaSkirt(): THREE.Mesh {
@@ -111,13 +150,19 @@ function seaSkirt(): THREE.Mesh {
  * normals, the buildings are flat-shaded. A layer built with simplified units (the ground and the
  * horizon) draws them where a tier allows it (setRanges' `lodAngle`). `holes` are squares the
  * streamed city now covers (a joined map's lattice squares, MapMeta.farHoles): the layer's fragments there
- * are discarded, to the pixel, whichever far tile they belong to.
+ * are discarded, to the pixel, whichever far tile they belong to. The building masses instead
+ * step aside only over the tiles `resident` marks (STAND_IN_LAYER).
  */
-export function createFarField(layer: PackedLayerMeta, bin: ArrayBuffer, gradient: THREE.Texture, holes: readonly Hole[] = []) {
+export function createFarField(layer: PackedLayerMeta, bin: ArrayBuffer, gradient: THREE.Texture, holes: readonly Hole[], resident: ResidentTiles | null) {
   const group = new THREE.Group();
   group.name = 'farfield';
   group.matrixAutoUpdate = false; // never moves
-  const material = layerMaterial(layer, gradient, holeTest(holes));
+  const cut = layerCut(layer, holes, resident);
+  const material = layerMaterial(layer, gradient, cut);
+  const standsIn = typeof cut === 'string' ? null : cut;
+  /** The mask version and unit count the units' `covered` flags were last derived at. */
+  let coveredAt = -1;
+  let coveredUnits = 0;
   const words = unitWords(bin, layer);
   const bounds = unitBounds(bin, layer);
   const units = new UnitMeshes();
@@ -169,6 +214,11 @@ export function createFarField(layer: PackedLayerMeta, bin: ArrayBuffer, gradien
       if (fog instanceof THREE.Fog) {
         haze.color.value.copy(fog.color);
         haze.scale.value = (fog.near + (fog.far - fog.near) * HAZE_MATCH) / HAZE_FIT;
+      }
+      if (standsIn && (standsIn.version !== coveredAt || units.units.length !== coveredUnits)) {
+        coveredAt = standsIn.version;
+        coveredUnits = units.units.length;
+        for (const u of units.units) u.covered = standsIn.covers(u.box);
       }
       units.update(camera);
       if (skirt) (skirt.material as THREE.MeshBasicMaterial).color.copy(haze.color.value);

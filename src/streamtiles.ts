@@ -1222,6 +1222,61 @@ const blockKey = (bi: number, bj: number) => (bi + 512) * 1024 + (bj + 512);
 const NO_RASTER = { data: null, width: 1, height: 1 };
 
 /**
+ * Which stream tiles are resident, one texel per tile on the map's tile lattice (255 while it
+ * is), for the far field: its building masses stand in for a tile's own buildings until the
+ * tile is resident and step aside there, to the pixel, while it is (src/farfield.ts).
+ */
+export class ResidentTiles {
+  readonly texture: THREE.DataTexture;
+  /** The lattice: x0, z0 (m), columns, rows. */
+  readonly grid: THREE.Vector4;
+  /** Bumped on every change, so what a reader derives from the mask is redone only then. */
+  version = 0;
+  private readonly data: Uint8Array;
+
+  constructor(readonly size: number, list: readonly StreamTileMeta[]) {
+    let x0 = Infinity;
+    let z0 = Infinity;
+    let x1 = -Infinity;
+    let z1 = -Infinity;
+    for (const t of list) {
+      x0 = Math.min(x0, t.x);
+      z0 = Math.min(z0, t.z);
+      x1 = Math.max(x1, t.x + size);
+      z1 = Math.max(z1, t.z + size);
+    }
+    const cols = list.length ? Math.round((x1 - x0) / size) : 1;
+    const rows = list.length ? Math.round((z1 - z0) / size) : 1;
+    this.data = new Uint8Array(cols * rows);
+    // DataTexture: nearest filtering, no mipmaps, rows unpacked byte-aligned.
+    this.texture = new THREE.DataTexture(this.data, cols, rows, THREE.RedFormat, THREE.UnsignedByteType);
+    this.texture.needsUpdate = true;
+    this.grid = new THREE.Vector4(list.length ? x0 : 0, list.length ? z0 : 0, cols, rows);
+  }
+
+  set(meta: StreamTileMeta, resident: boolean) {
+    const c = Math.round((meta.x - this.grid.x) / this.size);
+    const r = Math.round((meta.z - this.grid.y) / this.size);
+    this.data[r * this.grid.z + c] = resident ? 255 : 0;
+    this.texture.needsUpdate = true;
+    this.version++;
+  }
+
+  /** Every tile under the box's xz extent is resident (ground off the lattice never is). */
+  covers(box: THREE.Box3): boolean {
+    const c0 = Math.floor((box.min.x - this.grid.x) / this.size);
+    const c1 = Math.floor((box.max.x - this.grid.x) / this.size);
+    const r0 = Math.floor((box.min.z - this.grid.y) / this.size);
+    const r1 = Math.floor((box.max.z - this.grid.y) / this.size);
+    if (c0 < 0 || r0 < 0 || c1 >= this.grid.z || r1 >= this.grid.w) return false;
+    for (let r = r0; r <= r1; r++) {
+      for (let c = c0; c <= c1; c++) if (!this.data[r * this.grid.z + c]) return false;
+    }
+    return true;
+  }
+}
+
+/**
  * Owns the streamed core: the terrain (each resident tile's own 2 m chunk, coarse chunks around
  * the resident ring, far blocks out to the terrain radius), the per-tile heightfield colliders,
  * the resident building/deck/landmark tiles and their colliders, the street-surface rasters, the
@@ -1232,6 +1287,8 @@ const NO_RASTER = { data: null, width: 1, height: 1 };
 export class StreamWorld implements HeightSampler, TilePropsSource {
   /** The full-resolution grid, for consumers' "inside the core city" checks. */
   readonly grid: TerrainGrid;
+  /** Which tiles are resident, for the far field's stand-in buildings. */
+  readonly resident: ResidentTiles;
   /** Street-name signs of the resident tiles. */
   readonly signs: StreetSigns;
   /** Recent ms per loader job, by label (exponential average): what the next one of its kind may cost. */
@@ -1335,6 +1392,7 @@ export class StreamWorld implements HeightSampler, TilePropsSource {
     readonly scenery: Scenery,
   ) {
     this.grid = map.terrain;
+    this.resident = new ResidentTiles(map.tiles.size, map.tiles.list);
     this.groundGrid = { ...map.ground, data: coarseGround };
     this.materials = {
       buildings: buildingMaterial(gradient),
@@ -2221,6 +2279,7 @@ export class StreamWorld implements HeightSampler, TilePropsSource {
   private finishTile(stage: StagedTile) {
     this.staged.delete(stage.meta.id);
     this.loaded.set(stage.meta.id, { meta: stage.meta, meshes: stage.meshes, colliders: stage.colliders, bytes: stage.meta.bytes });
+    this.resident.set(stage.meta, true);
     this.bytes += stage.meta.bytes;
     if (stage.props) this.addProps(stage.props);
   }
@@ -2252,6 +2311,7 @@ export class StreamWorld implements HeightSampler, TilePropsSource {
       const props = this.tileProps.delete(id);
       this.bytes -= tile.bytes;
       this.loaded.delete(id);
+      this.resident.set(tile.meta, false);
       if (rasters) for (const listener of this.rasterListeners) listener([], [id]);
       if (props) for (const listener of this.propListeners) listener([], [id]);
       return;
@@ -2314,6 +2374,7 @@ export class StreamWorld implements HeightSampler, TilePropsSource {
     }
     if (tile.props) this.addProps(tile.props);
     this.loaded.set(tile.id, { meta, meshes: stage.meshes, colliders: stage.colliders, bytes: meta.bytes });
+    this.resident.set(meta, true);
     this.bytes += meta.bytes;
   }
 

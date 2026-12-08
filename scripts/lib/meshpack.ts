@@ -19,6 +19,8 @@ export interface TiledMesh {
   idx: Uint32Array;
   /** Per tile: index start, index count, bounds min xyz, bounds max xyz, draw distance. */
   tiles: Float32Array;
+  /** Per vertex, written to the pad lane of its packed position: the far buildings' stand-in tag (src/streamconfig.ts standInTag). */
+  tag?: Int16Array;
 }
 
 export interface PackOptions {
@@ -171,6 +173,7 @@ export function packMeshLayer(mesh: TiledMesh, options: PackOptions, add: Sectio
           col[at * 4 + k] = mesh.col[v * 3 + k];
           if (nrm && normals) nrm[at * 4 + k] = normals[v * 3 + k];
         }
+        if (mesh.tag) pos[at * 4 + 3] = mesh.tag[v];
         at++;
       }
     }

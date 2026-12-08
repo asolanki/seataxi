@@ -40,6 +40,8 @@ const TERRAIN_LODS: [number, number][] = [[1, 0], [2, 260], [4, 600], [8, 1150]]
 /** The far field's house and block draw ranges as built (src/farfield.ts), which a tier caps. */
 const HOUSE_RANGE = 4500;
 const BLOCK_RANGE = 8000;
+/** The far layer that steps aside over resident tiles; a unit wholly on them is not drawn (src/farfield.ts STAND_IN_LAYER). */
+const STAND_IN_LAYER = 'farBuildings';
 /** The camera this far over the road at a spot's start (m). */
 const EYE = 1.5;
 const LAYERS = ['buildings', 'marks', 'decks', 'landmarks'] as const;
@@ -218,6 +220,7 @@ for (const [name, spot] of Object.entries(SPOTS)) {
   notes[`${name} desktop triangles`] = `from ${x.toFixed(0)},${z.toFixed(0)}`;
   for (const [tierName, tier] of [['desktop', DESKTOP_TIER], ['phone', PHONE_TIER]] as [string, RenderTier][]) {
     const resident = stats.filter((t) => tileDistance(t, x, z) <= tier.loadRadius);
+    const residentAt = new Set(resident.map((t) => `${t.x},${t.z}`));
     let meshes = 0, triangles = 0, residentTris = 0;
     for (const t of resident) {
       for (const l of t.layers) {
@@ -254,10 +257,18 @@ for (const [name, spot] of Object.entries(SPOTS)) {
     }
     meshes += draws.size;
     // Far field and region units within their (tier-capped) draw distance; simplified past their LOD distance.
+    // A stand-in unit standing wholly on resident tiles is off (src/farfield.ts, ResidentTiles.covers).
+    const size = map.meta.tiles.size;
+    const covered = (b: number[]) => {
+      for (let tx = Math.floor(b[0] / size) * size; tx <= b[3]; tx += size) {
+        for (let tz = Math.floor(b[2] / size) * size; tz <= b[5]; tz += size) if (!residentAt.has(`${tx},${tz}`)) return false;
+      }
+      return true;
+    };
     for (const u of units) {
       const limit = u.range === HOUSE_RANGE ? Math.min(u.range, tier.houseRange) : u.range === BLOCK_RANGE ? Math.min(u.range, tier.blockRange) : u.range;
       const d = boxDistance(u.box, x, y, z);
-      if (d >= limit) continue;
+      if (d >= limit || (u.layer === STAND_IN_LAYER && covered(u.box))) continue;
       meshes++;
       const lodAt = u.lod > 0 && tier.farLodAngle > 0 ? u.lodError / tier.farLodAngle : Infinity;
       triangles += d >= lodAt ? u.lod : u.triangles;
