@@ -110,7 +110,7 @@ function seaSkirt(): THREE.Mesh {
  * of the scene fog, so distance stays readable all the way to the horizon; the ground ships smooth
  * normals, the buildings are flat-shaded. A layer built with simplified units (the ground and the
  * horizon) draws them where a tier allows it (setRanges' `lodAngle`). `holes` are squares the
- * streamed city now covers (a metro join's cells, MapMeta.farHoles): the layer's fragments there
+ * streamed city now covers (a joined map's lattice squares, MapMeta.farHoles): the layer's fragments there
  * are discarded, to the pixel, whichever far tile they belong to.
  */
 export function createFarField(layer: PackedLayerMeta, bin: ArrayBuffer, gradient: THREE.Texture, holes: readonly Hole[] = []) {

@@ -13,7 +13,7 @@ import { StreetSigns, type SignAtlasRef, type SignData } from './signs';
  * scripts/build-map.ts) carrying its buildings, street markings, decks and landmarks, the
  * collision mesh built for its buildings, decks and landmarks (scripts/lib/collision.ts), the
  * street-surface rasters the terrain shader samples, its own 2 m heights, ground class and
- * building footprints, its storefront lettering and traced-sign page, the instance matrices of
+ * building footprints, its storefront lettering and traced-sign page, the instance poses of
  * the scenery cells centred in it (src/scenery.ts), and the props standing in it as points:
  * trees and street furniture (Surroundings' colliders) and street-name signs (StreetSigns).
  *
@@ -116,8 +116,12 @@ interface TileHeader {
   collision?: BufferView;
   field?: RasterView;
   kind?: RasterView;
-  /** The tile's own 2 m heights, row-major with a one-cell halo for the chunk's edge normals. */
-  heights?: CropView;
+  /**
+   * The tile's own 2 m heights, row-major with a one-cell halo for the chunk's edge normals. A
+   * lattice square's tiles carry their own quantization (`y0`, `yScale`: scripts/lib/lattice.ts
+   * JOINED_HEIGHT_RANGE); the core's are quantized like map.json `terrain`.
+   */
+  heights?: CropView & Partial<HeightQuant>;
   /** The tile's own ground class, one byte per 2 m cell over the crop. */
   ground?: CropView;
   /** Undilated building footprints over the ground rect, one bit per 2 m cell (LSB first). */
@@ -180,8 +184,14 @@ export interface RasterData {
   rows: number;
 }
 
-/** A tile's own 2 m heights, row-major and quantized like map.bin (y0 + q * yScale). */
-export interface HeightCrop {
+/** Heights are `y0 + q * yScale` metres. */
+export interface HeightQuant {
+  y0: number;
+  yScale: number;
+}
+
+/** A tile's own 2 m heights, row-major and quantized (`y0 + q * yScale`: TileHeader.heights). */
+export interface HeightCrop extends HeightQuant {
   q: Uint16Array;
   cols: number;
   rows: number;
@@ -312,6 +322,9 @@ export interface HeightSampler {
   waterAt(x: number, z: number): number;
 }
 
+/** Part of a raster in its own cells: first column and row, columns, rows. */
+export type Crop = [c0: number, r0: number, cols: number, rows: number];
+
 export interface StreamMapMeta {
   /** The full 2 m grid the core was built on (bounds plus height quantisation). */
   terrain: TerrainGrid & { y0: number; yScale: number };
@@ -322,6 +335,8 @@ export interface StreamMapMeta {
   tiles: { size: number; list: StreamTileMeta[] };
   /** Where each glyph sits in the storefront glyph atlas, for the tiles' lettering. */
   glyphs: GlyphAtlasMeta;
+  /** A joined map: the coarse grid's crop map.bin carries; the rest arrives later (`overviewArrived`). */
+  areas?: { crops: { coarse: Crop } };
 }
 
 
@@ -429,8 +444,8 @@ export function decodeTileRaster(opened: OpenedTile, name: 'field' | 'kind'): Ra
   return view ? { data: viewOf<Uint8Array>(opened.buffer, view, opened.base).slice(), cols: view.cols, rows: view.rows } : undefined;
 }
 
-/** One tile's 2 m heights (still quantized) and its ground class. */
-export function decodeTileHeights(opened: OpenedTile): HeightCrop | undefined {
+/** One tile's 2 m heights (still quantized) and its ground class; `terrain`: map.json's quantization, for tiles without their own. */
+export function decodeTileHeights(opened: OpenedTile, terrain: HeightQuant): HeightCrop | undefined {
   const view = opened.header.heights;
   if (!view) return undefined;
   const q = view.packed
@@ -444,7 +459,7 @@ export function decodeTileHeights(opened: OpenedTile): HeightCrop | undefined {
   }
   const w = opened.header.water;
   const water = w ? { data: viewOf<Uint8Array>(opened.buffer, w, opened.base).slice(), cols: w.cols, rows: w.rows, x0: w.x0, z0: w.z0, levels: w.levels } : undefined;
-  return { q, cols: view.cols, rows: view.rows, x0: view.x0, z0: view.z0, holes, water };
+  return { q, y0: view.y0 ?? terrain.y0, yScale: view.yScale ?? terrain.yScale, cols: view.cols, rows: view.rows, x0: view.x0, z0: view.z0, holes, water };
 }
 
 export function decodeTileGround(opened: OpenedTile): GroundCrop | undefined {
@@ -529,8 +544,8 @@ export function decodeTileProps(opened: OpenedTile): TileProps | undefined {
   return props;
 }
 
-/** Convenience for the spawn ring: decode every layer of a tile in one call. */
-export function decodeStreamTile(buffer: ArrayBuffer, meta: StreamTileMeta, glyphs: GlyphAtlasMeta): StreamTileData {
+/** Convenience for the spawn ring: decode every layer of a tile in one call (`terrain`: map.json's height quantization). */
+export function decodeStreamTile(buffer: ArrayBuffer, meta: StreamTileMeta, glyphs: GlyphAtlasMeta, terrain: HeightQuant): StreamTileData {
   const opened = openStreamTile(buffer, meta);
   const layers: StreamTileData['layers'] = {};
   for (const name of LAYER_ORDER) {
@@ -547,7 +562,7 @@ export function decodeStreamTile(buffer: ArrayBuffer, meta: StreamTileMeta, glyp
     groundCollision: tileCollision(opened, 'groundCollision'),
     field: decodeTileRaster(opened, 'field'),
     kind: decodeTileRaster(opened, 'kind'),
-    heights: decodeTileHeights(opened),
+    heights: decodeTileHeights(opened, terrain),
     ground: decodeTileGround(opened),
     footprints: decodeTileFootprints(opened),
     props: decodeTileProps(opened),
@@ -1171,7 +1186,7 @@ const tileTerrainKey = (i: number, j: number) => (i + 1024) * 2048 + (j + 1024);
 const NO_TILE = 32767;
 
 /** Bilinear height from a resident tile's 2 m crop, clamped at the crop edge. */
-function sampleCrop(crop: HeightCrop, cell: number, y0: number, yScale: number, x: number, z: number): number {
+function sampleCrop(crop: HeightCrop, cell: number, x: number, z: number): number {
   const fx = Math.min(Math.max((x - crop.x0) / cell, 0), crop.cols - 1);
   const fz = Math.min(Math.max((z - crop.z0) / cell, 0), crop.rows - 1);
   const c = Math.min(Math.floor(fx), crop.cols - 2);
@@ -1179,7 +1194,7 @@ function sampleCrop(crop: HeightCrop, cell: number, y0: number, yScale: number, 
   const tx = fx - c;
   const tz = fz - r;
   const k = r * crop.cols + c;
-  const q = crop.q;
+  const { q, y0, yScale } = crop;
   const a = y0 + q[k] * yScale;
   const b = y0 + q[k + 1] * yScale;
   const d = y0 + q[k + crop.cols] * yScale;
@@ -1266,6 +1281,10 @@ export class StreamWorld implements HeightSampler, TilePropsSource {
   /** Coarse chunk levels as strides of the coarse grid; far blocks use the coarsest. */
   private readonly coarseLods: [stride: number, distance: number][] = [];
   private readonly farStride: number;
+  /** A joined map's coarse cells map.bin carried, until areas.bin brings the rest (`overviewArrived`); null once all are in. */
+  private overviewCrop: Crop | null;
+  /** Far blocks built while some of their tiles still lacked coarse cells: rebuilt whole once they arrive. */
+  private readonly partialBlocks = new Set<number>();
   private readonly pending = new Map<string, number>();
   private readonly inflight = new Set<string>();
   private readonly ready: FetchedTile[] = [];
@@ -1340,6 +1359,7 @@ export class StreamWorld implements HeightSampler, TilePropsSource {
       if (!last || stride > last[0]) this.coarseLods.push([stride, distance]);
     }
     this.farStride = this.coarseLods[this.coarseLods.length - 1][0];
+    this.overviewCrop = map.areas?.crops.coarse ?? null;
     // Where each tile's crop lives, per detail column/row: the last column of a crop is shared
     // with the next tile and left to it (both carry the same heights there).
     this.colTile = new Int16Array(map.terrain.cols).fill(NO_TILE);
@@ -1491,13 +1511,19 @@ export class StreamWorld implements HeightSampler, TilePropsSource {
       const bi = Math.floor(key / 1024) - 512;
       const bj = (key % 1024) - 512;
       const chunks: { id: string; build: TerrainBuild }[] = [];
+      let partial = false;
       for (const meta of this.blockTiles(bi, bj)) {
         const [cc0, cr0, nc, nr] = this.coarseRange(meta.terrain!);
         if (nc < 2 || nr < 2) continue;
+        if (!this.overviewHas(cc0, cr0, nc, nr)) {
+          partial = true;
+          continue;
+        }
         const build = new TerrainBuild(this.map.coarse, cc0, cr0, nc, nr, this.coarseHeights, 0, 1, this.groundGrid, [[1, 0]], true, this.farStride);
         while (build.step()) { /* a far chunk is ~100 vertices */ }
         chunks.push({ id: meta.id, build });
       }
+      if (partial) this.partialBlocks.add(key);
       if (!chunks.length) return false;
       const block = new CoarseBlock(chunks, this.fallback, (id) => this.parts.has(id));
       this.blocks.set(key, block);
@@ -1551,11 +1577,31 @@ export class StreamWorld implements HeightSampler, TilePropsSource {
     return [cc0, cr0, cc1 - cc0 + 1, cr1 - cr0 + 1];
   }
 
-  /** A tile's own coarse chunk: small enough to build in a single frame-sized step. */
+  /** Are a coarse cell range's heights in (map.bin's crop, or everything once areas.bin is)? */
+  private overviewHas(cc0: number, cr0: number, nc: number, nr: number): boolean {
+    const crop = this.overviewCrop;
+    return !crop || (cc0 >= crop[0] && cr0 >= crop[1] && cc0 + nc <= crop[0] + crop[2] && cr0 + nr <= crop[1] + crop[3]);
+  }
+
+  /** A joined map's areas.bin filled the coarse grid: the squares' tiles get coarse chunks, partial far blocks are rebuilt whole. */
+  overviewArrived() {
+    this.overviewCrop = null;
+    for (const key of this.partialBlocks) {
+      const block = this.blocks.get(key);
+      if (!block) continue;
+      this.scene.remove(block.mesh);
+      block.dispose();
+      this.blocks.delete(key);
+    }
+    this.partialBlocks.clear();
+    this.coverageDirty = true;
+  }
+
+  /** A tile's own coarse chunk: small enough to build in a single frame-sized step; null while its coarse cells are not in. */
   private coarsePart(meta: StreamTileMeta): TerrainPart | null {
     if (!meta.terrain) return null;
     const [cc0, cr0, nc, nr] = this.coarseRange(meta.terrain);
-    if (nc < 2 || nr < 2) return null;
+    if (nc < 2 || nr < 2 || !this.overviewHas(cc0, cr0, nc, nr)) return null;
     const build = new TerrainBuild(this.map.coarse, cc0, cr0, nc, nr, this.coarseHeights, 0, 1, this.groundGrid, this.coarseLods, true);
     while (build.step());
     return { lod: build.lod(this.dressed.get(meta.id)?.material ?? this.fallback, this.terrainLodScale), detail: false, bytes: build.bytes };
@@ -1576,7 +1622,8 @@ export class StreamWorld implements HeightSampler, TilePropsSource {
     } else {
       // Rapier heightfields are column-major with rows along z and columns along x, centred on
       // their position; the inner cells are the geometry rect (crop index 1 is its first vertex).
-      const { cell, y0, yScale } = this.map.terrain;
+      const { cell } = this.map.terrain;
+      const { y0, yScale } = crop;
       const nc = crop.cols - 2;
       const nr = crop.rows - 2;
       const hf = new Float32Array(nc * nr);
@@ -1611,9 +1658,9 @@ export class StreamWorld implements HeightSampler, TilePropsSource {
 
   /** Start a tile's detail chunk: its crop's inner cells, the halo for normals, its ground class. */
   private startDetail(crop: HeightCrop, ground: GroundCrop | undefined): TerrainBuild {
-    const { cell, y0, yScale } = this.map.terrain;
+    const { cell } = this.map.terrain;
     const grid = { cols: crop.cols, rows: crop.rows, cell, x0: crop.x0, z0: crop.z0 };
-    return new TerrainBuild(grid, 1, 1, crop.cols - 2, crop.rows - 2, crop.q, y0, yScale, ground ? { ...ground, cell } : this.groundGrid, TERRAIN_LODS, false, 1, crop.holes);
+    return new TerrainBuild(grid, 1, 1, crop.cols - 2, crop.rows - 2, crop.q, crop.y0, crop.yScale, ground ? { ...ground, cell } : this.groundGrid, TERRAIN_LODS, false, 1, crop.holes);
   }
 
   /**
@@ -1750,7 +1797,7 @@ export class StreamWorld implements HeightSampler, TilePropsSource {
    * agree along every shared edge.
    */
   heightAt(x: number, z: number): number {
-    const { cols, rows, cell, x0, z0, y0, yScale } = this.map.terrain;
+    const { cols, rows, cell, x0, z0 } = this.map.terrain;
     const fc = Math.floor((x - x0) / cell);
     const fr = Math.floor((z - z0) / cell);
     if (fc >= 0 && fc < cols && fr >= 0 && fr < rows) {
@@ -1758,7 +1805,7 @@ export class StreamWorld implements HeightSampler, TilePropsSource {
       const tj = this.rowTile[fr];
       if (ti !== NO_TILE && tj !== NO_TILE) {
         const crop = this.crops.get(tileTerrainKey(ti, tj));
-        if (crop) return sampleCrop(crop, cell, y0, yScale, x, z);
+        if (crop) return sampleCrop(crop, cell, x, z);
       }
     }
     return sampleCoarse(this.map.coarse, this.coarseHeights, x, z);
@@ -2086,7 +2133,7 @@ export class StreamWorld implements HeightSampler, TilePropsSource {
     // took 46 ms on desktop and 160 ms on the phone tier). Its ground is in once the last one is.
     const holed = tileCollision(opened, 'groundCollision');
     push('terrain', () => {
-      const crop = decodeTileHeights(opened);
+      const crop = decodeTileHeights(opened, this.map.terrain);
       if (!crop) return;
       const ground = decodeTileGround(opened);
       this.addRasters(meta, crop, ground, decodeTileFootprints(opened));

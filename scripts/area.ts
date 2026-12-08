@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 
 /**
  * The playable slice of Seattle: Pike Place and the waterfront, downtown,
@@ -23,12 +24,57 @@ import { existsSync, readFileSync } from 'node:fs';
  * to 23rd Ave S. From there the Mount Baker Ridge tunnel and the floating
  * bridges stay the highway region's (REGION_I90).
  */
-export const AREA = {
+export const CORE_AREA = {
   south: 47.5785,
   west: -122.357,
   north: 47.668,
   east: -122.278,
 };
+
+/** A rectangle in game metres: [x0, x1) x [z0, z1). */
+export interface Rect { x0: number; z0: number; x1: number; z1: number }
+
+/**
+ * One lattice square's build, as scripts/build-map.ts plans it and runs it in its own process
+ * (`build-map.ts --cell=<plan.json>`): the same pipeline as the core's, on the square's grid and
+ * inputs, writing only what stands in the square.
+ */
+export interface CellPlan {
+  /** The square's id, or `decks-<key>` for a long-structure solve. */
+  id: string;
+  /** The square: everything this build writes stands in it. */
+  owner: Rect;
+  /** The terrain grid it reads, on the core's lattices: the square, its halo, and the bridges that reach into it (scripts/lib/lattice.ts cellGrid). */
+  grid: Rect;
+  /** `grid` in degrees: this build's AREA. */
+  area: typeof CORE_AREA;
+  /** The stretches of the square's sides with no map beyond (no listed square, core or highway region): roads crossing them end at a barricade. */
+  edges: [number, number, number, number][];
+  /** Its OSM extract (cut from the metro extract), and the I-5/I-90 way ids flooded once over the whole metro (streets.ts freewayRoads). */
+  osm: string;
+  freeways: string;
+  /** The decks of the long structures it sees, solved once over each structure (streets.ts MetroDecks), or null. */
+  decks: string | null;
+  /** Its measured buildings (data/cache/areas/buildings/<id>.bin), or null to build from tags and estimates. */
+  buildings: string | null;
+  /** The directory it writes its piece of the map to. */
+  out: string;
+  /**
+   * A long-structure solve instead of a square: the build reads the structures' rectangle under the
+   * squares' rules, solves the decks of these ways, writes them to `out` (streets.ts metroDecks) and
+   * stops after the street layout.
+   */
+  solve?: { ways: number[] };
+}
+
+/** The lattice square this process builds (`--cell=<plan.json>`), or null for the core. */
+export const BUILD_CELL: CellPlan | null = (() => {
+  const arg = process.argv.find((a) => a.startsWith('--cell='));
+  return arg ? (JSON.parse(readFileSync(arg.slice('--cell='.length), 'utf8')) as CellPlan) : null;
+})();
+
+/** This build's rectangle: the core's, or a lattice square's grid. */
+export const AREA = BUILD_CELL?.area ?? CORE_AREA;
 
 /**
  * The highway region around the playable city: I-90 from its cut west of the Mount Baker Ridge
@@ -69,9 +115,9 @@ export const REGION_EAST = {
  */
 export const REGION_SOUTH = {
   south: 47.574,
-  west: AREA.west,
+  west: CORE_AREA.west,
   north: REGION.south,
-  east: AREA.east,
+  east: CORE_AREA.east,
 };
 
 /**
@@ -86,7 +132,7 @@ export const REGION_I90 = {
   south: 47.586,
   west: -122.303,
   north: 47.5925,
-  east: AREA.east,
+  east: CORE_AREA.east,
 };
 
 /** Every rectangle of the highway region; its ground is their union. */
@@ -101,20 +147,21 @@ export type CellId = `d${number}_${number}`;
 /**
  * The squares the map grows by beyond the core, in the groups they are turned on in. A square is
  * built whole from its own inputs (data/cache/areas/: the metro OSM extract, the 2 m metro DEM and
- * its measured buildings) and owns everything in it, the core's streets and buildings included
- * where the core's AREA reaches into it; the core keeps everything no listed square covers.
+ * its measured buildings) and owns its square less the core's own tiles (the 500 m tiles wholly
+ * inside CORE_AREA: scripts/lib/lattice.ts CORE_TILES), which keep the core's build; the core
+ * keeps everything no listed square owns. A group borders the core or a group before it.
  */
 export const CELL_GROUPS = {
-  /** Ballard, the Locks, Salmon Bay and the Ballard Bridge, Interbay and Phinney Ridge's west slope; Golden Gardens, Shilshole and Crown Hill to the north. */
-  ballard: ['d1_0', 'd2_0', 'd1_1', 'd2_1', 'd1_2', 'd2_2', 'd3_2', 'd2_3', 'd3_3'],
-  /** Green Lake, Licton Springs, Maple Leaf, Roosevelt and the Wallingford/Latona slope. */
-  north: ['d3_0', 'd4_0', 'd3_1', 'd4_1', 'd4_2'],
+  /** Green Lake, Licton Springs, Maple Leaf, Roosevelt, Phinney Ridge and Woodland Park, and the strip north of the core's N 50th St edge. */
+  north: ['d3_0', 'd4_0', 'd3_1', 'd4_1', 'd3_2', 'd4_2'],
+  /** Ballard, the Locks, Salmon Bay and the Ballard Bridge, Interbay and Magnolia's east slope; Golden Gardens, Shilshole and Crown Hill to the north. */
+  ballard: ['d1_0', 'd2_0', 'd1_1', 'd2_1', 'd1_2', 'd2_2', 'd2_3', 'd3_3'],
   /** The West Seattle Bridge, Harbor Island, the Duwamish and Delridge to the Junction. */
   westSeattle: ['d2_7', 'd3_7', 'd4_7', 'd2_8', 'd2_9'],
 } satisfies Record<string, CellId[]>;
 
 /** What the map is built from: the core (AREA, with today's inputs) and these lattice squares. */
-export const MAP_AREAS: readonly ('core' | CellId)[] = ['core'];
+export const MAP_AREAS: readonly ('core' | CellId)[] = ['core', ...CELL_GROUPS.north];
 
 export const CACHE_DIR = new URL('../data/cache/', import.meta.url);
 /**
@@ -131,4 +178,5 @@ export function assertPinnedData(): void {
 }
 /** The lattice squares' inputs, pinned with the rest of the data snapshot (scripts/data.sh). */
 export const AREAS_CACHE = new URL('areas/', CACHE_DIR);
-export const OUT_DIR = new URL('../public/map/', import.meta.url);
+/** Where this build writes: public/map/, or a lattice square's piece directory. */
+export const OUT_DIR = BUILD_CELL ? pathToFileURL(`${BUILD_CELL.out}/`) : new URL('../public/map/', import.meta.url);

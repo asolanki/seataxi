@@ -500,6 +500,36 @@ const recordedW = (floor: number, material: WallMaterial, flags = 0) =>
 /** Quantised bay width as the shader reads it back. */
 const bayOf = (bay: number) => 1 + THREE.MathUtils.clamp(Math.round((bay - 1) / 0.2), 0, 31) * 0.2;
 
+/** Evenly fitted window bays on a wall of length `len`, centred: the shader's bay and the u at the wall's start. */
+function fitBay(len: number, bay: number) {
+  const k = Math.max(1, Math.round(len / bay));
+  const fitted = bayOf(len / k);
+  const margin = (len - k * fitted) / 2;
+  return { bay: fitted, u0: fitted * 20 - margin };
+}
+
+/** A wall in one recorded band from the street up, as a hand-built structure's piece wears it (downtown.ts `Piece.walls`). */
+export interface RecordedWalls {
+  material: WallMaterial;
+  windows: WindowKind;
+  /** Window spacing (m), glass shares of a bay's width and a floor's height, frame tone and floor-to-floor height (m), as in UpperSpec. */
+  bay: number;
+  width: number;
+  height: number;
+  frame: FrameTone;
+  floor: number;
+}
+
+/**
+ * One wall `len` m long in a recorded band whose floors count from the street: the u at its start
+ * and the vertex seed and w. A wall narrower than most of a bay (a jog in the plan) is blank.
+ */
+export function recordedWall(len: number, walls: RecordedWalls): { u0: number; seed: number; w: number } {
+  const fit = fitBay(len, walls.bay);
+  const windows = len < walls.bay * 0.6 ? 'none' : walls.windows;
+  return { u0: fit.u0, seed: packWindows(windows, fit.bay, walls.width, walls.height, walls.frame), w: recordedW(walls.floor, walls.material, STREET_BAND) };
+}
+
 /** The storefront band (glass head and band top above the sidewalk, m) and its awnings, for the storefront kit. */
 export interface FacadeGround { head: number; band: number; awnings: { ax: number; az: number; dx: number; dz: number; g: number; t0: number; t1: number; awning: AwningRecord }[] | null }
 
@@ -687,14 +717,6 @@ export function drawFacade(r: FacadeRecord, c: FacadeContext): FacadeGround | nu
     }
   }
   return ownBand && primary ? { head, band: groundH, awnings } : null;
-
-  /** Evenly fitted window bays on a wall of length `len`, centred: the shader's bay and the u at the wall's start. */
-  function fitBay(len: number, bay: number) {
-    const k = Math.max(1, Math.round(len / bay));
-    const fitted = bayOf(len / k);
-    const margin = (len - k * fitted) / 2;
-    return { bay: fitted, u0: fitted * 20 - margin };
-  }
 
   function drawStorefrontBand(e: Edge, groundH: number, head: number) {
     const g = e.g;

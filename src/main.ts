@@ -175,7 +175,7 @@ const game = new FareGame(router, map.meta.places, Math.random, dicks);
 const navigation = new Navigation(scene);
 const monorailTrains = new MonorailTrains(scene, map.meta.monorail ?? [], gradient);
 const ferries = new Ferries(scene, gradient);
-const streetLife = new StreetLife(scene, world.districts, world.terrain, gradient, dicks.flatMap((d) => d.queues));
+const streetLife = new StreetLife(scene, world.districts, world.terrain, gradient, dicks.flatMap((d) => d.queues), map.meta.crowds ?? []);
 /** Free drive (no shift): an ordinary weekday afternoon. */
 streetLife.setMix({ pedestrians: 130, scooters: 14, cyclists: 12, robots: 6, night: 0 });
 const traffic = new Traffic(scene, physics, world.districts, world.terrain, gradient);
@@ -424,6 +424,12 @@ const LAP_TIMEOUT = 240;
 /** Start a shift: a free one where the taxi is, or `daily` from its start place with its seeded streams. */
 const startShift = (daily: DailyShift | null = null) => {
   audio.start();
+  // Fares are priced across the whole map: on a joined map they wait for the squares' route
+  // cliques (areas.bin), which arrive moments after the first frame.
+  if (!world.isComplete) {
+    void world.complete.then(() => startShift(daily));
+    return;
+  }
   challenges.cancel();
   stunts.reset();
   // Career perks reach free shifts only: the daily asks for the standard loadout (career.ts).
@@ -1059,7 +1065,9 @@ const challenges = new Challenges(scene, router, map.meta.places, game, car, {
   pop: (text, at, color) => juice.pop(text, at, color),
   chargeOverride: () => { override.charge = 1; },
   readyAt: (x, z) => world.readyAt(x, z),
-  holdCourse: (nodes, points) => {
+  // A timed run routes across the whole map: on a joined map it waits for the squares' cliques too.
+  holdCourse: async (nodes, points) => {
+    await world.complete;
     const held = new Set<number>();
     for (const id of nodes) held.add(router.districtOf(id));
     for (const p of points) held.add(world.districts.indexAt(p.x, p.z));
@@ -1373,7 +1381,7 @@ renderer.setAnimationLoop((now) => {
   if (dt > 0) {
     const v = car.body.linvel();
     carVelocity.set(v.x, v.y, v.z);
-    streetLife.update(dt, carState, effectTime);
+    streetLife.update(dt, carState, effectTime, camera);
     sitters.update(dt, car.mesh.position.x, car.mesh.position.y, car.mesh.position.z, car.speed);
     profiler.section('traffic');
     traffic.update(dt, carState, effectTime);

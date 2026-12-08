@@ -24,8 +24,9 @@ const read = (path: string) => {
 };
 const meta = JSON.parse(new TextDecoder().decode(read('public/map/map.json'))) as { places: Place[]; route: RouteMeta; districts: DistrictsMeta };
 // The whole city resident, like a taxi that has driven everywhere: offers must not depend on it
-// (ride lengths come from the backbone alone), and every start place's streets are in.
-const router = new Router(decodeBackbone(meta, read('public/map/map.bin')));
+// (ride lengths come from the backbone alone, a joined map's deferred cliques included), and
+// every start place's streets are in.
+const router = new Router(decodeBackbone(meta, read('public/map/map.bin'), meta.route.deferred ? read('public/map/areas.bin') : undefined));
 meta.districts.list.forEach((d, k) => router.attach(decodeDistrict(read(`public/map/districts/${d.id}.bin`), k).route));
 const places = meta.places;
 const node = (n: number) => router.node(n)!;

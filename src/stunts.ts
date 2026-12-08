@@ -91,7 +91,7 @@ export const BOUNTIES: Record<StuntKind, BountyRule> = {
   oncoming: { label: 'Oncoming lane', what: 'Left of the center line on a two-way street.', rate: 0.9, continuous: true, minTime: 1 },
   wrongWay: { label: 'Wrong way', what: 'Against traffic on a one-way street.', rate: 1.2, continuous: true, minTime: 1 },
   sidewalk: { label: 'Sidewalk', what: 'Wheels on the sidewalk.', rate: 0.5, continuous: true, minTime: 0.8 },
-  graze: { label: 'Near miss', what: 'Within a meter of a lamp post, signal, hydrant, bin, tree or another car.', rate: 1.2, continuous: false, minTime: 0 },
+  graze: { label: 'Near miss', what: 'Within a meter of a lamp post, bench, bus shelter or other street furniture, a tree or another car.', rate: 1.2, continuous: false, minTime: 0 },
   ton: { label: 'Triple digits', what: 'Over 100 mph (flat, once per run over 90).', rate: 3, continuous: false, minTime: 0 },
   shortcut: {
     label: 'Route optimization', short: 'Shortcut', unit: '/m saved', rate: 0.035, continuous: false, minTime: 0,
