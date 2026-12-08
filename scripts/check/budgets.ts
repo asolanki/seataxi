@@ -19,7 +19,7 @@ import type { RenderTier } from '../../src/perf.ts';
 import { decodeBackbone } from '../../src/districts.ts';
 import { RESIDENT_RADIUS } from '../../src/streamconfig.ts';
 import { Router, type Place } from '../../src/routing.ts';
-import { sceneryTemplates, SCENERY_CELL, type SceneryView } from '../../src/scenerykit.ts';
+import { PROP_RANGE, propRange, sceneryInstances, sceneryTemplates, SCENERY_BLOCK, SCENERY_CELL, type SceneryView } from '../../src/scenerykit.ts';
 import { SPOTS, spotStart } from '../bench/spots.ts';
 import { openMap, terrainGrid, type MapTile } from './loadmap.ts';
 import { decodeLetterLines } from './world-buildings.ts';
@@ -36,9 +36,7 @@ const INDEX16 = 65535;
 const GROWTH = 0.05;
 /** Terrain chunk levels: index stride and switch distance (src/streamtiles.ts TERRAIN_LODS). */
 const TERRAIN_LODS: [number, number][] = [[1, 0], [2, 260], [4, 600], [8, 1150]];
-/** Scenery draw and canopy LOD ranges (src/scenery.ts PROP_RANGE, TREE_LOD_RANGE). */
-const PROP_RANGE = 950;
-const TREE_LOD_RANGE = 420;
+// Scenery draw ranges, canopy LOD and blocks: src/scenerykit.ts (PROP_RANGE, propRange, SCENERY_BLOCK) and each tier's canopyRange, canopyFar and kitRangeScale.
 /** The far field's house and block draw ranges as built (src/farfield.ts), which a tier caps. */
 const HOUSE_RANGE = 4500;
 const BLOCK_RANGE = 8000;
@@ -47,7 +45,7 @@ const EYE = 1.5;
 const LAYERS = ['buildings', 'marks', 'decks', 'landmarks'] as const;
 
 interface LayerStat { name: string; vertices: number; triangles: number; lod: number; lodError: number; box: [number, number, number, number, number, number] }
-interface TileStat { id: string; x: number; z: number; layers: LayerStat[]; terrain: { cols: number; rows: number; cx: number; cy: number; cz: number } | null; cells: { x: number; z: number; groups: { group: number; count: number }[] }[] }
+interface TileStat { id: string; x: number; z: number; layers: LayerStat[]; terrain: { cols: number; rows: number; cx: number; cy: number; cz: number } | null; blocks: { x: number; z: number; groups: { group: number; count: number }[] }[] }
 
 const { values: args } = parseArgs({
   options: {
@@ -145,7 +143,27 @@ function tileStat(tile: MapTile): TileStat {
     t = { cols, rows, cx, cy: terrain.at(cx, cz) || 0, cz };
   }
   const view = tile.header.scenery as SceneryView | undefined;
-  return { id: tile.meta.id, x: tile.meta.x, z: tile.meta.z, layers, terrain: t, cells: view?.cells.map((c) => ({ x: c.x, z: c.z, groups: c.groups.map(({ group, count }) => ({ group, count })) })) ?? [] };
+  // The runtime's blocks (src/scenery.ts split): each cell's instances by the SCENERY_BLOCK square their origin is in.
+  const blocks: TileStat['blocks'] = [];
+  if (view) {
+    const { matrix } = sceneryInstances(tile.buffer, tile.base, view);
+    const side = Math.ceil(SCENERY_CELL / SCENERY_BLOCK);
+    let m = 0;
+    for (const c of view.cells) {
+      const x0 = c.x - SCENERY_CELL / 2, z0 = c.z - SCENERY_CELL / 2;
+      const cell = Array.from({ length: side * side }, (_, b) => ({ x: x0 + ((b % side) + 0.5) * SCENERY_BLOCK, z: z0 + (Math.floor(b / side) + 0.5) * SCENERY_BLOCK, groups: new Map<number, number>() }));
+      for (const { group, count } of c.groups) {
+        for (let i = 0; i < count; i++, m++) {
+          const bx = Math.min(side - 1, Math.max(0, Math.floor((matrix[m * 16 + 12] - x0) / SCENERY_BLOCK)));
+          const bz = Math.min(side - 1, Math.max(0, Math.floor((matrix[m * 16 + 14] - z0) / SCENERY_BLOCK)));
+          const g = cell[bz * side + bx].groups;
+          g.set(group, (g.get(group) ?? 0) + 1);
+        }
+      }
+      for (const b of cell) if (b.groups.size) blocks.push({ x: b.x, z: b.z, groups: [...b.groups].map(([group, count]) => ({ group, count })) });
+    }
+  }
+  return { id: tile.meta.id, x: tile.meta.x, z: tile.meta.z, layers, terrain: t, blocks };
 }
 
 // ---- far field and region draw units
@@ -176,17 +194,20 @@ const router = new Router(decodeBackbone(map.meta, map.file('map.bin'), map.meta
 map.districts().forEach((d) => router.attach(d.route));
 const places = map.meta.places as Place[];
 const node = (name: string) => places.find((p) => p.name === name)!.node;
-const templateTris = new Map<number, [number, number]>();
+const templateTris = new Map<number, [number, number, number]>();
+/** A group's triangles per instance: fine, coarse and far (kits draw fine only). */
 const trisOf = (group: number) => {
   let t = templateTris.get(group);
   if (!t) {
     const list = sceneryTemplates(group);
     const tris = (g: BufferGeometry) => (g.index ? g.index.count : g.getAttribute('position').count) / 3;
-    t = [list.reduce((s, k) => s + tris(k.fine), 0), list.reduce((s, k) => s + tris(k.coarse ?? k.fine), 0)];
+    t = [list.reduce((s, k) => s + tris(k.fine), 0), list.reduce((s, k) => s + tris(k.coarse ?? k.fine), 0), list.reduce((s, k) => s + tris(k.far ?? k.coarse ?? k.fine), 0)];
     templateTris.set(group, t);
   }
   return t;
 };
+/** The batches a kit group draws in (src/scenery.ts: one per material), or none for canopy. */
+const batchesOf = (group: number) => sceneryTemplates(group).filter((k) => !k.coarse).map((k) => `batch:${k.kind}`);
 const boxDistance = (b: number[], x: number, y: number, z: number) =>
   Math.hypot(Math.max(b[0] - x, 0, x - b[3]), Math.max(b[1] - y, 0, y - b[4]), Math.max(b[2] - z, 0, z - b[5]));
 
@@ -214,16 +235,20 @@ for (const [name, spot] of Object.entries(SPOTS)) {
         residentTris += t.terrain.cols * t.terrain.rows * 2;
       }
     }
-    // Scenery: every prop cell in range, coarse canopies past the LOD range; one draw per template in use.
+    // Scenery: every block in range (each kit to its own range), canopy coarse past the tier's
+    // canopy range and far past its far range; one draw per canopy template and LOD in use, one per kit batch.
     const draws = new Set<string>();
     for (const t of resident) {
-      for (const c of t.cells) {
-        if (Math.hypot(c.x - x, c.z - z) >= PROP_RANGE) continue;
-        const near = Math.hypot(Math.max(Math.abs(c.x - x) - SCENERY_CELL / 2, 0), Math.max(Math.abs(c.z - z) - SCENERY_CELL / 2, 0));
-        const coarse = near > TREE_LOD_RANGE ? 1 : 0;
-        for (const g of c.groups) {
-          triangles += g.count * trisOf(g.group)[coarse];
-          draws.add(`${g.group}:${coarse}`);
+      for (const b of t.blocks) {
+        if (Math.hypot(b.x - x, b.z - z) >= PROP_RANGE) continue;
+        const near = Math.hypot(Math.max(Math.abs(b.x - x) - SCENERY_BLOCK / 2, 0), Math.max(Math.abs(b.z - z) - SCENERY_BLOCK / 2, 0));
+        const lod = near > tier.canopyFar ? 2 : near > tier.canopyRange ? 1 : 0;
+        for (const g of b.groups) {
+          const kits = batchesOf(g.group);
+          if (near >= propRange(g.group) * (kits.length ? tier.kitRangeScale : 1)) continue;
+          triangles += g.count * trisOf(g.group)[kits.length ? 0 : lod];
+          if (kits.length) for (const k of kits) draws.add(k);
+          else draws.add(`${g.group}:${lod}`);
         }
       }
     }

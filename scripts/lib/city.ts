@@ -18,6 +18,7 @@ import { ARENA, blockText, inArea, LANDMARK_CLEARINGS, LANDMARK_WAYS, MASSINGS, 
 import { downtownStructures, TOWER_WAYS, type Piece, type PieceFacade } from './downtown.ts';
 import { poiSigns } from './routes.ts';
 import { speciesOf } from './species.ts';
+import { treeShape } from './scenery.ts';
 import { drawFacade, recordedWall, type FacadeAssignment, type FacadeGround } from './facades.ts';
 import { alongStart, type Road } from './streets.ts';
 import { CELL_TREE_KEEP, OWNER } from './lattice.ts';
@@ -2410,9 +2411,14 @@ export function footprintRaster(footprints: Footprint[], dilate: boolean): Uint8
 /**
  * t: 0 = broadleaf, 1 = conifer, 2 = shrub (no trunk, a bush at the ground). c: the colour class the
  * runtime paints (Leaf or Needle in species.ts); omitted for the default look. g: street trees stand
- * in a sidewalk grate, aligned to this heading.
+ * in a sidewalk grate, aligned to this heading. w, v: crown width and height factors over the
+ * scale `s` (a surveyed tree's species shape and measured size; 1 when omitted). b: a street tree's
+ * crown base (m above its foot), pruned for clearance (scripts/lib/scenery.ts treeShape).
  */
-export interface Tree { x: number; y: number; z: number; s: number; t: number; r: number; g?: number; c?: number }
+export interface Tree { x: number; y: number; z: number; s: number; t: number; r: number; g?: number; c?: number; w?: number; v?: number; b?: number }
+
+/** A street tree from the City's inventory (scripts/lib/streetscape.ts), already sized, shaped and pruned. */
+export interface SurveyedTree { x: number; z: number; seed: number; conifer: boolean; style: number; s: number; w: number; v: number; b: number; grate?: number }
 
 /** Ground classes in map.bin, 2 bits per cell. Keep in sync with `Ground` in build-map.ts. */
 const GROUND_PARK = 1;
@@ -2511,24 +2517,27 @@ const CANOPY_STYLE = (name: string): CanopyStyle => {
   return { step: 7, conifer: 0.48, scale: 1, leaf: [1, 3, 4, 0], needle: [0, 0, 1, 2] };
 };
 
-/** Bucket size (m) for the bridge-deck probe. */
-const DECK_BUCKET = 32;
+/** Bucket sizes (m) for the bridge-centreline and deck-mesh probes. */
+const BRIDGE_BUCKET = 32;
+const DECK_BUCKET = 8;
 /** A deck's structure below its road surface (slab and girders, m): a canopy must stay under this. */
 const DECK_DEPTH = 2.5;
-/** And this much air (m) between them: the centreline's height misses a deck's crossfall and a parallel deck beside it. */
+/** Off the crown's core, a surface lower than this over the foot is a barrier, curb or wall top beside the tree, not a deck over it. */
+const DECK_HEADROOM = 2.5;
+/** And this much air (m) between a crown and a deck's structure: the centreline's height misses a deck's crossfall and a parallel deck beside it. */
 const CROWN_AIR = 1.5;
-
 /** Freeway classes no crown may overhang at its own level: their jersey walls and fill-raised ramps stand at the roadway's edge. */
 const CROWN_FREE = /^(motorway|motorway_link)$/;
 
 /**
- * Probe for trees under bridge decks. The street index skips bridges, so without this a tree on the
- * bank under a low approach (the Aurora Bridge over the Fremont Troll) grows up through the deck.
- * Freeways and their ramps count at grade too: a fir by a ramp raised on fill or walled off would
- * reach over the wall into the lanes. Returns whether a deck (or freeway) passes within `reach` of
- * its edge over (x, z), below `y + top`.
+ * Probe for trees at or under bridge decks, by the bridges' centrelines. The street index skips
+ * bridges, so without this a tree on the bank under a low approach (the Aurora Bridge over the
+ * Fremont Troll) grows up through the deck, and one beside a bridge that runs at grade stands in
+ * its lanes. Freeways and their ramps count at grade too: a fir by a ramp raised on fill or walled
+ * off would reach over the wall into the lanes. Returns whether a deck (or freeway) passes within
+ * `reach` of its edge over (x, z), from 1 m below the foot up to `y + top`.
  */
-function deckOverhead(roads: Road[]) {
+function bridgeOverhead(roads: Road[]) {
   type Seg = { ax: number; az: number; bx: number; bz: number; ha: number; hb: number; half: number };
   const cells = new Map<number, Seg[]>();
   const key = (c: number, r: number) => c * 65536 + r;
@@ -2541,10 +2550,10 @@ function deckOverhead(roads: Road[]) {
       const [bx, bz] = road.pts[i];
       const seg = { ax, az, bx, bz, ha: road.heights[i - 1], hb: road.heights[i], half };
       const pad = half + PAD;
-      const c0 = Math.floor((Math.min(ax, bx) - pad) / DECK_BUCKET);
-      const c1 = Math.floor((Math.max(ax, bx) + pad) / DECK_BUCKET);
-      const r0 = Math.floor((Math.min(az, bz) - pad) / DECK_BUCKET);
-      const r1 = Math.floor((Math.max(az, bz) + pad) / DECK_BUCKET);
+      const c0 = Math.floor((Math.min(ax, bx) - pad) / BRIDGE_BUCKET);
+      const c1 = Math.floor((Math.max(ax, bx) + pad) / BRIDGE_BUCKET);
+      const r0 = Math.floor((Math.min(az, bz) - pad) / BRIDGE_BUCKET);
+      const r1 = Math.floor((Math.max(az, bz) + pad) / BRIDGE_BUCKET);
       for (let c = c0; c <= c1; c++) {
         for (let r = r0; r <= r1; r++) {
           const list = cells.get(key(c, r));
@@ -2555,7 +2564,7 @@ function deckOverhead(roads: Road[]) {
     }
   }
   return (x: number, z: number, y: number, top: number, reach: number): boolean => {
-    const list = cells.get(key(Math.floor(x / DECK_BUCKET), Math.floor(z / DECK_BUCKET)));
+    const list = cells.get(key(Math.floor(x / BRIDGE_BUCKET), Math.floor(z / BRIDGE_BUCKET)));
     if (!list) return false;
     for (const s of list) {
       const dx = s.bx - s.ax;
@@ -2570,15 +2579,78 @@ function deckOverhead(roads: Road[]) {
   };
 }
 
+/** A tree's crown as src/scenery.ts draws it (scripts/lib/scenery.ts treeShape), from the foot: horizontal radius, bottom and top. */
+function canopyOf(conifer: boolean, s: number, w = 1, v = 1, b?: number): { r: number; base: number; top: number } {
+  const { r, base, top } = treeShape(conifer, s, w, v, b);
+  return { r, base, top };
+}
+
+/**
+ * Probe for trees under the built deck mesh itself (viaducts, lids, portals, spans: the shipped
+ * `decks` layer scripts/check/world-props.ts tests canopies against), which the centreline probe
+ * misses where a deck is wider than its OSM way or is no OSM bridge at all (a surveyed street tree
+ * under I-5's viaducts). Returns whether a deck surface over the trunk, or one over the crown's
+ * inner part above its bottom, comes down below the crown's top plus the deck's structure.
+ */
+function deckMeshOverhead(decks: MeshData) {
+  const { pos, idx } = decks;
+  const cells = new Map<number, number[]>();
+  const key = (c: number, r: number) => (c + 32768) * 65536 + r + 32768;
+  for (let i = 0; i < idx.length; i += 3) {
+    const a = idx[i] * 3, b = idx[i + 1] * 3, c = idx[i + 2] * 3;
+    const ux = pos[b] - pos[a], uy = pos[b + 1] - pos[a + 1], uz = pos[b + 2] - pos[a + 2];
+    const vx = pos[c] - pos[a], vy = pos[c + 1] - pos[a + 1], vz = pos[c + 2] - pos[a + 2];
+    const ny = uz * vx - ux * vz;
+    // Walls and barrier faces cover no ground.
+    if (Math.abs(ny) < 0.15 * Math.hypot(uy * vz - uz * vy, ny, ux * vy - uy * vx)) continue;
+    const c0 = Math.floor(Math.min(pos[a], pos[b], pos[c]) / DECK_BUCKET), c1 = Math.floor(Math.max(pos[a], pos[b], pos[c]) / DECK_BUCKET);
+    const r0 = Math.floor(Math.min(pos[a + 2], pos[b + 2], pos[c + 2]) / DECK_BUCKET), r1 = Math.floor(Math.max(pos[a + 2], pos[b + 2], pos[c + 2]) / DECK_BUCKET);
+    for (let cc = c0; cc <= c1; cc++) {
+      for (let r = r0; r <= r1; r++) {
+        const list = cells.get(key(cc, r));
+        if (list) list.push(i);
+        else cells.set(key(cc, r), [i]);
+      }
+    }
+  }
+  /** The lowest deck surface over (x, z) above `floor`, or Infinity. */
+  const lowest = (x: number, z: number, floor: number): number => {
+    let best = Infinity;
+    for (const i of cells.get(key(Math.floor(x / DECK_BUCKET), Math.floor(z / DECK_BUCKET))) ?? []) {
+      const a = idx[i] * 3, b = idx[i + 1] * 3, c = idx[i + 2] * 3;
+      const d = (pos[b + 2] - pos[c + 2]) * (pos[a] - pos[c]) + (pos[c] - pos[b]) * (pos[a + 2] - pos[c + 2]);
+      if (d === 0) continue;
+      const wa = ((pos[b + 2] - pos[c + 2]) * (x - pos[c]) + (pos[c] - pos[b]) * (z - pos[c + 2])) / d;
+      const wb = ((pos[c + 2] - pos[a + 2]) * (x - pos[c]) + (pos[a] - pos[c]) * (z - pos[c + 2])) / d;
+      const wc = 1 - wa - wb;
+      if (wa < 0 || wb < 0 || wc < 0) continue;
+      const h = wa * pos[a + 1] + wb * pos[b + 1] + wc * pos[c + 1];
+      if (h > floor && h < best) best = h;
+    }
+    return best;
+  };
+  /** Crown samples (fractions of its radius): world-props.ts's core cross, where any surface above the crown's bottom counts as there, then a ring further out, where only one above DECK_HEADROOM is a deck. */
+  const SAMPLES = [[0.35, 0], [-0.35, 0], [0, 0.35], [0, -0.35], ...[0, 1, 2, 3, 4, 5, 6, 7].map((k) => [Math.cos((k * Math.PI) / 4) * 0.7, Math.sin((k * Math.PI) / 4) * 0.7])];
+  return (x: number, z: number, y: number, canopy: { r: number; base: number; top: number }): boolean => {
+    const ceiling = y + canopy.top + DECK_DEPTH;
+    if (lowest(x, z, y + 0.5) < ceiling) return true;
+    return SAMPLES.some(([dx, dz], k) => lowest(x + dx * canopy.r, z + dz * canopy.r, y + (k < 4 ? canopy.base + 0.5 : Math.max(canopy.base + 0.5, DECK_HEADROOM))) < ceiling);
+  };
+}
+
 /**
  * Trees: OSM-mapped trees and tree rows, street trees along named streets, and canopy scattered over
  * green ground. Woods and steep greenbelts are dense (Seattle's slopes read as evergreen), lawns get
- * a sparse scatter, and plazas, fountains and fields stay open.
+ * a sparse scatter, and plazas, fountains and fields stay open. With the City's street-tree
+ * inventory (`surveyed`), every tree in it stands where it is surveyed with its species and size,
+ * an OSM tree on the same spot is the same tree, and the street-tree dice are not rolled.
  */
 export function placeTrees(
   osm: OsmData,
   byId: Map<number, OsmWay>,
   roads: Road[],
+  /** The built deck mesh: no canopy grows up through a bridge, viaduct or lid. */
+  decks: MeshData,
   ground: Uint8Array,
   occupied: Uint8Array,
   streets: StreetProbe,
@@ -2586,6 +2658,13 @@ export function placeTrees(
   land: ResidentialLand,
   /** Cells the park pass drew on (paths, plazas, beds, furniture): scattered canopy stays off them. */
   parkBlocked: Uint8Array,
+  surveyed: SurveyedTree[] | null = null,
+  /**
+   * Data points of the survey's trees another build owns (scripts/lib/lattice.ts `owns`): an OSM
+   * tree near one is that tree, and the owning build places it. Without this a square's edge drew a
+   * tree twice: the owner placed the surveyed tree, the neighbour (which never had it) the OSM copy.
+   */
+  elsewhere: readonly (readonly [number, number])[] = [],
 ): Tree[] {
   const { nodes, nodeTags } = osm;
   const trees: Tree[] = [];
@@ -2599,10 +2678,11 @@ export function placeTrees(
   };
   // A street tree in front of a shop board hides the shop's name (Madrona Arms' board sat
   // behind a maple). Keep the 4 m in front of every sign clear; the boards are the retail read.
+  // A surveyed street tree only keeps 2 m off a board: it stands there, and its crown is higher.
   const signPoints = poiSigns(osm);
   // Mapped trees and rows ignore the park pass's cells: a surveyed tree stands where it stands.
-  const blocked = (x: number, z: number, surveyed = false) => {
-    if (signPoints.some((s) => Math.hypot(s.x - x, s.z - z) < 4)) return true;
+  const blocked = (x: number, z: number, surveyed = false, signReach = 4) => {
+    if (signPoints.some((s) => Math.hypot(s.x - x, s.z - z) < signReach)) return true;
     const c = Math.round((x - X0) / CELL);
     const r = Math.round((z - Z0) / CELL);
     if (c < 0 || r < 0 || c >= COLS || r >= ROWS) return true;
@@ -2613,7 +2693,15 @@ export function placeTrees(
     if (!surveyed && parkBlocked[r * COLS + c] === 1) return true;
     return occupied[r * COLS + c] === 1 || streets.clearance(x, z, -1) < 0.8;
   };
-  const underDeck = deckOverhead(roads);
+  const overBridge = bridgeOverhead(roads);
+  const overDeck = deckMeshOverhead(decks);
+  /** Either probe: a tree's crown (scale s, width and height factors w, v, crown base b) at (x, y, z) reaching a deck. */
+  const underDeck = (x: number, z: number, y: number, conifer: boolean, s: number, w = 1, v = 1, b?: number) => {
+    const canopy = canopyOf(conifer, s, w, v, b);
+    const top = Math.max((conifer ? 8.2 + 7 * s : 6.9 * s - 0.4) * v, canopy.top);
+    const reach = (conifer ? 1.9 : 3.3) * s * w + 0.5;
+    return overBridge(x, z, y, top, reach) || overDeck(x, z, y, canopy);
+  };
   /** `style`: a colour class, or per-kind class lists to draw from. `surveyed`: an OSM tree or row. */
   const push = (
     x: number, z: number, seed: number, coniferBias: number, grate?: number, size = 1, out: Tree[] = trees,
@@ -2624,11 +2712,7 @@ export function placeTrees(
     const y = sampleGrid(terrain, x, z);
     const s = (0.75 + hash01(seed + 3) * 0.6) * size;
     const t = h < coniferBias ? 1 : 0;
-    // Mirrors the canopy src/map.ts draws. Fir: cones from y + 1.2 up ~(7 + 7s), radius 1.9s.
-    // Broadleaf: lumps (1.37 high, 0.9 wide) scaled 3.6s from a trunk 2.2s tall, less 0.4.
-    const top = t === 1 ? 8.2 + 7 * s : 6.9 * s - 0.4;
-    const reach = (t === 1 ? 1.9 * s : 3.3 * s) + 0.5;
-    if (underDeck(x, z, y, top, reach)) return;
+    if (underDeck(x, z, y, t === 1, s)) return;
     const list = typeof style === 'number' ? null : t === 1 ? style.needle : style.leaf;
     const c = typeof style === 'number' ? style : list?.length ? list[Math.floor(hash01(seed + 11) * list.length)] : 0;
     out.push({ x, y, z, s, t, r: hash01(seed + 7) * Math.PI * 2, g: grate, ...(c ? { c } : {}) });
@@ -2655,9 +2739,34 @@ export function placeTrees(
     for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) if (mapped[(r + dr) * mapCols + c + dc]) return true;
     return false;
   };
+  // The City's street trees, each at its surveyed spot with its species, size and planting.
+  const real: Tree[] = [];
+  const realCells = new Set<string>();
+  const realKey = (x: number, z: number) => `${Math.floor(x / 3)},${Math.floor(z / 3)}`;
+  for (const t of surveyed ?? []) {
+    if (blocked(t.x, t.z, true, 2)) continue;
+    const y = sampleGrid(terrain, t.x, t.z);
+    if (underDeck(t.x, t.z, y, t.conifer, t.s, t.w, t.v, t.b)) continue;
+    real.push({ x: t.x, y, z: t.z, s: t.s, t: t.conifer ? 1 : 0, r: hash01(t.seed + 7) * Math.PI * 2, g: t.grate, ...(t.style ? { c: t.style } : {}), w: t.w, v: t.v, b: t.b });
+    realCells.add(realKey(t.x, t.z));
+    markMapped(t.x, t.z);
+  }
+  for (const [x, z] of elsewhere) realCells.add(realKey(x, z));
+  const nearReal = (x: number, z: number) => {
+    const cx = Math.floor(x / 3), cz = Math.floor(z / 3);
+    for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) if (realCells.has(`${cx + dx},${cz + dz}`)) return true;
+    return false;
+  };
+  /** OSM trees and yard candidates a surveyed tree stands in for: they keep their share of the budget, so invented canopy does not grow into it. */
+  let replaced = 0;
   for (const [id, [x, z]] of nodes) {
     const tags = nodeTags.get(id);
     if (tags?.natural !== 'tree') continue;
+    // An OSM tree within a few metres of a surveyed one is the same tree (OSM imported many).
+    if (nearReal(x, z)) {
+      replaced++;
+      continue;
+    }
     pushMapped(x, z, id, tags);
     markMapped(x, z);
   }
@@ -2678,7 +2787,8 @@ export function placeTrees(
     }
   }
 
-  for (const road of roads) {
+  // Street trees by dice, where the City's inventory is not loaded.
+  for (const road of surveyed ? [] : roads) {
     if (road.bridge || road.rank < 2 || road.rank > 4 || !road.name) continue;
     // A lattice square's build counts from the way's first node and numbers stations along the whole
     // way (alongStart); today's map starts each clipped run at 0.
@@ -2768,8 +2878,10 @@ export function placeTrees(
   // to be inferred from the lawn ground itself: one candidate per 8 m over the yards, big
   // deciduous street trees on the curb and conifers in the garden. Buildings, driveways and the
   // parking strip are already out of the lawn class, and the dilated footprint raster catches
-  // walls; the cap below thins the rest evenly across the city.
+  // walls; the cap below thins the rest evenly across the city. With the City's inventory the
+  // curb trees are surveyed: a candidate near a mapped tree is that tree, so yards keep to gardens.
   const yards: Tree[] = [];
+  let yardsReplaced = 0;
   const YARD_STEP = 4; // cells: one candidate per 8 m
   for (let r = 0; r < ROWS; r += YARD_STEP) {
     for (let c = 0; c < COLS; c += YARD_STEP) {
@@ -2780,6 +2892,10 @@ export function placeTrees(
       const z = Z0 + (r + (rnd() - 0.5) * YARD_STEP) * CELL;
       const at = Math.round((z - Z0) / CELL) * COLS + Math.round((x - X0) / CELL);
       if (ground[at] !== GROUND_LAWN || land.paved(x, z)) continue;
+      if (surveyed && nearMapped(x, z)) {
+        yardsReplaced++;
+        continue;
+      }
       push(x, z, Math.round(x * 19 + z * 23 + 7), 0.6, undefined, 0.9 + hash01(Math.round(x + z)) * 0.35, yards);
     }
   }
@@ -2815,7 +2931,8 @@ export function placeTrees(
   };
   const keptFixed = capList(trees, FIXED_TREE_CAP, 0);
   const keptYard = capList(yards, YARD_TREE_CAP, 1);
-  const keptCanopy = capList(canopy, Math.max(0, MAX_TREES - keptFixed.length - keptYard.length), 2);
-  const keptGeneral = capList(general, Math.max(0, MAX_TREES - keptFixed.length - keptYard.length - keptCanopy.length), 3);
-  return [...keptFixed, ...keptYard, ...keptCanopy, ...keptGeneral];
+  const spent = keptFixed.length + replaced + Math.min(YARD_TREE_CAP, yards.length + yardsReplaced);
+  const keptCanopy = capList(canopy, Math.max(0, MAX_TREES - spent), 2);
+  const keptGeneral = capList(general, Math.max(0, MAX_TREES - spent - keptCanopy.length), 3);
+  return [...real, ...keptFixed, ...keptYard, ...keptCanopy, ...keptGeneral];
 }

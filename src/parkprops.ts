@@ -32,19 +32,19 @@ const SCHEMES = [
 ].map((s) => s.map(c));
 
 /** An axis-aligned box of the given size centred at (x, y, z), tilted by the Euler angles in radians. */
-function box(sx: number, sy: number, sz: number, x: number, y: number, z: number, rx = 0, ry = 0, rz = 0): THREE.BufferGeometry {
+export function box(sx: number, sy: number, sz: number, x: number, y: number, z: number, rx = 0, ry = 0, rz = 0): THREE.BufferGeometry {
   const g = new THREE.BoxGeometry(sx, sy, sz);
   if (rx || ry || rz) g.applyMatrix4(new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(rx, ry, rz, 'YXZ')));
   return g.translate(x, y, z);
 }
 
 /** A vertical cylinder from y to y + h. */
-function post(r0: number, r1: number, h: number, x: number, y: number, z: number, seg = 6): THREE.BufferGeometry {
+export function post(r0: number, r1: number, h: number, x: number, y: number, z: number, seg = 6): THREE.BufferGeometry {
   return new THREE.CylinderGeometry(r1, r0, h, seg).translate(x, y + h / 2, z);
 }
 
 /** A thin cylinder between two points. */
-function rod(a: [number, number, number], b: [number, number, number], r: number, seg = 5): THREE.BufferGeometry {
+export function rod(a: [number, number, number], b: [number, number, number], r: number, seg = 5): THREE.BufferGeometry {
   const A = new THREE.Vector3(...a), B = new THREE.Vector3(...b);
   const dir = B.clone().sub(A);
   const g = new THREE.CylinderGeometry(r, r, dir.length(), seg);
@@ -53,12 +53,12 @@ function rod(a: [number, number, number], b: [number, number, number], r: number
   return g.translate(mid.x, mid.y, mid.z);
 }
 
-function ball(rx: number, ry: number, rz: number, x: number, y: number, z: number, seg = 8): THREE.BufferGeometry {
+export function ball(rx: number, ry: number, rz: number, x: number, y: number, z: number, seg = 8): THREE.BufferGeometry {
   return new THREE.SphereGeometry(1, seg, Math.max(4, seg - 2)).scale(rx, ry, rz).translate(x, y, z);
 }
 
 /** Collects parts and merges every colour into one geometry. */
-class Kit {
+export class Kit {
   private readonly groups = new Map<THREE.Color, { geos: THREE.BufferGeometry[]; glow: boolean }>();
 
   add(geo: THREE.BufferGeometry, color: THREE.Color, glow = false): this {
