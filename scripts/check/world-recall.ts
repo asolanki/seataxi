@@ -9,7 +9,7 @@ import { checkBuildings, type LetterEdit } from './world-buildings.ts';
 import { checkPlaces, type PlaceEdit } from './world-places.ts';
 import { checkProps, type PropEdit } from './world-props.ts';
 import { checkWater, waterBodies, type WaterBody } from './world-water.ts';
-import { loadWorld, pointInRing, type Finding, type World } from './worldgeo.ts';
+import { loadWorld, pointInRing, TileSurfaces, type Finding, type World } from './worldgeo.ts';
 import type { TileMesh } from './loadmap.ts';
 
 interface Case {
@@ -33,6 +33,17 @@ const placeAt = (world: World, name: string) => {
   if (!p) throw new Error(`recall: no place ${name}`);
   const pos = world.map.tables().graph.pos;
   return { x: pos[p.node * 3], z: pos[p.node * 3 + 2], node: p.node };
+};
+
+/** The middle of Pike St's deck over I-5 and the deck's surface there. */
+const pikeDeck = (world: World) => {
+  const line = world.roads.lines.find((l) => l.bridge && l.name === 'Pike St');
+  if (!line) throw new Error('recall: no deck on Pike St');
+  const n = line.pts.length / 2;
+  const x = (line.pts[0] + line.pts[n * 2 - 2]) / 2, z = (line.pts[1] + line.pts[n * 2 - 1]) / 2;
+  const size = world.map.meta.tiles.size;
+  const meta = world.map.meta.tiles.list.find((t) => x >= t.x && x < t.x + size && z >= t.z && z < t.z + size)!;
+  return { x, z, y: Math.max(...new TileSurfaces(world, ['decks']).around(world.map.tile(meta)).heights(x, z)) };
 };
 
 /** The building (triangles joined through shared corners) whose roof is over (x, z), as vertex indices. */
@@ -177,6 +188,18 @@ const CASES: Case[] = [
           const g = world.terrain.at(troll.x, troll.z);
           canopies.push({ x: troll.x, z: troll.z, r: 5, base: g + 3, top: g + 16 });
         },
+      };
+      return checkProps(world, edit);
+    },
+  },
+  {
+    check: 'props', kind: 'post-deck', what: "a freeway light on I-5's shoulder under Pike St's deck, its head through the deck", source: 'PikeLid (lights under the street spanning the freeway)',
+    at: (world) => pikeDeck(world), radius: 10,
+    run(world) {
+      const deck = pikeDeck(world);
+      const edit: PropEdit = {
+        // The freeway's light stood at the freeway's level, 6 m under the deck: the pole reached through it.
+        props(props) { props.push({ what: 'lamp', x: deck.x, y: deck.y - 6, z: deck.z, top: deck.y + 3 }); },
       };
       return checkProps(world, edit);
     },
