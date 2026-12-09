@@ -101,6 +101,12 @@ export interface AwningRecord extends Sourced {
   height?: number;
   /** Bottom of the valance above the sidewalk, m. */
   y?: number;
+  /** A deep canopy's columns, from its front edge down to the sidewalk every `spacing` m (a market arcade's). */
+  posts?: { spacing: number; colour?: string };
+  /** Lamps along a canopy's front under its fascia, and its underside lit after dark. */
+  lights?: boolean;
+  /** Planter boxes in this colour along a canopy's top, with greenery and flowers in them (the Market's roof gardens). */
+  planters?: string;
 }
 export interface ShopfrontRecord extends Sourced {
   /** Glass share of the frontage width, 0..1. */
@@ -1295,6 +1301,14 @@ function drawSign(kit: Kit, f: Frame, s: SignRecord, t: number, head: number, wa
   }
 }
 
+/** A lit canopy's underside (tint, and its daylight lift and night light x1000, Facade.Lit) and the bulbs along its front. */
+const CANOPY_SOFFIT = new THREE.Color('#f4ead0');
+const CANOPY_SOFFIT_LIGHT: [number, number] = [150, 1400];
+const CANOPY_BULB = new THREE.Color('#fff0c4');
+const CANOPY_BULB_SPACING = 0.9;
+/** A planter canopy's plants along its top: mostly greenery, flowering here and there. */
+const PLANTER_BLOOMS = ['#4f7a3a', '#5e8a40', '#d0508a', '#4a7034', '#f0c040', '#5a8a3c', '#9a5ac8', '#557f3a'].map((c) => new THREE.Color(c));
+
 /** An awning's drawn shape: a canopy (flat) or not, its depth, drop and valance height (m), its front's top and its top at the wall (heights). */
 interface AwningShape { canopy: boolean; depth: number; drop: number; valH: number; yOut: number; yIn: number }
 
@@ -1323,6 +1337,30 @@ function drawAwning(kit: Kit, f: Frame, a: AwningRecord, t0: number, t1: number,
   const kind = Facade.Plain + 16;
   if (shape.canopy) {
     kit.box(f, t0, t1, yOut - valH, yOut, 0.05, depth, colour, kind);
+    const under = yOut - valH;
+    if (a.lights) {
+      // The underside lit after dark, and a row of bulbs along the front under the fascia.
+      const at = (t: number, o: number) => m.vert(f.ax + f.dx * t + f.nx * o, under - 0.01, f.az + f.dz * t + f.nz * o, colour.clone().lerp(CANOPY_SOFFIT, 0.6), ...CANOPY_SOFFIT_LIGHT, 0, Facade.Lit);
+      m.quad(at(t0, depth), at(t1, depth), at(t1, 0.05), at(t0, 0.05));
+      kit.quads++;
+      const n = Math.max(1, Math.round((t1 - t0 - 0.4) / CANOPY_BULB_SPACING));
+      for (let i = 0; i <= n; i++) {
+        const t = t0 + 0.2 + ((t1 - t0 - 0.4) * i) / n;
+        kit.box(f, t - 0.07, t + 0.07, under - 0.16, under - 0.02, depth - 0.32, depth - 0.18, CANOPY_BULB, Facade.Neon);
+      }
+    }
+    if (a.planters) {
+      // Boxes along the top with greenery in them, flowering here and there.
+      const box = colourOf(a.planters);
+      kit.box(f, t0 + 0.1, t1 - 0.1, yOut, yOut + 0.45, 0.35, depth - 0.25, box);
+      const n = Math.max(1, Math.round((t1 - t0 - 0.3) / 0.9));
+      for (let i = 0; i < n; i++) {
+        const s0 = t0 + 0.15 + ((t1 - t0 - 0.3) * i) / n;
+        const s1 = t0 + 0.15 + ((t1 - t0 - 0.3) * (i + 1)) / n;
+        const bloom = PLANTER_BLOOMS[(i * 7 + Math.abs(Math.round(t0))) % PLANTER_BLOOMS.length];
+        kit.box(f, s0, s1, yOut + 0.45, yOut + 0.75 + 0.2 * ((i * 5) % 3) / 2, 0.45, depth - 0.35, bloom);
+      }
+    }
   } else {
     const stripes = a.stripe ? Math.max(1, Math.round((t1 - t0) / 0.32)) : 1;
     const stripe = a.stripe ? colourOf(a.stripe) : colour;
@@ -1342,6 +1380,15 @@ function drawAwning(kit: Kit, f: Frame, a: AwningRecord, t0: number, t1: number,
         m.quad(at(t, 0.05, yIn, colour), at(t, depth, yOut, colour), at(t, depth, yOut - valH, colour), at(t, 0.05, yOut - valH, colour));
         kit.quads++;
       }
+    }
+  }
+  if (a.posts) {
+    // Columns under the front edge, down to the sidewalk (below it where the street climbs).
+    const post = colourOf(a.posts.colour ?? a.colour ?? '#3a4a3e');
+    const n = Math.max(1, Math.round((t1 - t0 - 0.4) / a.posts.spacing));
+    for (let i = 0; i <= n; i++) {
+      const t = t0 + 0.2 + ((t1 - t0 - 0.4) * i) / n;
+      kit.box(f, t - 0.12, t + 0.12, g - 0.4, yOut - valH, depth - 0.4, depth - 0.16, post);
     }
   }
   if (a.valance) {
