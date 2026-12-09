@@ -98,4 +98,16 @@ export const ROUTES: Record<string, RouteSpec> = {
   ballard_85th_W: { wps: [[-821, null, -8629], [-4500, null, -8652]] },
   ballard_15th_N: { wps: [[-3185, null, -5700], [-3200, null, -9000]] },
   ballard_seaview_N: { wps: [[-5270, null, -6289], [-5119, null, -8655]] },
+  // The West Seattle group (scripts/area.ts CELL_GROUPS.westSeattle) across its joins: the West
+  // Seattle Bridge from I-5 in the core (z 3814) over the x 0 and -2000 lines, the low Spokane St
+  // bridge, Delridge Way across z 5500, Admiral Way and Alki Ave across x -4000, California Ave
+  // SW to the Junction along x -4000, SW Alaska St across x -4000 and -2000.
+  ws_bridge_W: { wps: [[960, null, 3300], [450, null, 4587], [-2800, null, 4670]] },
+  ws_bridge_E: { wps: [[-2800, null, 4670], [450, null, 4587], [960, null, 3300]] },
+  ws_spokane_W: { wps: [[-940, null, 4605], [-2700, null, 4609]] },
+  ws_delridge_S: { wps: [[-1650, null, 4700], [-2150, null, 7000]] },
+  ws_admiral_W: { wps: [[-2800, null, 4590], [-5200, null, 3930]] },
+  ws_alki_W: { wps: [[-3800, null, 2100], [-6200, null, 4050]] },
+  ws_california_S: { wps: [[-4000, null, 3650], [-4000, null, 5745]] },
+  ws_alaska_E: { wps: [[-4700, null, 5745], [-1400, null, 5740]] },
 };
