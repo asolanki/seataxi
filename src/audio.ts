@@ -1,7 +1,7 @@
 import { Boost } from './audio/boost';
 import { Impacts, type ImpactKind } from './audio/impacts';
 import { Motor, type MotorState } from './audio/motor';
-import { clamp01, dispose, glide, Nodes } from './audio/nodes';
+import { clamp01, dispose, glide, NOISE_SECONDS, Nodes } from './audio/nodes';
 import { Road, type RoadState } from './audio/road';
 
 /**
@@ -43,6 +43,10 @@ export interface DriveSound {
   wheelSpin?: number;
   /** 0..1 while sliding along a wall: the scrape loop. */
   scrape?: number;
+  /** 0..1 how deep into a real flight the car is: the whoosh rises with it. */
+  airLift?: number;
+  /** Simulation time scale (1 normally, down to ~0.3 in bullet time): the whoosh drops with it. */
+  timeScale?: number;
 }
 
 type ChimeKind = 'pickup' | 'dropoff' | 'tick' | 'gameover' | 'start' | 'warning' | 'disengage';
@@ -63,6 +67,13 @@ const FX_BUS = 0.4;
 const BOOST_DUCK = 0.75; // road while boosting, so the boost and the motor own the mix
 const BOOST_EFFORT = 1.5; // the motor's effort while boosting: the same hum, surging
 const AIR_WIND = 1.35; // wind in the air, where it is all there is
+/** Jump whoosh: band-passed noise that swells and climbs through a flight. */
+const WHOOSH_GAIN = 0.5;
+const WHOOSH_HZ_LO = 320;
+const WHOOSH_HZ_HI = 1500;
+/** Landing thump: a sine falling from THUMP_HZ to a third of it, and a muffled noise slap. */
+const THUMP_HZ = 96;
+const THUMP_GAIN = 0.9;
 
 const HONK_HZ = 392; // G4, with a B♭4 partner
 const HONK_GAIN = 0.06;
@@ -82,6 +93,8 @@ export class CarAudio {
   private road!: Road;
   private boost!: Boost;
   private impacts!: Impacts;
+  private whooshGain!: GainNode;
+  private whooshBand!: BiquadFilterNode;
   private readonly ms: MotorState = { spin: 0, effort: 0, regen: 0 };
   private readonly rs: RoadState = { speed: 0, grounded: true, slip: 0, drifting: false, scrape: 0, rain: 0, wet: 0 };
   private lastHonk = -Infinity;
@@ -126,6 +139,9 @@ export class CarAudio {
     this.road = new Road(n, this.roadBus, this.fxBus);
     this.boost = new Boost(n, this.fxBus);
     this.impacts = new Impacts(ctx, this.fxBus);
+    this.whooshGain = n.gain(0, this.fxBus);
+    this.whooshBand = n.filter('bandpass', WHOOSH_HZ_LO, 1.4, this.whooshGain);
+    n.loop(NOISE_SECONDS * 0.71, this.whooshBand);
   }
 
   /** Persistent nodes in the graph (one-shots excluded). */
@@ -160,6 +176,51 @@ export class CarAudio {
     this.road.update(t, dt, rs);
     this.boost.update(t, boosting, speed);
     glide(this.roadBus.gain, ROAD_BUS * (boosting ? BOOST_DUCK : 1) * (airborne ? AIR_WIND : 1), t, 0.1);
+    // Quantized so a steady flight sends the same target and glide skips it.
+    const lift = Math.round(clamp01(s.airLift ?? 0) * 20) / 20;
+    const slow = Math.round(Math.sqrt(clamp01(s.timeScale ?? 1)) * 20) / 20;
+    glide(this.whooshGain.gain, WHOOSH_GAIN * lift * lift * clamp01(speed / 30), t, lift > 0 ? 0.25 : 0.06);
+    glide(this.whooshBand.frequency, (WHOOSH_HZ_LO + (WHOOSH_HZ_HI - WHOOSH_HZ_LO) * lift) * slow, t, 0.2);
+  }
+
+  /** A jump's landing: a low thump, 0..1 by how hard it came down. */
+  thump(strength: number): void {
+    const ctx = this.ctx;
+    if (!ctx || !(strength > 0)) return;
+    const t = ctx.currentTime + 0.005;
+    const k = clamp01(strength);
+    const env = this.gain(0, this.bus);
+    env.gain.setValueAtTime(0, t);
+    env.gain.linearRampToValueAtTime(THUMP_GAIN * (0.35 + 0.65 * k), t + 0.006);
+    env.gain.exponentialRampToValueAtTime(0.0001, t + 0.22 + 0.25 * k);
+    const body = this.osc('sine', THUMP_HZ, env, t);
+    body.frequency.exponentialRampToValueAtTime(THUMP_HZ / 3, t + 0.2 + 0.2 * k);
+    dispose(body, t + 0.5 + 0.25 * k, [env]);
+    const slapEnv = this.gain(0, this.bus);
+    slapEnv.gain.setValueAtTime(0, t);
+    slapEnv.gain.linearRampToValueAtTime(0.5 * k, t + 0.004);
+    slapEnv.gain.exponentialRampToValueAtTime(0.0001, t + 0.12);
+    const lp = this.filter('lowpass', 260 + 340 * k, 0.8, slapEnv);
+    const slap = ctx.createBufferSource();
+    slap.buffer = this.n.noise;
+    slap.connect(lp);
+    slap.start(t, Math.random() * NOISE_SECONDS * 0.5);
+    dispose(slap, t + 0.15, [lp, slapEnv]);
+  }
+
+  /** Bullet time starts: a soft falling sweep, time bending down. */
+  slowDown(): void {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const t = ctx.currentTime + 0.005;
+    const env = this.gain(0, this.bus);
+    env.gain.setValueAtTime(0, t);
+    env.gain.linearRampToValueAtTime(CHIME_GAIN * 0.45, t + 0.06);
+    env.gain.exponentialRampToValueAtTime(0.0001, t + 0.7);
+    const lp = this.filter('lowpass', 900, 0.7, env);
+    const o = this.osc('triangle', 330, lp, t);
+    o.frequency.exponentialRampToValueAtTime(70, t + 0.65);
+    dispose(o, t + 0.75, [lp, env]);
   }
 
   /** A collision: strength 0..1, by what was hit (a bare call is a wall). */

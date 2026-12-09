@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { CarTelemetry, Jolts } from './car';
+import { JumpTracker, JUMP_RATE, MIN_HANG, jumpDetail, jumpName, jumpValue, type Jump } from './jumps';
 import { MIN_SAVED, ShortcutDetector, type ShortcutEvent, type ShortcutRun, type VoidCause } from './shortcut';
 import type { Footing, PersonEvent } from './streetlife';
 
@@ -14,9 +15,10 @@ import type { Footing, PersonEvent } from './streetlife';
  * quarter of the bounty, and nothing under 18 mph counts at all. So the oncoming lane at walking
  * pace is worth nothing, and the same lane at 70 mph is worth more than twice the 45 mph rate.
  *
- * Continuous ones (drift, air, shave, oncoming, wrong way, sidewalk) build while they last and
- * pay when they end; near misses pay on the spot; triple digits is a flat bonus; a route
- * optimization (a creative shortcut, see shortcut.ts) pays when the taxi rejoins the route.
+ * Continuous ones (drift, shave, oncoming, wrong way, sidewalk) build while they last and
+ * pay when they end; a jump pays once it has landed, priced by its flight (jumps.ts); near misses
+ * pay on the spot; triple digits is a flat bonus; a route optimization (a creative shortcut, see
+ * shortcut.ts) pays when the taxi rejoins the route.
  *
  * Streak: each clip raises the multiplier (×1 … ×5). The 3.5 s window to log the next one only
  * counts down while nothing is building, so a long run (drift into the oncoming lane, past a
@@ -36,6 +38,8 @@ export interface Stunt {
   amount: number;
   /** What earned it, in a few words ("142 m saved · 0.9 s air"), if more than the label. */
   detail?: string;
+  /** The flight, for a jump. */
+  jump?: Jump;
 }
 
 /** Where the car is relative to traffic, from StreetLookup.laneAt. */
@@ -86,7 +90,12 @@ export interface BountyRule {
 /** The whole price list, in one place: the tracker and the pause menu both read it. */
 export const BOUNTIES: Record<StuntKind, BountyRule> = {
   drift: { label: 'Drift', what: 'Sliding sideways. A wider angle pays more.', rate: 1.2, continuous: true, minTime: 0.5 },
-  air: { label: 'Airtime', what: 'All four wheels off the ground.', rate: 2.2, continuous: true, minTime: 0.35 },
+  air: {
+    label: 'Air', unit: ' per 1 s jump', rate: JUMP_RATE, continuous: false, minTime: MIN_HANG,
+    what: 'All four wheels off the ground, paid on landing. Longer and higher pays more than in proportion (2 s pays 2.8× a 1 s jump). ' +
+      'A clean landing (all four wheels at once, pointing where you are going) pays double; clearing a road below, water or a car pays extra; ' +
+      'jumps back to back without touching anything stack up to 2×. A crash on landing voids it.',
+  },
   shave: { label: 'Close shave', what: 'A wall within 1.2 m of your side. Closer pays up to 3×.', rate: 1.6, continuous: true, minTime: 0 },
   oncoming: { label: 'Oncoming lane', what: 'Left of the center line on a two-way street.', rate: 0.9, continuous: true, minTime: 1 },
   wrongWay: { label: 'Wrong way', what: 'Against traffic on a one-way street.', rate: 1.2, continuous: true, minTime: 1 },
@@ -132,6 +141,8 @@ export const MAX_MULTIPLIER = 5;
 const CRASH_IMPACT = 4;
 /** After a crash nothing accrues (and no further crash fires) for this long. */
 const CRASH_COOLDOWN = 1.5;
+/** A knock this hard (m/s) that is not a crash still ends a jump chain: it touched something. */
+const CHAIN_TOUCH = 1;
 /** A voided stunt worth less than this isn't worth a report on its own. */
 const VOID_REPORT_MIN = 0.5;
 /** Continuous clips below this are noise, not worth paying. */
@@ -174,8 +185,12 @@ export class StuntTracker {
   onShortcutVoid?: (cause: VoidCause, value: number, run: ShortcutRun) => void;
   /** Route optimization: watches the ride's route for creative shortcuts. */
   readonly shortcut = new ShortcutDetector();
+  /** Jumps: stepped with the physics by main (`jumps.step`); graded flights are banked here. */
+  readonly jumps = new JumpTracker((j) => jumpValue(j, risk(j.speed)));
 
   private readonly running = new Map<StuntKind, Running>();
+  /** The flight under way, as a building clip for the HUD. */
+  private readonly flight: Running = { kind: 'air', time: 0, value: 0 };
   private readonly grazed = new Map<number, number>();
   private tonArmed = true;
   private clock = 0;
@@ -188,6 +203,8 @@ export class StuntTracker {
     if (dt <= 0) return;
     this.clock += dt;
     const crashed = this.crashCooldown <= 0 && jolts.impact > CRASH_IMPACT;
+    if (crashed) this.jumps.crash(CRASH_COOLDOWN);
+    else if (jolts.impact > CHAIN_TOUCH) this.jumps.touch();
     if (crashed) this.settle(this.shortcut.void('crash'));
     else {
       Object.assign(this.sample, { x: ctx.x, y: ctx.y, z: ctx.z, speed: t.speed, grounded: t.grounded, lane: ctx.lane, alley: ctx.alley });
@@ -223,7 +240,6 @@ export class StuntTracker {
     const slipDeg = THREE.MathUtils.radToDeg(t.slipAngle);
     const closeness = 1 + 2 * (1 - THREE.MathUtils.clamp(ctx.wallGap / SHAVE_GAP, 0, 1));
     this.accrue('drift', dt, fast && t.grounded > 0 && (t.drifting || t.slipSpeed > 6), r * Math.min(2, slipDeg / DRIFT_FULL_DEG));
-    this.accrue('air', dt, fast && t.grounded === 0, r);
     this.accrue('shave', dt, fast && ctx.wallGap < SHAVE_GAP, r * closeness);
     this.accrue('oncoming', dt, fast && ctx.lane === 'oncoming', r);
     this.accrue('wrongWay', dt, fast && ctx.lane === 'wrongWay', r);
@@ -263,6 +279,9 @@ export class StuntTracker {
         this.reportVoid();
       }
     }
+    for (let j = this.jumps.take(); j; j = this.jumps.take()) {
+      if (j.value >= BANK_MIN) this.bank('air', jumpName(j.hang), j.value, jumpDetail(j), j);
+    }
     if (this.tonArmed && t.speed > TON_SPEED) { this.tonArmed = false; this.bank('ton', BOUNTIES.ton.label, BOUNTIES.ton.rate); }
     if (t.speed < TON_RESET) this.tonArmed = true;
 
@@ -273,6 +292,14 @@ export class StuntTracker {
     for (const run of this.running.values()) {
       if (!best || run.value > best.value) best = run;
       if (run.time >= BOUNTIES[run.kind].minTime) building = true;
+    }
+    const f = this.jumps.flight;
+    if (this.jumps.flying && f.time >= MIN_HANG) {
+      // What the flight would pay landed sketchy, so far.
+      this.flight.time = f.time;
+      this.flight.value = jumpValue({ hang: f.time, height: f.peak, clean: false, over: f.over, chain: f.chain }, risk(f.speed));
+      if (!best || this.flight.value > best.value) best = this.flight;
+      building = true;
     }
     const cut = this.shortcut.armed ? this.shortcut.run : null;
     if (cut) {
@@ -297,6 +324,7 @@ export class StuntTracker {
 
   /** The driver hit reset: any shortcut under way is void. */
   noteReset() {
+    this.jumps.crash();
     this.settle(this.shortcut.void('reset'));
     this.reportVoid();
   }
@@ -326,6 +354,7 @@ export class StuntTracker {
   }
 
   reset() {
+    this.jumps.reset();
     this.running.clear();
     this.grazed.clear();
     this.active = null;
@@ -362,12 +391,12 @@ export class StuntTracker {
     }
   }
 
-  private bank(kind: StuntKind, label: string, base: number, detail?: string) {
+  private bank(kind: StuntKind, label: string, base: number, detail?: string, jump?: Jump) {
     if (!this.streakAlive) this.multiplier = 1;
     const multiplier = this.multiplier;
     const amount = Math.round(base * multiplier * 100) / 100;
     this.multiplier = Math.min(MAX_MULTIPLIER, multiplier + 1);
     this.sinceLast = 0;
-    this.onBank?.({ kind, label, base, multiplier, amount, detail });
+    this.onBank?.({ kind, label, base, multiplier, amount, detail, jump });
   }
 }

@@ -37,6 +37,16 @@ const DIP_MAX = 0.7;
 const DIP_SPRING = 90; // 1/s²
 const DIP_DAMP = 13; // 1/s
 
+/**
+ * Bullet time on a big jump: the chase swings round to a three-quarter side view (rad off the
+ * travel line), pulls back and down a little and frames the car itself, not where it will land.
+ */
+const CINE_YAW = 1.1;
+const CINE_BACK = 2.2; // m
+const CINE_DROP = 1.1; // m
+const CINE_FOV = -6; // degrees: a longer lens reads as slow
+const CINE_FOV_RATE = 9; // 1/s: the lens follows the swing, not the slow chase zoom
+
 /** Mouse look: radians of orbit per pixel dragged. */
 const ORBIT_SENSITIVITY = 0.006;
 /** Camera elevation limits while orbiting (radians above the horizon). */
@@ -89,6 +99,15 @@ export class ChaseCamera {
   private dipRate = 0;
   private landings = 0;
   private readonly aim = new THREE.Vector3();
+  /** 0..1 bullet-time swing (already eased by the caller) and the side it swings to (+1 left of travel). */
+  private cine = 0;
+  private cineSide = 1;
+
+  /** Bullet time: swing toward the three-quarter view by `amount` (0..1, eased), on `side`. */
+  cinema(amount: number, side: number): void {
+    this.cine = amount;
+    if (amount > 0) this.cineSide = side;
+  }
 
   constructor(readonly camera: THREE.PerspectiveCamera, private readonly physics: RAPIER.World, surface: HTMLElement) {
     surface.addEventListener('pointerdown', (e) => {
@@ -176,13 +195,15 @@ export class ChaseCamera {
     }
     this.dipRate += (-DIP_SPRING * this.dip - DIP_DAMP * this.dipRate) * dt;
     this.dip += this.dipRate * dt;
-    const back = DISTANCE - SPEED_TIGHTEN * speedT + (car.telemetry.drifting ? DRIFT_OPEN : 0) + AIR_BACK * this.air;
-    const up = HEIGHT - SPEED_LOWER * speedT + (car.telemetry.drifting ? 0.12 : 0) - AIR_DROP * this.air;
+    const cine = this.cine;
+    const back = DISTANCE - SPEED_TIGHTEN * speedT + (car.telemetry.drifting ? DRIFT_OPEN : 0) + AIR_BACK * this.air + CINE_BACK * cine;
+    const up = HEIGHT - SPEED_LOWER * speedT + (car.telemetry.drifting ? 0.12 : 0) - AIR_DROP * this.air - CINE_DROP * cine;
     const base = Math.atan2(up, back);
     this.orbitPitch = THREE.MathUtils.clamp(this.orbitPitch, ELEVATION_MIN - base, ELEVATION_MAX - base);
     const elevation = base + this.orbitPitch;
     const radius = Math.hypot(back, up) * this.zoom;
-    this.orbitDir.copy(this.heading).applyAxisAngle(UP, this.orbitYaw + this.turnLook * Math.max(0, Math.cos(this.orbitYaw)));
+    const yaw = this.orbitYaw + this.cineSide * CINE_YAW * cine * cine * (3 - 2 * cine);
+    this.orbitDir.copy(this.heading).applyAxisAngle(UP, yaw + this.turnLook * Math.max(0, Math.cos(yaw)));
 
     this.desired.copy(p).addScaledVector(this.orbitDir, -radius * Math.cos(elevation));
     this.desired.y = p.y + radius * Math.sin(elevation) + this.dip;
@@ -210,14 +231,14 @@ export class ChaseCamera {
       if (this.camera.position.y < floorY + GROUND_CLEAR) this.camera.position.y = floorY + GROUND_CLEAR;
     }
     // Look ahead of the taxi along the view direction, less so when looking back at it.
-    const ahead = (4 + Math.min(speed / 15, 3)) * Math.max(0, Math.cos(this.orbitYaw));
+    const ahead = (4 + Math.min(speed / 15, 3)) * Math.max(0, Math.cos(yaw));
     this.target.addScaledVector(this.orbitDir, ahead);
-    if (this.air > 0.01) this.target.lerp(this.aim.copy(tel.landAt), AIR_LOOK * this.air * Math.max(0, Math.cos(this.orbitYaw)));
+    if (this.air > 0.01) this.target.lerp(this.aim.copy(tel.landAt), AIR_LOOK * this.air * Math.max(0, Math.cos(yaw)) * (1 - cine));
     this.camera.lookAt(this.target);
     if (this.turnRoll !== 0) this.camera.rotateZ(this.turnRoll);
 
-    const fov = BASE_FOV + SPEED_FOV * THREE.MathUtils.smoothstep(speed, 8, 55) + AIR_FOV * this.air;
-    this.camera.fov += (fov - this.camera.fov) * (1 - Math.exp(-4 * dt));
+    const fov = BASE_FOV + SPEED_FOV * THREE.MathUtils.smoothstep(speed, 8, 55) + AIR_FOV * this.air + CINE_FOV * cine;
+    this.camera.fov += (fov - this.camera.fov) * (1 - Math.exp(-(cine > 0 ? CINE_FOV_RATE : 4) * dt));
     this.camera.updateProjectionMatrix();
   }
 }

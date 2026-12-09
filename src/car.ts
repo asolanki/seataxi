@@ -197,6 +197,16 @@ const TOUCH_DROP = 0.15 + RAY_LENGTH;
 /** Attitude gain (1/s) onto the landing surface in the last moments of a flight. */
 const AIR_LAND_FOLLOW = 8;
 const LANDING_DAMP_TIME = 0.22;
+/**
+ * Landing squash (looks only): the body drops onto its wheels and springs back, a cartoon beat on
+ * top of the real suspension. Metres of drop per m/s of landing speed, its cap, and the spring.
+ */
+const SQUASH_PER_SPEED = 0.012;
+const SQUASH_MAX = 0.16;
+const SQUASH_SPRING = 260; // 1/s²
+const SQUASH_DAMP = 17; // 1/s
+/** Share of the drop also taken off the body's height, and given to its width and length. */
+const SQUASH_SCALE = 0.9;
 const LANDING_DAMP = 2.6;
 /** Bump stop: the last part of the suspension travel stiffens so a big landing does not bottom out. */
 export const BUMP_STOP = 0.72; // share of travel where it starts
@@ -254,6 +264,8 @@ export interface CarTelemetry {
   landSpeed: number;
   /** Where the car will come down, predicted while airborne. */
   landAt: { x: number; y: number; z: number };
+  /** Seconds to that touchdown, predicted while airborne (0 on the ground, Infinity if out of the prediction's reach). */
+  landIn: number;
 }
 
 /** Velocity jolts the car's own tires didn't cause, since the last takeJolts(). */
@@ -356,8 +368,14 @@ export class Car {
   readonly telemetry: CarTelemetry = {
     speed: 0, forwardSpeed: 0, throttle: 0, braking: false, boosting: false, drifting: false, slipSpeed: 0, slipAngle: 0, grounded: 0, torque: 0,
     rear: [{ x: 0, y: 0, z: 0, grounded: false }, { x: 0, y: 0, z: 0, grounded: false }],
-    airTime: 0, wheelSpin: 0, scrape: 0, landings: 0, landSpeed: 0, landAt: { x: 0, y: 0, z: 0 },
+    airTime: 0, wheelSpin: 0, scrape: 0, landings: 0, landSpeed: 0, landAt: { x: 0, y: 0, z: 0 }, landIn: 0,
   };
+  /** Everything but the wheels: the landing squash moves it. */
+  private readonly shell = new THREE.Group();
+  /** Landing squash (m of drop) and its rate, and a landing speed waiting for the next sync. */
+  private squash = 0;
+  private squashRate = 0;
+  private squashKick = 0;
 
   // Scratch values reused every step.
   private readonly q = new THREE.Quaternion();
@@ -584,8 +602,10 @@ export class Car {
       if (wasAirborne && tel.airTime > 0.12) {
         tel.landings++;
         tel.landSpeed = Math.max(0, -fellAt);
+        this.squashKick = Math.max(this.squashKick, tel.landSpeed);
       }
       tel.airTime = 0;
+      tel.landIn = 0;
       this.airLean = 0;
       if (ny > 0) this.groundNormal.set(nx, ny, nz).normalize();
     } else {
@@ -639,6 +659,7 @@ export class Car {
     let gravityScale = 1;
     if (grounded === 0) {
       const tLand = this.fly(dt, input);
+      tel.landIn = tLand;
       const easeIn = THREE.MathUtils.smoothstep(tel.airTime, 0, AIR_GRAVITY_EASE);
       const easeOut = THREE.MathUtils.smoothstep(tLand, 0.03, AIR_GRAVITY_EASE + 0.03);
       gravityScale = 1 + (AIR_GRAVITY - 1) * easeIn * easeOut;
@@ -1064,10 +1085,32 @@ export class Car {
     // The lidar spins on wall-clock time, boosted while OVERRIDE fires. Accumulating (rather
     // than reading the clock directly) lets the rate change without a phase jump.
     const now = performance.now();
-    this.lidarSpin += LIDAR_SPIN * (this.boostOn ? BOOST_SPIN : 1) * Math.min(0.1, Math.max(0, (now - this.lastSyncMs) / 1000));
+    const frame = Math.min(0.1, Math.max(0, (now - this.lastSyncMs) / 1000));
+    this.lidarSpin += LIDAR_SPIN * (this.boostOn ? BOOST_SPIN : 1) * frame;
     this.lastSyncMs = now;
+    this.springSquash(frame);
     this.lidar.rotation.y = this.lidarSpin;
     this.brakeLights.color.copy(this.boostOn ? BOOST_LIGHT : this.telemetry.braking ? BRAKE_ON : BRAKE_IDLE);
+  }
+
+  /** The landing squash: a kick from the latest touchdown, sprung back on the frame clock. */
+  private springSquash(dt: number) {
+    if (this.squashKick > 0) {
+      this.squashRate += Math.min(SQUASH_MAX, this.squashKick * SQUASH_PER_SPEED) * 14;
+      this.squashKick = 0;
+    }
+    if (this.squash === 0 && this.squashRate === 0) return;
+    // Sub-stepped: a 100 ms frame must not blow the stiff spring up.
+    for (let left = dt; left > 0; left -= 1 / 120) {
+      const h = Math.min(left, 1 / 120);
+      this.squashRate += (-SQUASH_SPRING * this.squash - SQUASH_DAMP * this.squashRate) * h;
+      this.squash += this.squashRate * h;
+    }
+    if (Math.abs(this.squash) < 1e-4 && Math.abs(this.squashRate) < 1e-3) this.squash = this.squashRate = 0;
+    const s = THREE.MathUtils.clamp(this.squash, -SQUASH_MAX * 0.5, SQUASH_MAX);
+    const k = (s * SQUASH_SCALE) / (HALF.y * 2);
+    this.shell.position.y = -s;
+    this.shell.scale.set(1 + k * 0.5, 1 - k, 1 + k * 0.3);
   }
 
   setStatus(status: TaxiStatus) {
@@ -1233,7 +1276,7 @@ export class Car {
     const add = (geo: THREE.BufferGeometry, material: THREE.Material, x: number, y: number, z: number) => {
       const m = new THREE.Mesh(geo, material);
       m.position.set(x, y, z);
-      this.mesh.add(m);
+      this.shell.add(m);
       geo.computeBoundingSphere();
       cast(m, geo.boundingSphere!.radius * 2);
     };
@@ -1294,7 +1337,7 @@ export class Car {
     shell.push(piece(new THREE.CylinderGeometry(0.34, 0.38, 0.1, 20), black, 0, 1.01, -0.45));
     this.lidar = new THREE.Group();
     this.lidar.position.set(0, 1.18, -0.45);
-    this.mesh.add(this.lidar);
+    this.shell.add(this.lidar);
     merge([
       piece(new THREE.CylinderGeometry(0.27, 0.29, 0.24, 20), mat('#2a3138')),
       piece(new THREE.BoxGeometry(0.1, 0.12, 0.05), mat('#5f7d8c'), 0, 0.01, 0.27), // the spinning emitter window
@@ -1319,8 +1362,9 @@ export class Car {
     // Teal brand stripe and SeaTaxi wordmark on both sides.
     const teal = mat(BRAND_TEAL);
     for (const x of [-1, 1]) trim.push(piece(new THREE.BoxGeometry(0.02, 0.05, 3.7), teal, x * (HALF.x - 0.005), 0.3, -0.05));
-    merge(shell, toon, this.mesh);
-    merge(trim, unlit, this.mesh);
+    this.mesh.add(this.shell);
+    merge(shell, toon, this.shell);
+    merge(trim, unlit, this.shell);
     const c = document.createElement('canvas');
     c.width = 256;
     c.height = 64;
@@ -1335,7 +1379,7 @@ export class Car {
     merge([
       piece(new THREE.PlaneGeometry(1.2, 0.3).rotateY(Math.PI / 2), null, HALF.x + 0.006, 0.0, -0.35),
       piece(new THREE.PlaneGeometry(1.2, 0.3).rotateY(-Math.PI / 2), null, -HALF.x - 0.006, 0.0, -0.35),
-    ], wordMat, this.mesh);
+    ], wordMat, this.shell);
 
     // Wheels: black tires, aero discs, one spoke so you can see them turn.
     const tireGeo = new THREE.CylinderGeometry(WHEEL_RADIUS, WHEEL_RADIUS, 0.3, 20).rotateZ(Math.PI / 2);
