@@ -1000,6 +1000,9 @@ export function solvedStreets(terrain: Float32Array, roads: Road[], cells: reado
   for (const k of cells) isCell[k] = 1;
   const nearD = new Float32Array(N).fill(Infinity);
   const nearH = new Float32Array(N);
+  /** The best claim on each cell from past a road's end, held apart until every roadway has claimed (lay). */
+  const capD = new Float32Array(N).fill(Infinity);
+  const capH = new Float32Array(N);
   const sum = new Float64Array(N);
   const total = new Float64Array(N);
   const ground = roads.filter((r) => !r.bridge && r.pts.length >= 2);
@@ -1112,11 +1115,25 @@ export function solvedStreets(terrain: Float32Array, roads: Road[], cells: reado
    */
   const lay = (cross?: Float32Array) => {
     nearD.fill(Infinity);
+    capD.fill(Infinity);
     sum.fill(0);
     total.fill(0);
     for (const pass of [0, 1] as const) {
+      // A roadway ends at its road's end. Past it, within the road's width, a cell is the road's
+      // only where no roadway holds it or the one that does lies at its level: W Dravus St's ground
+      // run east of its bridge over 15th Ave W reached 4 m past its end into 15th Ave W's lanes,
+      // 6.8 m below it, and stood a ramp up to the deck's underside across the curb lane.
+      if (pass === 1) {
+        for (const k of cells) {
+          if (capD[k] < nearD[k] && (nearD[k] >= 100 || Math.abs(capH[k] - nearH[k]) <= BLEND_LEVEL)) {
+            nearD[k] = capD[k];
+            nearH[k] = capH[k];
+          }
+        }
+      }
       for (const road of ground) {
         const level = levelOf(road);
+        const last = road.pts.length - 1;
         const stub = stubs.has(road);
         const half = road.width / 2;
         const pad = stub ? 0 : flatPad(road);
@@ -1143,7 +1160,12 @@ export function solvedStreets(terrain: Float32Array, roads: Road[], cells: reado
             // the I-5 express lanes' west link and 5.5 m over it: its stub laid the link's pad at
             // its own level, and the cell's slope stood in the link's lanes.
             const rank = d <= half ? (stub ? STUB_RANK : -10 * level) + d / half : d <= half + pad ? STUB_RANK - 1 + (d - half) / pad : 100 + d - half;
-            if (rank < nearD[k]) {
+            if (rank < 100 && ((i === 1 && t === 0) || (i === last && t === 1))) {
+              if (rank < capD[k]) {
+                capD[k] = rank;
+                capH[k] = h;
+              }
+            } else if (rank < nearD[k]) {
               nearD[k] = rank;
               nearH[k] = h;
             }
