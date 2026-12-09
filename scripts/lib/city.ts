@@ -1121,6 +1121,8 @@ export interface Solid {
    * its parts (they cover it), the outline's id, which is what the shops along its walls front.
    */
   host: number;
+  /** A canopy (building=roof, carport): a slab overhead on posts (canopyPosts). */
+  canopy: boolean;
 }
 
 const segmentDistance = (x: number, z: number, [ax, az]: [number, number], [bx, bz]: [number, number]) => {
@@ -1172,6 +1174,70 @@ function lowestGround(f: Footprint, terrain: Float32Array): number {
 
 /** A canopy's slab under its roof (m). */
 const CANOPY_SLAB = 0.6;
+/** A canopy's posts: this far in from its edge (m), this thick (m), at most this far apart along it (m). */
+const POST_INSET = 0.8;
+const POST_SIZE = 0.35;
+const POST_SPAN = 15;
+/** An outline corner turns more than this (radians): a canopy post stands there. */
+const POST_CORNER = 0.35;
+const POST_COLOUR = new THREE.Color('#9a9ea0');
+
+/**
+ * The posts a canopy slab stands on, from the ground up to its underside: one in from each corner
+ * of its outline and more along any side longer than POST_SPAN (a round canopy gets them every
+ * POST_SPAN around). None in a roadway (a canopy over a street spans it) or where the ground
+ * already meets the slab. Structural walls, so they collide and world:check reads the slab as held.
+ */
+function canopyPosts(mesh: MeshData, s: Solid, outer: Ring, terrain: Float32Array, streets: StreetProbe) {
+  const ring = inset(outer, POST_INSET);
+  const n = ring.length;
+  const turn = (i: number) => {
+    const [px, pz] = ring[(i + n - 1) % n], [x, z] = ring[i], [qx, qz] = ring[(i + 1) % n];
+    const d = Math.atan2(qz - z, qx - x) - Math.atan2(z - pz, x - px);
+    return Math.abs(Math.atan2(Math.sin(d), Math.cos(d)));
+  };
+  let corners = ring.map((_, i) => i).filter((i) => turn(i) > POST_CORNER);
+  if (corners.length < 3) corners = ring.map((_, i) => i);
+  const at: [number, number, number][] = [];
+  for (let c = 0; c < corners.length; c++) {
+    // The path from this corner to the next, its posts evenly spaced along it.
+    const path: Ring = [];
+    for (let i = corners[c]; ; i = (i + 1) % n) {
+      path.push(ring[i]);
+      if (path.length > 1 && i === corners[(c + 1) % corners.length]) break;
+    }
+    const lengths = path.slice(1).map(([x, z], i) => Math.hypot(x - path[i][0], z - path[i][1]));
+    const total = lengths.reduce((a, b) => a + b, 0);
+    const count = Math.max(1, Math.ceil(total / POST_SPAN));
+    for (let k = 0; k < count; k++) {
+      let along = (total * k) / count;
+      let i = 0;
+      while (i < lengths.length - 1 && along > lengths[i]) along -= lengths[i++];
+      const [ax, az] = path[i], [bx, bz] = path[i + 1];
+      const t = lengths[i] > 0 ? along / lengths[i] : 0;
+      at.push([ax + (bx - ax) * t, az + (bz - az) * t, Math.atan2(bz - az, bx - ax)]);
+    }
+  }
+  const h = POST_SIZE / 2;
+  for (const [x, z, yaw] of at) {
+    if (!pointInRing(x, z, outer) || streets.clearance(x, z, -1) < h) continue;
+    const c = Math.cos(yaw), sn = Math.sin(yaw);
+    const foot: Ring = [[-h, -h], [h, -h], [h, h], [-h, h]].map(([dx, dz]) => [x + dx * c - dz * sn, z + dx * sn + dz * c]);
+    const ground = Math.min(...foot.map(([px, pz]) => sampleGrid(terrain, px, pz)));
+    if (ground > s.bottom - 1) continue;
+    const bottom = ground - GROUND_SINK;
+    const w = facadeW(Facade.Parapet, s.bottom - ground);
+    const r = orient(foot, true);
+    for (let i = 0; i < 4; i++) {
+      const [ax, az] = r[i];
+      const [bx, bz] = r[(i + 1) % 4];
+      mesh.quad(
+        mesh.vert(ax, bottom, az, POST_COLOUR, 0, 0, 0, w), mesh.vert(bx, bottom, bz, POST_COLOUR, 0, 0, 0, w),
+        mesh.vert(bx, s.bottom, bz, POST_COLOUR, 0, s.bottom - bottom, 0, w), mesh.vert(ax, s.bottom, az, POST_COLOUR, 0, s.bottom - bottom, 0, w),
+      );
+    }
+  }
+}
 
 /**
  * Resolve footprints to solids. Simple 3D Buildings: an outline with parts is drawn by its parts,
@@ -1188,7 +1254,6 @@ export function planSolids(
   streetPoints: StreetPoints,
   excluded: (f: Footprint) => boolean,
   land: ResidentialLand,
-  dropFlatCanopies = false,
 ): Solid[] {
   const meanGround = (ring: Ring) => ring.reduce((s, [x, z]) => s + sampleGrid(terrain, x, z), 0) / ring.length;
   const parentOf = new Map<Footprint, Footprint>();
@@ -1368,16 +1433,14 @@ export function planSolids(
     // Overhead: keep any street under it clear. Grounded: down to the lowest ground under it, and
     // where a street runs under, the walls open over it and a ceiling closes the passage.
     const bottom = overhead ? Math.max(base ?? -Infinity, ceiling) : lowestGround(d.f, terrain) - GROUND_SINK;
-    // No thicker than a canopy's slab: a sliver, or squeezed out under a street's clearance. A flat
-    // canopy (no posts) is exactly that thick: compared as `top <= bottom + 0.6`, whether it was
-    // built turned on the rounding of its ground height, so about half of them stood, floating, and
-    // which half shifted with any change to the terrain. With `dropFlatCanopies` (the road-height
-    // solver's build) the slack drops every one alike.
-    if (dropFlatCanopies ? top - bottom <= CANOPY_SLAB + 1e-6 : top <= bottom + CANOPY_SLAB) continue;
+    // No thicker than a canopy's slab: a sliver, or squeezed out under a street's clearance. A
+    // canopy is exactly a slab thick, on its posts (canopyPosts): compared with a centimetre's slack,
+    // so the rounding of its ground height never decides whether it stands.
+    if (d.canopy ? top - bottom < CANOPY_SLAB - 0.01 : top - bottom <= CANOPY_SLAB + 1e-6) continue;
     solids.push({
       f: d.f, district: d.district, area: d.area, ref: d.ref, height: d.height, bottom, top, estimated: d.estimated, source: d.source,
       overhead, passage: overhead ? null : streets, ceiling, underParts: d.underParts, roof: d.roof, summit: true,
-      house: d.house, storefront: d.storefront, host: standsFor.get(d.f) ?? d.f.id,
+      house: d.house, storefront: d.storefront, host: standsFor.get(d.f) ?? d.f.id, canopy: d.canopy,
     });
   }
   // Only a building's tallest solid is its summit: setbacks and podiums carry no penthouse.
@@ -1404,8 +1467,6 @@ export function buildBuildings(
   storefrontHosts: Set<number> = new Set(),
   /** Wall colours (sRGB hex) from storefront look records, for outlines one business fronts. */
   wallColours: Map<number, string> = new Map(),
-  /** Drop every flat canopy (planSolids), not whichever the rounding of its ground height drops. */
-  dropFlatCanopies = false,
 ): {
   mesh: MeshData; total: number; estimated: number; lifted: number; houses: number; storefronts: number; sources: Record<HeightSource, number>; audit: BuildingAudit[];
   /** Each drawn outline's roof height, whether it bridges a street (no shopfront), and the streets passing under it (none over them). */
@@ -1417,7 +1478,7 @@ export function buildBuildings(
 } {
   const mesh = new MeshData('building');
   // Hand-built landmarks stand in for their OSM outlines (and so all their parts), the towers for their parts.
-  const solids = planSolids(outlines, parts, terrain, streetPoints, (f) => excluded(f) || LANDMARK_WAYS.has(f.id) || TOWER_WAYS.has(f.id), land, dropFlatCanopies);
+  const solids = planSolids(outlines, parts, terrain, streetPoints, (f) => excluded(f) || LANDMARK_WAYS.has(f.id) || TOWER_WAYS.has(f.id), land);
   // Attach each sign to the smallest footprint that contains its door, preferring the outline
   // over a building:part (a part may cover only the ground floor the shop sits in). A big host
   // (the Market arcade, a Broadway block) may carry two boards, never more: the second sign
@@ -1864,6 +1925,7 @@ function extrude(
   } else {
     for (const ring of [outer, ...holes]) walls(ring, eaves);
   }
+  if (s.canopy) canopyPosts(mesh, s, outer, terrain, streets);
 
   // The passage ceiling: the underside of the floors above the street; over a covered road, the
   // tunnel's own soffit and walls inside it.

@@ -231,15 +231,20 @@ interface Foot { x: number; y: number; z: number; top: number; gap: number; onMe
 
 /**
  * Wall feet by ring (one solid's foot at one level). A ring that stands on another solid anywhere is a part on its podium or tower, whose overhang
- * is the OSM outline's business; a ring with no such support floats where its gaps are.
+ * is the OSM outline's business; a ring with no such support floats where its gaps are, unless posts hold it up.
  */
 function floatingRings(world: World, feet: Foot[], surfaces: SurfaceGrid): Finding[] {
   const out: Finding[] = [];
-  for (const ring of rings(feet)) {
+  const all = rings(feet);
+  // Grounded rings (a canopy's posts among them): where each stands and the height its walls reach.
+  const grounded = all.filter((r) => r.every((f) => f.gap < FLOAT_LIMITS[0])).map((r) => ({
+    x: r.reduce((s, f) => s + f.x, 0) / r.length, z: r.reduce((s, f) => s + f.z, 0) / r.length, top: Math.max(...r.map((f) => f.top)),
+  }));
+  for (const ring of all) {
     // On another solid somewhere, or spanning a street (a skybridge, a hall over the freeway).
     if (ring.some((f) => f.onMesh || f.span)) continue;
     const gaps = ring.filter((f) => f.gap >= FLOAT_LIMITS[0]);
-    if (gaps.length * SAMPLE < 1 || heldInside(ring, surfaces)) continue;
+    if (gaps.length * SAMPLE < 1 || heldInside(ring, surfaces) || onPosts(ring, grounded)) continue;
     // Its smallest gap: the whole stretch hangs at least this high (the largest is often an overhang's drop to the street).
     const least = gaps.reduce((a, b) => (b.gap < a.gap ? b : a));
     const most = Math.max(...gaps.map((f) => f.gap));
@@ -249,6 +254,21 @@ function floatingRings(world: World, feet: Foot[], surfaces: SurfaceGrid): Findi
     });
   }
   return out;
+}
+
+/** Posts this many or more under a ring, their tops meeting its foot: a canopy slab on its posts (scripts/lib/city.ts canopyPosts). */
+const POSTS_MIN = 2;
+
+/** The ring stands on grounded posts inside its span whose walls reach up to its foot. */
+function onPosts(ring: Foot[], grounded: { x: number; z: number; top: number }[]): boolean {
+  let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+  for (const f of ring) { x0 = Math.min(x0, f.x); x1 = Math.max(x1, f.x); z0 = Math.min(z0, f.z); z1 = Math.max(z1, f.z); }
+  const foot = ring[0].y;
+  let posts = 0;
+  for (const g of grounded) {
+    if (g.x > x0 && g.x < x1 && g.z > z0 && g.z < z1 && Math.abs(g.top - foot) < 0.15 && ++posts >= POSTS_MIN) return true;
+  }
+  return false;
 }
 
 interface Top { x: number; y: number; z: number; depth: number }
