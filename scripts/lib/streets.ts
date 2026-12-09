@@ -372,6 +372,21 @@ function layPinned(road: Road, deck: MetroDeck) {
   else delete road.closed;
 }
 
+/**
+ * Lay every run of a metro-solved structure this build sees (CellPlan.decks) from its solve, and
+ * return them: the road-height solver holds them there (heights-roads.ts NetworkInput.held).
+ */
+export function pinnedDecks(roads: Road[]): Set<Road> {
+  const out = new Set<Road>();
+  for (const r of roads) {
+    const pin = r.bridge ? PINNED.get(r.way.id) : undefined;
+    if (!pin || pin === 'ground') continue;
+    layPinned(r, pin);
+    out.add(r);
+  }
+  return out;
+}
+
 /** The solved decks of `ways` (or that the solve grounded them), as CellPlan.decks carries them. */
 export function metroDecks(roads: Road[], ways: ReadonlySet<number>): MetroDecks {
   const out: MetroDecks = {};
@@ -4226,10 +4241,7 @@ export function fitDeckJunctions(roads: Road[], ontoGround = false): { junctions
 
 function layDecks(roads: Road[], terrain: Float32Array, landed: Map<string, number> | null, mouths: ReadonlySet<string>): Map<string, number> {
   // Structures solved metro-wide (CellPlan.decks) take their profile before anything reads a deck.
-  for (const r of roads) {
-    const pin = r.bridge ? PINNED.get(r.way.id) : undefined;
-    if (pin && pin !== 'ground') layPinned(r, pin);
-  }
+  pinnedDecks(roads);
   const ground = groundEnds(roads, terrain);
   const index = new SegmentIndex();
   for (const r of roads) index.add(r);

@@ -62,9 +62,11 @@ const rectOfDegrees = (r: { south: number; west: number; north: number; east: nu
 /**
  * The code every square's build runs. scripts/area.ts counts without its MAP_AREAS line: turning a
  * group on rebuilds only the squares whose edges it moves (their plans change), not every square.
+ * ROAD_SOLVER=0 (build-map.ts: the old height chain) is other code.
  */
 export async function codeHash(): Promise<string> {
   const h = createHash('sha256');
+  if (process.env.ROAD_SOLVER === '0') h.update('ROAD_SOLVER=0');
   const add = async (rel: string) => {
     const url = new URL(rel, REPO);
     if (!existsSync(url)) return;

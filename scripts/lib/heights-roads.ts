@@ -1,12 +1,13 @@
 /**
- * The core's road heights as one network solve (heights.ts), and the street surface carved from
- * them. Every road (ground street, freeway, deck) is a profile over its stations; stations OSM
- * draws as one point share a height; a road ending on another's side lies on it; where one road's
- * ribbon lies on another's, the two either share a level (a junction, a merge, a carriageway drawn
- * over its twin) or the upper one, a deck, keeps its clearance over the lower one. Ground roads
- * follow the bare earth (a covered freeway hardly: the DEM over it is the street or the building),
- * decks are as straight as their landings and clearances allow, and every road keeps the grade and
- * the crest and sag limits of its class at its design speed. On by default (ROAD_SOLVER=0: off).
+ * Road heights as one network solve (heights.ts), and the street surface carved from them, in the
+ * core's build and every lattice square's. Every road (ground street, freeway, deck) is a profile
+ * over its stations; stations OSM draws as one point share a height; a road ending on another's
+ * side lies on it; where one road's ribbon lies on another's, the two either share a level (a
+ * junction, a merge, a carriageway drawn over its twin) or the upper one, a deck, keeps its
+ * clearance over the lower one. Ground roads follow the bare earth (a covered freeway hardly: the
+ * DEM over it is the street or the building), decks are as straight as their landings and
+ * clearances allow, and every road keeps the grade and the crest and sag limits of its class at
+ * its design speed. On by default (ROAD_SOLVER=0: off).
  *
  * The terrain then follows the solved roads: each street cell takes the height of the roads at its
  * level whose ribbon covers it, weighted toward the nearest, so a junction is one surface and a
@@ -14,7 +15,7 @@
  */
 import { CELL, COLS, ROWS, X0, Z0, sampleGrid, smoothstep, type Tags } from './mapdata.ts';
 import { solveHeights, type Profile, type Ref, type Relation } from './heights.ts';
-import { deckFloors, EDGE_REACH, fitDeckJunctions, flatPad, isDrivableCover, isTunnel, QUAY_LEVEL, type Road } from './streets.ts';
+import { deckFloors, EDGE_REACH, fitDeckJunctions, flatPad, isDrivableCover, isTunnel, pinnedDecks, QUAY_LEVEL, type Road } from './streets.ts';
 
 /** What the solve needs of a road: the core's streets.ts Road and the region's highways.ts RegRoad both are. */
 export interface NetRoad {
@@ -41,6 +42,11 @@ export interface NetworkInput<R extends NetRoad> {
   floors: ReadonlyMap<R, DeckFloor>;
   /** No ground road below this (m). */
   quay?: number;
+  /**
+   * Roads whose heights stand: a lattice square's runs of a structure solved once over its whole
+   * length (streets.ts pinnedDecks). Every station keeps its height; the roads around it meet it.
+   */
+  held?: ReadonlySet<R>;
 }
 
 /** Vertical acceleration (m/s²) a car at its road's design speed may feel over a crest or a sag. */
@@ -368,8 +374,10 @@ export function solveRoadHeights<R extends NetRoad>(roads: R[], input: NetworkIn
   // First estimates, to tell which way two roads meet: ground roads on the bare earth, decks and
   // bores on the line of their run between the grounds it lands on, which is also what the solve
   // pulls them toward.
-  const bare = roads.map((road) => road.pts.map((_, i) => groundUnder(input.ground, road, i)));
-  const free = roads.map((road) => (road.bridge && !road.overCover) || isBore(road));
+  // A held road's heights are its estimate and its ground: the roads meeting it read them.
+  const held = input.held;
+  const bare = roads.map((road) => (held?.has(road) ? road.heights.slice() : road.pts.map((_, i) => groundUnder(input.ground, road, i))));
+  const free = roads.map((road) => !held?.has(road) && ((road.bridge && !road.overCover) || isBore(road)));
   const estimate = runLines(roads, bare, free);
 
   const profiles: Profile[] = roads.map((road, p) => {
@@ -423,6 +431,12 @@ export function solveRoadHeights<R extends NetRoad>(roads: R[], input: NetworkIn
       profile.lower = new Float64Array(n).fill(input.quay ?? -Infinity);
       // A covered freeway's bare earth is no floor (Freeway Park's lid, the Convention Center's street): it can only go down from it.
       if (covered) profile.upper = target.slice();
+    }
+    // A held road keeps its heights. Its limits stay: the bend across a joint where a road runs on
+    // from it reads them.
+    if (held?.has(road)) {
+      profile.lower = Float64Array.from(road.heights);
+      profile.upper = profile.lower;
     }
     return profile;
   });
@@ -596,7 +610,7 @@ export function solveRoadHeights<R extends NetRoad>(roads: R[], input: NetworkIn
       if (best) {
         relations.push({ terms: [{ ref: { p, i }, c: 1 }, { ref: best.ref, c: -1 }], lo: 0, hi: 0, penalty: best.price });
         if (road.bridge && !roads[best.ref.p].bridge) landed[p][e] = true;
-      } else if (road.bridge || isBore(road)) {
+      } else if ((road.bridge || isBore(road)) && !held?.has(road)) {
         // Lands on nothing (a tunnel mouth, the map's edge): it rests on the ground there.
         profiles[p].weight[i] = LOOSE_END_WEIGHT;
         loose.push({ road, end: e });
@@ -815,7 +829,9 @@ export function solveRoadHeights<R extends NetRoad>(roads: R[], input: NetworkIn
       console.log(`DEBUG ${rel.weight !== undefined ? `soft ${rel.weight.toFixed(1)}` : `hard [${rel.lo}, ${rel.hi}]`} ${rel.terms.map((t) => { const r = roads[t.ref.p]; const [x, z] = r.pts[t.ref.i]; return `${t.c > 0 ? '+' : '-'}${r.name || r.way.tags.highway} ${r.way.id}${r.bridge ? 'B' : ''}L${levels[t.ref.p]}@${Math.round(x)},${Math.round(z)}=${heightAt(solution.heights, t.ref).toFixed(2)}`; }).join(' ')}`);
     }
   }
-  roads.forEach((road, p) => (road.heights = Array.from(solution.heights[p])));
+  roads.forEach((road, p) => {
+    if (!held?.has(road)) road.heights = Array.from(solution.heights[p]);
+  });
   const hard = relations.filter((r) => r.weight === undefined).length;
   const where = (p: number, i: number) => {
     const road = roads[p];
@@ -948,10 +964,13 @@ function liftOverLower(roads: Road[]): Set<Road> {
 /**
  * carveRoads' RoadSolver (streets.ts): solve the network, lift the ground roads standing over a
  * lower neighbour onto decks (liftOverLower), then lay the street cells on the ground roads, each
- * cell blending the roads at its level whose ribbon covers it.
+ * cell blending the roads at its level whose ribbon covers it. In a lattice square's build the
+ * runs of a structure solved over its whole length (streets.ts pinnedDecks) keep that solve's
+ * heights, so every square that sees part of one lays the same deck.
  */
 export function solvedStreets(terrain: Float32Array, roads: Road[], cells: readonly number[]): Float32Array {
-  const solve = solveRoadHeights(roads, { ground: (x, z) => sampleGrid(terrain, x, z), floors: deckFloors(roads, terrain), quay: QUAY_LEVEL });
+  const held = pinnedDecks(roads);
+  const solve = solveRoadHeights(roads, { ground: (x, z) => sampleGrid(terrain, x, z), floors: deckFloors(roads, terrain), quay: QUAY_LEVEL, held });
   console.log(
     `road heights: one solve over ${solve.profiles} roads, ${solve.stations} stations, ${solve.joins} shared points, ${solve.hard} clearances and landings, ${solve.soft} shared levels; ` +
       `${solve.iterations} iterations, worst violation ${solve.primal.toFixed(3)} m${solve.converged ? '' : ' (not converged)'}, ${(solve.ms / 1000).toFixed(1)} s`,

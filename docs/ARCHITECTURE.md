@@ -1,6 +1,6 @@
 # SeaTaxi architecture
 
-> In flux: the core's road heights now come from one network solve ([heights-roads.ts](../scripts/lib/heights-roads.ts), [heights.ts](../scripts/lib/heights.ts)); the older height chain in `streets.ts` stays behind `ROAD_SOLVER=0` until it is deleted, and lattice squares still use it.
+> In flux: road heights now come from one network solve, in the core's build and every lattice square's ([heights-roads.ts](../scripts/lib/heights-roads.ts), [heights.ts](../scripts/lib/heights.ts)); the older height chain in `streets.ts` stays behind `ROAD_SOLVER=0` until it is deleted.
 
 A browser driving game over a toon-shaded Seattle: three.js r187, Rapier 0.21 (WASM), Vite, TypeScript. The map is built offline into `public/map/` (gitignored); the page only decodes what the build wrote. Coordinates everywhere: metres, origin at the original city centre, +x east, +z south, +y up (NAVD88) ([scripts/build-map.ts](../scripts/build-map.ts) header).
 
