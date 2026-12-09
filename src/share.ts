@@ -9,10 +9,10 @@ export const SITE_URL = 'https://seataxi.adarshsolanki.com/';
 /** The address as printed on an image: no scheme, no trailing slash. */
 export const SITE_LABEL = SITE_URL.replace(/^https?:\/\//, '').replace(/\/$/, '');
 
-/** `seataxi-<what>-2026-12-09-1432`: a file name that sorts by when it was made. */
+/** `seataxi-<what>-2026-12-09-143207`: a file name that sorts by when it was made. */
 export function fileName(what: string, ext: string, at = new Date()): string {
   const p = (n: number) => String(n).padStart(2, '0');
-  return `seataxi-${what}-${at.getFullYear()}-${p(at.getMonth() + 1)}-${p(at.getDate())}-${p(at.getHours())}${p(at.getMinutes())}.${ext}`;
+  return `seataxi-${what}-${at.getFullYear()}-${p(at.getMonth() + 1)}-${p(at.getDate())}-${p(at.getHours())}${p(at.getMinutes())}${p(at.getSeconds())}.${ext}`;
 }
 
 /** Whether the share sheet takes this file (feature-tested, so desktop Chrome on Windows can say yes too). */

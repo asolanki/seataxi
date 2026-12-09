@@ -1170,6 +1170,8 @@ const photo = new PhotoMode({
     Object.assign(photoRay.dir, dir);
     return physics.castRay(photoRay, max, true, undefined, SOLID_GROUPS, undefined, car.body)?.timeOfImpact ?? max;
   },
+  between: (a, b, fn) => world.stream.scenery.forEachBetween(a, b, fn),
+  hideScenery: (group, x, z) => world.stream.scenery.hide(group, x, z),
   getNight: () => nightLevel,
   setNight: setTimeOfDay,
   draw: (out) => post.render(scene, camera, out),
