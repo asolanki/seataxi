@@ -68,6 +68,8 @@
       button { font: 800 13px/1 var(--sign-font); color: #f2f2f2; background: linear-gradient(#2a2a30, #16161a); border: 2px solid #000; border-radius: 8px; padding: 8px 12px 6px; cursor: pointer; pointer-events: auto; box-shadow: 0 3px 0 #000; }
       button:active { transform: translateY(2px); box-shadow: 0 1px 0 #000; }
       button:focus-visible { outline: 3px solid var(--arcade); outline-offset: 2px; }
+      /* Key hints are for keyboards: none on a touch screen, whether or not the touch controls are up. */
+      @media (hover: none) { kbd, .menu-hint { display: none !important; } }
       @keyframes flicker { 0% { opacity: 0.2; } 20% { opacity: 1; } 35% { opacity: 0.35; } 50%, 100% { opacity: 1; } }
       @keyframes punch { 0% { transform: scale(1.6); opacity: 0; } 60% { transform: scale(0.94); opacity: 1; } 100% { transform: scale(1); } }
       @keyframes buzz { 0%, 100% { transform: none; } 20% { transform: translateX(-3px) rotate(-1deg); } 40% { transform: translateX(3px) rotate(1deg); } 60% { transform: translateX(-2px); } 80% { transform: translateX(2px); } }
@@ -176,7 +178,6 @@
       #retraining b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; font: 900 10px/1.2 var(--sign-font); letter-spacing: 0.06em; color: #ff5a4a; }
       #retraining span { flex: none; font: 900 14px/1 var(--led-font); }
       #retraining i { position: absolute; left: 0; bottom: 0; height: 3px; width: var(--left, 100%); background: #ff3b3b; }
-      #app-intro { margin: 0 10px 8px; font-size: 12px; line-height: 1.4; }
       #start-shift { display: block; width: calc(100% - 16px); margin: 0 8px 10px; padding: 11px 8px 9px; font: italic 900 17px/1 var(--arcade-font); color: #08200f; background: #3ddc6b; border: 3px solid #000; border-radius: 12px; box-shadow: 0 4px 0 #000; text-transform: uppercase; }
       #rider-card { margin: 0 8px 8px; display: grid; grid-template-columns: 54px 1fr; gap: 9px; align-items: start; }
       #rider-card.fresh { animation: punch 0.3s ease-out; }
@@ -484,7 +485,7 @@
       @media (max-height: 500px) {
         :root { --map: 128px; }
         #street-name { font-size: 20px; }
-        #street-sub, #street-next, #help, #ticker, #bubble, #app-intro, #data, #wallet-kept, #corner kbd { display: none !important; }
+        #street-sub, #street-next, #help, #ticker, #bubble, #data, #wallet-kept, #corner kbd { display: none !important; }
         #toast { bottom: 12px; max-width: 46vw; font-size: 13px; padding: 6px 10px; }
         #phone { left: 12px; right: auto; top: 62px; width: 220px; max-height: calc(100vh - 78px); padding: 6px; border-radius: 20px; }
         #rider-bio, #offers .bio { display: none !important; }
@@ -537,7 +538,7 @@
         body.touch #rider-card { margin: 0 6px 6px; grid-template-columns: 40px 1fr; gap: 7px; }
         body.touch #rider-portrait { width: 40px; height: 40px; }
         body.touch #rider-name { font-size: 14px; }
-        body.touch #heart, body.touch #clock-out, body.touch #rider-role, body.touch #app-intro, body.touch #street-sub { display: none; }
+        body.touch #heart, body.touch #clock-out, body.touch #rider-role, body.touch #street-sub { display: none; }
         body.touch #start-shift { width: calc(100% - 12px); margin: 0 6px 7px; padding: 9px 6px 7px; font-size: 15px; }
         body.touch #offers { margin: 0 6px 6px; gap: 4px; }
         body.touch #offers li { grid-template-columns: 24px 1fr auto; gap: 6px; padding: 4px 7px 6px; }
@@ -577,6 +578,44 @@
         /* Portrait: three money lines across the screen under the dash phone, the notice below them. */
         body.touch #ledger, body.touch #challenge-hud:not([hidden]) ~ #ledger { left: 12px; right: 12px; top: 420px; width: auto; transform: none; gap: 3px; }
         body.touch #ledger li:nth-child(n+4) { display: none; }
+      }
+
+      /*
+       * The neighbourhood picker (src/picker.ts): the first screen. Each start's first frame as a
+       * tile, its name on a Seattle street blade; a pick fills its tile with the download.
+       */
+      #picker { position: fixed; inset: 0; z-index: 1000; display: flex; flex-direction: column; gap: 14px; padding: calc(env(safe-area-inset-top, 0px) + 16px) 16px calc(env(safe-area-inset-bottom, 0px) + 16px); overflow: auto; touch-action: pan-y; background: radial-gradient(ellipse at 50% 30%, #1d2026, #0b0b0d 70%); color: #fff; transition: opacity 0.35s ease; }
+      #picker.pk-exit { opacity: 0; pointer-events: none; }
+      #picker .pk-head, #picker .pk-grid { width: 100%; max-width: 1120px; margin: 0 auto; }
+      #picker .pk-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+      #picker .pk-logo { font: 900 26px/1 var(--led-font); color: var(--amber); letter-spacing: 0.08em; text-shadow: 0 0 10px #ff8a00; }
+      #picker .pk-mode { display: flex; gap: 6px; }
+      #picker .pk-mode button { font-size: 14px; padding: 9px 12px 7px; opacity: 0.55; }
+      #picker .pk-mode button[aria-checked=true] { opacity: 1; color: #000; background: var(--arcade); }
+      #picker .pk-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-block: auto; }
+      #picker .pk-tile { position: relative; display: block; padding: 0; aspect-ratio: 16 / 10; overflow: hidden; border: 3px solid #000; border-radius: 12px; background: #2a2e35; box-shadow: 0 5px 0 #000; transition: transform 0.12s, opacity 0.2s, filter 0.2s; }
+      #picker .pk-tile img { display: block; width: 100%; height: 100%; object-fit: cover; }
+      #picker .pk-tile span { position: absolute; left: 10px; bottom: 10px; background: var(--sign); color: #fff; font: 800 20px/1 var(--sign-font); padding: 6px 12px 3px; border-radius: 5px; box-shadow: inset 0 0 0 2px var(--sign), inset 0 0 0 4px #fff, 0 3px 0 #0008; white-space: nowrap; }
+      #picker .pk-tile i { position: absolute; left: 0; bottom: 0; width: 0; height: 6px; background: var(--arcade); transition: width 0.25s linear; }
+      #picker .pk-tile i.pk-wait { width: 100%; background: repeating-linear-gradient(-45deg, var(--arcade) 0 12px, #b88f00 12px 24px); background-size: 34px 100%; animation: pk-wait 0.8s linear infinite; }
+      @keyframes pk-wait { to { background-position: 34px 0; } }
+      @media (hover: hover) { #picker .pk-tile:hover { transform: translateY(-3px); } }
+      #picker .pk-tile:focus-visible { outline: 4px solid var(--arcade); outline-offset: 3px; }
+      #picker.pk-busy .pk-tile:not(.pk-on) { opacity: 0.25; filter: grayscale(1); }
+      #picker.pk-busy .pk-tile, #picker.pk-busy .pk-mode { pointer-events: none; }
+      #picker.pk-busy .pk-on { outline: 4px solid var(--arcade); outline-offset: 3px; }
+      @media (max-width: 760px) {
+        #picker { gap: 12px; padding-inline: 12px; }
+        #picker .pk-grid { grid-template-columns: repeat(2, 1fr); gap: 10px; }
+        #picker .pk-tile { border-radius: 10px; }
+        #picker .pk-tile span { left: 6px; bottom: 6px; font-size: 14px; padding: 5px 8px 2px; }
+        #picker .pk-logo { font-size: 20px; }
+        #picker .pk-mode button { font-size: 12px; padding: 8px 9px 6px; }
+      }
+      @media (max-height: 500px) and (min-width: 600px) {
+        #picker { gap: 8px; padding-block: 8px; }
+        #picker .pk-grid { grid-template-columns: repeat(3, 1fr); gap: 8px; max-width: calc((100vh - 70px) * 2.4); }
+        #picker .pk-tile span { font-size: 13px; }
       }
     </style>
   </head>
@@ -622,8 +661,7 @@
           </div>
           <div id="offers-hint" hidden>NEXT RIDER<kbd>Tab</kbd><span>tap a rider</span></div>
           <ol id="offers" hidden aria-label="Riders waiting (Tab picks the route)"></ol>
-          <p id="app-intro">SeaTaxi tells riders this car drives itself. It doesn't: you do, and SeaTaxi buys the footage as training data. Drifts, airtime, close shaves, near misses, the oncoming lane: every risky clip pays a bounty, and faster pays more. Chain them for a streak; a crash ends it. Esc for the price list.</p>
-          <button id="start-shift">Go online · Enter</button>
+          <button id="start-shift">Go online <kbd>Enter</kbd></button>
           <button id="clock-out" hidden>Clock out</button>
         </div>
       </section>
@@ -690,6 +728,7 @@
       <div class="menu-head"><button class="menu-back" hidden aria-label="Back">◀ Back</button><h2 id="menu-title">Paused</h2></div>
       <nav class="menu-list">
         <button id="resume" class="menu-item">Resume <kbd>Esc</kbd></button>
+        <button id="menu-move" class="menu-item">Change neighbourhood <small></small></button>
         <button id="menu-photo" class="menu-item">Photo mode <kbd>P</kbd></button>
         <button class="menu-item" data-open="daily">Today's shift <small>daily · board</small></button>
         <button class="menu-item" data-open="career">Career <small id="career-item">Provisional Partner</small></button>
@@ -759,6 +798,6 @@
       </section>
       <p class="menu-hint">↑ ↓ choose · Enter select · Esc back</p>
     </div>
-    <script type="module" src="/src/main.ts"></script>
+    <script type="module" src="/src/boot.ts"></script>
   </body>
 </html>

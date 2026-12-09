@@ -18,6 +18,7 @@ import { completeBackbone, decodeBackbone, Districts, type DistrictMeta, type Di
 import { decodeDistrict, type DistrictTables } from './tables';
 import { decodeDeltas, decodeInt32, stampOf, viewOf, type BufferView } from './binview';
 import { RESIDENT_RADIUS } from './streamconfig';
+import { MAP_CACHE, takePrefetched } from './prefetch';
 import type { VectorChunksMeta } from './minimap';
 
 /**
@@ -141,8 +142,8 @@ export interface MapPayload {
   loadedAt: number;
 }
 
-/** Progress callback: bytes (or maps) loaded, total if known (0 = unknown), and a status label. */
-export type LoadReport = (loaded: number, total: number, label: string) => void;
+/** Download progress: bytes loaded of the total known so far. */
+export type LoadReport = (loaded: number, total: number) => void;
 
 /** How much of the world a device keeps resident and draws (see RenderTier in perf.ts). */
 export interface WorldBudget {
@@ -265,55 +266,56 @@ function districtDistance(meta: DistrictsMeta, d: DistrictMeta, x: number, z: nu
 }
 
 /**
- * Download and decode the playable map: the index, the heightfield and the spawn ring's tiles.
- * The index arrives first, so the spawn tiles download in parallel with map.bin. The rest of the
- * city streams after the first frame; the far field is not part of this call.
+ * Download and decode the playable map: the index, the heightfield and the ring of tiles around
+ * `spawn` (it replaces the index's own spawn). The index arrives first, so the spawn tiles download
+ * in parallel with map.bin; `report` counts both. The rest of the city streams after the first
+ * frame; the far field is not part of this call.
  */
-export async function loadMap(report?: LoadReport): Promise<MapPayload> {
+export async function loadMap(spawn: { x: number; z: number; yaw: number }, report?: LoadReport): Promise<MapPayload> {
   // The index is small and arrives first; it carries the decoded size of the geometry file, which
   // is what the progress bar counts when the host sets Content-Encoding and the browser inflates
   // the .gz before handing it to us.
   let decodedBytes = 0;
-  let lastLoaded = 0;
-  let lastTotal = 0;
-  const tracked: LoadReport = (loaded, total, label) => {
-    lastLoaded = loaded;
-    lastTotal = total;
-    report?.(loaded, total, label);
-  };
+  let binLoaded = 0;
+  let binTotal = 0;
+  let tileLoaded = 0;
+  let tileTotal = 0;
+  const tell = () => report?.(binLoaded + tileLoaded, binTotal + tileTotal);
   const metaPromise = fetchJson<MapMeta>('/map/map.json.gz', '/map/map.json').then((meta) => {
     decodedBytes = meta.bytes;
     mapBuild = meta.build;
     return meta;
   });
-  const binPromise = fetchPacked('/map/map.bin.gz', '/map/map.bin', tracked, 'Downloading Seattle', () => decodedBytes);
+  const binPromise = fetchPacked('/map/map.bin.gz', '/map/map.bin', (loaded, total) => {
+    binLoaded = loaded;
+    binTotal = total;
+    tell();
+  }, () => decodedBytes);
   const meta = await metaPromise;
+  meta.spawn = { x: spawn.x, z: spawn.z, yaw: spawn.yaw };
   // The spawn ring is what the first frame needs: its buildings, decks, colliders, props and the
   // street surface under the taxi, and the districts under it (streets for traffic and the street
   // names, the local route graph). Fetch them while map.bin is still in flight.
   const spawnTiles = meta.tiles.list.filter((tile) => tileDistance(tile, meta.tiles.size, meta.spawn.x, meta.spawn.z) <= RESIDENT_RADIUS);
   const spawnDistricts = meta.districts.list.flatMap((d, index) => (districtDistance(meta.districts, d, meta.spawn.x, meta.spawn.z) <= RESIDENT_RADIUS ? [{ d, index }] : []));
-  const tileTotal = spawnTiles.reduce((sum, tile) => sum + tile.bytes, 0) + spawnDistricts.reduce((sum, { d }) => sum + d.bytes, 0);
-  let tileLoaded = 0;
+  tileTotal = spawnTiles.reduce((sum, tile) => sum + tile.bytes, 0) + spawnDistricts.reduce((sum, { d }) => sum + d.bytes, 0);
   const tilesPromise = Promise.all(spawnTiles.map(async (tile) => {
     const buffer = await fetchStreamTile(tile);
     tileLoaded += tile.bytes;
-    report?.(Math.min(tileLoaded, tileTotal), tileTotal, 'Bringing in the city');
+    tell();
     return decodeStreamTile(buffer, tile, meta.glyphs, meta.terrain);
   }));
   const districtsPromise = Promise.all(spawnDistricts.map(async ({ d, index }) => {
     const buffer = await fetchDistrict(d);
     tileLoaded += d.bytes;
-    report?.(Math.min(tileLoaded, tileTotal), tileTotal, 'Bringing in the city');
+    tell();
     return decodeDistrict(buffer, index);
   }));
   // The spawn tiles' colliders decode with the meshopt decoder when they are attached.
   const [bin, tiles, districts] = await Promise.all([binPromise, tilesPromise, districtsPromise, meshDecoderReady]);
   // map.bin was already in flight before map.json named the build (a deploy can land in between).
   checkBuild('/map/map.bin', stampOf(bin));
-  report?.(lastLoaded, lastTotal, 'Unpacking the map');
   const data = decodeMap(meta, bin);
-  report?.(lastLoaded, lastTotal, 'Warming up the lidar');
   performance.mark('seataxi-map-loaded');
   return { meta, data, tiles, districts, loadedAt: performance.now() };
 }
@@ -324,7 +326,7 @@ export function fetchVectorChunk(id: string): Promise<ArrayBuffer> {
 }
 
 /** Read a response body, reporting byte progress as chunks arrive. */
-async function readBody(res: Response, report?: LoadReport, label = '', decodedTotal?: () => number): Promise<ArrayBuffer> {
+async function readBody(res: Response, report?: LoadReport, decodedTotal?: () => number): Promise<ArrayBuffer> {
   const encodedTotal = Number(res.headers.get('content-length')) || 0;
   // With Content-Encoding set, the reader yields inflated bytes while Content-Length describes
   // the compressed file; count against the decoded size from the index instead.
@@ -343,9 +345,9 @@ async function readBody(res: Response, report?: LoadReport, label = '', decodedT
         // The reader yields inflated bytes; scale the fraction onto the compressed Content-Length
         // so the screen reports wire megabytes (and the same numbers whatever the host does).
         const decoded = decodedTotal?.() ?? 0;
-        if (decoded > 0 && encodedTotal > 0) report?.(Math.round((loaded / decoded) * encodedTotal), encodedTotal, label);
+        if (decoded > 0 && encodedTotal > 0) report?.(Math.round((loaded / decoded) * encodedTotal), encodedTotal);
       } else {
-        report?.(loaded, encodedTotal, label);
+        report?.(loaded, encodedTotal);
       }
     }
   }
@@ -381,30 +383,25 @@ function checkBuild(path: string, build: string | null | undefined) {
 }
 
 /**
- * Map files keep their names across rebuilds, so the HTTP cache must revalidate them: unchanged
- * files cost a 304, a rebuilt map is never served stale (a normal reload used to show the old map).
- */
-const MAP_CACHE: RequestCache = 'no-cache';
-
-/**
  * Fetch a gzip file and inflate it in the page, so the wire size does not depend on whether the
  * host compresses `.bin` files. If the host already applied Content-Encoding the browser has
  * decoded the body and the bytes are returned as they are; browsers without DecompressionStream
  * fall back to the uncompressed sibling file.
  */
-async function fetchPacked(gzPath: string, plainPath: string, report?: LoadReport, label = '', decodedTotal?: () => number): Promise<ArrayBuffer> {
-  const buffer = await fetchFile(gzPath, plainPath, report, label, decodedTotal);
+async function fetchPacked(gzPath: string, plainPath: string, report?: LoadReport, decodedTotal?: () => number): Promise<ArrayBuffer> {
+  const buffer = await fetchFile(gzPath, plainPath, report, decodedTotal);
   checkBuild(plainPath, stampOf(buffer));
   return buffer;
 }
 
-async function fetchFile(gzPath: string, plainPath: string, report?: LoadReport, label = '', decodedTotal?: () => number): Promise<ArrayBuffer> {
+async function fetchFile(gzPath: string, plainPath: string, report?: LoadReport, decodedTotal?: () => number): Promise<ArrayBuffer> {
   if (mapStale) throw new Error(`SeaTaxi: ${plainPath} not fetched, the map was updated; reload`);
   if (typeof DecompressionStream !== 'undefined') {
     try {
-      const res = await fetch(gzPath, { cache: MAP_CACHE });
+      // The boot script may have asked for it already (src/prefetch.ts).
+      const res = await (takePrefetched(gzPath) ?? fetch(gzPath, { cache: MAP_CACHE }));
       if (res.ok) {
-        const raw = await readBody(res, report, label, decodedTotal);
+        const raw = await readBody(res, report, decodedTotal);
         if (res.headers.get('content-encoding')) return raw;
         return new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
       }
@@ -414,7 +411,7 @@ async function fetchFile(gzPath: string, plainPath: string, report?: LoadReport,
   }
   const res = await fetch(plainPath, { cache: MAP_CACHE });
   if (!res.ok) throw new Error(`SeaTaxi: ${plainPath} returned ${res.status}`);
-  return readBody(res, report, label);
+  return readBody(res, report);
 }
 
 /** A JSON map file; it names its build in a `build` key (map.json defines it). */

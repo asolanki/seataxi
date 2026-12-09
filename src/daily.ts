@@ -5,8 +5,8 @@
  * and chatter), so the same day and the same driving give the same riders. Also the daily
  * leaderboard's client: handle rules and the /api/scores and /api/leaderboard calls.
  */
-import { DAILY_STARTS, DAILY_THEMES, DAILY_WEATHER, SCENARIOS, SLOTS, type DailyTheme, type DailyWeather, type Scenario, type Slot } from './lore';
-import type { Place, Router } from './routing';
+import { DAILY_THEMES, DAILY_WEATHER, SCENARIOS, SLOTS, type DailyTheme, type DailyWeather, type Scenario, type Slot } from './lore';
+import { STARTS, type Start } from './starts';
 
 const ZONE = 'America/Los_Angeles';
 
@@ -87,7 +87,7 @@ export interface DailyShift {
   /** Leaderboard id. */
   board: string;
   seed: string;
-  start: { label: string; place: Place; x: number; y: number; z: number; yaw: number };
+  start: Start;
   slot: Slot;
   weather: DailyWeather;
   theme: DailyTheme;
@@ -98,27 +98,12 @@ export interface DailyShift {
   chatter: () => () => number;
 }
 
-/**
- * The daily shift for `date` on this map. Start places that the map lacks are skipped; the car
- * faces along the first street leaving the start node.
- */
-export function dailyShift(date: string, places: readonly Place[], router: Router): DailyShift {
+/** The daily shift for `date`: the start (the picker's list) and the slot each come round like a rota, so a week or so visits the whole map. */
+export function dailyShift(date: string): DailyShift {
   const seed = `seataxi-daily-${date}`;
-  const byName = new Map(places.map((p) => [p.name, p]));
-  const starts = DAILY_STARTS.flatMap((s) => {
-    const place = byName.get(s.place);
-    return place ? [{ ...s, place }] : [];
-  });
-  if (!starts.length) throw new Error('daily: no start place on this map');
-  // Start place and slot each come round like a rota, so a fortnight visits the whole map.
   const [yy, mm, dd] = date.split('-').map(Number);
   const day = Math.round(Date.UTC(yy, mm - 1, dd) / 86_400_000);
-  const chosen = starts[rota(starts.length, 'starts', day)];
-  // Places stand on transit nodes, so their position is always resident; the build stored the
-  // heading of the first street leaving the node.
-  const [x, y, z] = router.node(chosen.place.node)!;
-  const yaw = chosen.place.yaw;
-
+  const start = STARTS[rota(STARTS.length, 'starts', day)];
   const slot = SLOTS[rota(SLOTS.length, 'slots', day)];
   const weather = weighted(DAILY_WEATHER, stream(seed, 'weather'));
   // Only themes that tilt someone who works the slot (or the ordinary day) can come up, and not
@@ -135,7 +120,7 @@ export function dailyShift(date: string, places: readonly Place[], router: Route
 
   return {
     date, board: `daily-${date}`, seed,
-    start: { label: chosen.label, place: chosen.place, x, y, z, yaw },
+    start,
     slot, weather, theme,
     boost: (scenario) => theme.boost[scenario.label] ?? 1,
     dispatch: () => stream(seed, 'dispatch'),
@@ -174,17 +159,6 @@ export function loadHandle(): string | null {
 
 export function saveHandle(handle: string) {
   try { localStorage.setItem(HANDLE_KEY, handle); } catch { /* private mode: ask again next time */ }
-}
-
-/** The last Seattle date this device finished today's shift: until then, Go online plays the daily. */
-const PLAYED_KEY = 'seataxi.dailyPlayed';
-
-export function dailyPlayed(date: string): boolean {
-  try { return localStorage.getItem(PLAYED_KEY) === date; } catch { return false; }
-}
-
-export function markDailyPlayed(date: string) {
-  try { localStorage.setItem(PLAYED_KEY, date); } catch { /* private mode: the daily stays the default */ }
 }
 
 /* The leaderboard API (same origin; see the Worker). Scores are take-home in integer cents. */

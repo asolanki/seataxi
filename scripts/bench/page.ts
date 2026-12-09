@@ -22,13 +22,13 @@ import type RAPIER from '@dimforge/rapier3d-compat';
 import type * as THREE from 'three';
 import { Autopilot } from '../../src/autopilot';
 import type { Car } from '../../src/car';
-import { markDailyPlayed, seattleDate } from '../../src/daily';
 import type { FareGame } from '../../src/fares';
 import type { Input } from '../../src/input';
 import type { MapRuntime } from '../../src/map';
 import type { AdaptiveResolution, Profiler } from '../../src/perf';
 import type { Place, Router } from '../../src/routing';
 import type { Sitters } from '../../src/sitters';
+import { STARTS } from '../../src/starts';
 import type { StreetLife } from '../../src/streetlife';
 import type { Traffic } from '../../src/traffic';
 import { FREE_DRIVE_WEATHER, type Weather } from '../../src/weather';
@@ -142,8 +142,8 @@ export function install() {
   new PerformanceObserver((list) => {
     if (log) for (const e of list.getEntries()) longTasks.push([e.startTime, e.duration]);
   }).observe({ type: 'longtask' });
-  // A free shift, not today's daily (which would move the taxi to its own start).
-  markDailyPlayed(seattleDate());
+  // Free drive from the first start, past the picker (src/picker.ts reads ?start=).
+  history.replaceState(null, '', `${location.pathname}?start=${STARTS[0].id}`);
   localStorage.setItem('seataxi.settings', JSON.stringify({ quality: 'auto', volume: 0 }));
   Object.defineProperty(window, '__game', {
     configurable: true,

@@ -27,6 +27,7 @@ export const EVENTS = {
   shift_end: { blobs: ['slot'], doubles: ['earnings', 'rides', 'clips', 'crashes', 'seconds', 'daily'] },
   error: { blobs: ['message', 'where'], doubles: [] },
   challenge: { blobs: ['id', 'medal'], doubles: ['seconds'] },
+  start: { blobs: ['start', 'mode'], doubles: ['wait'] },
 } as const satisfies Record<string, { blobs: readonly string[]; doubles: readonly string[] }>;
 
 export type EventType = keyof typeof EVENTS;

@@ -4,8 +4,8 @@ import { COARSE_POINTER } from './perf';
 import { BOUNTIES, MAX_MULTIPLIER, STREAK_WINDOW, type BountyRule } from './stunts';
 
 /**
- * Pause menu, like a game's: a short list (Resume, Today's shift, Career, Settings, What pays,
- * What it costs you, Challenges, Controls, Credits, and Clock out during a shift); each item opens
+ * Pause menu, like a game's: a short list (Resume, Change neighbourhood, Today's shift, Career,
+ * Settings, What pays, What it costs you, Challenges, Controls, Credits, and Clock out during a shift); each item opens
  * one panel. Esc (or the Menu button) opens it and closes it; inside a panel Esc goes back to the
  * list. Arrow keys move between items. The game is paused while it's open. Settings persist in
  * localStorage.

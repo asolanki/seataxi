@@ -1423,29 +1423,8 @@ export const FULL_AUTONOMY_RADIO = 'SeaTaxi autonomy: 100%. You are still here. 
 
 /*
  * The daily shift (daily.ts): one seeded shift per Seattle calendar day, the same for everyone.
- * The date picks a start place, a slot, the weather and a theme from these lists.
+ * The date picks a start (starts.ts), a slot, the weather and a theme from these lists.
  */
-
-/** Where a daily shift starts: a map place (its street node) and what the menu calls it. */
-export interface DailyStart { place: string; label: string }
-
-/** Recognisable starts spread over the map; names missing from the built map are skipped. */
-export const DAILY_STARTS: DailyStart[] = [
-  { place: 'Cal Anderson Park', label: 'Cal Anderson, Pike/Pine' },
-  { place: 'Pike Place Market', label: 'Pike Place Market' },
-  { place: 'Pioneer Square Station', label: 'Pioneer Square' },
-  { place: 'Westlake Center', label: 'Westlake' },
-  { place: 'Space Needle', label: 'Seattle Center' },
-  { place: 'Fremont Troll', label: 'Fremont' },
-  { place: 'U District Station', label: 'U District' },
-  { place: 'Capitol Hill Station', label: 'Capitol Hill Station' },
-  { place: 'Madrona Park', label: 'Madrona' },
-  { place: 'MOHAI', label: 'South Lake Union' },
-  { place: "Dick's Drive-In Queen Anne", label: 'Queen Anne' },
-  { place: 'Chinatown-ID Station', label: 'Chinatown-International District' },
-  { place: 'T-Mobile Park', label: 'SoDo' },
-  { place: 'Gas Works Park', label: 'Wallingford, Gas Works' },
-];
 
 /** The day's sky; Seattle's range, mostly grey. `weight` is how often it comes up. */
 export interface DailyWeather { label: string; rain: number; overcast: number; weight: number }

@@ -6,7 +6,8 @@ import { gunzipSync } from 'node:zlib';
 import type { CarTelemetry } from '../src/car.ts';
 import { addDays, BoardError, checkHandle, dailyShift, fetchBoard, postScore, seattleDate, type DailyShift } from '../src/daily.ts';
 import { FareGame } from '../src/fares.ts';
-import { DAILY_STARTS, DAILY_THEMES, SCENARIOS } from '../src/lore.ts';
+import { DAILY_THEMES, SCENARIOS } from '../src/lore.ts';
+import { STARTS } from '../src/starts.ts';
 import { Router, type Place } from '../src/routing.ts';
 import { decodeBackbone, type DistrictsMeta, type RouteMeta } from '../src/districts.ts';
 import { decodeDistrict } from '../src/tables.ts';
@@ -95,17 +96,17 @@ function scriptedShift(day: DailyShift, rides: number) {
 const today = seattleDate();
 console.log(`\nSeattle today: ${today}\n`);
 const fixed = places.find((p) => p.name === 'Westlake Center')!;
-const days = Array.from({ length: 14 }, (_, i) => dailyShift(addDays(today, i - 1), places, router));
+const days = Array.from({ length: 14 }, (_, i) => dailyShift(addDays(today, i - 1)));
 for (const day of days) {
-  console.log(`${day.date}${day.date === today ? ' (today)' : ''} · start ${day.start.label} · slot ${day.slot.id} · ${day.weather.label}`);
+  console.log(`${day.date}${day.date === today ? ' (today)' : ''} · start ${day.start.name} · slot ${day.slot.id} · ${day.weather.label}`);
   console.log(`  theme: ${day.theme.line}`);
   for (const line of firstOffers(day, fixed, 5)) console.log(`    ${line}`);
 }
 const distinct = (f: (d: DailyShift) => string) => new Set(days.map(f)).size;
 console.log();
-// Any 14 days cover two halves of the start rota at worst, so at least 7 different starts.
-check(distinct((d) => d.start.label) >= 7, `start places vary: ${distinct((d) => d.start.label)} different over 14 days`);
-check(days.every((d, i) => !i || d.start.label !== days[i - 1].start.label), 'no two days in a row start in the same place');
+// Any 14 days hold at least one whole run of the start rota, so every start comes up.
+check(distinct((d) => d.start.name) === STARTS.length, `start places vary: ${distinct((d) => d.start.name)} of ${STARTS.length} starts over 14 days`);
+check(days.every((d, i) => !i || d.start.name !== days[i - 1].start.name), 'no two days in a row start in the same place');
 check(distinct((d) => d.slot.id) === 4, `slots vary: ${distinct((d) => d.slot.id)}`);
 check(days.every((d, i) => !i || d.slot.id !== days[i - 1].slot.id), 'no two days in a row in the same slot');
 check(distinct((d) => d.weather.label) >= 3, `weather varies: ${distinct((d) => d.weather.label)}`);
@@ -114,8 +115,8 @@ check(distinct((d) => firstOffers(d, fixed, 3).join()) === 14, 'every day deals 
 
 // 2. Determinism: same day, same driving, same shift; a different day differs.
 const day = days[1];
-const a = scriptedShift(day, 6), b = scriptedShift(dailyShift(day.date, places, router), 6);
-console.log(`\nScripted replay of ${day.date} (${day.start.label}):`);
+const a = scriptedShift(day, 6), b = scriptedShift(dailyShift(day.date), 6);
+console.log(`\nScripted replay of ${day.date} (${day.start.name}):`);
 for (const line of a) console.log(`  ${line}`);
 check(JSON.stringify(a) === JSON.stringify(b), 'replaying the same day with the same inputs gives an identical offer and ride sequence');
 check(a.filter((l) => l.startsWith('dropped')).length >= 3, 'the scripted replay completes rides');
@@ -153,14 +154,11 @@ check(struck.offers.slice(3).every((o, i) => o.t - calm.offers[i + 3].t === 20),
 struck.game.start(0, 0, { slot: day.slot, dispatch: day.dispatch(), chatter: day.chatter(), bountyRate: 1 });
 check(struck.game.strikeFines.length === 0 && struck.game.retraining === 0, 'strikes reset with the next shift');
 
-// 3. Every start place on the map deals riders, and every theme names real riders.
-for (const s of DAILY_STARTS) {
-  const place = places.find((p) => p.name === s.place);
-  if (!place) { console.log(`skip start ${s.place}: not on this map`); continue; }
-  const [x, , z] = node(place.node);
+// 3. Every start (the picker's and the daily's) deals riders, and every theme names real riders.
+for (const s of STARTS) {
   const game = new FareGame(router, places);
-  game.start(x, z);
-  check(game.offers.length === 3, `start ${s.label} (${s.place}) deals ${game.offers.length} riders`);
+  game.start(s.x, s.z);
+  check(game.offers.length === 3, `start ${s.name} deals ${game.offers.length} riders`);
 }
 const labels = new Set(SCENARIOS.map((s) => s.label));
 const unknown = DAILY_THEMES.flatMap((t) => Object.keys(t.boost)).filter((label) => !labels.has(label));
@@ -204,7 +202,7 @@ const filed = (shift: DailyShift) => ({
 const noonOf = (date: string) => Date.parse(`${date}T20:00:00Z`);
 const accepted = parseSubmission(filed(day), noonOf(day.date));
 check(typeof accepted !== 'string', `Worker accepts the game's daily submission${typeof accepted === 'string' ? `: ${accepted}` : ''}`);
-const swapped = { ...filed(day), seed: dailyShift(addDays(day.date, -1), places, router).seed };
+const swapped = { ...filed(day), seed: dailyShift(addDays(day.date, -1)).seed };
 check(parseSubmission(swapped, noonOf(day.date)) === 'seed does not match the board', "Worker refuses another day's seed");
 
 console.log(failures ? `\n${failures} failed` : '\nall passed');
