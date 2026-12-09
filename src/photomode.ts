@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { FlyRig } from './flycam';
 import { canShareFile, copy, download, drawWordmark, fileName, loadShareFonts, shareFile, toBlob } from './share';
-import { Group } from './scenerykit';
+import { ClearSight, type SceneryBetween, type SceneryHide } from './clearsight';
 
 /**
  * Photo mode: the shift stops on one frame. From the pause menu or P: the simulation freezes (cars,
@@ -16,9 +16,6 @@ import { Group } from './scenerykit';
  * hidden while they do.
  */
 
-/** A tree is its trunk and its crown: hiding either hides both. */
-const TREE_GROUPS: readonly number[] = [Group.Trunk, Group.Fir, Group.Leafy];
-
 export interface PhotoHost {
   readonly camera: THREE.PerspectiveCamera;
   readonly renderer: THREE.WebGLRenderer;
@@ -30,9 +27,9 @@ export interface PhotoHost {
   /** Free distance from `from` along the unit `dir` before a wall or the ground, up to `max` (m). */
   reach(from: THREE.Vector3, dir: THREE.Vector3, max: number): number;
   /** Each tree, post or street kit the segment from `a` to `b` passes through: fn(group, x, z). */
-  between(a: THREE.Vector3, b: THREE.Vector3, fn: (group: number, x: number, z: number) => void): void;
+  between: SceneryBetween;
   /** Hide the instance of scenery `group` standing at (x, z); returns what puts it back. */
-  hideScenery(group: number, x: number, z: number): (() => void) | null;
+  hideScenery: SceneryHide;
   /** 0 = day … 1 = night. Photo mode nudges it and puts it back. */
   getNight(): number;
   setNight(n: number): void;
@@ -61,8 +58,6 @@ const START_MIN = 5.5;
 const START_MAX = 9;
 const START_LOW = 0.1;
 const START_HIGH = 0.42;
-/** Half the taxi's length (m): the lens keeps clear sight of its middle and both ends. */
-const TAXI_HALF_LENGTH = 2;
 /** Drag: radians per CSS pixel; arrow keys: radians per second; each wheel notch scales the distance by this. */
 const DRAG_TURN = 0.006;
 const KEY_TURN = 1.4;
@@ -296,13 +291,8 @@ export class PhotoMode {
   private shooting = false;
   private shot: { blob: Blob; file: File; url: string } | null = null;
   private readonly hiddenGuides: THREE.Object3D[] = [];
-  /** Trees, lamps and kits hidden because they stood between the lens and the taxi, by group and position. */
-  private readonly blockers = new Map<string, () => void>();
-  /** Where the lens and the taxi were when the blockers were last worked out. */
-  private readonly clearedLens = new THREE.Vector3(Infinity, 0, 0);
-  private readonly clearedTarget = new THREE.Vector3();
-  private readonly sight = new THREE.Vector3();
-  private readonly heading = new THREE.Vector3();
+  /** Trees, lamps and kits standing between the lens and the taxi, hidden while they do. */
+  private readonly clear: ClearSight;
 
   /** The world clock (s) photo mode holds still: time spent in photo mode is taken out of it. */
   private now = 0;
@@ -334,6 +324,7 @@ export class PhotoMode {
 
   constructor(private readonly host: PhotoHost) {
     this.rig = new FlyRig((x, z) => host.groundAt(x, z));
+    this.clear = new ClearSight(host.between, host.hideScenery);
     this.surface = host.renderer.domElement;
     const style = document.createElement('style');
     style.textContent = STYLE;
@@ -447,7 +438,7 @@ export class PhotoMode {
     camera.updateProjectionMatrix();
     this.host.setNight(this.nightBase);
     for (const o of this.hiddenGuides) o.visible = true;
-    this.showBlockers();
+    this.clear.restore();
     this.hiddenGuides.length = 0;
     this.keys.clear();
     this.closeSheet();
@@ -484,7 +475,7 @@ export class PhotoMode {
       if (camera.position.y < floor) camera.position.y = floor;
       camera.up.set(0, 1, 0);
       camera.lookAt(this.target);
-      this.clearView();
+      this.clear.update(camera.position, this.target, this.host.subject.quaternion);
       return;
     }
     this.rig.look((k('ArrowRight') - k('ArrowLeft')) * KEY_TURN * dt, (k('ArrowDown') - k('ArrowUp')) * KEY_TURN * dt);
@@ -557,44 +548,12 @@ export class PhotoMode {
     this.target.y += ORBIT_TARGET_UP;
   }
 
-  /**
-   * Hide every tree, lamp and street kit standing between the lens and the taxi (its middle and
-   * both ends), and bring back what no longer does. Worked out again only when the lens or the
-   * taxi has moved.
-   */
-  private clearView() {
-    const lens = this.host.camera.position;
-    if (lens.distanceToSquared(this.clearedLens) < 0.01 && this.target.distanceToSquared(this.clearedTarget) < 0.01) return;
-    this.clearedLens.copy(lens);
-    this.clearedTarget.copy(this.target);
-    this.showBlockers();
-    this.heading.set(0, 0, TAXI_HALF_LENGTH).applyQuaternion(this.host.subject.quaternion);
-    for (const end of [0, 1, -1]) {
-      this.sight.copy(this.target).addScaledVector(this.heading, end);
-      this.sight.y -= 0.3;
-      this.host.between(lens, this.sight, (group, x, z) => {
-        for (const g of TREE_GROUPS.includes(group) ? TREE_GROUPS : [group]) {
-          const key = `${g} ${x} ${z}`;
-          if (this.blockers.has(key)) continue;
-          const undo = this.host.hideScenery(g, x, z);
-          if (undo) this.blockers.set(key, undo);
-        }
-      });
-    }
-  }
-
-  private showBlockers() {
-    for (const undo of this.blockers.values()) undo();
-    this.blockers.clear();
-    this.clearedLens.set(Infinity, 0, 0);
-  }
-
   private setMode(mode: 'orbit' | 'fly') {
     if (mode === this.mode) return;
     if (mode === 'fly') {
       // A free camera frames whatever it likes: what was hidden for the taxi's sake comes back.
       this.rig.from(this.host.camera);
-      this.showBlockers();
+      this.clear.restore();
     } else {
       // Back to the orbit from wherever the flight left the camera.
       this.orbitTarget();

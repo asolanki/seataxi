@@ -1070,6 +1070,11 @@ export class Car {
     this.brakeLights.color.copy(this.boostOn ? BOOST_LIGHT : this.telemetry.braking ? BRAKE_ON : BRAKE_IDLE);
   }
 
+  /** Turn the wheels as if the taxi had rolled `distance` metres: a replay moves the mesh, not the body. */
+  roll(distance: number): void {
+    for (const w of this.wheels) w.spin += distance / WHEEL_RADIUS;
+  }
+
   setStatus(status: TaxiStatus) {
     this.status = status;
     if (!this.boostOn) this.statusLight.color.set(STATUS_COLORS[status]);

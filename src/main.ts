@@ -24,6 +24,8 @@ import { Juice } from './juice';
 import { ResultsScreen } from './results';
 import { FlyCam } from './flycam';
 import { PhotoMode } from './photomode';
+import type { SceneryBetween, SceneryHide } from './clearsight';
+import { cutReel, Reel, ShiftTape } from './reel';
 import { WATER_LEVEL } from './water';
 import { swamped } from './waterline';
 import { Surroundings } from './surroundings';
@@ -218,6 +220,8 @@ const applyLivery = () => {
   car.setLivery(l.body, l.stripe, l.word);
 };
 applyLivery();
+/** The shift on tape, for the end-of-shift reel (reel.ts): the taxi's path and its highlights. */
+const tape = new ShiftTape();
 game.onEvent = (kind) => {
   audio.chime(kind);
   if (kind === 'dropoff') {
@@ -227,11 +231,14 @@ game.onEvent = (kind) => {
     delivering = false;
     if (game.lastRide) {
       logRide(game.lastRide);
+      tape.fare(game.lastRide);
       const r = game.lastRide;
       track('ride', { from: r.from, to: r.place, km: r.km, seconds: r.seconds, fare: r.fare, tip: r.tips, stars: r.stars });
     }
   }
   if (kind !== 'gameover') return;
+  tape.stop();
+  results.recutReady = cutReel(tape).length > 0;
   const daily = dailyRun;
   track('shift_end', { slot: game.slot.id, earnings: game.earnings, rides: game.completed, clips: game.clips, crashes: game.crashes, seconds: game.elapsed, daily: daily ? 1 : 0 });
   // The career files every finished shift, the daily included (progress is not a perk).
@@ -247,6 +254,9 @@ game.onEvent = (kind) => {
     rating: game.rating, autonomy: game.autonomy,
     career,
     daily: daily ? { day: dateLabel(daily.date) } : undefined,
+    handle: loadHandle(),
+    // The shared picture names the place and the real date, not the slot's weekday.
+    place: daily ? daily.start.label : SLOT_LABELS[game.slot.id].split(', ')[1],
   });
   if (!daily) return;
   markDailyPlayed(daily.date);
@@ -314,6 +324,7 @@ let shortcuts = 0;
 let delivering = false;
 let slowMoStreak = 1;
 stunts.onBank = (s) => {
+  tape.stunt(s);
   const paid = game.logStunt(s);
   const aboard = game.phase === 'dropoff';
   if (!paid) {
@@ -433,6 +444,7 @@ const startShift = (daily: DailyShift | null = null) => {
   }
   challenges.cancel();
   stunts.reset();
+  tape.start();
   // Career perks reach free shifts only: the daily asks for the standard loadout (career.ts).
   const kit = loadout(driverFile, daily !== null);
   override.reset(kit.fullOverride);
@@ -1078,7 +1090,7 @@ const challenges = new Challenges(scene, router, map.meta.places, game, car, {
   },
   setTraffic: (racing) => traffic.setMix({ ...(racing ? CHALLENGE_TRAFFIC_MIX : FREE_TRAFFIC_MIX), night: nightLevel }),
 });
-const menu = new Menu(() => minimap.expanded || challenges.modal || photo.active);
+const menu = new Menu(() => minimap.expanded || challenges.modal || photo.active || reel.open);
 menu.onPanel = (panel) => {
   if (panel === 'challenges') challenges.refreshMenu();
   if (panel === 'daily') void showDailyPanel();
@@ -1127,7 +1139,7 @@ applySettings(menu.settings);
 /** Debug fly mode (F): in development, or with ?debug in the URL. */
 const FLY_ENABLED = import.meta.env.DEV || new URLSearchParams(location.search).has('debug');
 const fly = FLY_ENABLED
-  ? new FlyCam(camera, renderer.domElement, () => menu.open || minimap.expanded || challenges.modal || photo.active, {
+  ? new FlyCam(camera, renderer.domElement, () => menu.open || minimap.expanded || challenges.modal || photo.active || reel.open, {
     where: (x, z, dx, dz) => {
       const street = streets.streetAt(x, z, dx, dz);
       const hood = streets.neighborhood(x, z);
@@ -1160,18 +1172,23 @@ if (fly) {
     placeCar(n[0], n[1], n[2], roadHeading(id, yaw));
   };
 }
-const photoRay = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 1 });
+const lensRay = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 1 });
+/** Photo mode's and the reel's lens: free distance from `from` along `dir` before a wall (the taxi itself excepted). */
+const lensReach = (from: THREE.Vector3, dir: THREE.Vector3, max: number) => {
+  Object.assign(lensRay.origin, from);
+  Object.assign(lensRay.dir, dir);
+  return physics.castRay(lensRay, max, true, undefined, SOLID_GROUPS, undefined, car.body)?.timeOfImpact ?? max;
+};
+const groundOrWater = (x: number, z: number) => Math.max(world.terrain.heightAt(x, z), WATER_LEVEL);
+const sceneryBetween: SceneryBetween = (a, b, fn) => world.stream.scenery.forEachBetween(a, b, fn);
+const hideScenery: SceneryHide = (group, x, z) => world.stream.scenery.hide(group, x, z);
 /** Photo mode (P, or the pause menu): the shift holds still while the camera is yours. */
 const photo = new PhotoMode({
   camera, renderer, scene, subject: car.mesh,
-  groundAt: (x, z) => Math.max(world.terrain.heightAt(x, z), WATER_LEVEL),
-  reach: (from, dir, max) => {
-    Object.assign(photoRay.origin, from);
-    Object.assign(photoRay.dir, dir);
-    return physics.castRay(photoRay, max, true, undefined, SOLID_GROUPS, undefined, car.body)?.timeOfImpact ?? max;
-  },
-  between: (a, b, fn) => world.stream.scenery.forEachBetween(a, b, fn),
-  hideScenery: (group, x, z) => world.stream.scenery.hide(group, x, z),
+  groundAt: groundOrWater,
+  reach: lensReach,
+  between: sceneryBetween,
+  hideScenery,
   getNight: () => nightLevel,
   setNight: setTimeOfDay,
   draw: (out) => post.render(scene, camera, out),
@@ -1186,6 +1203,17 @@ const photo = new PhotoMode({
   backToMenu: () => menu.toggle(),
 });
 document.getElementById('menu-photo')!.addEventListener('click', () => photo.enter());
+const reel = new Reel({
+  camera, renderer, scene, taxi: car.mesh,
+  roll: (distance) => car.roll(distance),
+  reach: lensReach,
+  groundAt: groundOrWater,
+  ready: (x, z) => world.readyAt(x, z),
+  between: sceneryBetween,
+  hideScenery,
+  cover: (on) => { results.covered = on; },
+});
+results.onRecut = (title) => reel.play(tape, title);
 
 // Water has no collider: the sensor here notices a taxi in the bay or a lake (the map build's
 // water marks in each stream tile, src/waterline.ts), lets it wallow a moment with a splash, and
@@ -1291,7 +1319,7 @@ renderer.setAnimationLoop((now) => {
   last = now;
   if (density !== devicePixelRatio) { density = devicePixelRatio; resize(); }
   resolution.update(frameDt);
-  const paused = document.hidden || menu.open || challenges.modal || photo.active;
+  const paused = document.hidden || menu.open || challenges.modal || photo.active || reel.active;
   const dt = paused ? 0 : frameDt;
   // Flying parks the taxi, stops the shift and challenge clocks and silences the car; the city
   // (traffic, people, trains, ferries) keeps moving.
@@ -1349,6 +1377,7 @@ renderer.setAnimationLoop((now) => {
   car.sync(accumulator / STEP);
   profiler.section('game');
   const t = car.telemetry;
+  tape.push(dt * juice.timeScale, car.mesh.position, car.mesh.quaternion, t.grounded === 0);
   const jolts = car.takeJolts();
   const p = car.mesh.position;
   game.update(flying ? 0 : dt, p.x, p.y, p.z, t, jolts, streets.roadAt(p.x, p.z, heading.x, heading.z, 0) < 0);
@@ -1373,13 +1402,17 @@ renderer.setAnimationLoop((now) => {
   }
   effectTime += dt;
   profiler.section('challenges');
-  if (!photo.active) challenges.update(flying ? 0 : dt, camera.position, effectTime);
+  if (!photo.active && !reel.active) challenges.update(flying ? 0 : dt, camera.position, effectTime);
   profiler.section('camera');
   if (freeCam) {
     camera.position.copy(freeCam.pos);
     camera.lookAt(freeCam.target);
   } else if (fly && flying) {
     fly.update(frameDt);
+  } else if (reel.active) {
+    // The taxi on its tape and the reel's cameras; the city around it moves at the reel's pace.
+    reel.update(frameDt);
+    effectTime += reel.lifeDt;
   } else if (photo.active) {
     photo.update(frameDt);
   } else {
@@ -1399,8 +1432,9 @@ renderer.setAnimationLoop((now) => {
   const worldTime = photo.time(now / 1000);
   sky.update(camera, worldTime);
   world.water.update(worldTime, camera.position.x, camera.position.z);
-  monorailTrains.update(dt);
-  ferries.update(dt);
+  const lifeDt = reel.active ? reel.lifeDt : dt;
+  monorailTrains.update(lifeDt);
+  ferries.update(lifeDt);
   world.updateProps(camera);
   world.districts.update(camera.position.x, camera.position.z);
 
@@ -1409,17 +1443,17 @@ renderer.setAnimationLoop((now) => {
   heading.set(0, 0, 1).applyQuaternion(car.mesh.quaternion).setY(0).normalize();
   updateStreetHud(frameDt);
   profiler.section('streetLife');
-  if (dt > 0) {
+  if (lifeDt > 0) {
     const v = car.body.linvel();
     carVelocity.set(v.x, v.y, v.z);
-    streetLife.update(dt, carState, effectTime, camera);
-    sitters.update(dt, car.mesh.position.x, car.mesh.position.y, car.mesh.position.z, car.speed);
+    streetLife.update(lifeDt, carState, effectTime, camera);
+    sitters.update(lifeDt, car.mesh.position.x, car.mesh.position.y, car.mesh.position.z, car.speed);
     profiler.section('traffic');
-    traffic.update(dt, carState, effectTime);
+    traffic.update(lifeDt, carState, effectTime);
     if (traffic.takeHonks() > 0) audio.honk();
   }
   profiler.section('weather');
-  weather.update(dt, camera, carVelocity);
+  weather.update(lifeDt, camera, carVelocity);
   applyLight();
   profiler.section('stunts');
   // Route optimization watches the route only with a rider aboard.
@@ -1458,15 +1492,17 @@ renderer.setAnimationLoop((now) => {
   updateFareHud(frameDt);
   ticker.update(frameDt);
   profiler.section('navigation');
-  if (!photo.active) navigation.update(car.mesh.position, camera.position, game, router, effectTime, dt);
+  if (!photo.active && !reel.active) navigation.update(car.mesh.position, camera.position, game, router, effectTime, dt);
   profiler.section('render');
   profiler.gpuBegin();
   if (photo.active) photo.render();
   else post.render(scene, camera);
+  // The reel composites the finished frame into its own canvas (what it shows and records).
+  reel.afterRender();
   profiler.gpuEnd();
   // The maps draw into the finished frame, over the game and under the HUD.
   profiler.section('minimap');
-  if (!flying && !photo.active) minimap.render(car.mesh.position.x, car.mesh.position.z, heading.x, heading.z, car.speed);
+  if (!flying && !photo.active && !reel.active) minimap.render(car.mesh.position.x, car.mesh.position.z, heading.x, heading.z, car.speed);
   profiler.endFrame();
   if (!started) {
     started = true;
@@ -1479,4 +1515,4 @@ renderer.setAnimationLoop((now) => {
 
 /** Benchmarks (scripts/bench) restart the loop's clock so a drive starts from the same step phase every run. */
 const restartClock = (t: number) => { last = t; accumulator = 0; effectTime = 0; };
-if (import.meta.env.DEV) Object.assign(window, { __game: { car, physics, scene, camera, renderer, post, sun, game, router, minimap, audio, stunts, override, streets, surroundings, world, map, gradient, streetLife, traffic, weather, encampments, sitters, profiler, resolution, challenges, fly, photo, input, setFreeCam, setTimeOfDay, applyTier, restartClock, DESKTOP_TIER, PHONE_TIER } });
+if (import.meta.env.DEV) Object.assign(window, { __game: { car, physics, scene, camera, renderer, post, sun, game, router, minimap, audio, stunts, override, streets, surroundings, world, map, gradient, streetLife, traffic, weather, encampments, sitters, profiler, resolution, challenges, fly, photo, tape, reel, input, setFreeCam, setTimeOfDay, applyTier, restartClock, DESKTOP_TIER, PHONE_TIER } });
