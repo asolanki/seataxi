@@ -4,13 +4,13 @@
  * pretend not to).
  *
  * A shift happens at one time slot (Monday commute, Saturday tourists, Friday night on Capitol
- * Hill, Sunday game night). The slot decides who requests rides, from where, to where, and who is
- * out on the sidewalks; dispatch chatters at you the whole time.
+ * Hill, Sunday game night, Thursday sunset). The slot decides who requests rides, from where, to
+ * where, and who is out on the sidewalks; dispatch chatters at you the whole time.
  */
 import type { Look } from './portraits';
 
 
-export type SlotId = 'mon' | 'sat' | 'fri' | 'sun';
+export type SlotId = 'mon' | 'sat' | 'fri' | 'sun' | 'thu';
 
 export interface Slot {
   id: SlotId;
@@ -21,6 +21,12 @@ export interface Slot {
   headline: string;
   /** 0..1: blue-hour lighting and the night crowd. */
   night: number;
+  /**
+   * Clock minute the sun sets, on a shift that drives through it: the light follows the clock
+   * (golden hour, sunset, dusk, night; `daylight` in sky.ts) instead of `night`, and the daily
+   * shift draws a dry day for it.
+   */
+  sunset?: number;
   /** Street life kept around the taxi (see StreetLife). */
   crowd: { pedestrians: number; scooters: number; cyclists: number; robots: number };
   /** Vehicles kept around the taxi (see Traffic): who's on the road at this hour. */
@@ -94,6 +100,22 @@ export const SLOTS: Slot[] = [
       'Kraken game ends. Dick\'s Queen Anne, four blocks from the arena: 60 jerseys, one counter, zero complaints.',
     ],
   },
+  {
+    id: 'thu', day: 'THU', start: 17 * 60 + 18, sunset: 18 * 60 + 19, night: 0.3,
+    headline: 'Thursday, 5:18 PM. Sunset at 6:19 over the Olympics. Half the city is driving to look at the other half\'s view.',
+    crowd: { pedestrians: 105, scooters: 14, cyclists: 12, robots: 5 },
+    // Thursday sunset: the commute home, plus everyone heading somewhere with a view.
+    traffic: { sedan: 42, delivery: 8, wayfare: 8, subaru: 12, shuttle: 4, bus: 5, gig: 9 },
+    ticker: [
+      'Sunset at 6:19 PM. The light is free. The view lots on Queen Anne start at $2.4 million.',
+      'Kerry Park, golden hour: 140 phones, one skyline, no parking. The skyline is not for sale. Everything in it is.',
+      'Window washers on Columbia Center make $34 an hour so the sunset reflects properly. The reflection makes nothing.',
+      'The 6:10 ferry to Bainbridge sails into the sunset. The 6:55 back sails into the mortgage.',
+      'Golden-hour clips sell to the training team at a 12% premium. The light is not paid. Neither, mostly, are you.',
+      'Alki Beach at sunset: a free public good. A working group is studying how long that can last.',
+      'Dusk downtown: the towers light up floor by floor. Most of the floors are empty. The lights are on a timer, like the leases.',
+    ],
+  },
 ];
 
 /** Dispatch's standing announcements, mixed in with each slot's own. */
@@ -136,6 +158,9 @@ export const DISPATCH = [
   'Drop a rider in a Dick\'s lot and they come back from the window with a Deluxe. SeaTaxi classifies burgers as non-cash compensation.',
   'A Deluxe was $6.45 this year. A 2.3-mile SeaTaxi to go get one: $31. Riders say the burger is the better value.',
 ];
+
+/** Dispatch notes the clear day once, at the start of a shift that has one (see MOUNTAIN_OUT_BELOW in sky.ts). */
+export const MOUNTAIN_OUT = 'The mountain is out. Rainier is free to look at. Landlords have priced it in anyway.';
 
 /** Read on dispatch when a sweep moves an encampment between shifts. `{site}` and `{n}` are filled in. */
 export const SWEEP_NOTICES = [
@@ -273,7 +298,7 @@ const LATE_FOOD = [...DICKS, "Ezell's Famous Chicken"];
 
 export const SCENARIOS: Scenario[] = [
   {
-    label: 'Amazon PM, RTO day', slots: ['mon'], weight: 2.2, comfortRouting: true,
+    label: 'Amazon PM, RTO day', slots: ['mon', 'thu'], weight: 2.2, comfortRouting: true,
     profile: {
       look: { outfit: '#3d4f63', accessory: 'lanyard', bg: '#f2b33d' }, age: [29, 41],
       bios: [
@@ -304,7 +329,7 @@ export const SCENARIOS: Scenario[] = [
     thanks: ['Tell the model I said hi. It knows what it did.'],
   },
   {
-    label: 'Night-shift nurse', slots: ['mon', 'fri', 'sun'], weight: 1.5,
+    label: 'Night-shift nurse', slots: ['mon', 'fri', 'sun', 'thu'], weight: 1.5,
     profile: {
       look: { outfit: '#3a7fa0', accessory: 'scrubs', bg: '#c7e3e0' }, age: [26, 58],
       bios: [
@@ -319,7 +344,7 @@ export const SCENARIOS: Scenario[] = [
     thanks: ['Thank you. You\'re the only one who stopped at a yellow tonight.'],
   },
   {
-    label: 'Ferry commuter, late', slots: ['mon', 'sun'], weight: 1.5,
+    label: 'Ferry commuter, late', slots: ['mon', 'sun', 'thu'], weight: 1.5,
     profile: {
       look: { outfit: '#2f5d50', accessory: 'raincoat', bg: '#a9c4d6' }, age: [31, 62],
       bios: [
@@ -334,7 +359,7 @@ export const SCENARIOS: Scenario[] = [
     thanks: ['Made it! Wait, is that the boat leaving?'],
   },
   {
-    label: 'Link rider, bus-bridge refugee', slots: ['mon', 'fri'], weight: 1.2,
+    label: 'Link rider, bus-bridge refugee', slots: ['mon', 'fri', 'thu'], weight: 1.2,
     profile: {
       look: { outfit: '#55606b', accessory: 'headphones', bg: '#b9d3a6' }, age: [19, 48],
       bios: [
@@ -380,7 +405,7 @@ export const SCENARIOS: Scenario[] = [
     thanks: ['Lovely! The robot was so polite. Does it take Canadian?'],
   },
   {
-    label: 'Influencer, live', slots: ['sat', 'sun'], weight: 1.5,
+    label: 'Influencer, live', slots: ['sat', 'sun', 'thu'], weight: 1.5,
     profile: {
       look: { outfit: '#f08ab0', accessory: 'phone', bg: '#ffd6e5' }, age: [21, 30],
       bios: [
@@ -393,6 +418,23 @@ export const SCENARIOS: Scenario[] = [
     cheer: ['That\'s the thumbnail.', 'Chat is going insane.', 'Okay, that\'s going viral in Bellevue.'],
     crash: ['Clip it. Clip it. Clip it.'],
     thanks: ['Collab? My manager will email your manager. Do you have a manager? Does the car?'],
+  },
+  {
+    label: 'Sunset chaser, tripod in the trunk', slots: ['thu'], weight: 2.4,
+    profile: {
+      look: { outfit: '#d9822b', accessory: 'scarf', bg: '#ffd9a8' }, age: [24, 55],
+      bios: [
+        'Shoots the sunset from the same five spots every clear night. Sells the prints to the condos that block the sixth.',
+        'A UX researcher who studies "delight." Found it, once, at Gas Works in October. Has been chasing it since.',
+      ],
+    },
+    from: [...DOWNTOWN, ...HOODS],
+    to: ['Olympic Sculpture Park', 'Victor Steinbrueck Park', 'Pier 62', 'Waterfront Park', 'Gas Works Park', 'Jose Rizal Park', 'Volunteer Park Water Tower', 'Space Needle'],
+    temperament: { ...THRILL, urgency: 1.3 },
+    hello: ['{place}, before the sun hits the Olympics. We have about nine minutes of light.', '{place}. Golden hour is a deadline. Drive like it.'],
+    cheer: ['Faster than the sun. Barely.', 'Keep that line, the light is perfect on this side.'],
+    crash: ['The tripod is fine. I checked the tripod first. That says something about me.'],
+    thanks: ['Made it. The light is free and the spot is public, for now. Thank you.'],
   },
   {
     label: 'Going to a show', slots: ['fri'], weight: 3,
@@ -493,7 +535,7 @@ export const SCENARIOS: Scenario[] = [
     thanks: ['If we win, I\'m tipping. If we lose, I\'m also tipping. I\'m a Seattle fan.'],
   },
   {
-    label: 'Symphony subscriber', slots: ['sun', 'sat'], weight: 1,
+    label: 'Symphony subscriber', slots: ['sun', 'sat', 'thu'], weight: 1,
     profile: {
       look: { outfit: '#2b2b33', accessory: 'scarf', bg: '#d9c7a0' }, age: [64, 84],
       bios: [
@@ -508,7 +550,7 @@ export const SCENARIOS: Scenario[] = [
     thanks: ['Bravo. Restrained. Mostly.'],
   },
   {
-    label: 'Seattle lifer', slots: ['sat', 'sun', 'fri'], weight: 1,
+    label: 'Seattle lifer', slots: ['sat', 'sun', 'fri', 'thu'], weight: 1,
     profile: {
       look: { outfit: '#8a3b2e', accessory: 'flannel', bg: '#b7b49a' }, age: [48, 70],
       bios: [
@@ -674,7 +716,7 @@ export const SCENARIOS: Scenario[] = [
     thanks: ['Thank you. I am going to pretend that was a roller coaster.'],
   },
   {
-    label: 'Volunteer Park docent, off duty', slots: ['fri', 'sat', 'sun'], weight: 1.4,
+    label: 'Volunteer Park docent, off duty', slots: ['fri', 'sat', 'sun', 'thu'], weight: 1.4,
     profile: {
       look: { outfit: '#2f4f3a', accessory: 'raincoat', bg: '#d8c9a8' }, age: [57, 74],
       bios: [
@@ -714,7 +756,7 @@ export const SCENARIOS: Scenario[] = [
     thanks: ['Thank you. The Conservatory is free on the first Saturday. Not that anyone asks.'],
   },
   {
-    label: 'Bookseller, closing shift', slots: ['fri', 'sat'], weight: 1.2,
+    label: 'Bookseller, closing shift', slots: ['fri', 'sat', 'thu'], weight: 1.2,
     profile: {
       look: { outfit: '#4a3b30', accessory: 'flannel', bg: '#e2d3b8' }, age: [25, 44],
       bios: [
@@ -734,7 +776,7 @@ export const SCENARIOS: Scenario[] = [
     thanks: ['Goodnight. If it stays open, it stays. That is how bookstores work now.'],
   },
   {
-    label: 'Lake View caretaker, end of shift', slots: ['mon', 'fri'], weight: 1.1,
+    label: 'Lake View caretaker, end of shift', slots: ['mon', 'fri', 'thu'], weight: 1.1,
     profile: {
       look: { outfit: '#4d4a3a', accessory: 'beanie', bg: '#b8c2a8' }, age: [42, 66],
       bios: [
@@ -773,7 +815,7 @@ export const SCENARIOS: Scenario[] = [
     thanks: ['Thanks. The bike is still on the back. The children are still on the children.'],
   },
   {
-    label: 'Arboretum birder, five-hour stakeout', slots: ['mon', 'sat', 'sun'], weight: 1.6,
+    label: 'Arboretum birder, five-hour stakeout', slots: ['mon', 'sat', 'sun', 'thu'], weight: 1.6,
     profile: {
       look: { outfit: '#4f5b52', accessory: 'raincoat', bg: '#b8cdb0' }, age: [52, 77],
       bios: [
@@ -792,7 +834,7 @@ export const SCENARIOS: Scenario[] = [
     thanks: ['Thank you. I will report the hooded mergansers on Lake Washington and one mild whiplash.'],
   },
   {
-    label: 'Leschi sailor, wind died', slots: ['sat', 'sun'], weight: 1.8,
+    label: 'Leschi sailor, wind died', slots: ['sat', 'sun', 'thu'], weight: 1.8,
     profile: {
       look: { outfit: '#2f4f6a', accessory: 'scarf', bg: '#a9c7d0' }, age: [39, 68],
       bios: [
@@ -833,7 +875,7 @@ export const SCENARIOS: Scenario[] = [
     thanks: ['Thanks. I am citing this ride in the acknowledgements. Or the limitations.'],
   },
   {
-    label: 'Fremont tech commuter, badge in hand', slots: ['mon', 'sat'], weight: 2.2, comfortRouting: true,
+    label: 'Fremont tech commuter, badge in hand', slots: ['mon', 'sat', 'thu'], weight: 2.2, comfortRouting: true,
     profile: {
       look: { outfit: '#3d4f63', accessory: 'lanyard', bg: '#f2b33d' }, age: [26, 44],
       bios: [
@@ -878,7 +920,7 @@ export const SCENARIOS: Scenario[] = [
     thanks: ['Good ride. Go Dawgs. Also, go find a parking spot.'],
   },
   {
-    label: 'Gas Works kite flyer, wind dependent', slots: ['sat', 'sun'], weight: 1.6,
+    label: 'Gas Works kite flyer, wind dependent', slots: ['sat', 'sun', 'thu'], weight: 1.6,
     profile: {
       look: { outfit: '#4f5b52', accessory: 'raincoat', bg: '#b8cdb0' }, age: [34, 71],
       bios: [
@@ -900,7 +942,7 @@ export const SCENARIOS: Scenario[] = [
     thanks: ['Thanks. If the wind turns, I will be here until dark.'],
   },
   {
-    label: 'Wallingford parent, stroller in the trunk', slots: ['mon', 'sat'], weight: 2,
+    label: 'Wallingford parent, stroller in the trunk', slots: ['mon', 'sat', 'thu'], weight: 2,
     profile: {
       look: { outfit: '#3f5a4a', accessory: 'flannel', bg: '#c9d8c2' }, age: [32, 46],
       bios: [
@@ -922,7 +964,7 @@ export const SCENARIOS: Scenario[] = [
     thanks: ['Thanks. The stroller is still in the trunk. The children are still in the children.'],
   },
   {
-    label: 'Eastlake houseboat, bridge is up', slots: ['mon', 'fri', 'sun'], weight: 1.5,
+    label: 'Eastlake houseboat, bridge is up', slots: ['mon', 'fri', 'sun', 'thu'], weight: 1.5,
     profile: {
       look: { outfit: '#2f4f6a', accessory: 'raincoat', bg: '#a9c7d0' }, age: [29, 58],
       bios: [
@@ -943,7 +985,7 @@ export const SCENARIOS: Scenario[] = [
   },
   // ---- Across the whole map: homes, transit, offices, stadiums, shows, hospitals, schools ----
   {
-    label: 'Going home', slots: ['fri', 'sun', 'sat'], weight: 3,
+    label: 'Going home', slots: ['fri', 'sun', 'sat', 'thu'], weight: 3,
     profile: {
       look: { outfit: '#4a4e69', accessory: 'scarf', bg: '#c9ada7' }, age: [24, 61],
       bios: [
@@ -995,7 +1037,7 @@ export const SCENARIOS: Scenario[] = [
     thanks: ['Thank you. We\'ll make plans to make plans.'],
   },
   {
-    label: 'Link rider, last mile', slots: ['mon', 'sat', 'sun', 'fri'], weight: 2,
+    label: 'Link rider, last mile', slots: ['mon', 'sat', 'sun', 'fri', 'thu'], weight: 2,
     profile: {
       look: { outfit: '#30475e', accessory: 'headphones', bg: '#9ad1d4' }, age: [18, 70],
       bios: [
@@ -1450,13 +1492,14 @@ export const DAILY_STARTS: DailyStart[] = [
 /** The day's sky; Seattle's range, mostly grey. `weight` is how often it comes up. */
 export interface DailyWeather { label: string; rain: number; overcast: number; weight: number }
 
+// Clear days come up about as often as the rain: the mountain is out on two shifts in five.
 export const DAILY_WEATHER: DailyWeather[] = [
-  { label: 'Drizzle. Locals call it "not raining."', rain: 0.35, overcast: 0.75, weight: 3 },
-  { label: 'Atmospheric river. The wipers have opinions.', rain: 1, overcast: 1, weight: 1.5 },
-  { label: 'Showers, then more showers.', rain: 0.6, overcast: 0.9, weight: 2 },
-  { label: 'Marine layer. Burning off any minute now, since 9 AM.', rain: 0.05, overcast: 0.85, weight: 2 },
-  { label: 'Sunbreak. Everyone is outside, briefly.', rain: 0, overcast: 0.25, weight: 1.5 },
-  { label: 'Clear and cold. The mountain is out.', rain: 0, overcast: 0.08, weight: 1 },
+  { label: 'Drizzle. Locals call it "not raining."', rain: 0.35, overcast: 0.75, weight: 2.2 },
+  { label: 'Atmospheric river. The wipers have opinions.', rain: 1, overcast: 1, weight: 0.8 },
+  { label: 'Showers, then more showers.', rain: 0.6, overcast: 0.9, weight: 1.5 },
+  { label: 'Marine layer. Burning off any minute now, since 9 AM.', rain: 0.05, overcast: 0.85, weight: 1.5 },
+  { label: 'Sunbreak. Everyone is outside, briefly.', rain: 0, overcast: 0.25, weight: 2 },
+  { label: 'Clear and cold. The mountain is out.', rain: 0, overcast: 0.08, weight: 2.5 },
 ];
 
 /**

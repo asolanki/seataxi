@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { LOOK, NIGHT, WET } from './materials';
+import { GOLDEN, LOOK, NIGHT, WET } from './materials';
 
 /**
  * Final image: ink outlines from depth (silhouettes and creases), a depth-only ambient
@@ -137,6 +137,7 @@ export class PostFX {
         aoMix: { value: AO_STRENGTH },
         bloomMix: { value: BLOOM_DAY },
         night: { value: 0 },
+        golden: { value: 0 },
         wet: { value: 0 },
         grade: { value: 1 },
       },
@@ -145,7 +146,7 @@ export class PostFX {
         uniform sampler2D tColor, tDepth, tAo, tBloom;
         uniform vec2 texel;
         uniform vec3 ink;
-        uniform float aoMix, bloomMix, night, wet, grade;
+        uniform float aoMix, bloomMix, night, golden, wet, grade;
         varying vec2 vUv;
         ${DEPTH_HELPERS}
 
@@ -176,7 +177,8 @@ export class PostFX {
           }
 
           // Grade in gamma space: soft S-curve, a touch of saturation, warm highs / cool lows.
-          // Night cools the shadows and warms the practical lights; rain drains the colour.
+          // Night cools the shadows and warms the practical lights; golden hour pushes the same
+          // split further (amber light, blue shade); rain drains the colour.
           vec3 g = pow(max(col, 0.0), vec3(1.0 / 2.2));
           vec3 graded = mix(g, g * g * (3.0 - 2.0 * g), 0.22 + night * 0.08);
           float l = dot(graded, vec3(0.299, 0.587, 0.114));
@@ -184,6 +186,8 @@ export class PostFX {
           graded *= mix(vec3(0.95, 0.98, 1.04), vec3(1.03, 1.0, 0.95), smoothstep(0.25, 0.85, l));
           vec3 nightTint = mix(vec3(0.90, 0.95, 1.10), vec3(1.07, 1.0, 0.90), smoothstep(0.18, 0.75, l));
           graded *= mix(vec3(1.0), nightTint, night * 0.85);
+          vec3 goldTint = mix(vec3(0.93, 0.97, 1.07), vec3(1.08, 1.0, 0.87), smoothstep(0.2, 0.8, l));
+          graded *= mix(vec3(1.0), goldTint, golden * 0.7);
           // Wet streets read blue-grey; lift their shadows slightly so the city stays legible.
           graded = mix(graded, graded * vec3(0.93, 0.98, 1.06) + 0.012, wet * 0.5);
           g = mix(g, graded, grade);
@@ -440,6 +444,7 @@ export class PostFX {
     u.far.value = camera.far;
     u.projInv.value.copy(camera.projectionMatrixInverse);
     u.night.value = night;
+    u.golden.value = GOLDEN.value;
     u.wet.value = wet;
     u.grade.value = LOOK.grade;
     u.aoMix.value = LOOK.ao * AO_STRENGTH;

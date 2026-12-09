@@ -6,7 +6,7 @@ import { gunzipSync } from 'node:zlib';
 import type { CarTelemetry } from '../src/car.ts';
 import { addDays, BoardError, checkHandle, dailyShift, fetchBoard, postScore, seattleDate, type DailyShift } from '../src/daily.ts';
 import { FareGame } from '../src/fares.ts';
-import { DAILY_STARTS, DAILY_THEMES, SCENARIOS } from '../src/lore.ts';
+import { DAILY_STARTS, DAILY_THEMES, SCENARIOS, SLOTS } from '../src/lore.ts';
 import { Router, type Place } from '../src/routing.ts';
 import { decodeBackbone, type DistrictsMeta, type RouteMeta } from '../src/districts.ts';
 import { decodeDistrict } from '../src/tables.ts';
@@ -106,7 +106,7 @@ console.log();
 // Any 14 days cover two halves of the start rota at worst, so at least 7 different starts.
 check(distinct((d) => d.start.label) >= 7, `start places vary: ${distinct((d) => d.start.label)} different over 14 days`);
 check(days.every((d, i) => !i || d.start.label !== days[i - 1].start.label), 'no two days in a row start in the same place');
-check(distinct((d) => d.slot.id) === 4, `slots vary: ${distinct((d) => d.slot.id)}`);
+check(distinct((d) => d.slot.id) === SLOTS.length, `slots vary: ${distinct((d) => d.slot.id)}`);
 check(days.every((d, i) => !i || d.slot.id !== days[i - 1].slot.id), 'no two days in a row in the same slot');
 check(distinct((d) => d.weather.label) >= 3, `weather varies: ${distinct((d) => d.weather.label)}`);
 check(distinct((d) => d.theme.line) >= 5, `themes vary: ${distinct((d) => d.theme.line)}`);

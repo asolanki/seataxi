@@ -11,7 +11,7 @@ import { tierAt, type Filed } from './career';
 import { CAREER_TIERS, UNLOCKS } from './lore';
 
 export interface ShiftStats {
-  slotId: 'mon' | 'sat' | 'fri' | 'sun';
+  slotId: 'mon' | 'sat' | 'fri' | 'sun' | 'thu';
   slotLabel: string;
   rides: number;
   /** Your share of fares. */
@@ -97,7 +97,7 @@ interface Line {
   cents: number;
 }
 
-const SLOT_IDS: SlotId[] = ['mon', 'sat', 'fri', 'sun'];
+const SLOT_IDS: SlotId[] = ['mon', 'sat', 'fri', 'sun', 'thu'];
 const BESTS_KEY = 'seataxi.bests';
 /** Stored records carry this so a record from an older statement shape is ignored, not misread. */
 const BESTS_VERSION = 2;
