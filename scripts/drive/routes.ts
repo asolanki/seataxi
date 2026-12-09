@@ -80,4 +80,22 @@ export const ROUTES: Record<string, RouteSpec> = {
   north_phinney_N: { wps: [[-1553, null, -4400], [-1616, null, -8600]] },
   north_n85th_E: { wps: [[-821, null, -8629], [836, null, -8640]] },
   north_n85th_W: { wps: [[836, null, -8640], [-821, null, -8629]] },
+  // The Ballard group (scripts/area.ts CELL_GROUPS.ballard) across its joins: the Ballard Bridge
+  // over the z -4500 line (15th Ave W under W Dravus St's bridge on the way), Market St and Leary Way
+  // into the north group's column (x -2000) and the core (x -1500), Nickerson St along the canal,
+  // NW 65th and 85th St across x -4000 and -2000, 15th Ave NW across z -6500 and -8500, Seaview Ave
+  // to Golden Gardens across z -6500, and W Dravus St over 15th Ave W both ways.
+  ballard_bridge_N: { wps: [[-3189, null, -3800], [-3185, null, -6100]] },
+  ballard_bridge_S: { wps: [[-3185, null, -6100], [-3189, null, -3800]] },
+  dravus_E: { wps: [[-3550, null, -3966], [-2950, null, -3966]] },
+  dravus_W: { wps: [[-2950, null, -3966], [-3550, null, -3966]] },
+  ballard_market_E: { wps: [[-4392, null, -6211], [-1700, null, -5533]] },
+  ballard_market_W: { wps: [[-1700, null, -5533], [-4392, null, -6211]] },
+  ballard_leary_E: { wps: [[-3197, null, -5657], [-1925, null, -4525]] },
+  ballard_nickerson_E: { wps: [[-3015, null, -4741], [-1500, null, -3910]] },
+  ballard_65th_E: { wps: [[-5229, null, -7008], [-1381, null, -7037]] },
+  ballard_85th_E: { wps: [[-4500, null, -8652], [-821, null, -8629]] },
+  ballard_85th_W: { wps: [[-821, null, -8629], [-4500, null, -8652]] },
+  ballard_15th_N: { wps: [[-3185, null, -5700], [-3200, null, -9000]] },
+  ballard_seaview_N: { wps: [[-5270, null, -6289], [-5119, null, -8655]] },
 };
