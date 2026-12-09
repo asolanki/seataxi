@@ -54,14 +54,15 @@ export interface WeatherState {
 
 /**
  * Weather per shift slot (see `SLOTS` in lore.ts): the Monday commute is a drizzle, Friday night
- * is a steady light rain, Saturday afternoon clears enough for the tourists, Sunday sits under the
- * lid with a few drops. Any rain means a full overcast (`Weather.set`).
+ * is a steady light rain, Saturday afternoon clears for the tourists, Sunday sits under the lid
+ * with a few drops, and Thursday's sunset is clear. Any rain means a full overcast (`Weather.set`).
  */
 export const SHIFT_WEATHER: Record<string, WeatherState> = {
   mon: { rain: 0.3, overcast: 1 },
-  sat: { rain: 0, overcast: 0.35 },
+  sat: { rain: 0, overcast: 0.22 },
   fri: { rain: 0.5, overcast: 1 },
   sun: { rain: 0.12, overcast: 1 },
+  thu: { rain: 0, overcast: 0.1 },
 };
 
 /** What a free drive gets: the clear-ish autumn afternoon the map was built for. */
