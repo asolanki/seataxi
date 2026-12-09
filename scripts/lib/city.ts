@@ -1066,10 +1066,12 @@ const TRIM_TOLERANCE = 0.05;
  * wall stands behind the walk, not on it. A road whose centreline enters the footprint runs
  * through it (a building passage, a tunnel, a building over the street: StreetPoints.under) and
  * keeps it whole, as do bridges, raised parts (min_height) and canopies, which stand over the
- * street. Mutates `outer`; returns how many footprints were trimmed and how many kept whole past
- * TRIM_MAX_SHARE.
+ * street. A building:part is trimmed only with the outline it stands in (or with none): a part cut
+ * back under a whole outline would leave that outline uncovered and drawn over its parts
+ * (planSolids). Mutates `outer`; returns how many footprints were trimmed and how many kept whole
+ * past TRIM_MAX_SHARE.
  */
-export function trimToRoadways(footprints: Footprint[], roads: Road[]): { trimmed: number; kept: number } {
+export function trimToRoadways(outlines: Footprint[], parts: Footprint[], roads: Road[]): { trimmed: number; kept: number } {
   interface Seg { road: Road; ax: number; az: number; bx: number; bz: number; half: number; r: number }
   const SIZE = 32;
   const cell = (v: number) => Math.floor(v / SIZE);
@@ -1091,9 +1093,34 @@ export function trimToRoadways(footprints: Footprint[], roads: Road[]): { trimme
       }
     }
   }
+  // Each part's outline: the smallest whose ring holds the part's centroid, found before any trim.
+  const OUTLINE_CELL = 64;
+  const byCell = new Map<string, Footprint[]>();
+  for (const o of outlines) {
+    const b = ringBounds(o.outer);
+    for (let cz = Math.floor(b.minZ / OUTLINE_CELL); cz <= Math.floor(b.maxZ / OUTLINE_CELL); cz++) {
+      for (let cx = Math.floor(b.minX / OUTLINE_CELL); cx <= Math.floor(b.maxX / OUTLINE_CELL); cx++) {
+        const list = byCell.get(`${cx},${cz}`);
+        if (list) list.push(o);
+        else byCell.set(`${cx},${cz}`, [o]);
+      }
+    }
+  }
+  const outlineOf = new Map<Footprint, Footprint>();
+  for (const p of parts) {
+    const [px, pz] = centroid(p.outer);
+    let best: Footprint | null = null;
+    for (const o of byCell.get(`${Math.floor(px / OUTLINE_CELL)},${Math.floor(pz / OUTLINE_CELL)}`) ?? []) {
+      if (pointInRing(px, pz, o.outer) && (!best || Math.abs(signedArea(o.outer)) < Math.abs(signedArea(best.outer)))) best = o;
+    }
+    if (best) outlineOf.set(p, best);
+  }
+  const cut = new Set<Footprint>();
   let trimmed = 0;
   let kept = 0;
-  for (const f of footprints) {
+  for (const f of [...outlines, ...parts]) {
+    const host = outlineOf.get(f);
+    if (host && !cut.has(host)) continue;
     const t = f.tags;
     if (t.building === 'roof' || t.building === 'carport' || (parseFloat(t.min_height ?? '') || 0) > 0 || (parseFloat(t['building:min_level'] ?? '') || 0) > 0) continue;
     const ring = f.outer;
@@ -1152,6 +1179,7 @@ export function trimToRoadways(footprints: Footprint[], roads: Road[]): { trimme
       isSimple(out) && f.holes.every((h) => h.every(([x, z]) => pointInRing(x, z, out)));
     if (!valid) { kept++; continue; }
     f.outer = out;
+    cut.add(f);
     trimmed++;
   }
   return { trimmed, kept };

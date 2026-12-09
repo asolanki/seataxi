@@ -1124,7 +1124,7 @@ async function main() {
     }
   }
   // Walls out of the drivable roadways beside them (city.ts trimToRoadways), parts with their outlines.
-  const trim = trimToRoadways([...outlines, ...parts], roads);
+  const trim = trimToRoadways(outlines, parts, roads);
   console.log(`roadway trim: ${trim.trimmed} footprints cut back to their roadway's edge, ${trim.kept} kept whole (more than the trim's share in the road)`);
   // Facade zones (scripts/lib/facades.ts): outlines cut into their buildings along parcel lines, and
   // each building's facade record (scripts/data/facades/).
