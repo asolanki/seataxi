@@ -1119,13 +1119,16 @@ export function solvedStreets(terrain: Float32Array, roads: Road[], cells: reado
     sum.fill(0);
     total.fill(0);
     for (const pass of [0, 1] as const) {
-      // A roadway ends at its road's end. Past it, within the road's width, a cell is the road's
-      // only where no roadway holds it or the one that does lies at its level: W Dravus St's ground
-      // run east of its bridge over 15th Ave W reached 4 m past its end into 15th Ave W's lanes,
-      // 6.8 m below it, and stood a ramp up to the deck's underside across the curb lane.
+      // A roadway at grade ends at its road's end. Past it (beyond the line square across its first
+      // or last segment), within the road's width, a cell is the road's unless another roadway at
+      // grade holds it more than BLEND_LEVEL below: W Dravus St's ground run east of its bridge over
+      // 15th Ave W reached 4 m past its end into 15th Ave W's lanes, 6.8 m below, and stood a ramp
+      // up to the deck's underside across the curb lane. A lower road's end keeps its cells under a
+      // higher roadway (Dexter Way N ending below Aurora Ave N), and a tunnel's or a stub's roadway
+      // (ranked past 1) still yields to it, as before.
       if (pass === 1) {
         for (const k of cells) {
-          if (capD[k] < nearD[k] && (nearD[k] >= 100 || Math.abs(capH[k] - nearH[k]) <= BLEND_LEVEL)) {
+          if (capD[k] < nearD[k] && (nearD[k] > 1 || capH[k] - nearH[k] <= BLEND_LEVEL)) {
             nearD[k] = capD[k];
             nearH[k] = capH[k];
           }
@@ -1134,6 +1137,9 @@ export function solvedStreets(terrain: Float32Array, roads: Road[], cells: reado
       for (const road of ground) {
         const level = levelOf(road);
         const last = road.pts.length - 1;
+        const [[fx, fz], [gx, gz]] = road.pts;
+        const [px, pz] = road.pts[last - 1];
+        const [ex, ez] = road.pts[last];
         const stub = stubs.has(road);
         const half = road.width / 2;
         const pad = stub ? 0 : flatPad(road);
@@ -1160,7 +1166,10 @@ export function solvedStreets(terrain: Float32Array, roads: Road[], cells: reado
             // the I-5 express lanes' west link and 5.5 m over it: its stub laid the link's pad at
             // its own level, and the cell's slope stood in the link's lanes.
             const rank = d <= half ? (stub ? STUB_RANK : -10 * level) + d / half : d <= half + pad ? STUB_RANK - 1 + (d - half) / pad : 100 + d - half;
-            if (rank < 100 && ((i === 1 && t === 0) || (i === last && t === 1))) {
+            const x = X0 + (k % COLS) * CELL;
+            const z = Z0 + Math.floor(k / COLS) * CELL;
+            const past = level === 0 && !stub && d <= half && ((x - ex) * (ex - px) + (z - ez) * (ez - pz) > 0 || (x - fx) * (gx - fx) + (z - fz) * (gz - fz) < 0);
+            if (past) {
               if (rank < capD[k]) {
                 capD[k] = rank;
                 capH[k] = h;
