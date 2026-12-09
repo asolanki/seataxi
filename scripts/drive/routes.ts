@@ -98,16 +98,18 @@ export const ROUTES: Record<string, RouteSpec> = {
   ballard_85th_W: { wps: [[-821, null, -8629], [-4500, null, -8652]] },
   ballard_15th_N: { wps: [[-3185, null, -5700], [-3200, null, -9000]] },
   ballard_seaview_N: { wps: [[-5270, null, -6289], [-5119, null, -8655]] },
-  // The West Seattle group (scripts/area.ts CELL_GROUPS.westSeattle) across its joins: the West
-  // Seattle Bridge from I-5 in the core (z 3814) over the x 0 and -2000 lines, the low Spokane St
-  // bridge, Delridge Way across z 5500, Admiral Way and Alki Ave across x -4000, California Ave
-  // SW to the Junction along x -4000, SW Alaska St across x -4000 and -2000.
-  ws_bridge_W: { wps: [[960, null, 3300], [450, null, 4587], [-2800, null, 4670]] },
-  ws_bridge_E: { wps: [[-2800, null, 4670], [450, null, 4587], [960, null, 3300]] },
-  ws_spokane_W: { wps: [[-940, null, 4605], [-2700, null, 4609]] },
-  ws_delridge_S: { wps: [[-1650, null, 4700], [-2150, null, 7000]] },
-  ws_admiral_W: { wps: [[-2800, null, 4590], [-5200, null, 3930]] },
-  ws_alki_W: { wps: [[-3800, null, 2100], [-6200, null, 4050]] },
-  ws_california_S: { wps: [[-4000, null, 3650], [-4000, null, 5745]] },
-  ws_alaska_E: { wps: [[-4700, null, 5745], [-1400, null, 5740]] },
+  // The West Seattle group (scripts/area.ts CELL_GROUPS.westSeattle) across its joins, each route
+  // starting and ending on the street it names: the high bridge from I-5 southbound in the core
+  // (over the core's z 3500 line) to Fauntleroy Way SW and back to I-5 northbound, the low Spokane
+  // St bridge west from the East Duwamish Waterway bridge, Harbor Ave SW round Duwamish Head onto
+  // Alki Ave SW (across z 3500), Delridge Way SW south across z 5500, Admiral Way across x -4000,
+  // California Ave SW through the Junction across z 3500 and 5500, SW Alaska St across x -4000 and -2000.
+  ws_bridge_W: { wps: [[1018, null, 3214], [450, null, 4575], [-3022, null, 5164]] },
+  ws_bridge_E: { wps: [[-3083, null, 5244], [450, null, 4587], [1046, null, 3260]] },
+  ws_spokane_W: { wps: [[-870, null, 4594], [-2400, null, 4575]] },
+  ws_harbor_alki: { wps: [[-2779, null, 4430], [-3739, null, 2108], [-5600, null, 3651]] },
+  ws_delridge_S: { wps: [[-2030, null, 4622], [-2193, null, 7000]] },
+  ws_admiral_W: { wps: [[-2850, null, 4545], [-5200, null, 3930]] },
+  ws_california_S: { wps: [[-3963, null, 3700], [-3990, null, 6500]] },
+  ws_alaska_E: { wps: [[-4600, null, 5741], [-2190, null, 5750]] },
 };
