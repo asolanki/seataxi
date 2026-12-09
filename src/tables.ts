@@ -16,6 +16,8 @@ import type { RouteOverlay } from './routing';
 
 /** Road points and widths are tenths of a metre (scripts/lib/streets.ts exportStreets). */
 export const ROAD_SCALE = 10;
+/** Road height profiles are centimetres, along and up (scripts/lib/streets.ts heightProfile). */
+export const PROFILE_SCALE = 100;
 
 /** Cell sizes (m) of the grids: StreetLookup, Traffic spawns, StreetLife spawns. */
 export const LOOKUP_CELL = 24;
@@ -34,7 +36,7 @@ export const nodeLocal = (node: number) => node & 0xffff;
 
 /** A district blob's sections, in the order the build writes them (scripts/lib/tables.ts). */
 export const DISTRICT_SECTIONS = [
-  'road.id', 'road.start', 'road.pts', 'road.width', 'road.rank', 'road.bridge', 'road.oneway', 'road.kind', 'road.name',
+  'road.id', 'road.start', 'road.pts', 'road.width', 'road.rank', 'road.bridge', 'road.oneway', 'road.kind', 'road.name', 'road.profile.start', 'road.profile',
   'names.bytes', 'names.start',
   'lookup.box', 'lookup.count', 'lookup.items',
   'traffic.limit', 'traffic.freeway', 'traffic.endNode', 'traffic.closedEnd', 'traffic.escape',
@@ -152,15 +154,23 @@ export interface DistrictTables {
   kind: Uint8Array;
   /** Index into this district's names, -1 when unnamed. */
   name: Int16Array;
+  /**
+   * Where a road's surface leaves the terrain grid (a deck, a bore, a stretch lifted over a lower
+   * road): road r's height profile is profile[profileStart[r] * 2 ..] up to profileStart[r + 1],
+   * (m along its points, height) pairs; none where the grid holds it (see `roadProfile`).
+   */
+  profileStart: Uint32Array;
+  profile: Float64Array;
   names: NameTable;
   /** StreetLookup's segments (their first point) by LOOKUP_CELL cell, padded by half the roadway plus 4 m. */
   lookup: CellGrid;
   traffic: TrafficTables;
   life: LifeTables;
   route: RouteOverlay;
-  /** Per road, its points (see `roadPoints`) and its distances along (see `roadCum`) as views, made when first asked for. */
+  /** Per road, its points (see `roadPoints`), its distances along (see `roadCum`) and its profile (see `roadProfile`) as views, made when first asked for. */
   views: Float64Array[];
   cums: Float32Array[];
+  profiles: (Float64Array | null)[];
   /** Raw and decoded bytes held, for the memory stats. */
   bytes: number;
 }
@@ -198,6 +208,14 @@ export function roadCum(t: DistrictTables, r: number): Float32Array {
   for (let i = 1, a = first * 2; i < cum.length; i++, a += 2) cum[i] = cum[i - 1] + Math.hypot(p[a + 2] - p[a], p[a + 3] - p[a + 1]);
   t.bytes += cum.byteLength;
   return (t.cums[r] = cum);
+}
+
+/** Road r's height profile, (m along, height) pairs as one view, or null where it rides the terrain grid. */
+export function roadProfile(t: DistrictTables, r: number): Float64Array | null {
+  const view = t.profiles[r];
+  if (view !== undefined) return view;
+  const a = t.profileStart[r], b = t.profileStart[r + 1];
+  return (t.profiles[r] = b > a ? t.profile.subarray(a * 2, b * 2) : null);
 }
 
 /**
@@ -287,7 +305,8 @@ export function decodeDistrict(buffer: ArrayBuffer, index: number): DistrictTabl
     next: read('route.next'),
   };
   const width = exact(read<Uint16Array>('road.width'), ROAD_SCALE);
-  decoded += pts.byteLength + point.byteLength + width.byteLength + phase.byteLength + ref.byteLength + route.pos.byteLength;
+  const profile = exact(read<Int32Array>('road.profile'), PROFILE_SCALE, 2);
+  decoded += pts.byteLength + point.byteLength + width.byteLength + profile.byteLength + phase.byteLength + ref.byteLength + route.pos.byteLength;
   const lookup = grid('lookup');
   const trafficGrid = grid('traffic.grid');
   const lifeGrid = grid('life.grid');
@@ -303,6 +322,8 @@ export function decodeDistrict(buffer: ArrayBuffer, index: number): DistrictTabl
     oneway: read('road.oneway'),
     kind: read('road.kind'),
     name: read('road.name'),
+    profileStart: read('road.profile.start'),
+    profile,
     names: new NameTable(read('names.bytes'), read('names.start')),
     lookup,
     traffic: {
@@ -336,6 +357,7 @@ export function decodeDistrict(buffer: ArrayBuffer, index: number): DistrictTabl
     route,
     views: new Array<Float64Array>(roadId.length),
     cums: new Array<Float32Array>(roadId.length),
+    profiles: new Array<Float64Array | null>(roadId.length),
     bytes: buffer.byteLength + decoded,
   };
 }

@@ -9,7 +9,7 @@
  */
 import { decodeDeltas, decodeFloatPlanes, decodeInt32, viewOf, type BufferView } from './binview';
 import type { Clique, RouteBackbone, Router } from './routing';
-import { decodeDistrict, positions, roadPoints, type DistrictTables } from './tables';
+import { decodeDistrict, positions, roadPoints, roadProfile, type DistrictTables } from './tables';
 
 export interface DistrictMeta {
   id: string;
@@ -261,6 +261,12 @@ export class Districts {
   bridge(id: number): number {
     const ref = this.roadRef[id];
     return this.tables[ref >>> 16]!.bridge[ref & 0xffff];
+  }
+
+  /** Its height profile where its surface leaves the terrain grid ((m along, height) pairs), else null. */
+  profile(id: number): Float64Array | null {
+    const ref = this.roadRef[id];
+    return roadProfile(this.tables[ref >>> 16]!, ref & 0xffff);
   }
 
   /** The OSM highway class. */

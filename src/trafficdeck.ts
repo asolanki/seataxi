@@ -1,7 +1,8 @@
 /**
- * The heights Traffic drives a road at where its surface is not the terrain grid: a freeway deck,
- * or a city street OSM marks as a bridge. Pure, so traffic:check (scripts/check/traffic.ts) runs
- * the same rules over the shipped map that src/traffic.ts runs over the loaded colliders.
+ * The heights Traffic drives a road at where its surface is not the terrain grid: a freeway deck
+ * probed off the colliders, or a city road's height profile as the build shipped it. Pure, so
+ * traffic:check (scripts/check/traffic.ts) runs the same rules over the shipped map that
+ * src/traffic.ts runs over the loaded colliders.
  */
 
 /** Deck probes start this high and reach this far down (m). */
@@ -9,8 +10,6 @@ export const DECK_SKY_Y = 400;
 export const DECK_SKY_DIST = 800;
 /** A stacked deck reads as one step; anything taller per vertex is another road or a lid. */
 const DECK_STEP = 2.5;
-/** A city bridge whose deck never stands this far above the ground is a street: keep it grounded. */
-const DECK_LIFT = 2;
 /** A climb or fall between two vertices taller than DECK_STEP is probed this often (m) along the segment. */
 const DECK_SPAN = 8;
 
@@ -76,69 +75,32 @@ export function deckProfile(
 }
 
 /**
- * Whether a city bridge's profile `ys` (over points `pts`, x and z per point) stands on a deck:
- * somewhere, at a point or between two, at least DECK_LIFT over the ground under it. A probe taken
- * before the deck under it streamed in reads the ground, and the road stays on the terrain grid.
- * A short span's lift can show only at an end: Terry Ave's last 15 m into Pike St is a deck
- * whose Pike end stands 7 m over the I-5 cut while its middle is barely off the hillside.
+ * A city car rides the terrain grid where its road's shipped profile (src/tables.ts roadProfile)
+ * is within PROFILE_HOLD m of it, so its lanes keep the street's own fall across; PROFILE_TAKE m
+ * apart or more it rides the profile (a deck, a bore, a stretch lifted over a lower road beside
+ * it, whose grid cells are the ground or that road); between, a blend, so a car leaving a deck's
+ * end onto the street does not jump. A car on the wrong one is off the road by at most HOLD.
  */
-export function onDeck(ys: Float32Array, pts: ArrayLike<number>, ground: (x: number, z: number) => number): boolean {
-  let lift = -Infinity;
-  for (let i = 0; i < ys.length; i++) {
-    lift = Math.max(lift, ys[i] - ground(pts[i * 2], pts[i * 2 + 1]));
-    if (i + 1 < ys.length) {
-      lift = Math.max(lift, (ys[i] + ys[i + 1]) * 0.5 - ground((pts[i * 2] + pts[i * 2 + 2]) * 0.5, (pts[i * 2 + 1] + pts[i * 2 + 3]) * 0.5));
-    }
-  }
-  return lift >= DECK_LIFT;
+const PROFILE_HOLD = 0.4;
+const PROFILE_TAKE = 0.8;
+
+/** How much of a car's height comes from its road's profile (0 the terrain grid, 1 the profile), the two `off` m apart. */
+export function profileShare(off: number): number {
+  return Math.min(1, Math.max(0, (Math.abs(off) - PROFILE_HOLD) / (PROFILE_TAKE - PROFILE_HOLD)));
 }
 
-/** A deck profile by distance along the road: `u` (m from its first point, ascending) and the height there. */
-export interface DeckLine {
-  u: Float32Array;
-  y: Float32Array;
-}
-
-/**
- * A city bridge's profile `ys` with its long segments probed every DECK_SPAN between their points:
- * a straight span ships as two points, and Pike St's deck over I-5 crests 2 m above the line
- * between its ends. A probe further than DECK_STEP off that line (something over the deck, a gap
- * in it) keeps the line.
- */
-export function refineDeck(ys: Float32Array, pts: ArrayLike<number>, probe: (x: number, z: number) => number): DeckLine {
-  const u: number[] = [0];
-  const y: number[] = [ys[0]];
-  let s = 0;
-  for (let i = 1; i < ys.length; i++) {
-    const ax = pts[i * 2 - 2], az = pts[i * 2 - 1], bx = pts[i * 2], bz = pts[i * 2 + 1];
-    const len = Math.hypot(bx - ax, bz - az);
-    const m = Math.max(1, Math.ceil(len / DECK_SPAN));
-    for (let k = 1; k < m; k++) {
-      const f = k / m;
-      const line = ys[i - 1] + (ys[i] - ys[i - 1]) * f;
-      const h = probe(ax + (bx - ax) * f, az + (bz - az) * f);
-      u.push(s + len * f);
-      y.push(Math.abs(h - line) <= DECK_STEP ? h : line);
-    }
-    s += len;
-    u.push(s);
-    y.push(ys[i]);
-  }
-  return { u: Float32Array.from(u), y: Float32Array.from(y) };
-}
-
-/** The deck line's height `u` m along the road, held at its ends. */
-export function deckAt(line: DeckLine, u: number): number {
-  const { u: us, y } = line;
-  if (u <= us[0]) return y[0];
-  const last = us.length - 1;
-  if (u >= us[last]) return y[last];
+/** A profile's height `u` m along its road, held at its ends: `profile` is (m along, ascending, height) pairs. */
+export function profileAt(profile: ArrayLike<number>, u: number): number {
+  const last = profile.length / 2 - 1;
+  if (u <= profile[0]) return profile[1];
+  if (u >= profile[last * 2]) return profile[last * 2 + 1];
   let lo = 0;
   let hi = last;
   while (hi - lo > 1) {
     const mid = (lo + hi) >> 1;
-    if (us[mid] <= u) lo = mid;
+    if (profile[mid * 2] <= u) lo = mid;
     else hi = mid;
   }
-  return y[lo] + ((y[hi] - y[lo]) * (u - us[lo])) / (us[hi] - us[lo] || 1);
+  const u0 = profile[lo * 2], u1 = profile[hi * 2];
+  return profile[lo * 2 + 1] + ((profile[hi * 2 + 1] - profile[lo * 2 + 1]) * (u - u0)) / (u1 - u0 || 1);
 }

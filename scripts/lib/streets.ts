@@ -6655,18 +6655,82 @@ function simplify(pts: [number, number][], tol: number): number[] {
   return pts.flatMap((_, i) => (keep[i] ? [i] : []));
 }
 
+/** A road ships its height profile (StreetNetwork `y`) where its solved surface stands this far (m) off the terrain grid at a station, on its centre line or its lanes… */
+const PROFILE_OFF = 0.25;
+/** …kept within this (m) of the solved heights. */
+const PROFILE_TOL = 0.05;
+
+/**
+ * A road's surface by distance along its shipped line `p` (flat x, z), as flat (m along, height)
+ * pairs in centimetres, or undefined where the terrain grid (`ground`) already holds it: at every
+ * station the solved height is within PROFILE_OFF of the grid under its centre line and a quarter
+ * of its roadway either side, where Traffic lays its lanes. A deck, a bore, a covered freeway and a
+ * stretch the solve lifts over a lower road beside it (heights-roads.ts liftOverLower) are not the
+ * grid, whose cells there are the ground or the lower road. `keep` are the stations `p` kept.
+ */
+function heightProfile(r: Road, keep: number[], p: number[], ground: (x: number, z: number) => number): number[] | undefined {
+  const { pts, heights: h } = r;
+  const n = pts.length;
+  if (n < 2 || h.length !== n || !h.every(Number.isFinite)) return undefined;
+  const lane = r.width / 4;
+  let off = false;
+  for (let i = 0; i < n && !off; i++) {
+    const [ax, az] = pts[Math.max(0, i - 1)];
+    const [bx, bz] = pts[Math.min(n - 1, i + 1)];
+    const len = Math.hypot(bx - ax, bz - az) || 1;
+    const nx = -(bz - az) / len, nz = (bx - ax) / len;
+    for (const o of [0, lane, -lane]) off ||= Math.abs(h[i] - ground(pts[i][0] + nx * o, pts[i][1] + nz * o)) > PROFILE_OFF;
+  }
+  if (!off) return undefined;
+  // Each station's distance along the shipped line: its share of the way between the kept stations either side.
+  const s = new Float64Array(n);
+  for (let i = 1; i < n; i++) s[i] = s[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+  const u = new Float64Array(n);
+  let along = 0;
+  for (let j = 1; j < keep.length; j++) {
+    const a = keep[j - 1], b = keep[j];
+    const len = Math.hypot(p[j * 2] - p[j * 2 - 2], p[j * 2 + 1] - p[j * 2 - 1]);
+    for (let i = a; i <= b; i++) u[i] = along + (len * (s[i] - s[a])) / (s[b] - s[a] || 1);
+    along += len;
+  }
+  // The stations the heights need, within PROFILE_TOL of the line between their kept neighbours.
+  const need = new Uint8Array(n);
+  need[0] = need[n - 1] = 1;
+  const stack: [number, number][] = [[0, n - 1]];
+  while (stack.length) {
+    const [a, b] = stack.pop()!;
+    let worst = PROFILE_TOL;
+    let at = -1;
+    for (let i = a + 1; i < b; i++) {
+      const d = Math.abs(h[i] - h[a] - ((h[b] - h[a]) * (u[i] - u[a])) / (u[b] - u[a] || 1));
+      if (d > worst) {
+        worst = d;
+        at = i;
+      }
+    }
+    if (at < 0) continue;
+    need[at] = 1;
+    stack.push([a, at], [at, b]);
+  }
+  const out: number[] = [];
+  for (let i = 0; i < n; i++) if (need[i]) out.push(Math.round(u[i] * 100) / 100, Math.round(h[i] * 100) / 100);
+  return out;
+}
+
 export interface StreetNetwork {
   names: string[];
   /**
    * n: name index (-1 unnamed), k: rank, w: roadway width, b: bridge, o: one-way, h: highway class, p: flat x,z list (0.1 m),
    * c: closed sidewalks per segment of p (Road.walkClosed; bit 1 its +n side, (-dz, dx) from p's direction, bit 2 its -n side),
-   * absent when none; pp: 1 on a pedestrian-priority alley (exportStreets' `priority`), absent otherwise. Both ride
-   * through join.ts cutStreets and a joined map's pieces.
+   * absent when none; pp: 1 on a pedestrian-priority alley (exportStreets' `priority`), absent otherwise; y: the road's
+   * surface where it is not the terrain grid (heightProfile: flat m along p, height pairs, 0.01 m), absent otherwise.
+   * All ride through join.ts cutStreets and a joined map's pieces.
    */
-  roads: { n: number; k: number; w: number; b: number; o: number; h: string; p: number[]; c?: number[]; pp?: 1 }[];
+  roads: { n: number; k: number; w: number; b: number; o: number; h: string; p: number[]; c?: number[]; pp?: 1; y?: number[] }[];
 }
 
-export function exportStreets(roads: Road[], priority?: (road: Road) => boolean): StreetNetwork {
+/** The streets as the page's tables take them; with `ground` (the terrain grid as shipped), each road's height profile where it leaves the grid. */
+export function exportStreets(roads: Road[], priority?: (road: Road) => boolean, ground?: (x: number, z: number) => number): StreetNetwork {
   const names: string[] = [];
   const index = new Map<string, number>();
   const out: StreetNetwork['roads'] = [];
@@ -6689,9 +6753,10 @@ export function exportStreets(roads: Road[], priority?: (road: Road) => boolean)
       for (let i = keep[j]; i < b; i++) bits |= wc[i] & wc[i + 1];
       return bits;
     });
+    const y = ground && heightProfile(r, keep, p, ground);
     out.push({
       n, k: r.rank, w: Math.round(r.width * 10) / 10, b: r.bridge ? 1 : 0, o: r.oneway ? 1 : 0, h: r.way.tags.highway, p,
-      ...(c?.some((v) => v) ? { c } : {}), ...(priority?.(r) ? { pp: 1 as const } : {}),
+      ...(c?.some((v) => v) ? { c } : {}), ...(priority?.(r) ? { pp: 1 as const } : {}), ...(y ? { y } : {}),
     });
   }
   return { names, roads: out };

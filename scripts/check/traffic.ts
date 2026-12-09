@@ -1,10 +1,11 @@
-// Traffic-height audit: every lane Traffic drives (src/traffic.ts), at the height Traffic puts its
-// cars, against the road surface the taxi drives there (scripts/check/tracks.ts). A ground street
-// rides the terrain grid; a freeway or a street OSM marks as a bridge rides the deck profile its
-// sky probes give (src/trafficdeck.ts), here probed against the collision world the game builds.
-// Finds cars driven under the road (Terry Ave into Pike St dropped them 7 m into the I-5 cut under
-// the junction's deck) or floating over it. Needs a built map (as roads:check). Seconds near a
-// spot, about 20 s on the whole map.
+// Traffic-height audit: every lane Traffic drives (src/traffic.ts; a road with a speed limit), at
+// the height Traffic puts its cars, against the road surface the taxi drives there
+// (scripts/check/tracks.ts). A city road rides the terrain grid, or its shipped height profile where
+// the two part (src/trafficdeck.ts profileShare: a deck, a bore, a stretch lifted over a lower road);
+// a freeway rides the deck profile its sky probes give (src/trafficdeck.ts deckProfile), here probed
+// against the collision world the game builds. Finds cars driven under the road (Terry Ave into
+// Pike St dropped them 7 m into the I-5 cut under the junction's deck) or floating over it. Needs a
+// built map (as roads:check). Seconds near a spot, about 20 s on the whole map.
 //
 //   pnpm traffic:check [--map public/map] [--near x,z,r] [--top 25] [--json out.json]
 //                      [--baseline scripts/check/traffic.baseline.json] [--write-baseline | --ratchet]
@@ -14,9 +15,9 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import { writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import { DECK_SKY_DIST, DECK_SKY_Y, deckAt, deckProfile, onDeck, refineDeck, type DeckLine } from '../../src/trafficdeck.ts';
+import { DECK_SKY_DIST, DECK_SKY_Y, deckProfile, profileAt, profileShare } from '../../src/trafficdeck.ts';
 import { countFindings, gate, printCounts, type Severity } from './baseline.ts';
-import { collisionWorld, drivableRoads, openMap, streetNetwork, terrainGrid, type MapRoad as Road } from './loadmap.ts';
+import { collisionWorld, drivableRoads, openMap, terrainGrid, type MapRoad as Road } from './loadmap.ts';
 import { continuations, lanesOf, pathOf, Prober, resample, STEP } from './tracks.ts';
 import { severityOf } from './worldgeo.ts';
 
@@ -37,7 +38,7 @@ interface Finding {
   road: string;
   road_index: number;
   lane: string;
-  /** Where Traffic's height comes from: the terrain grid or the road's deck profile. */
+  /** Where Traffic's height comes from: the terrain grid, the road's shipped profile or a freeway's deck profile. */
   source: string;
   x: number;
   y: number;
@@ -62,7 +63,7 @@ const started = performance.now();
 const map = openMap(args.map);
 const { world } = await collisionWorld(map);
 const terrain = terrainGrid(map);
-const bridge = streetNetwork(map).streets.map((s) => s.bridge);
+const { streets, traffic } = map.tables();
 const roads = drivableRoads(map, true);
 const ends = continuations(roads);
 const prober = new Prober(world);
@@ -78,11 +79,11 @@ function probe(x: number, z: number) {
   return hit ? DECK_SKY_Y - hit.timeOfImpact : NaN;
 }
 /**
- * Traffic's deck line for a road (src/traffic.ts deckOf, cityDeckOf): a freeway's vertex profile,
- * a city bridge's probed between its vertices too, or null where the road rides the terrain grid.
+ * Traffic's deck line for a freeway (src/traffic.ts deckOf): its vertex profile, as (m along,
+ * height) pairs; null on a city road.
  */
-function deckLineOf(road: Road): DeckLine | null {
-  if (!road.freeway && !bridge[road.index]) return null;
+function freewayLineOf(road: Road): Float64Array | null {
+  if (!road.freeway) return null;
   const n = road.pts.length / 2;
   const ys = new Float32Array(n);
   for (let i = 0; i < n; i++) {
@@ -92,16 +93,19 @@ function deckLineOf(road: Road): DeckLine | null {
   for (let i = 0; i < n; i++) if (!Number.isFinite(ys[i])) ys[i] = i > 0 ? ys[i - 1] : 0;
   // No neighbour's profile is cached here: the ends are as a car finds them first.
   const pick = deckProfile(ys, road.pts, probe, NaN, NaN);
-  if (!road.freeway) return onDeck(pick, road.pts, (x, z) => terrain.at(x, z)) ? refineDeck(pick, road.pts, probe) : null;
-  const u = new Float32Array(n);
-  for (let i = 1; i < n; i++) u[i] = u[i - 1] + Math.hypot(road.pts[i * 2] - road.pts[i * 2 - 2], road.pts[i * 2 + 1] - road.pts[i * 2 - 1]);
-  return { u, y: pick };
+  const line = new Float64Array(n * 2);
+  for (let i = 0; i < n; i++) {
+    line[i * 2] = i > 0 ? line[i * 2 - 2] + Math.hypot(road.pts[i * 2] - road.pts[i * 2 - 2], road.pts[i * 2 + 1] - road.pts[i * 2 - 1]) : 0;
+    line[i * 2 + 1] = pick[i];
+  }
+  return line;
 }
 
 const raw: Finding[] = [];
 let checked = 0;
 let laneKm = 0;
 for (const road of roads) {
+  if (traffic.limit[road.index] === 0) continue;
   if (near) {
     let close = false;
     for (let i = 0; i < road.pts.length && !close; i += 2) close = Math.hypot(road.pts[i] - near[0], road.pts[i + 1] - near[1]) <= near[2] + 100;
@@ -113,7 +117,9 @@ for (const road of roads) {
   const sm = resample(path);
   const k0 = Math.round(path.s0 / STEP);
   const k1 = Math.min(Math.round(path.s1 / STEP), sm.count - 1);
-  const line = deckLineOf(road);
+  const line = freewayLineOf(road);
+  const a = streets.profileStart[road.index], b = streets.profileStart[road.index + 1];
+  const profile = b > a ? streets.profile.subarray(a * 2, b * 2) : null;
   // The lanes cars drive; a road too narrow for two is driven on its centre line.
   const all = lanesOf(road);
   const lanes = all.some((l) => l.lat !== 0) ? all.filter((l) => l.lat !== 0) : all.filter((l) => l.dir === 1);
@@ -133,7 +139,11 @@ for (const road of roads) {
         flush();
         continue;
       }
-      const ty = line ? deckAt(line, k * STEP - path.s0) : terrain.at(x, z);
+      const u = k * STEP - path.s0;
+      const ground = terrain.at(x, z);
+      const own = profile ? profileAt(profile, u) : ground;
+      const share = profileShare(own - ground);
+      const ty = line ? profileAt(line, u) : ground + (own - ground) * share;
       const dy = ty - y;
       const sev = severityOf(Math.abs(dy), LIMITS);
       if (!sev) {
@@ -143,7 +153,7 @@ for (const road of roads) {
       if (!worst || Math.abs(dy) > Math.abs(worst.value)) {
         worst = {
           kind: dy < 0 ? 'traffic-under' : 'traffic-over', severity: sev, value: Math.round(dy * 100) / 100,
-          road: label, road_index: road.index, lane: lane.label, source: line ? 'deck profile' : 'terrain grid',
+          road: label, road_index: road.index, lane: lane.label, source: line ? 'deck profile' : share > 0 ? 'road profile' : 'terrain grid',
           x: Math.round(x * 10) / 10, y: Math.round(y * 100) / 100, z: Math.round(z * 10) / 10,
         };
       }

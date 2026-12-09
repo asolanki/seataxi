@@ -1563,8 +1563,9 @@ async function main() {
   // ---------- districts: the street network and the route graph, cut into 2 km cells ----------
   // A lattice square's build exports only the stretches of streets in its square (ownedRuns; the
   // core exports every street whole); the joined map's build joins the pieces' streets and graphs.
-  // Each street carries its pedestrian-priority flag (`pp`) through the cuts and the join.
-  const ownStreets = exportStreets(ownedRuns(roads), (r) => pedestrianPriority(r.way.tags));
+  // Each street carries its pedestrian-priority flag (`pp`) and, where it leaves the terrain grid, its
+  // height profile (`y`, which Traffic drives) through the cuts and the join.
+  const ownStreets = exportStreets(ownedRuns(roads), (r) => pedestrianPriority(r.way.tags), (x, z) => sampleGrid(terrain, x, z));
   const coreStreets = region ? mergeStreets(ownStreets, region.streets) : ownStreets;
   // A joined map's streets, signal poles and route graph: each piece's own, the core's outside the
   // squares (a street by its first point), the graphs joined across the piece lines (join.ts).

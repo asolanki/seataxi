@@ -45,8 +45,13 @@ export interface CheckTables {
     width: Float64Array;
     oneway: Uint8Array;
     bridge: Uint8Array;
+    /** Road r's height profile, where its surface leaves the terrain grid: (m along, height) pairs profile[profileStart[r] * 2 ..] up to profileStart[r + 1]. */
+    profileStart: Uint32Array;
+    profile: Float64Array;
   };
   traffic: {
+    /** Per road: speed limit (m/s), 0 where no car drives. */
+    limit: Float32Array;
     freeway: Uint8Array;
     /** Per road end (road * 2 + end): its junction, numbered across the map, or -1. */
     endNode: Int32Array;
@@ -141,6 +146,13 @@ function joinTables(map: ShippedMap): CheckTables {
     start[id + 1] = start[id] + d.start[local[id] + 1] - d.start[local[id]];
   }
   const pts = new Float64Array(start[count] * 2);
+  const profileStart = new Uint32Array(count + 1);
+  for (let id = 0; id < count; id++) {
+    const d = list[home[id]];
+    profileStart[id + 1] = profileStart[id] + d.profileStart[local[id] + 1] - d.profileStart[local[id]];
+  }
+  const profile = new Float64Array(profileStart[count] * 2);
+  const limit = new Float32Array(count);
   const walkClosed = new Uint8Array(start[count]);
   const name: string[] = [];
   const kind: string[] = [];
@@ -157,6 +169,8 @@ function joinTables(map: ShippedMap): CheckTables {
     const a = d.start[r], b = d.start[r + 1];
     pts.set(d.pts.subarray(a * 2, b * 2), start[id] * 2);
     walkClosed.set(d.life.walkClosed.subarray(a, b), start[id]);
+    profile.set(d.profile.subarray(d.profileStart[r] * 2, d.profileStart[r + 1] * 2), profileStart[id] * 2);
+    limit[id] = d.traffic.limit[r];
     name.push(d.name[r] >= 0 ? d.names.get(d.name[r]) : '');
     kind.push(meta.kinds[d.kind[r]]);
     rank[id] = d.rank[r]; oneway[id] = d.oneway[r]; bridge[id] = d.bridge[r]; width[id] = d.width[r];
@@ -207,8 +221,8 @@ function joinTables(map: ShippedMap): CheckTables {
   const next = Uint32Array.from(hops, ([, b]) => b);
   return {
     graph: { count: nodes, pos, speed, first: firstHop, next },
-    streets: { count, start, pts, name, kind, rank, width, oneway, bridge },
-    traffic: { freeway, endNode, signal: Uint8Array.from(signals) },
+    streets: { count, start, pts, name, kind, rank, width, oneway, bridge, profileStart, profile },
+    traffic: { limit, freeway, endNode, signal: Uint8Array.from(signals) },
     life: { mask, sidewalk, walkClosed },
   };
 }

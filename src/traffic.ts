@@ -4,7 +4,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { Districts } from './districts';
 import type { HeightSampler } from './streamtiles';
 import { LIGHT_CYCLE, roadCum, TRAFFIC_CELL, type DistrictTables } from './tables';
-import { DECK_SKY_DIST, DECK_SKY_Y, deckAt, deckProfile, onDeck, refineDeck, type DeckLine } from './trafficdeck';
+import { DECK_SKY_DIST, DECK_SKY_Y, deckProfile, profileAt, profileShare } from './trafficdeck';
 
 /**
  * Counts kept alive around the taxi, per archetype. `night` (0..1) turns headlights on; it is the
@@ -607,10 +607,8 @@ export class Traffic {
   private readonly buckets: (Vehicle[] | undefined)[] = [];
   private readonly usedBuckets: number[] = [];
 
-  /** Road surface height (m) at each polyline vertex of a deck, by road id, probed off fixed colliders while the road is loaded. */
+  /** Road surface height (m) at each polyline vertex of a freeway deck, by road id, probed off fixed colliders while the road is loaded. */
   private readonly deckY = new Map<number, Float32Array>();
-  /** A city bridge's deck profile by distance along it, probed between its vertices too (cityDeckOf). */
-  private readonly deckLine = new Map<number, DeckLine>();
   /** A district left, maybe with roads cars are on: drop those before the next step. */
   private reap = false;
   private readonly deckRay = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 });
@@ -810,7 +808,6 @@ export class Traffic {
     this.reap = false;
     const ref = this.districts.roadRef;
     for (const id of this.deckY.keys()) if (ref[id] < 0) this.deckY.delete(id);
-    for (const id of this.deckLine.keys()) if (ref[id] < 0) this.deckLine.delete(id);
     for (let a = 0; a < ARCH_COUNT; a++) {
       const pool = this.pools[a];
       for (let i = this.live[a] - 1; i >= 0; i--) {
@@ -878,9 +875,9 @@ export class Traffic {
   }
 
   /**
-   * Deck heights for a road whose surface is not the terrain grid (a freeway deck, or a city
-   * street OSM marks as a bridge), one vertical probe per vertex against fixed colliders, made a
-   * profile by src/trafficdeck.ts deckProfile. Cached: sampling costs one raycast per vertex, once.
+   * Deck heights for a freeway road (the region's motorways, whose surface the build ships no
+   * profile for), one vertical probe per vertex against fixed colliders, made a profile by
+   * src/trafficdeck.ts deckProfile. Cached: sampling costs one raycast per vertex, once.
    */
   private deckOf(road: number): Float32Array | null {
     const cached = this.deckY.get(road);
@@ -924,27 +921,6 @@ export class Traffic {
     const pick = deckProfile(sky, p, (x, z) => this.probeDeck(x, z, DECK_SKY_Y, DECK_SKY_DIST), joinY(0), joinY(1));
     this.deckY.set(road, pick);
     return pick;
-  }
-
-  /**
-   * Deck line for a city street OSM marks as a bridge (src/trafficdeck.ts refineDeck), kept only
-   * when it stands on a deck (onDeck): a probe taken before the deck tiles under the bridge have
-   * streamed in reads the ground the bridge flies over, so the road stays on the terrain and the
-   * probe is retried later.
-   */
-  private cityDeckOf(road: number): DeckLine | null {
-    const cached = this.deckLine.get(road);
-    if (cached) return cached;
-    const ys = this.deckOf(road);
-    if (!ys) return null;
-    const p = this.districts.points(road);
-    if (!onDeck(ys, p, (x, z) => this.terrain.heightAt(x, z))) {
-      this.deckY.delete(road);
-      return null;
-    }
-    const line = refineDeck(ys, p, (x, z) => this.probeDeck(x, z, DECK_SKY_Y, DECK_SKY_DIST));
-    this.deckLine.set(road, line);
-    return line;
   }
 
   private releaseBody(a: Vehicle) {
@@ -1670,20 +1646,6 @@ export class Traffic {
     while (d < -Math.PI) d += Math.PI * 2;
     const turn = 5.5 * dt;
     v.yaw += Math.min(Math.max(d, -turn), turn);
-    // The deck profile replaces the terrain grid: a bridge deck is not the ground it flies over
-    // (Madison St over I-5 is 70.4 m while the freeway under it is 59.7 m), and the profile is
-    // where the road surface actually is. Freeway roads always use it; city streets only when
-    // OSM marks them a bridge (a low one probes back to the ground and is unchanged), along the
-    // deck line probed between their vertices.
-    const line = !v.free && this.districts.bridge(v.road) === 1 ? this.cityDeckOf(v.road) : null;
-    if (line) {
-      const cum = this.cum(v.road);
-      const u = cum[v.i0] + v.dir * (v.s0 + Math.min(v.s, v.len));
-      v.py = deckAt(line, u);
-      v.pitch = THREE.MathUtils.clamp(-Math.atan2(((deckAt(line, u + 1) - deckAt(line, u - 1)) / 2) * v.dir, 1), -0.28, 0.28);
-      v.roll = 0;
-      return;
-    }
     const ys = v.free ? (this.deckY.get(v.road) ?? this.deckOf(v.road)) : null;
     if (ys) {
       const i1 = v.i0 + v.dir;
@@ -1705,13 +1667,30 @@ export class Traffic {
     const rz = fx;
     const hw = spec.halfW;
     const hl = spec.halfL;
-    const yF = this.terrain.heightAt(v.px + fx * hl, v.pz + fz * hl);
-    const yB = this.terrain.heightAt(v.px - fx * hl, v.pz - fz * hl);
+    let yF = this.terrain.heightAt(v.px + fx * hl, v.pz + fz * hl);
+    let yB = this.terrain.heightAt(v.px - fx * hl, v.pz - fz * hl);
     const yR = this.terrain.heightAt(v.px + rx * hw, v.pz + rz * hw);
     const yL = this.terrain.heightAt(v.px - rx * hw, v.pz - rz * hw);
     v.py = this.terrain.heightAt(v.px, v.pz);
+    let roll = Math.atan2(yL - yR, 2 * hw);
+    // Where a city road's surface leaves the terrain grid (a deck: Madison St over I-5 is 70.4 m
+    // while the freeway under it is 59.7 m; a bore; a stretch lifted over a lower road beside it),
+    // the build ships its height profile, and a car off the grid by more than src/trafficdeck.ts
+    // PROFILE_HOLD rides that.
+    const profile = v.free ? null : this.districts.profile(v.road);
+    if (profile) {
+      const u = this.cum(v.road)[v.i0] + v.dir * (v.s0 + Math.min(v.s, v.len));
+      const y = profileAt(profile, u);
+      const share = profileShare(y - v.py);
+      if (share > 0) {
+        v.py += (y - v.py) * share;
+        yF += (profileAt(profile, u + hl * v.dir) - yF) * share;
+        yB += (profileAt(profile, u - hl * v.dir) - yB) * share;
+        roll *= 1 - share;
+      }
+    }
     v.pitch = THREE.MathUtils.clamp(-Math.atan2(yF - yB, 2 * hl), -0.28, 0.28);
-    v.roll = THREE.MathUtils.clamp(Math.atan2(yL - yR, 2 * hw), -0.24, 0.24);
+    v.roll = THREE.MathUtils.clamp(roll, -0.24, 0.24);
   }
 
   private write(v: Vehicle, arch: number, i: number, time: number) {

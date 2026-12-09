@@ -302,22 +302,41 @@ function ownershipCuts(ax: number, az: number, bx: number, bz: number, owns: (x:
  * The stretches of `roads` (exported streets, flat x, z points) that `owns`, as runs cut exactly
  * where ownership changes along a segment: the core's streets end on the lines where the squares
  * take over, to meet the squares' runs, which end at their first station past it. A run's
- * closed-sidewalk bits (`c`, one per segment) go with it.
+ * closed-sidewalk bits (`c`, one per segment) and its stretch of the height profile (`y`) go with it.
  */
 export function cutStreets(roads: StreetNetwork['roads'], owns: (x: number, z: number) => boolean): StreetNetwork['roads'] {
   const out: StreetNetwork['roads'] = [];
   const tenth = (v: number) => Math.round(v * 10) / 10;
+  const cent = (v: number) => Math.round(v * 100) / 100;
   for (const r of roads) {
-    const { c: closed, ...rest } = r;
+    const { c: closed, y: profile, ...rest } = r;
     let p: number[] = [];
     let c: number[] = [];
+    // The run's start and end, in metres along the road.
+    let ua = 0;
+    let ub = 0;
+    /** The profile `y` (m along, height pairs) from ua to ub, measured from ua. */
+    const stretch = (y: number[]) => {
+      const at = (u: number) => {
+        let k = 2;
+        while (k < y.length - 2 && y[k] < u) k += 2;
+        const f = Math.min(1, Math.max(0, (u - y[k - 2]) / (y[k] - y[k - 2] || 1)));
+        return y[k - 1] + (y[k + 1] - y[k - 1]) * f;
+      };
+      const piece = [0, cent(at(ua))];
+      for (let k = 0; k < y.length; k += 2) if (y[k] > ua && y[k] < ub) piece.push(cent(y[k] - ua), y[k + 1]);
+      piece.push(cent(ub - ua), cent(at(ub)));
+      return piece;
+    };
     const close = () => {
-      if (p.length >= 4) out.push({ ...rest, p, ...(c.some((v) => v) ? { c } : {}) });
+      if (p.length >= 4) out.push({ ...rest, p, ...(c.some((v) => v) ? { c } : {}), ...(profile ? { y: stretch(profile) } : {}) });
       p = [];
       c = [];
     };
+    let along = 0;
     for (let i = 1; i < r.p.length / 2; i++) {
       const ax = r.p[i * 2 - 2], az = r.p[i * 2 - 1], bx = r.p[i * 2], bz = r.p[i * 2 + 1];
+      const len = Math.hypot(bx - ax, bz - az);
       const ts = [0, ...ownershipCuts(ax, az, bx, bz, owns), 1];
       for (let k = 1; k < ts.length; k++) {
         const [t0, t1] = [ts[k - 1], ts[k]];
@@ -325,10 +344,15 @@ export function cutStreets(roads: StreetNetwork['roads'], owns: (x: number, z: n
           close();
           continue;
         }
-        if (!p.length) p.push(tenth(ax + (bx - ax) * t0), tenth(az + (bz - az) * t0));
+        if (!p.length) {
+          p.push(tenth(ax + (bx - ax) * t0), tenth(az + (bz - az) * t0));
+          ua = along + len * t0;
+        }
         p.push(tenth(ax + (bx - ax) * t1), tenth(az + (bz - az) * t1));
+        ub = along + len * t1;
         c.push(closed?.[i - 1] ?? 0);
       }
+      along += len;
     }
     close();
   }

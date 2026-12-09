@@ -17,7 +17,7 @@
  * of that district; a grid cell ships with every district it overlaps, so the district under any
  * point answers for that point's cell.
  */
-import { LIFE_CELL, LIFE_SHARED, LOOKUP_CELL, ROAD_SCALE, TRAFFIC_CELL } from '../../src/tables.ts';
+import { LIFE_CELL, LIFE_SHARED, LOOKUP_CELL, PROFILE_SCALE, ROAD_SCALE, TRAFFIC_CELL } from '../../src/tables.ts';
 import type { Footfall } from './footfall.ts';
 import type { BinWriter } from './binpack.ts';
 import type { DistrictPlan } from './districts.ts';
@@ -728,6 +728,11 @@ export function writeDistrictTables(out: BinWriter, tables: MapTables, plan: Dis
   out.add('road.oneway', Uint8Array.from(roads, (g) => all[g].o));
   out.add('road.kind', Uint8Array.from(roads, (g) => tables.kind[g]));
   out.add('road.name', name);
+  // Height profiles where a road leaves the terrain grid (StreetNetwork `y`): road r's (m along, height) pairs are profile.start[r] .. profile.start[r + 1] - 1.
+  const profileStart = new Uint32Array(roads.length + 1);
+  roads.forEach((g, r) => { profileStart[r + 1] = profileStart[r] + (all[g].y?.length ?? 0) / 2; });
+  out.addPacked('road.profile.start', profileStart);
+  out.addPacked('road.profile', planar(quantize(Int32Array, roads.flatMap((g) => all[g].y ?? []), PROFILE_SCALE, 'road.profile'), 2));
   const utf8 = names.map((s) => Buffer.from(s, 'utf8'));
   const nameStart = new Uint32Array(names.length + 1);
   utf8.forEach((b, k) => { nameStart[k + 1] = nameStart[k] + b.length; });
