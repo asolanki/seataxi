@@ -507,6 +507,7 @@ export class Challenges {
     this.chevrons.frustumCulled = false;
     this.chevrons.count = 0;
     this.chevrons.visible = false;
+    this.chevrons.userData.guide = true;
     scene.add(this.chevrons);
 
     this.renderMenu();
@@ -1046,6 +1047,7 @@ export class Challenges {
     sign.position.y = signY;
     sign.scale.setScalar(gate.kind === 'gate' ? 0.72 : 1);
     group.add(sign);
+    group.userData.guide = true;
     this.scene.add(group);
     return { group, ring, ringMat, beamMat, sign, signY, tint, passed: false };
   }

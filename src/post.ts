@@ -423,7 +423,13 @@ export class PostFX {
     this.renderer.render(this.screen, this.ortho);
   }
 
-  render(scene: THREE.Scene, camera: THREE.PerspectiveCamera) {
+  /** The scene's resolved depth from the last `render`, for passes drawn after it (photo mode's focus blur). */
+  get depth(): THREE.DepthTexture {
+    return this.target.depthTexture!;
+  }
+
+  /** Draw the finished frame into `out`, the canvas by default. */
+  render(scene: THREE.Scene, camera: THREE.PerspectiveCamera, out: THREE.WebGLRenderTarget | null = null) {
     this.renderer.setRenderTarget(this.target);
     this.renderer.render(scene, camera);
 
@@ -473,6 +479,6 @@ export class PostFX {
       }
     }
 
-    this.pass(this.finalMat, null);
+    this.pass(this.finalMat, out);
   }
 }
