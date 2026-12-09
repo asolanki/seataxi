@@ -36,6 +36,21 @@ export interface Cut {
   start: number;
   peak: number;
   end: number;
+  /** The side of the road the camera stood on live (a jump's bullet-time swing), if it had one. */
+  side?: 1 | -1;
+}
+
+/**
+ * A highlight as the game reports it once it is over (jumps.ts `Moment`, from JumpFeel's tracker):
+ * its score, how long it lasted and how long ago it peaked, ending now.
+ */
+export interface Moment {
+  kind: string;
+  score: number;
+  duration: number;
+  peakAgo: number;
+  label: string;
+  camera?: { side: 1 | -1; slowMo: boolean };
 }
 
 /** The reel's caption tag for each kind. */
@@ -59,6 +74,8 @@ export class ShiftTape {
   private airFrom = -1;
   private airTo = -1;
   private wasAir = false;
+  /** Jumps arrive as graded moments (`moment`); the airtime bounty then only pays. */
+  private gradedJumps = false;
   readonly cuts: Cut[] = [];
 
   /** Seconds on the tape. */
@@ -74,6 +91,7 @@ export class ShiftTape {
     this.airFrom = this.airTo = -1;
     this.wasAir = false;
     this.cuts.length = 0;
+    this.gradedJumps = false;
     this.recording = true;
   }
 
@@ -99,11 +117,19 @@ export class ShiftTape {
     data[i + 4] = quat.x; data[i + 5] = quat.y; data[i + 6] = quat.z; data[i + 7] = quat.w;
   }
 
+  /** A graded highlight just reported (a jump: at its landing). */
+  moment(m: Moment): void {
+    if (!this.recording || m.kind !== 'jump') return;
+    this.gradedJumps = true;
+    const now = this.clock;
+    this.cuts.push({ kind: 'jump', score: m.score, label: m.label, start: now - m.duration - 0.9, peak: now - m.peakAgo, end: now + 0.6, side: m.camera?.side });
+  }
+
   /** A training-data clip just banked: jumps and near misses are highlights, and so are route optimizations. */
   stunt(s: Stunt): void {
     if (!this.recording) return;
     const now = this.clock;
-    if (s.kind === 'air' && this.airTo > this.airFrom && now - this.airTo < 2) {
+    if (s.kind === 'air' && !this.gradedJumps && this.airTo > this.airFrom && now - this.airTo < 2) {
       const hang = this.airTo - this.airFrom;
       this.cuts.push({ kind: 'jump', score: s.base, label: `${hang >= 1.8 ? 'Huge air' : hang >= 1 ? 'Big air' : 'Air'} · ${hang.toFixed(1)} s`, start: this.airFrom - 0.9, peak: this.apex(this.airFrom, this.airTo), end: this.airTo + 0.8 });
     } else if (s.kind === 'graze' || s.kind === 'shave') {
@@ -551,7 +577,7 @@ export class Reel {
     const roomRight = this.host.reach(this.look.copy(this.pos).setY(this.pos.y + 1.5), this.dir, 14);
     this.dir.negate();
     const roomLeft = this.host.reach(this.look, this.dir, 14);
-    this.side = roomRight >= roomLeft ? 1 : -1;
+    this.side = cut.side ?? (roomRight >= roomLeft ? 1 : -1);
     const { camera } = this.host;
     const tall = this.frame === OUT_PORTRAIT;
     // A tall frame is narrow: wider lenses, and the cameras stand further off.
