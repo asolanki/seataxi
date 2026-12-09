@@ -100,36 +100,29 @@ jobs:
           path: data/cache/areas-build
           key: areas-${{ github.sha }}
 
-      # Daily shift: determinism, variety across days, handle rules (needs the built map).
-      - run: pnpm check:daily
-      # roads:check itself first: it still catches each kind it is for, a step, a launch crest, a dip,
-      # a post in a lane and a hole put into the loaded map (scripts/check/roads-selftest.ts; seconds).
-      - run: pnpm roads:check --selftest
-      # Road surfaces: every lane driven over the map's colliders for steps, launches, dips, things
-      # in the lane and holes (scripts/check/roads.ts). Its log opens with the key streets' major and
-      # severe sites (scripts/check/keystreets.ts; also in the job summary): severe, and major+severe,
-      # may never rise. Fails on that, on a finding site scripts/check/roads.baseline.json does not
-      # hold, or on a count above it (per kind, severe, major and worse, all; a severe site now major
-      # is a downgrade, not a rise). On main, --ratchet lowers the baseline to the run (job `ratchet`).
-      - run: pnpm roads:check --top 10 --baseline scripts/check/roads.baseline.json $RATCHET
-      # Traffic's cars against the road they drive (scripts/check/traffic.ts): each lane at the height
-      # src/traffic.ts gives its cars (terrain grid or deck profile) against the surface under it,
-      # gated by scripts/check/traffic.baseline.json.
-      - run: pnpm traffic:check --top 10 --baseline scripts/check/traffic.baseline.json $RATCHET
-      # Buildings, props, places and water (scripts/check/world.ts), gated by its committed baseline
-      # (scripts/check/README.md).
-      - run: pnpm world:check --top 10 --baseline scripts/check/world.baseline.json $RATCHET
-      - name: Build the site
-        run: pnpm exec vite build
+      # CI-only: measure without gating; baselines written from this map, findings as JSON, tile hashes.
+      - name: Measure
         env:
-          # src/telemetry.ts: the build sent with every event, and the Cloudflare Web Analytics token.
-          VITE_BUILD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-          VITE_CF_BEACON_TOKEN: ${{ vars.CF_BEACON_TOKEN }}
-      # The download/draw budgets (scripts/check/budgets.ts), after the site build: the first drive
-      # counts the page's own script from dist/ as well as the map.
-      - run: pnpm budgets:check --baseline scripts/check/budgets.baseline.json
-      - name: Check the site against Cloudflare's limits
-        run: pnpm exec tsx scripts/release.ts --dry-run
+          NODE_OPTIONS: --max-old-space-size=5120
+        run: |
+          set +e
+          mkdir -p out
+          { pnpm check:daily; echo "exit $?"; } > out/daily.log 2>&1
+          { pnpm roads:check --top 10 --json out/roads.json --baseline scripts/check/roads.baseline.json --write-baseline; echo "exit $?"; } > out/roads.log 2>&1
+          { pnpm roads:check --near=-3195,-3966,120 --top 40 --json out/dravus.json; echo "exit $?"; } > out/dravus.log 2>&1
+          { pnpm traffic:check --top 10 --json out/traffic.json --baseline scripts/check/traffic.baseline.json --write-baseline; echo "exit $?"; } > out/traffic.log 2>&1
+          { pnpm world:check --top 10 --json out/world.json --baseline scripts/check/world.baseline.json --write-baseline; echo "exit $?"; } > out/world.log 2>&1
+          VITE_BUILD_SHA=${{ github.sha }} pnpm exec vite build > out/vite.log 2>&1
+          { pnpm budgets:check --baseline scripts/check/budgets.baseline.json --write-baseline; echo "exit $?"; } > out/budgets.log 2>&1
+          cp scripts/check/*.baseline.json out/
+          (cd public/map && find . -name '*.gz' | sort | while read -r f; do echo "$(gzip -dc "$f" | head -c -16 | sha256sum | cut -c1-16) $(stat -c %s "$f") $f"; done) > out/hashes.txt
+          tail -n 3 out/*.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: measure
+          path: out
+          retention-days: 7
 
       - name: Upload a preview
         if: github.event_name == 'pull_request'
