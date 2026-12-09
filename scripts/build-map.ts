@@ -34,7 +34,7 @@ import * as THREE from 'three';
 import { existsSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { assertPinnedData, BUILD_CELL, CACHE_DIR, MAP_AREAS, OUT_DIR, type CellId } from './area.ts';
-import { buildPiecesApart, openEdges } from './lib/cellplan.ts';
+import { buildPiecesApart, openEdges, writeRegionSeams } from './lib/cellplan.ts';
 import { cutStreets, joinGraphs, joinLakes, joinRaster, mergeVectorChunks, readCellPiece, type Grid, type Overview } from './lib/join.ts';
 import {
   buildTerrain, CELL, COLS, DEPTH, LAKE_LEVEL, MeshData, pointInRing, project, rawDem, ringBounds, ringMask, ROWS, sampleGrid, SEABED, signedArea, UPLAND_LAKE_DEPTH, uplandLakes, waterHoles, waterLevelRings, WIDTH, wayRing, X0, X1, Z0, Z1, loadOsm,
@@ -1262,6 +1262,12 @@ async function main() {
   const regionReady = !OWNER && existsSync(new URL('region-osm.json', CACHE_DIR)) && existsSync(new URL('region-dem.json', CACHE_DIR));
   const region: RegionBuild | null = regionReady ? await buildRegion(terrain, roads, lakes, ground) : null;
   console.log(region ? region.summary : OWNER ? 'region: skipped (lattice square)' : 'region: SKIPPED, its data is not fetched (MAP_FETCH=region pnpm map:fetch)');
+  // A joined map: hand the region's roads where they run into the squares to the squares' builds
+  // beside this one, which wait for them (cellplan.ts writeRegionSeams).
+  if (!BUILD_CELL && MAP_AREAS.length > 1) {
+    const squares = MAP_AREAS.filter((a): a is CellId => a !== 'core');
+    console.log(`areas: the region hands ${await writeRegionSeams(region?.roads ?? [], squares)} road crossings to the squares`);
+  }
   // Lumen Field and T-Mobile Park stand in the core now, on its terrain and beside its streets,
   // but stay one deferred region layer: they draw to 8 km like the far masses around them, where
   // core tiles only draw near the taxi. The core building pass skipped the OSM blocks on their sites.

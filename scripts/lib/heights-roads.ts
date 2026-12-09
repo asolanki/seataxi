@@ -13,6 +13,7 @@
  * level whose ribbon covers it, weighted toward the nearest, so a junction is one surface and a
  * road beside another level stays its own (the cliff between them is the retaining wall).
  */
+import { BUILD_CELL, type RegionSeam } from '../area.ts';
 import { CELL, COLS, ROWS, X0, Z0, sampleGrid, smoothstep, type Tags } from './mapdata.ts';
 import { solveHeights, type Profile, type Ref, type Relation } from './heights.ts';
 import { deckFloors, EDGE_REACH, fitDeckJunctions, flatPad, isDrivableCover, isTunnel, pinnedDecks, QUAY_LEVEL, type Road } from './streets.ts';
@@ -47,6 +48,8 @@ export interface NetworkInput<R extends NetRoad> {
    * length (streets.ts pinnedDecks). Every station keeps its height; the roads around it meet it.
    */
   held?: ReadonlySet<R>;
+  /** Stations whose heights stand, by road: a lattice square's roads where the highway region's run into it (regionPins). */
+  pins?: ReadonlyMap<R, ReadonlyMap<number, number>>;
 }
 
 /** Vertical acceleration (m/s²) a car at its road's design speed may feel over a crest or a sag. */
@@ -445,6 +448,16 @@ export function solveRoadHeights<R extends NetRoad>(roads: R[], input: NetworkIn
     if (held?.has(road)) {
       profile.lower = Float64Array.from(road.heights);
       profile.upper = profile.lower;
+    }
+    const pinned = input.pins?.get(road);
+    if (pinned) {
+      profile.lower = profile.lower ? Float64Array.from(profile.lower) : new Float64Array(n).fill(-Infinity);
+      profile.upper = profile.upper ? Float64Array.from(profile.upper) : new Float64Array(n).fill(Infinity);
+      for (const [i, h] of pinned) {
+        profile.lower[i] = h;
+        profile.upper[i] = h;
+        target[i] = h;
+      }
     }
     return profile;
   });
@@ -969,16 +982,70 @@ function liftOverLower(roads: Road[]): Set<Road> {
   return made;
 }
 
+/** A square's road station this near (m) a region road's centreline at a seam, running along it, is that road. */
+const SEAM_NEAR = 2;
+/** …running along it: the cosine of the angle between them at least this (an overpass crossing it is another road). */
+const SEAM_ALONG = 0.95;
+
+/**
+ * The stations of a lattice square's roads where the highway region's same roads run into it
+ * (CellPlan.region, scripts/lib/cellplan.ts writeRegionSeams): each takes the region's surface
+ * height at its place, so the square's road leaves the line at the height the region's arrives at.
+ * The region's roads come from its own extract and are resampled on their own, so a station is
+ * matched by place: within SEAM_NEAR of the region road's centreline and running along it.
+ */
+export function regionPins<R extends NetRoad>(roads: readonly R[], seams: readonly RegionSeam[], held: ReadonlySet<R>): Map<R, Map<number, number>> {
+  const out = new Map<R, Map<number, number>>();
+  for (const { pts: line } of seams) {
+    const xs = line.map((p) => p[0]), zs = line.map((p) => p[1]);
+    const box = { x0: Math.min(...xs) - SEAM_NEAR, x1: Math.max(...xs) + SEAM_NEAR, z0: Math.min(...zs) - SEAM_NEAR, z1: Math.max(...zs) + SEAM_NEAR };
+    for (const road of roads) {
+      if (held.has(road)) continue;
+      const { pts } = road;
+      for (let i = 0; i < pts.length; i++) {
+        const [x, z] = pts[i];
+        if (x < box.x0 || x > box.x1 || z < box.z0 || z > box.z1) continue;
+        let best = SEAM_NEAR;
+        let h = NaN;
+        let along = 0;
+        for (let k = 1; k < line.length; k++) {
+          const [ax, az, ah] = line[k - 1];
+          const [bx, bz, bh] = line[k];
+          const dx = bx - ax, dz = bz - az;
+          const len2 = dx * dx + dz * dz;
+          if (len2 < 1e-6) continue;
+          const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / len2));
+          const d = Math.hypot(ax + dx * t - x, az + dz * t - z);
+          if (d >= best) continue;
+          const [px, pz] = pts[Math.max(0, i - 1)];
+          const [qx, qz] = pts[Math.min(pts.length - 1, i + 1)];
+          best = d;
+          h = ah + (bh - ah) * t;
+          along = Math.abs((qx - px) * dx + (qz - pz) * dz) / (Math.hypot(qx - px, qz - pz) * Math.sqrt(len2) || 1);
+        }
+        if (Number.isNaN(h) || along < SEAM_ALONG) continue;
+        let pins = out.get(road);
+        if (!pins) out.set(road, (pins = new Map()));
+        pins.set(i, h);
+      }
+    }
+  }
+  return out;
+}
+
 /**
  * carveRoads' RoadSolver (streets.ts): solve the network, lift the ground roads standing over a
  * lower neighbour onto decks (liftOverLower), then lay the street cells on the ground roads, each
  * cell blending the roads at its level whose ribbon covers it. In a lattice square's build the
  * runs of a structure solved over its whole length (streets.ts pinnedDecks) keep that solve's
- * heights, so every square that sees part of one lays the same deck.
+ * heights, so every square that sees part of one lays the same deck, and its roads where the
+ * highway region's run into it take the region's heights there (regionPins).
  */
 export function solvedStreets(terrain: Float32Array, roads: Road[], cells: readonly number[]): Float32Array {
   const held = pinnedDecks(roads);
-  const solve = solveRoadHeights(roads, { ground: (x, z) => sampleGrid(terrain, x, z), floors: deckFloors(roads, terrain), quay: QUAY_LEVEL, held });
+  const pins = BUILD_CELL?.region ? regionPins(roads, BUILD_CELL.region, held) : undefined;
+  if (pins) console.log(`road heights: ${[...pins.values()].reduce((n, m) => n + m.size, 0)} stations on ${pins.size} roads take the region's heights at ${BUILD_CELL!.region!.length} seams`);
+  const solve = solveRoadHeights(roads, { ground: (x, z) => sampleGrid(terrain, x, z), floors: deckFloors(roads, terrain), quay: QUAY_LEVEL, held, pins });
   console.log(
     `road heights: one solve over ${solve.profiles} roads, ${solve.stations} stations, ${solve.joins} shared points, ${solve.hard} clearances and landings, ${solve.soft} shared levels; ` +
       `${solve.iterations} iterations, worst violation ${solve.primal.toFixed(3)} m${solve.converged ? '' : ' (not converged)'}, ${(solve.ms / 1000).toFixed(1)} s`,
