@@ -25,6 +25,10 @@ const HINT_GRADE = 0.15;
 const HINT_TRUST = 2.5;
 /** Faces closer than this (m) under another are a deck's underside: I-5's decks are 1.3 m thick. */
 const SLAB = 1.6;
+/** A face whose normal's y is under this is a wall (Prober.surface). */
+const WALL_NORMAL = 0.2;
+/** Hits on walls a ray may spend beyond its five faces (a bound on rays down a grazed wall). */
+const MAX_WALL_HITS = 40;
 // ---- Geometry -----------------------------------------------------------------------------------
 /** A road extended onto the roads that continue it at each end: points, hints, and where the road itself starts and ends (m along). */
 interface Path {
@@ -237,13 +241,17 @@ export class Prober {
     const trust = HINT_TRUST + slack;
     let from = top, above = Infinity;
     let pick = NaN, pickOff = Infinity, near = NaN, nearOff = Infinity;
-    for (let n = 0; n < 5 && from > bottom; n++) {
+    for (let n = 0, walls = 0; n < 5 && from > bottom; ) {
       this.rays++;
       this.ray.origin = { x, y: from, z };
-      const hit = this.world.castRay(this.ray, from - bottom, true);
+      const hit = this.world.castRayAndGetNormal(this.ray, from - bottom, true);
       if (!hit) break;
       const y = from - hit.timeOfImpact;
       from = y - 0.05;
+      // A ray running down beside a wall meets it again every few centimetres: those hits do not
+      // use up its five faces. A track on a ramp under the edge of an I-90 deck (1028,2090) spent
+      // them on the deck's fascia and took the deck's top, 7.5 m over the ramp, for the road.
+      if (Math.abs(hit.normal.y) >= WALL_NORMAL || ++walls > MAX_WALL_HITS) n++;
       // A face this close under another is that deck's underside (or has no headroom to drive in).
       const under = above - y < SLAB;
       above = y;
