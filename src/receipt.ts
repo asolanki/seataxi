@@ -17,7 +17,8 @@ export interface StatementLine {
 export interface Statement {
   /** "Wed, Dec 9" or the daily's own label. */
   day: string;
-  slot: string;
+  /** Where it was driven (the picture prints the place with the real date, never the slot's weekday). */
+  place: string;
   daily: boolean;
   rides: number;
   hours: number;
@@ -68,10 +69,11 @@ export function headline(s: Statement): { big: string; small: string } {
 export function shareText(s: Statement): string {
   const shift = `${plural(s.rides, 'ride', 'rides')} in ${s.hours.toFixed(1)} h`;
   const lead = s.daily ? `Today's SeaTaxi shift${s.rank ? `, #${s.rank} on the board` : ''}: ` : 'One SeaTaxi shift: ';
-  if (s.verdict === 'paid') return `${lead}${shift}, and I paid ${money(-s.takeHome)} for the privilege. SeaTaxi kept ${money(s.kept)}. The taxi is sold as self-driving.`;
+  const kept = s.kept > 0 ? ` SeaTaxi kept ${money(s.kept)}.` : '';
+  if (s.verdict === 'paid') return `${lead}${shift}, and I paid ${money(-s.takeHome)} for the privilege.${kept} The taxi is sold as self-driving.`;
   if (s.verdict === 'above') return `${lead}${shift}, ${money(s.takeHome)} take-home, above Seattle minimum wage. SeaTaxi has opened a review.`;
   const short = s.minimumWage * s.hours - s.takeHome;
-  return `${lead}${shift}, ${money(s.takeHome)} take-home: ${money(short)} short of Seattle minimum wage. SeaTaxi kept ${money(s.kept)}. The taxi is sold as self-driving.`;
+  return `${lead}${shift}, ${money(s.takeHome)} take-home: ${money(short)} short of Seattle minimum wage.${kept} The taxi is sold as self-driving.`;
 }
 
 /** The picture at `format`'s size. Fonts must be loaded first (share.ts `loadShareFonts`). */
@@ -181,7 +183,7 @@ function drawWide(ctx: CanvasRenderingContext2D, s: Statement, w: number, h: num
   const after = wrap(ctx, head.small, left, 300, 500, 34);
   ctx.font = `500 17px ${MONO}`;
   ctx.fillStyle = '#9a958a';
-  wrap(ctx, `${s.day} · ${s.slot}`, left, after + 14, 500, 24);
+  wrap(ctx, `${s.day} · ${s.place}`, left, after + 14, 500, 24);
   credits(ctx, s, left, h - 46, 25, 'left');
 
   // The receipt, fed out of the top of the frame and running off the bottom.
@@ -244,8 +246,8 @@ function paper(ctx: CanvasRenderingContext2D, s: Statement, width: number, k: nu
   });
   add(22 * k, (at) => {
     ctx.fillStyle = '#3b362c';
-    fit(ctx, (px) => `500 ${px}px ${MONO}`, s.slot, 15 * k, inner);
-    ctx.fillText(s.slot, pad, at);
+    fit(ctx, (px) => `500 ${px}px ${MONO}`, s.place, 15 * k, inner);
+    ctx.fillText(s.place, pad, at);
   });
   add(24 * k, (at) => {
     ctx.font = `500 ${12 * k}px ${MONO}`;

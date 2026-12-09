@@ -51,6 +51,8 @@ export interface ShiftStats {
   daily?: { day: string };
   /** The driver's board handle, if this device has one: it signs the shared picture. */
   handle?: string | null;
+  /** Where the shift was driven ("Pier 66"), for the shared picture, which prints it with the real date. */
+  place?: string;
   /** The career: this shift filed on the driver file (career.ts); absent, no career block. */
   career?: Filed;
 }
@@ -149,9 +151,12 @@ const COST_EPS = 0.005;
 /** Enter restarts only after this long, so a key held from driving cannot restart by accident. */
 const ENTER_ARM_MS = 600;
 
-const SKIP_LABEL = 'Skip the tally · Enter';
-const RESTART_LABEL = 'One more shift · Enter';
-const DAILY_RESTART_LABEL = "Retry today's shift · Enter";
+/** Buttons name their key (" · Enter") only where there is a keyboard to press it on. */
+const KEY_HINTS = !matchMedia('(pointer: coarse)').matches;
+const key = (name: string) => (KEY_HINTS ? ` · ${name}` : '');
+const SKIP_LABEL = `Skip the tally${key('Enter')}`;
+const RESTART_LABEL = `One more shift${key('Enter')}`;
+const DAILY_RESTART_LABEL = `Retry today's shift${key('Enter')}`;
 
 const TIERS: Record<TierId, Tier> = {
   platinum: { label: 'Platinum Partner', blurb: 'Congratulations. Your bonus is a badge.' },
@@ -1173,8 +1178,8 @@ export class ResultsScreen {
             <p class="st-memo-auto"></p>
             <ul class="st-memos st-memo-notes"></ul>
             <div class="st-memo-actions">
-              <button class="st-memo-watch" type="button" hidden>Watch it drive · Enter</button>
-              <button class="st-memo-ok" type="button">Noted · Enter</button>
+              <button class="st-memo-watch" type="button" hidden>Watch it drive${key('Enter')}</button>
+              <button class="st-memo-ok" type="button">Noted${key('Enter')}</button>
             </div>
           </div>
         </div>
@@ -1193,12 +1198,12 @@ export class ResultsScreen {
               <button class="st-share-save" type="button">Save PNG</button>
               <button class="st-share-copy" type="button">Copy</button>
             </div>
-            <button class="st-share-done" type="button">Back to the statement · Esc</button>
+            <button class="st-share-done" type="button">Back to the statement${key('Esc')}</button>
           </div>
         </div>
         <div class="st-actions">
           <button class="st-primary" type="button" aria-keyshortcuts="Enter">${SKIP_LABEL}</button>
-          <button class="st-secondary" type="button" aria-keyshortcuts="Escape">Free drive · Esc</button>
+          <button class="st-secondary" type="button" aria-keyshortcuts="Escape">Free drive${key('Esc')}</button>
           <button class="st-daily" type="button">Play today's shift</button>
         </div>
       </section>`;
@@ -1478,7 +1483,7 @@ export class ResultsScreen {
       }));
     this.statement = {
       day: stats.daily?.day ?? new Date().toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }),
-      slot: stats.slotLabel, daily: !!stats.daily, rides, hours,
+      place: stats.place ?? stats.slotLabel, daily: !!stats.daily, rides, hours,
       earned: printed(false), costs: printed(true),
       takeHome, hourly, minimumWage, kept, verdict,
       stamp: this.stampMain.textContent ?? '', stampSub: this.stampSub.textContent ?? '',
@@ -1983,7 +1988,7 @@ export class ResultsScreen {
       return li;
     }));
     this.memoWatch.hidden = !this.memoFinal || !this.onWatch;
-    this.memoOk.textContent = this.memoWatch.hidden ? 'Noted · Enter' : 'Later · Esc';
+    this.memoOk.textContent = this.memoWatch.hidden ? `Noted${key('Enter')}` : `Later${key('Esc')}`;
     // A fresh memo slides in again.
     this.memoEl.hidden = true;
     void this.memoEl.offsetWidth;
