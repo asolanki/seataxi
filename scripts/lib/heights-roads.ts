@@ -94,8 +94,10 @@ const DECK_WEIGHT = 1e-6;
 const LOOSE_END_WEIGHT = 1;
 /** …and one left standing more than this (m) over the ground there is closed by a barricade. */
 const CLOSED_DROP = 0.5;
-/** Deck top over the roadway under it: 16 ft (4.9 m) of headroom plus the 1.3 m deck. */
-const CLEARANCE = 4.9 + 1.3;
+/** A car's headroom under a deck: 16 ft. */
+const HEADROOM = 4.9;
+/** Deck top over the roadway under it: the headroom plus the 1.3 m deck. */
+const CLEARANCE = HEADROOM + 1.3;
 /** A deck whose run passes this near (m) the road under it meets it at grade. */
 const MEETS_LEVEL = 0.5;
 /** The Ship Canal Bridge's express deck rides one structure (8 m) under its mainline. */
@@ -168,6 +170,12 @@ const STUB_RANK = 50;
 const DECK_EASE = 12;
 /** …and lays the street surface under its last this much (m), so the ground there is its approach, not a lip. */
 const LANDING_STUB = 6;
+/**
+ * A ground road's cells under the deck it runs onto stay its own this far (m) past its end: the
+ * heightfield's cell diagonal, so the slope down to a lower roadway there starts under the deck,
+ * not in the road's last metre (Eastlake Ave NE onto its span over NE Campus Pkwy).
+ */
+const PAST_LANDING = CELL * Math.SQRT2;
 /** Spatial hash cell (m). */
 const HASH = 16;
 
@@ -1000,6 +1008,9 @@ export function solvedStreets(terrain: Float32Array, roads: Road[], cells: reado
   for (const k of cells) isCell[k] = 1;
   const nearD = new Float32Array(N).fill(Infinity);
   const nearH = new Float32Array(N);
+  /** The best claim on each cell from past a road's end, held apart until every roadway has claimed (lay). */
+  const capD = new Float32Array(N).fill(Infinity);
+  const capH = new Float32Array(N);
   const sum = new Float64Array(N);
   const total = new Float64Array(N);
   const ground = roads.filter((r) => !r.bridge && r.pts.length >= 2);
@@ -1098,6 +1109,8 @@ export function solvedStreets(terrain: Float32Array, roads: Road[], cells: reado
     });
     fallKept.set(road, keep);
   }
+  /** Where a deck meets a ground road: every deck's ends, lifted stretches' included. */
+  const landings = new Set(roads.filter((r) => r.bridge && r.pts.length >= 2).flatMap((r) => [pointKey(...r.pts[0]), pointKey(...r.pts[r.pts.length - 1])]));
   /**
    * Lay the ground roads' heights on the street cells. With `cross` (a smoothed bare earth), a
    * cell off a road's centreline takes the road's height plus the rise of `cross` from the
@@ -1112,12 +1125,41 @@ export function solvedStreets(terrain: Float32Array, roads: Road[], cells: reado
    */
   const lay = (cross?: Float32Array) => {
     nearD.fill(Infinity);
+    capD.fill(Infinity);
     sum.fill(0);
     total.fill(0);
     for (const pass of [0, 1] as const) {
+      // A ground road that runs onto a deck ends there: beyond the line square across its end
+      // segment, within its width, its cells lie under the deck. More than PAST_LANDING past that
+      // line such a cell is the road's unless another roadway at grade holds it more than HEADROOM
+      // below, one the deck spans: W Dravus St's ground run east of its bridge over 15th Ave W
+      // reached 4 m past its end into 15th Ave W's lanes, 6.8 m below, and stood a ramp up to the
+      // deck's underside across the curb lane. Only there: past an end at grade (a junction, a
+      // dead end), or onto a deck over a roadway it does not clear (Edgar Martinez Dr S landing on
+      // 3rd Ave S a metre over it, ramps landing beside one another), the cells are the end's as
+      // before, so no wall moves into a road the end meets (a lower road's end keeps its cells
+      // under a higher roadway too: Dexter Way N below Aurora Ave N), and a tunnel's or a stub's
+      // roadway (ranked past 1) still yields to it.
+      if (pass === 1) {
+        for (const k of cells) {
+          if (capD[k] < nearD[k] && (nearD[k] > 1 || capH[k] - nearH[k] <= HEADROOM)) {
+            nearD[k] = capD[k];
+            nearH[k] = capH[k];
+          }
+        }
+      }
       for (const road of ground) {
         const level = levelOf(road);
+        const last = road.pts.length - 1;
+        const [[fx, fz], [gx, gz]] = road.pts;
+        const [px, pz] = road.pts[last - 1];
+        const [ex, ez] = road.pts[last];
         const stub = stubs.has(road);
+        const atGrade = level === 0 && !stub;
+        const firstLanding = atGrade && landings.has(pointKey(fx, fz));
+        const lastLanding = atGrade && landings.has(pointKey(ex, ez));
+        const firstLen = Math.hypot(gx - fx, gz - fz) || 1;
+        const lastLen = Math.hypot(ex - px, ez - pz) || 1;
         const half = road.width / 2;
         const pad = stub ? 0 : flatPad(road);
         const outer = half + road.sidewalk + CELL;
@@ -1143,7 +1185,16 @@ export function solvedStreets(terrain: Float32Array, roads: Road[], cells: reado
             // the I-5 express lanes' west link and 5.5 m over it: its stub laid the link's pad at
             // its own level, and the cell's slope stood in the link's lanes.
             const rank = d <= half ? (stub ? STUB_RANK : -10 * level) + d / half : d <= half + pad ? STUB_RANK - 1 + (d - half) / pad : 100 + d - half;
-            if (rank < nearD[k]) {
+            const past =
+              d <= half &&
+              ((lastLanding && ((X0 + (k % COLS) * CELL - ex) * (ex - px) + (Z0 + Math.floor(k / COLS) * CELL - ez) * (ez - pz)) / lastLen > PAST_LANDING) ||
+                (firstLanding && ((fx - X0 - (k % COLS) * CELL) * (gx - fx) + (fz - Z0 - Math.floor(k / COLS) * CELL) * (gz - fz)) / firstLen > PAST_LANDING));
+            if (past) {
+              if (rank < capD[k]) {
+                capD[k] = rank;
+                capH[k] = h;
+              }
+            } else if (rank < nearD[k]) {
               nearD[k] = rank;
               nearH[k] = h;
             }

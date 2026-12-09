@@ -78,6 +78,10 @@ export const inRect = (r: Rect, x: number, z: number) => x >= r.x0 && x < r.x1 &
  * point (`pieceAt`, the core where no square does), clamped into that piece's raster, which
  * reproduces the edge a whole-map build clamps to outside every piece. `cell` is the raster's
  * spacing and `extra` the samples it keeps past the grid's last (the coarse raster keeps two).
+ * `outside`, when given, is the value of a sample past the edge of its piece's raster instead:
+ * the joined grid is the box round every piece, so a square's corner of it (the Sound west of
+ * the Ballard squares, Magnolia's shore south of them) would otherwise repeat the core's edge
+ * across open water.
  */
 export function joinRaster<T extends Uint16Array | Uint8Array>(
   joined: Grid,
@@ -86,6 +90,7 @@ export function joinRaster<T extends Uint16Array | Uint8Array>(
   pieceAt: (x: number, z: number) => { overview: Overview },
   of: (o: Overview) => { cols: number; rows: number; values: T },
   make: (n: number) => T,
+  outside?: number,
 ): { cols: number; rows: number; values: T } {
   const cols = Math.floor(((joined.cols - 1) * joined.cell) / cell) + extra;
   const rows = Math.floor(((joined.rows - 1) * joined.cell) / cell) + extra;
@@ -96,8 +101,14 @@ export function joinRaster<T extends Uint16Array | Uint8Array>(
       const x = joined.x0 + c * cell;
       const { overview } = pieceAt(x, z);
       const src = of(overview);
-      const sc = Math.min(src.cols - 1, Math.max(0, Math.round((x - overview.grid.x0) / cell)));
-      const sr = Math.min(src.rows - 1, Math.max(0, Math.round((z - overview.grid.z0) / cell)));
+      const uc = Math.round((x - overview.grid.x0) / cell);
+      const ur = Math.round((z - overview.grid.z0) / cell);
+      if (outside !== undefined && (uc < 0 || uc >= src.cols || ur < 0 || ur >= src.rows)) {
+        values[r * cols + c] = outside;
+        continue;
+      }
+      const sc = Math.min(src.cols - 1, Math.max(0, uc));
+      const sr = Math.min(src.rows - 1, Math.max(0, ur));
       values[r * cols + c] = src.values[sr * src.cols + sc];
     }
   }

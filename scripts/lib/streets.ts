@@ -247,9 +247,35 @@ function bikeSides(t: Tags): { right: boolean; left: boolean } {
   };
 }
 
-// Streets stop a few meters inside the terrain grid: past it there is nothing to drive on.
-const IN_X = (x: number) => x > X0 + 4 && x < X0 + (COLS - 1) * CELL - 4;
-const IN_Z = (z: number) => z > Z0 + 4 && z < Z0 + (ROWS - 1) * CELL - 4;
+// Streets stop inside the terrain grid: past it there is nothing to drive on, so 4 m inside it.
+// The core's sides with no highway region beyond (its west and north sides) are the exception:
+// there its streets run on to AREA's own edge (its grid's less the 2 m snap), where a lattice
+// square takes over (it owns the ground past the core's tiles and plans the core as covering
+// AREA: cellplan.ts openEdges) or the map ends. Stopping 4 m inside left a strip no piece drew:
+// Queen Anne Ave N, which runs along the west edge, dropped out of the core for 400 m (z -2171
+// to -2575) and stopped at d3_3's z -2500 side with nothing going on. Where the region lies
+// beyond (east, south), its runs reach into AREA and join the core's ends wherever they stop
+// (highways.ts joinCore), and moving them re-solves its long decks (the SR 520 floating bridge).
+const [AREA_X0, AREA_Z0] = project(AREA.west, AREA.north);
+const [AREA_X1, AREA_Z1] = project(AREA.east, AREA.south);
+const REGION_BOXES = REGION_RECTS.map((r) => {
+  const [x0, z0] = project(r.west, r.north);
+  const [x1, z1] = project(r.east, r.south);
+  return { x0, z0, x1, z1 };
+});
+const regionAt = (x: number, z: number) => REGION_BOXES.some((b) => x >= b.x0 && x <= b.x1 && z >= b.z0 && z <= b.z1);
+const GRID_X1 = X0 + (COLS - 1) * CELL;
+const GRID_Z1 = Z0 + (ROWS - 1) * CELL;
+const inStreetBounds = (x: number, z: number) => {
+  if (BUILD_CELL) return x > X0 + 4 && x < GRID_X1 - 4 && z > Z0 + 4 && z < GRID_Z1 - 4;
+  if (!(x > AREA_X0 && x < AREA_X1 && z > AREA_Z0 && z < AREA_Z1)) return false;
+  return !(
+    (x <= X0 + 4 && regionAt(AREA_X0 - 1, z)) ||
+    (x >= GRID_X1 - 4 && regionAt(AREA_X1 + 1, z)) ||
+    (z <= Z0 + 4 && regionAt(x, AREA_Z0 - 1)) ||
+    (z >= GRID_Z1 - 4 && regionAt(x, AREA_Z1 + 1))
+  );
+};
 
 /**
  * Overpass returns whole ways, so long streets run far past the map: keep only in-bounds runs.
@@ -259,7 +285,7 @@ function clipRuns(pts: [number, number][], tags: Tags): { run: [number, number][
   const runs: { run: [number, number][]; start: number }[] = [];
   let run: [number, number][] = [];
   pts.forEach((p, i) => {
-    if (IN_X(p[0]) && IN_Z(p[1]) && !regionOwnsI90(tags, p[0], p[1])) {
+    if (inStreetBounds(p[0], p[1]) && !regionOwnsI90(tags, p[0], p[1])) {
       run.push(p);
       return;
     }
@@ -5446,15 +5472,26 @@ class DeckCover {
   }
 
   /**
-   * True when the point (x, z) at height h lies on another deck's ribbon within OVERLAP_OPEN_LEVEL
-   * of it. A way of the same name is the same deck split at a joint, except two street spans over a
-   * covered freeway: those are a street's carriageways side by side on its lid (Montlake Blvd over
-   * SR 520), whose parapets stood in each other's lanes.
+   * Whether another way is this deck split at a joint: one of the same name, except a divided
+   * street's carriageways side by side, two decks whose parapets stood in each other's lanes: two
+   * street spans over a covered freeway (Montlake Blvd over SR 520), and two oneway ways of the
+   * name heading opposite ways (15th Ave W's carriageways converging onto the Ballard Bridge).
    */
+  private sameDeck(self: Road, road: Road): boolean {
+    if (self.name === '' || road.name !== self.name || (self.overCover && road.overCover)) return false;
+    if (!self.oneway || !road.oneway) return true;
+    const ux = self.pts[self.pts.length - 1][0] - self.pts[0][0];
+    const uz = self.pts[self.pts.length - 1][1] - self.pts[0][1];
+    const vx = road.pts[road.pts.length - 1][0] - road.pts[0][0];
+    const vz = road.pts[road.pts.length - 1][1] - road.pts[0][1];
+    return ux * vx + uz * vz > -0.5 * Math.hypot(ux, uz) * Math.hypot(vx, vz);
+  }
+
+  /** True when the point (x, z) at height h lies on another deck's ribbon within OVERLAP_OPEN_LEVEL of it. */
   covers(x: number, z: number, h: number, self: Road): boolean {
     const same = this.continuations(self);
     for (const { road, i } of this.cells.get((Math.floor(x / 16) + 4096) * 8192 + Math.floor(z / 16) + 4096) ?? []) {
-      if (road === self || road.way.id === self.way.id || same.has(road) || (self.name !== '' && road.name === self.name && !(self.overCover && road.overCover))) continue;
+      if (road === self || road.way.id === self.way.id || same.has(road) || this.sameDeck(self, road)) continue;
       const [ax, az] = road.pts[i - 1];
       const [bx, bz] = road.pts[i];
       const vx = bx - ax;
@@ -5484,7 +5521,7 @@ class DeckCover {
     const same = this.continuations(self);
     const out: { road: Road; diff: number; rise: number }[] = [];
     for (const { road, i } of this.cells.get((Math.floor(x / 16) + 4096) * 8192 + Math.floor(z / 16) + 4096) ?? []) {
-      if (road === self || road.way.id === self.way.id || same.has(road) || (self.name !== '' && road.name === self.name && !(self.overCover && road.overCover))) continue;
+      if (road === self || road.way.id === self.way.id || same.has(road) || this.sameDeck(self, road)) continue;
       const [ax, az] = road.pts[i - 1];
       const [bx, bz] = road.pts[i];
       const vx = bx - ax;
