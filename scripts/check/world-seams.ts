@@ -134,12 +134,13 @@ export function checkSeams(world: World): Finding[] {
       }
       const name = world.nearName(e.x, e.z);
       // No street going on, but others meeting it at a junction by the line (ending there or passing
-      // straight through): it ends there, not cut.
+      // straight through): it ends there, not cut, and the street across is no continuation of it.
       if (
         best > GAP_LIMITS[0] &&
-        !ends.some((f) => f.road !== e.road && Math.hypot(f.x - e.x, f.z - e.z) <= GAP_LIMITS[0]) &&
-        !world.roads.near(e.x, e.z, () => GAP_LIMITS[0]).some((h) => h.line.id !== e.road)
-      ) {
+        (ends.some((f) => f.road !== e.road && Math.hypot(f.x - e.x, f.z - e.z) <= GAP_LIMITS[0]) ||
+          world.roads.near(e.x, e.z, () => GAP_LIMITS[0]).some((h) => h.line.id !== e.road))
+      ) continue;
+      if (best > GAP_LIMITS[0]) {
         add('seam-road', e.x, e.z, Math.min(best, 99), GAP_LIMITS, 'm', `a street stops at the line; the nearest end across it is ${Number.isFinite(best) ? `${best.toFixed(1)} m` : 'none'} away (${name})`);
       }
       if (partner && best <= PARTNER && Number.isFinite(e.y) && Number.isFinite(partner.y)) {
