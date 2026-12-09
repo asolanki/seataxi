@@ -98,7 +98,11 @@ const SHIP_CANAL_STACK = 8;
 const SHIP_CANAL_REACH = 16;
 /** A road end this far (m) past another road's roadway edge, at its level, lies on it. */
 const END_REACH = 2;
-/** …a deck end at a different level only if their grounds are this close (m). */
+/**
+ * …a deck end at a different level only if their grounds are this close (m); a street end on a
+ * street only if its ground is this close to the street's, or no steeper from it than a street
+ * climbs (STREET_GRADE).
+ */
 const END_LEVEL = 1.5;
 /** A deck end lands on another road's end this near (m), or on another deck's side this near its centreline. */
 const END_SNAP = 4;
@@ -579,7 +583,11 @@ export function solveRoadHeights<R extends NetRoad>(roads: R[], input: NetworkIn
           }
           if (!found && other.bridge && levels[q] === levels[p] && hit.d <= DECK_SIDE) found = { ref: hit.ref, d: hit.d, price: LANDING_PENALTY };
         } else if (!other.bridge) {
-          if (levels[q] === levels[p]) found = { ref: hit.ref, d: hit.d, price: LANDING_PENALTY };
+          // A street end lies on a street at its level only where the bare earth has it there:
+          // Dexter Way N comes out of its tunnel 5 m under Aurora Ave N, 8 m from its centreline,
+          // and landed on Aurora its first 10 m climbed those 5 m into a launch ramp.
+          const step = Math.abs(estimate[p][i] - heightAt(estimate, hit.ref));
+          if (levels[q] === levels[p] && step <= Math.max(END_LEVEL, STREET_GRADE * hit.d)) found = { ref: hit.ref, d: hit.d, price: LANDING_PENALTY };
         } else if (hit.d > other.width / 2 - 0.5 && Math.abs(estimate[p][i] - heightAt(estimate, hit.ref)) <= END_LEVEL) {
           found = { ref: hit.ref, d: hit.d, price: LOOSE_PENALTY };
         }
@@ -1048,11 +1056,40 @@ export function solvedStreets(terrain: Float32Array, roads: Road[], cells: reado
     return grid;
   };
   const fallback = underLifted(terrain.slice());
+  const bare = fallback.slice();
+  for (const k of cells) bare[k] = Math.max(QUAY_LEVEL, bare[k]);
+  // A deck is level across, so a street is too within LANDING_STUB m of a deck's end it meets, and
+  // regains the hillside's fall across its roadway (lay) over DECK_EASE m beyond: 4th Ave N's lanes
+  // fell 0.5 m across to the east where the Fremont Bridge starts, whose deck end stood that high
+  // over them (and faded from the deck's end on, the seam blur carried 0.15 m of it back). A
+  // freeway's fall is not the bare earth's (lay) and stays. Per ground road, per station: the share
+  // of the fall it keeps.
+  const deckEnds = new Set<string>();
+  for (const road of roads) {
+    if (!road.bridge || lifted.has(road) || road.pts.length < 2) continue;
+    for (const [x, z] of [road.pts[0], road.pts[road.pts.length - 1]]) deckEnds.add(pointKey(x, z));
+  }
+  const fallKept = new Map<Road, Float64Array>();
+  for (const road of ground) {
+    const keep = new Float64Array(road.pts.length).fill(1);
+    const s = arcLengths(road.pts);
+    if (!FREEWAY.test(highway(road))) road.pts.forEach(([x, z], j) => {
+      if (!deckEnds.has(pointKey(x, z))) return;
+      for (let i = 0; i < keep.length; i++) keep[i] = Math.min(keep[i], smoothstep(LANDING_STUB, LANDING_STUB + DECK_EASE, Math.abs(s[i] - s[j])));
+    });
+    fallKept.set(road, keep);
+  }
   /**
    * Lay the ground roads' heights on the street cells. With `cross` (a smoothed bare earth), a
    * cell off a road's centreline takes the road's height plus the rise of `cross` from the
    * centreline to it: a street keeps the hillside's fall across its roadway, so where one crosses
-   * another on a slope each meets the other's lanes as the hill does, not as a level shelf.
+   * another on a slope each meets the other's lanes as the hill does, not as a level shelf. A
+   * street's rise is never more than the bare earth's own (`even`: smoothed, but over every street
+   * cell) from the centreline to the cell, nor the other way: `cross` is smoothed only among cells
+   * at one level, and a pocket of them a seam cuts off takes the mean of the slope on one side of
+   * it. 4th Ave N's lanes beside the slip lane from Raye St, cut off by its higher cells, took a
+   * metre's fall across from the hill below them and stood a 2 m step across the lanes. A
+   * freeway's bare earth is no measure of its fall (a trench, a lid, a structure beside it).
    */
   const lay = (cross?: Float32Array) => {
     nearD.fill(Infinity);
@@ -1066,9 +1103,19 @@ export function solvedStreets(terrain: Float32Array, roads: Road[], cells: reado
         const pad = stub ? 0 : flatPad(road);
         const outer = half + road.sidewalk + CELL;
         const base = cross ? road.pts.map(([x, z]) => sampleGrid(cross, x, z)) : null;
+        const even = cross && !FREEWAY.test(highway(road)) ? evenBare : null;
+        const evenBase = even ? road.pts.map(([x, z]) => sampleGrid(even, x, z)) : null;
+        const keep = fallKept.get(road)!;
         eachCell(road, outer, (k, d, i, t) => {
           let h = road.heights[i - 1] + (road.heights[i] - road.heights[i - 1]) * t;
-          if (cross && base) h += cross[k] - (base[i - 1] + (base[i] - base[i - 1]) * t);
+          if (cross && base) {
+            let rise = cross[k] - (base[i - 1] + (base[i] - base[i - 1]) * t);
+            if (even && evenBase) {
+              const bareRise = even[k] - (evenBase[i - 1] + (evenBase[i] - evenBase[i - 1]) * t);
+              rise = Math.min(Math.max(rise, Math.min(0, bareRise)), Math.max(0, bareRise));
+            }
+            h += rise * (keep[i - 1] + (keep[i] - keep[i - 1]) * t);
+          }
           if (pass === 0) {
             // The cell is the road's whose roadway it lies in, the higher level first (a street
             // crossing over a covered freeway), then the one it lies deeper in; then a freeway's
@@ -1093,8 +1140,13 @@ export function solvedStreets(terrain: Float32Array, roads: Road[], cells: reado
     for (const k of cells) laid[k] = total[k] > 0 ? sum[k] / total[k] : Math.max(QUAY_LEVEL, fallback[k]);
     return laid;
   };
-  /** `passes` of a 3x3 blur of `src` over the street cells, each among its neighbours within BLEND_LEVEL of it in `guide` (`src` itself if absent). */
-  const blurLevels = (src: Float32Array, passes: number, guide?: Float32Array) => {
+  /**
+   * `passes` of a 3x3 blur of `src` over the street cells, each among its neighbours within
+   * BLEND_LEVEL of it in `guide` (`src` itself if absent). With `pairs`, neighbours count in pairs
+   * either side of a cell, and one left out (another level, off the street) leaves its opposite out
+   * too, so a cell on a slope beside a wall or a street's edge keeps the slope's height there.
+   */
+  const blurLevels = (src: Float32Array, passes: number, guide?: Float32Array, pairs = false) => {
     let a = src.slice();
     let b = src.slice();
     for (let pass = 0; pass < passes; pass++) {
@@ -1108,6 +1160,8 @@ export function solvedStreets(terrain: Float32Array, roads: Road[], cells: reado
             if ((c === 0 && dc < 0) || (c === COLS - 1 && dc > 0)) continue;
             const nk = k + dr + dc;
             if (nk < 0 || nk >= N || !isCell[nk] || Math.abs(g[nk] - g[k]) > BLEND_LEVEL) continue;
+            const opposite = k - dr - dc;
+            if (pairs && nk !== k && (c - dc < 0 || c - dc >= COLS || opposite < 0 || opposite >= N || !isCell[opposite] || Math.abs(g[opposite] - g[k]) > BLEND_LEVEL)) continue;
             acc += a[nk];
             n++;
           }
@@ -1123,8 +1177,7 @@ export function solvedStreets(terrain: Float32Array, roads: Road[], cells: reado
   // levels laid without it have a level shelf wherever a street crosses a slope, so the first
   // smoothing is kept apart only by real walls once the shelves are graded out, and the second by
   // the surface the first laid.
-  const bare = fallback.slice();
-  for (const k of cells) bare[k] = Math.max(QUAY_LEVEL, bare[k]);
+  const evenBare = blurLevels(bare, SEAM_PASSES, undefined, true);
   let laid = blurLevels(lay(), SEAM_PASSES);
   for (let round = 0; round < 2; round++) laid = lay(blurLevels(bare, CROSS_PASSES, laid));
   // A junction's crossing decks, laid on one plane (fitDeckJunctions gives them their bank), lay
