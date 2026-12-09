@@ -889,6 +889,12 @@ export class ResultsScreen {
   onTick?: (kind: 'income' | 'cost' | 'total' | 'stamp' | 'promotion') => void;
   /** 'Watch it drive' on the final promotion memo: hand the car to the autopilot for a lap. */
   onWatch?: () => void;
+  /** 'Recut': play the shift's highlight reel (reel.ts), with what its cards print. */
+  onRecut?: (title: { day: string; place: string; takeHome: number }) => void;
+  /** Set before `show`: whether this shift's tape makes a reel (the Recut key lights with Share). */
+  recutReady = false;
+  /** Something covers the statement (the reel): it leaves the keyboard alone. */
+  covered = false;
 
   private readonly root: HTMLDivElement;
   private readonly bodyEl: HTMLElement;
@@ -1000,6 +1006,7 @@ export class ResultsScreen {
   private shareFormat: ReceiptFormat = matchMedia('(pointer: coarse)').matches ? 'tall' : 'wide';
   /** The pictures drawn for this statement, by shape (dropped when the statement changes). */
   private shareFiles: Partial<Record<ReceiptFormat, { file: File; url: string }>> = {};
+  private readonly recutButton: HTMLButtonElement;
 
   constructor() {
     const style = document.createElement('style');
@@ -1016,6 +1023,7 @@ export class ResultsScreen {
           <span class="st-meter-word" aria-hidden="true">SeaTaxi meter</span>
           <span class="st-meter-side" aria-hidden="true">No. 0042 · tallying</span>
           <button class="st-share" type="button" hidden>Share ↗</button>
+          <button class="st-share st-recut" type="button" hidden>Recut ▶</button>
         </div>
         <div class="st-stage">
           <div class="st-paper">
@@ -1258,6 +1266,11 @@ export class ResultsScreen {
     this.memoWatch = q<HTMLButtonElement>('.st-memo-watch');
     this.memoOk = q<HTMLButtonElement>('.st-memo-ok');
     this.shareButton = q<HTMLButtonElement>('.st-share');
+    this.recutButton = q<HTMLButtonElement>('.st-recut');
+    this.recutButton.addEventListener('click', () => {
+      const s = this.statement;
+      if (s) this.onRecut?.({ day: s.day, place: s.place, takeHome: s.takeHome });
+    });
     this.shareEl = q('.st-share-sheet');
     this.shareImg = q<HTMLImageElement>('.st-share-img');
     this.shareSay = q('.st-share-say');
@@ -1482,6 +1495,7 @@ export class ResultsScreen {
     };
     this.dropShareFiles();
     this.shareButton.hidden = true;
+    this.recutButton.hidden = true;
     this.shareEl.hidden = true;
 
     this.totalPanel.classList.remove('st-on', 'st-neg');
@@ -1773,6 +1787,7 @@ export class ResultsScreen {
     this.reveal(this.stampEl);
     this.meterSide.textContent = 'No. 0042 · printed';
     this.shareButton.hidden = false;
+    this.recutButton.hidden = !this.recutReady || !this.onRecut;
     this.primary.textContent = this.daily ? DAILY_RESTART_LABEL : RESTART_LABEL;
     if (!this.signForm.hidden) this.handleInput.focus({ preventScroll: true });
     this.srEl.textContent = this.summary();
@@ -2018,7 +2033,7 @@ export class ResultsScreen {
   };
 
   private readonly onKeyDown = (e: KeyboardEvent) => {
-    if (!this.visible) return;
+    if (!this.visible || this.covered) return;
     // The share sheet takes Escape (back to the statement); its own buttons take Enter.
     if (!this.shareEl.hidden) {
       if (e.code !== 'Enter' && e.code !== 'Escape') return;

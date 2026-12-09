@@ -1113,6 +1113,11 @@ export class Car {
     this.shell.scale.set(1 + k * 0.5, 1 - k, 1 + k * 0.3);
   }
 
+  /** Turn the wheels as if the taxi had rolled `distance` metres: a replay moves the mesh, not the body. */
+  roll(distance: number): void {
+    for (const w of this.wheels) w.spin += distance / WHEEL_RADIUS;
+  }
+
   setStatus(status: TaxiStatus) {
     this.status = status;
     if (!this.boostOn) this.statusLight.color.set(STATUS_COLORS[status]);
