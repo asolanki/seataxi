@@ -1337,12 +1337,14 @@ export function solvedStreets(terrain: Float32Array, roads: Road[], cells: reado
     eachCell(deck, deck.width / 2, (k, _, i, t) => {
       if (!pastEnd[k] || atGrade[k] || (i === 1 && t === 0) || (i === last && t === 1)) return;
       const at = s[i - 1] + (s[i] - s[i - 1]) * t;
-      if (!ends.some((e) => (e === 0 ? at : total - at) >= CELL && (e === 0 ? at : total - at) <= reach)) return;
+      const h = deck.heights[i - 1] + (deck.heights[i] - deck.heights[i - 1]) * t;
+      // Only where the deck has come down from that end: under one climbing on from it, the end's level is under the deck already.
+      if (!ends.some((e) => (e === 0 ? at : total - at) >= CELL && (e === 0 ? at : total - at) <= reach && h < deck.heights[e === 0 ? 0 : last])) return;
       const [ax, az] = deck.pts[i - 1];
       const [bx, bz] = deck.pts[i];
       const lateral = ((X0 + (k % COLS) * CELL - ax) * (az - bz) + (Z0 + Math.floor(k / COLS) * CELL - az) * (bx - ax)) / (Math.hypot(bx - ax, bz - az) || 1);
       const bank = deck.bank ? deck.bank[i - 1] + (deck.bank[i] - deck.bank[i - 1]) * t : 0;
-      out[k] = Math.min(out[k], deck.heights[i - 1] + (deck.heights[i] - deck.heights[i - 1]) * t + bank * lateral);
+      out[k] = Math.min(out[k], h + bank * lateral);
     });
   }
   return underLifted(out);
