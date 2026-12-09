@@ -62,7 +62,9 @@ export async function checkWater(world: World, bodies = waterBodies(world)): Pro
     for (const b of bodies) if (b.level > s && b.covers(x, z, g)) s = b.level;
     return s;
   };
-  // A coarse mask of where water is deep enough to swamp the taxi, to skip roads far from any.
+  const marks = waterMarks(world.map);
+  // A coarse mask of where water is deep enough to swamp the taxi, drawn or marked for the sensor,
+  // to skip roads far from any.
   const C = 8;
   const { cols, rows, cell, x0, z0 } = terrain;
   const mc = Math.ceil((cols * cell) / C), mr = Math.ceil((rows * cell) / C);
@@ -70,7 +72,7 @@ export async function checkWater(world: World, bodies = waterBodies(world)): Pro
   for (let r = 0; r < rows; r += C / cell) {
     for (let c = 0; c < cols; c += C / cell) {
       const x = x0 + c * cell, z = z0 + r * cell, g = terrain.h[r * cols + c];
-      if (!Number.isNaN(g) && surface(x, z, g) - g >= SWAMP) wetMask[Math.floor(r / (C / cell)) * mc + Math.floor(c / (C / cell))] = 1;
+      if (!Number.isNaN(g) && (surface(x, z, g) - g >= SWAMP || marks(x, z) - g >= SWAMP)) wetMask[Math.floor(r / (C / cell)) * mc + Math.floor(c / (C / cell))] = 1;
     }
   }
   const nearWater = (x: number, z: number) => {
@@ -80,7 +82,6 @@ export async function checkWater(world: World, bodies = waterBodies(world)): Pro
   };
 
   const { world: physics } = await collisionWorld(world.map);
-  const marks = waterMarks(world.map);
   let caught = 0;
   const ray = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 });
   for (const line of world.roads.lines) {
@@ -101,6 +102,11 @@ export async function checkWater(world: World, bodies = waterBodies(world)): Pro
         const depth = s - y;
         if (Math.abs(y - g) < 1.5 && severityOf(depth, UNDER_LIMITS)) {
           found.push({ section: 'water', kind: 'road-underwater', severity: severityOf(depth, UNDER_LIMITS)!, name: line.name || line.kind, x, y, z, value: depth, unit: 'm', detail: `road surface ${depth.toFixed(2)} m under the water over it` });
+        } else if (Math.abs(y - g) < 1.5 && swamped(marks(x, z), g, y + RIDE)) {
+          // …or under the water the tiles mark for the sensor, drawn or not: it tows a taxi off the
+          // road (a lattice square with no lake in its grid once marked Harbor Island's streets).
+          const sensed = marks(x, z) - y;
+          found.push({ section: 'water', kind: 'road-underwater', severity: 'severe', name: line.name || line.kind, x, y, z, value: sensed, unit: 'm', detail: `the water sensor marks ${sensed.toFixed(2)} m of water over the road surface: a taxi here is towed off it` });
         }
         // ---- open water: march out from each roadway edge until a collider stops the taxi or the water swamps it
         const nx = -(bz - az) / len, nz = (bx - ax) / len;

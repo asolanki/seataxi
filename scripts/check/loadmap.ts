@@ -543,14 +543,20 @@ export function terrainGrid(map: ShippedMap): TerrainGrid {
 /** The water sensor's marks (scripts/lib/watertable.ts) from every tile: the surface standing over (x, z), or -Infinity. */
 export function waterMarks(map: ShippedMap): (x: number, z: number) => number {
   const { cell } = map.meta.terrain;
-  const crops: { data: Uint8Array; cols: number; rows: number; x0: number; z0: number; levels: number[] }[] = [];
+  const size = map.meta.tiles.size;
+  type Crop = { data: Uint8Array; cols: number; rows: number; x0: number; z0: number; levels: number[] };
+  // By tile: a crop sits up to a cell inside its tile, so a point near a side may be its neighbour's.
+  const crops = new Map<string, Crop>();
   for (const meta of map.meta.tiles.list) {
     const tile = map.tile(meta);
     const view = tile.header.water;
-    if (view) crops.push({ data: map.section<Uint8Array>(tile, view), cols: view.cols, rows: view.rows, x0: view.x0, z0: view.z0, levels: view.levels });
+    if (view) crops.set(`${Math.round(meta.x / size)},${Math.round(meta.z / size)}`, { data: map.section<Uint8Array>(tile, view), cols: view.cols, rows: view.rows, x0: view.x0, z0: view.z0, levels: view.levels });
   }
   return (x, z) => {
-    for (const w of crops) {
+    const i = Math.floor(x / size), j = Math.floor(z / size);
+    for (const [di, dj] of [[0, 0], [-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+      const w = crops.get(`${i + di},${j + dj}`);
+      if (!w) continue;
       const c = Math.round((x - w.x0) / cell);
       const r = Math.round((z - w.z0) / cell);
       if (c < 0 || c >= w.cols || r < 0 || r >= w.rows) continue;
