@@ -127,6 +127,29 @@ interface Cell {
 }
 
 const _matrix = new THREE.Matrix4();
+const _a = new THREE.Vector3();
+const _b = new THREE.Vector3();
+/** No template stands wider than this from its instance's origin (m), for the segment test's cell and instance rejection. */
+const TEMPLATE_REACH = 15;
+
+/** Whether the segment from `a` to `b` passes through `box` (the slab test, clipped to the segment). */
+function segmentHitsBox(a: THREE.Vector3, b: THREE.Vector3, box: THREE.Box3): boolean {
+  let t0 = 0, t1 = 1;
+  for (const axis of ['x', 'y', 'z'] as const) {
+    const d = b[axis] - a[axis];
+    const lo = box.min[axis], hi = box.max[axis];
+    if (Math.abs(d) < 1e-9) {
+      if (a[axis] < lo || a[axis] > hi) return false;
+      continue;
+    }
+    let ta = (lo - a[axis]) / d, tb = (hi - a[axis]) / d;
+    if (ta > tb) [ta, tb] = [tb, ta];
+    t0 = Math.max(t0, ta);
+    t1 = Math.min(t1, tb);
+    if (t0 > t1) return false;
+  }
+  return true;
+}
 
 /**
  * Trees, signals, lights, hydrants, bins, park kits and street furniture, as the map build placed
@@ -448,6 +471,36 @@ export class Scenery {
     return () => {
       if (this.cells.includes(shown)) put(saved);
     };
+  }
+
+  /**
+   * Each drawn instance the segment from `a` to `b` passes through (its template's box, in the
+   * instance's own frame), as fn(group, x, z) with the instance's position; an instance of a group
+   * drawn with several templates (a lamp's pole and glass) can come more than once. Photo mode hides
+   * what stands between its lens and the taxi.
+   */
+  forEachBetween(a: THREE.Vector3, b: THREE.Vector3, fn: (group: number, x: number, z: number) => void): void {
+    const groupOf = new Map<TemplateDraw, number>();
+    for (const [group, draws] of this.templates) for (const draw of draws) groupOf.set(draw, group);
+    const x0 = Math.min(a.x, b.x) - TEMPLATE_REACH, x1 = Math.max(a.x, b.x) + TEMPLATE_REACH;
+    const z0 = Math.min(a.z, b.z) - TEMPLATE_REACH, z1 = Math.max(a.z, b.z) + TEMPLATE_REACH;
+    for (const cell of this.cells) {
+      if (cell.x + cell.half < x0 || cell.x - cell.half > x1 || cell.z + cell.half < z0 || cell.z - cell.half > z1) continue;
+      for (const run of cell.runs) {
+        if (!run.camera) continue;
+        const geo = run.draw.template.fine;
+        if (!geo.boundingBox) geo.computeBoundingBox();
+        const m = run.matrix;
+        for (let i = 0; i < run.count; i++) {
+          const e = i * 16;
+          const x = m[e + 12], z = m[e + 14];
+          // Out of reach, or hidden (zero scale).
+          if (x < x0 || x > x1 || z < z0 || z > z1 || (m[e] === 0 && m[e + 1] === 0 && m[e + 2] === 0)) continue;
+          _matrix.fromArray(m, e).invert();
+          if (segmentHitsBox(_a.copy(a).applyMatrix4(_matrix), _b.copy(b).applyMatrix4(_matrix), geo.boundingBox!)) fn(groupOf.get(run.draw)!, x, z);
+        }
+      }
+    }
   }
 
   /**

@@ -3,7 +3,7 @@ import { track } from './telemetry';
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { ChaseCamera } from './camera';
-import { Car, GRAVITY } from './car';
+import { Car, GRAVITY, SOLID_GROUPS } from './car';
 import { Input } from './input';
 import { buildMap, fetchVectorChunk, loadMap, onMapStale } from './map';
 import { showLoading } from './loading';
@@ -23,6 +23,7 @@ import type { VoidCause } from './shortcut';
 import { Juice } from './juice';
 import { ResultsScreen } from './results';
 import { FlyCam } from './flycam';
+import { PhotoMode } from './photomode';
 import { WATER_LEVEL } from './water';
 import { swamped } from './waterline';
 import { Surroundings } from './surroundings';
@@ -1077,7 +1078,7 @@ const challenges = new Challenges(scene, router, map.meta.places, game, car, {
   },
   setTraffic: (racing) => traffic.setMix({ ...(racing ? CHALLENGE_TRAFFIC_MIX : FREE_TRAFFIC_MIX), night: nightLevel }),
 });
-const menu = new Menu(() => minimap.expanded || challenges.modal);
+const menu = new Menu(() => minimap.expanded || challenges.modal || photo.active);
 menu.onPanel = (panel) => {
   if (panel === 'challenges') challenges.refreshMenu();
   if (panel === 'daily') void showDailyPanel();
@@ -1126,7 +1127,7 @@ applySettings(menu.settings);
 /** Debug fly mode (F): in development, or with ?debug in the URL. */
 const FLY_ENABLED = import.meta.env.DEV || new URLSearchParams(location.search).has('debug');
 const fly = FLY_ENABLED
-  ? new FlyCam(camera, renderer.domElement, () => menu.open || minimap.expanded || challenges.modal, {
+  ? new FlyCam(camera, renderer.domElement, () => menu.open || minimap.expanded || challenges.modal || photo.active, {
     where: (x, z, dx, dz) => {
       const street = streets.streetAt(x, z, dx, dz);
       const hood = streets.neighborhood(x, z);
@@ -1159,6 +1160,32 @@ if (fly) {
     placeCar(n[0], n[1], n[2], roadHeading(id, yaw));
   };
 }
+const photoRay = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 1 });
+/** Photo mode (P, or the pause menu): the shift holds still while the camera is yours. */
+const photo = new PhotoMode({
+  camera, renderer, scene, subject: car.mesh,
+  groundAt: (x, z) => Math.max(world.terrain.heightAt(x, z), WATER_LEVEL),
+  reach: (from, dir, max) => {
+    Object.assign(photoRay.origin, from);
+    Object.assign(photoRay.dir, dir);
+    return physics.castRay(photoRay, max, true, undefined, SOLID_GROUPS, undefined, car.body)?.timeOfImpact ?? max;
+  },
+  between: (a, b, fn) => world.stream.scenery.forEachBetween(a, b, fn),
+  hideScenery: (group, x, z) => world.stream.scenery.hide(group, x, z),
+  getNight: () => nightLevel,
+  setNight: setTimeOfDay,
+  draw: (out) => post.render(scene, camera, out),
+  depth: () => post.depth,
+  postSize: (width, height) => {
+    // post.setSize takes CSS pixels; the quarter pixel keeps its floor from landing one short.
+    const ratio = renderer.getPixelRatio();
+    post.setSize((width + 0.25) / ratio, (height + 0.25) / ratio);
+  },
+  blocked: () => !started || minimap.expanded || challenges.modal || results.open || (fly?.active ?? false),
+  leaveMenu: () => { const open = menu.open; if (open) menu.close(); return open; },
+  backToMenu: () => menu.toggle(),
+});
+document.getElementById('menu-photo')!.addEventListener('click', () => photo.enter());
 
 // Water has no collider: the sensor here notices a taxi in the bay or a lake (the map build's
 // water marks in each stream tile, src/waterline.ts), lets it wallow a moment with a splash, and
@@ -1264,7 +1291,7 @@ renderer.setAnimationLoop((now) => {
   last = now;
   if (density !== devicePixelRatio) { density = devicePixelRatio; resize(); }
   resolution.update(frameDt);
-  const paused = document.hidden || menu.open || challenges.modal;
+  const paused = document.hidden || menu.open || challenges.modal || photo.active;
   const dt = paused ? 0 : frameDt;
   // Flying parks the taxi, stops the shift and challenge clocks and silences the car; the city
   // (traffic, people, trains, ferries) keeps moving.
@@ -1346,28 +1373,32 @@ renderer.setAnimationLoop((now) => {
   }
   effectTime += dt;
   profiler.section('challenges');
-  challenges.update(flying ? 0 : dt, camera.position, effectTime);
+  if (!photo.active) challenges.update(flying ? 0 : dt, camera.position, effectTime);
   profiler.section('camera');
   if (freeCam) {
     camera.position.copy(freeCam.pos);
     camera.lookAt(freeCam.target);
   } else if (fly && flying) {
     fly.update(frameDt);
+  } else if (photo.active) {
+    photo.update(frameDt);
   } else {
     chase.update(dt, car);
     juice.apply(camera); // last camera change before render
   }
 
   // Keep the shadow frustum centered on what the camera is looking at.
-  const focus = freeCam ? freeCam.target : fly && flying ? fly.focus : car.mesh.position;
+  const focus = freeCam ? freeCam.target : fly && flying ? fly.focus : photo.active ? photo.focus : car.mesh.position;
   shadowFocus.copy(focus);
   snapToTexel(LIGHT_RIGHT);
   snapToTexel(LIGHT_UP);
   sun.target.position.copy(shadowFocus);
   sun.position.copy(shadowFocus).addScaledVector(SUN_DIR, SUN_DISTANCE);
   profiler.section('world');
-  sky.update(camera, now / 1000);
-  world.water.update(now / 1000, camera.position.x, camera.position.z);
+  // Photo mode holds the clouds and the water still too.
+  const worldTime = photo.time(now / 1000);
+  sky.update(camera, worldTime);
+  world.water.update(worldTime, camera.position.x, camera.position.z);
   monorailTrains.update(dt);
   ferries.update(dt);
   world.updateProps(camera);
@@ -1427,14 +1458,15 @@ renderer.setAnimationLoop((now) => {
   updateFareHud(frameDt);
   ticker.update(frameDt);
   profiler.section('navigation');
-  navigation.update(car.mesh.position, camera.position, game, router, effectTime, dt);
+  if (!photo.active) navigation.update(car.mesh.position, camera.position, game, router, effectTime, dt);
   profiler.section('render');
   profiler.gpuBegin();
-  post.render(scene, camera);
+  if (photo.active) photo.render();
+  else post.render(scene, camera);
   profiler.gpuEnd();
   // The maps draw into the finished frame, over the game and under the HUD.
   profiler.section('minimap');
-  if (!flying) minimap.render(car.mesh.position.x, car.mesh.position.z, heading.x, heading.z, car.speed);
+  if (!flying && !photo.active) minimap.render(car.mesh.position.x, car.mesh.position.z, heading.x, heading.z, car.speed);
   profiler.endFrame();
   if (!started) {
     started = true;
@@ -1447,4 +1479,4 @@ renderer.setAnimationLoop((now) => {
 
 /** Benchmarks (scripts/bench) restart the loop's clock so a drive starts from the same step phase every run. */
 const restartClock = (t: number) => { last = t; accumulator = 0; effectTime = 0; };
-if (import.meta.env.DEV) Object.assign(window, { __game: { car, physics, scene, camera, renderer, post, sun, game, router, minimap, audio, stunts, override, streets, surroundings, world, map, gradient, streetLife, traffic, weather, encampments, sitters, profiler, resolution, challenges, fly, input, setFreeCam, setTimeOfDay, applyTier, restartClock, DESKTOP_TIER, PHONE_TIER } });
+if (import.meta.env.DEV) Object.assign(window, { __game: { car, physics, scene, camera, renderer, post, sun, game, router, minimap, audio, stunts, override, streets, surroundings, world, map, gradient, streetLife, traffic, weather, encampments, sitters, profiler, resolution, challenges, fly, photo, input, setFreeCam, setTimeOfDay, applyTier, restartClock, DESKTOP_TIER, PHONE_TIER } });

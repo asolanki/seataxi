@@ -251,6 +251,8 @@ export class Navigation {
     this.turnSign.visible = false;
 
     scene.add(this.beacon, this.waiting, this.walker, this.chevrons, this.turnSign);
+    // Guidance, not the world: photo mode hides whatever carries this flag.
+    for (const o of [this.beacon, this.waiting, this.walker, this.chevrons, this.turnSign]) o.userData.guide = true;
     for (let i = 0; i < MARKERS; i++) {
       const ring = new THREE.Mesh(new THREE.TorusGeometry(STOP_RING_RADIUS, 0.18, 6, 48), new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false }));
       ring.rotation.x = -Math.PI / 2;
@@ -264,6 +266,7 @@ export class Navigation {
       const group = new THREE.Group();
       group.add(ring, beam, waiting);
       group.visible = false;
+      group.userData.guide = true;
       scene.add(group);
       this.markers.push({ group, ring, beam, rider: waiting });
     }
