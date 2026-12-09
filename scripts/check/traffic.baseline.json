@@ -1,6 +1,6 @@
 {
   "counts": {
-    "traffic-under": { "minor": 69, "major": 104, "severe": 33 },
+    "traffic-under": { "minor": 66, "major": 104, "severe": 33 },
     "traffic-over": { "minor": 8, "major": 5, "severe": 23 }
   },
   "findings": [
@@ -194,12 +194,9 @@
     "traffic-under minor 206,213",
     "traffic-under minor 933,2510",
     "traffic-under minor 3643,-864",
-    "traffic-under minor -3180,-4715",
     "traffic-under minor -3224,-4577",
     "traffic-under minor -3284,-4584",
-    "traffic-under minor -3217,-4583",
     "traffic-under minor -1029,-5799",
-    "traffic-under minor -3188,-4715",
     "traffic-under minor 605,-8170",
     "traffic-over minor -3247,-4587",
     "traffic-under minor -3226,-4585",
