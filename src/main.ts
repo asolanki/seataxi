@@ -249,7 +249,7 @@ game.onEvent = (kind) => {
     daily: daily ? { day: dateLabel(daily.date) } : undefined,
     handle: loadHandle(),
     // The shared picture names the place and the real date, not the slot's weekday.
-    place: daily ? daily.start.label : SLOT_LABELS[game.slot.id].split(', ')[1],
+    place: shiftPlace,
   });
   if (!daily) return;
   // The daily board: file the take-home once, under the saved handle or after asking for one.
@@ -270,6 +270,8 @@ const todayShift = () => {
 };
 /** The daily the current (or last) shift is playing; null for a free shift. Retry replays it. */
 let dailyRun: DailyShift | null = null;
+/** Where the current (or last) shift began: its analytics event and the shared receipt name it. */
+let shiftPlace = '';
 /** The finished daily's score, until it is filed (once). */
 let unfiled: ScoreSubmission | null = null;
 /** Bumped per filing so a late reply never lands on a newer statement. */
@@ -450,9 +452,10 @@ const startShift = (daily: DailyShift | null = null, slot?: Slot) => {
     game.start(x, z, { slot: daily.slot, dispatch: daily.dispatch(), chatter: daily.chatter(), boost: daily.boost, bountyRate: 1, patience: kit.patience });
   } else game.start(car.mesh.position.x, car.mesh.position.z, { slot, patience: kit.patience });
   shiftRandom = daily ? stream(daily.seed, 'radio') : Math.random;
+  shiftPlace = daily ? daily.start.name : streets.neighborhood(car.mesh.position.x, car.mesh.position.z);
   track('shift_start', {
     slot: game.slot.id,
-    place: daily ? daily.start.name : streets.neighborhood(car.mesh.position.x, car.mesh.position.z),
+    place: shiftPlace,
     daily: daily ? 1 : 0,
   });
   moneyFeed.ledger.clear();
