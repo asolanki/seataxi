@@ -94,8 +94,10 @@ const DECK_WEIGHT = 1e-6;
 const LOOSE_END_WEIGHT = 1;
 /** …and one left standing more than this (m) over the ground there is closed by a barricade. */
 const CLOSED_DROP = 0.5;
-/** Deck top over the roadway under it: 16 ft (4.9 m) of headroom plus the 1.3 m deck. */
-const CLEARANCE = 4.9 + 1.3;
+/** A car's headroom under a deck: 16 ft. */
+const HEADROOM = 4.9;
+/** Deck top over the roadway under it: the headroom plus the 1.3 m deck. */
+const CLEARANCE = HEADROOM + 1.3;
 /** A deck whose run passes this near (m) the road under it meets it at grade. */
 const MEETS_LEVEL = 0.5;
 /** The Ship Canal Bridge's express deck rides one structure (8 m) under its mainline. */
@@ -1129,16 +1131,18 @@ export function solvedStreets(terrain: Float32Array, roads: Road[], cells: reado
     for (const pass of [0, 1] as const) {
       // A ground road that runs onto a deck ends there: beyond the line square across its end
       // segment, within its width, its cells lie under the deck. More than PAST_LANDING past that
-      // line such a cell is the road's unless another roadway at grade holds it more than
-      // BLEND_LEVEL below: W Dravus St's ground run east of its bridge over 15th Ave W reached 4 m
-      // past its end into 15th Ave W's lanes, 6.8 m below, and stood a ramp up to the deck's
-      // underside across the curb lane. Only under a deck: past an end at grade (a junction, a
-      // dead end) the cells are the end's as before, so no wall moves into a road the end meets (a
-      // lower road's end keeps its cells under a higher roadway too: Dexter Way N below Aurora Ave
-      // N), and a tunnel's or a stub's roadway (ranked past 1) still yields to it.
+      // line such a cell is the road's unless another roadway at grade holds it more than HEADROOM
+      // below, one the deck spans: W Dravus St's ground run east of its bridge over 15th Ave W
+      // reached 4 m past its end into 15th Ave W's lanes, 6.8 m below, and stood a ramp up to the
+      // deck's underside across the curb lane. Only there: past an end at grade (a junction, a
+      // dead end), or onto a deck over a roadway it does not clear (Edgar Martinez Dr S landing on
+      // 3rd Ave S a metre over it, ramps landing beside one another), the cells are the end's as
+      // before, so no wall moves into a road the end meets (a lower road's end keeps its cells
+      // under a higher roadway too: Dexter Way N below Aurora Ave N), and a tunnel's or a stub's
+      // roadway (ranked past 1) still yields to it.
       if (pass === 1) {
         for (const k of cells) {
-          if (capD[k] < nearD[k] && (nearD[k] > 1 || capH[k] - nearH[k] <= BLEND_LEVEL)) {
+          if (capD[k] < nearD[k] && (nearD[k] > 1 || capH[k] - nearH[k] <= HEADROOM)) {
             nearD[k] = capD[k];
             nearH[k] = capH[k];
           }
