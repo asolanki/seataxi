@@ -5,10 +5,13 @@
  * and chatter), so the same day and the same driving give the same riders. Also the daily
  * leaderboard's client: handle rules and the /api/scores and /api/leaderboard calls.
  */
-import { DAILY_THEMES, DAILY_WEATHER, SCENARIOS, SLOTS, type DailyTheme, type DailyWeather, type Scenario, type Slot } from './lore';
+import { DAILY_THEMES, DAILY_WEATHER, SLOTS, type DailyTheme, type DailyWeather, type Slot } from './lore';
+import type { Place } from './routing';
 import { STARTS, type Start } from './starts';
 
 const ZONE = 'America/Los_Angeles';
+/** How much more often a place the day's theme names is a destination. */
+const THEME_BOOST = 4;
 
 /** Seattle's calendar date for `now`, as YYYY-MM-DD. */
 export function seattleDate(now = new Date()): string {
@@ -91,8 +94,8 @@ export interface DailyShift {
   slot: Slot;
   weather: DailyWeather;
   theme: DailyTheme;
-  /** Rider weight multiplier for the theme. */
-  boost: (scenario: Scenario) => number;
+  /** Destination weight multiplier: the theme's places come up more often. */
+  boost: (place: Place) => number;
   /** Fresh streams for one run of the shift (a retry calls these again to replay it). */
   dispatch: () => () => number;
   chatter: () => () => number;
@@ -107,23 +110,17 @@ export function dailyShift(date: string): DailyShift {
   const slot = SLOTS[rota(SLOTS.length, 'slots', day)];
   // A sunset shift gets a dry day: the light is the point of it.
   const weather = weighted(slot.sunset === undefined ? DAILY_WEATHER : DAILY_WEATHER.filter((w) => !w.rain), stream(seed, 'weather'));
-  // Only themes that tilt someone who works the slot (or the ordinary day) can come up, and not
-  // the theme yesterday would have drawn.
-  const themeOn = (d: number, avoid: DailyTheme | null) => {
-    const inSlot = new Set(SCENARIOS.filter((s) => s.slots.includes(SLOTS[rota(SLOTS.length, 'slots', d)].id)).map((s) => s.label));
-    const themes = DAILY_THEMES.filter((t) => {
-      const named = Object.keys(t.boost);
-      return t !== avoid && (!named.length || named.some((label) => inSlot.has(label)));
-    });
-    return weighted(themes, stream(`seataxi-daily-${addDays(date, d - day)}`, 'theme'));
-  };
+  // Not the theme yesterday would have drawn.
+  const themeOn = (d: number, avoid: DailyTheme | null) =>
+    weighted(DAILY_THEMES.filter((t) => t !== avoid), stream(`seataxi-daily-${addDays(date, d - day)}`, 'theme'));
   const theme = themeOn(day, themeOn(day - 1, null));
+  const favoured = new Set(theme.to);
 
   return {
     date, board: `daily-${date}`, seed,
     start,
     slot, weather, theme,
-    boost: (scenario) => theme.boost[scenario.label] ?? 1,
+    boost: (place) => (favoured.has(place.name) ? THEME_BOOST : 1),
     dispatch: () => stream(seed, 'dispatch'),
     chatter: () => stream(seed, 'chatter'),
   };

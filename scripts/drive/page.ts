@@ -18,6 +18,10 @@
  *   tracker's), airtime over 0.15 s, sudden speed drops, the largest vertical jolt, the lowest speed,
  *   and how far it strayed from the line; it ends at the route's end, on a 4 s stall, 25 m off the
  *   line, or at a time limit.
+ * - A shift (`shiftAt`, `shiftGo`, `shiftStatus`): a naive driver starts a shift at a map place and
+ *   drives the fare's own route the way a newcomer would: to the nearest rider, stop in the ring,
+ *   then follow the route to the drop-off, on the same follower; stuck for 4 s, it resets. It
+ *   records when each pickup and drop-off happened.
  */
 import RAPIER from '@dimforge/rapier3d-compat';
 import { STARTS } from '../../src/starts';
@@ -84,6 +88,9 @@ interface Game {
   traffic: { setMix(mix: object): void };
   streetLife: { setMix(mix: object): void };
   setFreeCam(pos: null): void;
+  /** The fare game (src/fares.ts), as much of it as the shift driver reads. */
+  game: { start(x: number, z: number): void; route: readonly number[]; phase: string; inZone: boolean; completed: number; earnings: number; timeLeft: number };
+  map: { meta: { places: { name: string; node: number; yaw: number }[] } };
 }
 
 /** main's router: the whole graph, resident (src/tables.ts RouteGraph). */
@@ -96,6 +103,7 @@ interface DistrictRouter {
   transit: number;
   backbone: { district: Uint16Array; districts: { first: number; count: number }[] };
   node(id: number): readonly [number, number, number] | undefined;
+  version: number;
   districtOf(id: number): number;
   isLoaded(district: number): boolean;
   neighbours(id: number): number[];
@@ -149,7 +157,7 @@ export function install(steps = 1) {
       g = value;
     },
   });
-  Object.assign(window, { __drive: { plan, place, settled, go, status, result: () => result } });
+  Object.assign(window, { __drive: { plan, place, settled, go, status, result: () => result, shiftAt, shiftGo, shiftStatus: () => shiftResult } });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -557,4 +565,117 @@ function go(maxSeconds?: number) {
   };
   requestAnimationFrame(frame);
   return Math.round(total);
+}
+
+// ---------------------------------------------------------------------------------------------
+// A shift
+
+/** What a naive shift did: game seconds of each pickup and drop-off, riders who ran out of time. */
+export interface ShiftResult { done: boolean; t: number; pickups: number[]; drops: number[]; late: number; resets: number; earnings: number; why: string }
+
+let shiftResult: ShiftResult | null = null;
+let shiftStart: { x: number; z: number } | null = null;
+
+/** Park the taxi at a map place's street node, facing along its street, with no traffic or street life. */
+function shiftAt(name: string): string | null {
+  const game = g!;
+  const place = game.map.meta.places.find((p) => p.name === name);
+  const router = game.router as DistrictRouter;
+  const at = place && router.node(place.node);
+  if (!place || !at) return `no place ${name}`;
+  game.setFreeCam(null);
+  game.traffic.setMix(NO_TRAFFIC);
+  game.streetLife.setMix(NO_STREET_LIFE);
+  const body = game.car.body;
+  body.setTranslation({ x: at[0], y: at[1] + 1.2, z: at[2] }, true);
+  body.setRotation({ x: 0, y: Math.sin(place.yaw / 2), z: 0, w: Math.cos(place.yaw / 2) }, true);
+  body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+  body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+  shiftStart = { x: at[0], z: at[2] };
+  return null;
+}
+
+/** Start a shift where shiftAt parked the taxi and drive it naively for `seconds` (or until it ends). */
+function shiftGo(seconds: number) {
+  const game = g!, car = game.car, body = car.body, fares = game.game, router = game.router as DistrictRouter;
+  fares.start(shiftStart!.x, shiftStart!.z);
+  const f: ShiftResult = shiftResult = { done: false, t: 0, pickups: [], drops: [], late: 0, resets: 0, earnings: 0, why: '' };
+  const held = new Set<string>();
+  const hold = (code: string, on: boolean) => {
+    if (on === held.has(code)) return;
+    if (on) held.add(code); else held.delete(code);
+    window.dispatchEvent(new KeyboardEvent(on ? 'keydown' : 'keyup', { code }));
+  };
+  let route: readonly number[] | null = null, version = -1;
+  let pts: number[][] = [], cum: number[] = [], seg = 1;
+  let phase = fares.phase, still = 0, reset = 0;
+  const finish = (why: string) => {
+    f.done = true;
+    f.why = why;
+    f.earnings = fares.earnings;
+    for (const c of [...held]) hold(c, false);
+  };
+  const frame = () => {
+    if (f.done) return;
+    f.t += frameDt;
+    if (fares.phase !== phase) {
+      if (fares.phase === 'dropoff') f.pickups.push(round(f.t, 1));
+      else if (phase === 'dropoff' && fares.phase === 'pickup') {
+        if (fares.completed > f.drops.length) f.drops.push(round(f.t, 1)); else f.late++;
+      }
+      phase = fares.phase;
+    }
+    if (fares.phase === 'ended') return finish('shift over');
+    if (f.t > seconds) return finish('time');
+    if (fares.route !== route || router.version !== version) {
+      route = fares.route; version = router.version;
+      pts = [];
+      for (const id of route) {
+        const p = router.node(id);
+        if (p) pts.push([p[0], p[2], Math.min(20, router.speedOf(id)), p[1]]);
+      }
+      pts = curveCap(pts);
+      cum = [0];
+      for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
+      seg = 1;
+    }
+    const p = body.translation(), v = body.linvel(), speed = Math.hypot(v.x, v.z);
+    const n = pts.length;
+    if (n < 2) {
+      for (const c of [...held]) hold(c, false);
+      requestAnimationFrame(frame);
+      return;
+    }
+    let best = Infinity, s = 0;
+    for (let i = Math.max(1, seg - 3); i < Math.min(n, seg + 40); i++) {
+      const [ax, az] = pts[i - 1], [bx, bz] = pts[i];
+      const vx = bx - ax, vz = bz - az, l2 = vx * vx + vz * vz || 1;
+      const t = Math.max(0, Math.min(1, ((p.x - ax) * vx + (p.z - az) * vz) / l2));
+      const d = Math.hypot(p.x - (ax + vx * t), p.z - (az + vz * t));
+      if (d < best) { best = d; s = cum[i - 1] + Math.sqrt(l2) * t; seg = i; }
+    }
+    const left = cum[n - 1] - s;
+    // The slowest point over the next few seconds of road, and slow enough to stop at the ring.
+    let want = Math.sqrt(2 * 3 * Math.max(0, left - 4)) + 2;
+    for (let i = Math.max(0, seg - 1); i < n && cum[i] < s + speed * 3 + 15; i++) want = Math.min(want, pts[i][2]);
+    if (fares.inZone) want = 2;
+    hold('KeyW', speed < want);
+    hold('KeyS', speed > want + 2);
+    const q = car.mesh.quaternion, fx = 2 * (q.x * q.z + q.w * q.y), fz = 1 - 2 * (q.x * q.x + q.y * q.y);
+    const ahead = s + LOOKAHEAD + speed * 0.3;
+    let i = seg;
+    while (i < n - 1 && cum[i] < ahead) i++;
+    const k = Math.max(0, Math.min(1, (ahead - cum[i - 1]) / (cum[i] - cum[i - 1] || 1)));
+    const tx = pts[i - 1][0] + (pts[i][0] - pts[i - 1][0]) * k, tz = pts[i - 1][1] + (pts[i][1] - pts[i - 1][1]) * k;
+    const dx = tx - p.x, dz = tz - p.z;
+    const err = Math.atan2(dx * -fz + dz * fx, dx * fx + dz * fz);
+    hold('KeyD', err > 0.025);
+    hold('KeyA', err < -0.025);
+    // Stuck (against a wall, off the route) and not stopping for a rider: reset, as a newcomer would.
+    still = speed < 1 && !fares.inZone ? still + frameDt : 0;
+    if (reset > 0) { reset -= frameDt; if (reset <= 0) hold('KeyR', false); }
+    else if (still > STALL_SECONDS) { hold('KeyR', true); reset = 0.1; still = 0; f.resets++; }
+    requestAnimationFrame(frame);
+  };
+  requestAnimationFrame(frame);
 }

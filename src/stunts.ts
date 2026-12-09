@@ -22,9 +22,10 @@ import type { Footing, PersonEvent } from './streetlife';
  *
  * Streak: each clip raises the multiplier (×1 … ×5). The 3.5 s window to log the next one only
  * counts down while nothing is building, so a long run (drift into the oncoming lane, past a
- * lamp post, back out) chains instead of timing out mid-move. A crash, or a person who had to
- * jump clear of a taxi that would have hit them in a crosswalk or on a sidewalk or plaza (an
- * incident report), ends the streak; the sidewalk kind also voids any shortcut under way.
+ * lamp post, back out) chains instead of timing out mid-move. As in Crazy Taxi, touching another
+ * car ends the streak (walls and props don't, though a crash still voids the clip building), and
+ * so does a person who had to jump clear of a taxi that would have hit them in a crosswalk or on
+ * a sidewalk or plaza (an incident report); the sidewalk kind also voids any shortcut under way.
  */
 export type StuntKind = 'drift' | 'air' | 'shave' | 'graze' | 'oncoming' | 'wrongWay' | 'sidewalk' | 'ton' | 'shortcut';
 
@@ -211,6 +212,8 @@ export class StuntTracker {
       this.settle(this.shortcut.update(dt, this.sample));
       this.reportVoid(); // a teleport (respawn) mid-shortcut
     }
+    const lostStreak = jolts.kind === 'car' && this.streakAlive ? this.multiplier : 1;
+    if (jolts.kind === 'car') this.endStreak();
 
     if (this.crashCooldown > 0) {
       // Still grinding along whatever we hit: nothing accrues, nothing more is reported.
@@ -222,15 +225,13 @@ export class StuntTracker {
       return;
     }
     if (crashed) {
-      // A crash voids whatever was accruing and ends the streak.
+      // A crash voids whatever was accruing.
       const voided = this.active && this.active.value >= VOID_REPORT_MIN && this.active.kind !== 'shortcut' ? this.active.kind : null;
-      const streak = this.streakAlive ? this.multiplier : 1;
       this.running.clear();
       this.active = null;
       this.building = false;
-      this.endStreak();
       this.crashCooldown = CRASH_COOLDOWN;
-      this.onCrash?.(jolts.impact, streak, voided);
+      this.onCrash?.(jolts.impact, lostStreak, voided);
       this.reportVoid();
       return;
     }

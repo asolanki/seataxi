@@ -6,14 +6,12 @@ import type { NodePos, Router } from './routing';
 const CURB_OFFSET = 6;
 const WALK_SECONDS = 0.7;
 const STOP_RING_RADIUS = STOP_RADIUS;
-/** Crazy Taxi's code: the ring's color is how far the ride goes. */
-export const TIER_COLORS: Record<Tier, string> = { short: '#ff6b5b', medium: '#ffd23f', long: '#4cd964' };
+/** Crazy Taxi's code: the ring's colour is how far the ride goes, red round the corner to dark green across town. */
+export const TIER_COLORS: Record<Tier, string> = { red: '#ff4b3e', orange: '#ff9a1f', yellow: '#ffe03a', green: '#8ee04a', darkGreen: '#1f9e4a' };
 /** Ring color once a rider is aboard: no tier to show, the destination is just gold. */
 const GOLD = '#f2b33d';
-/** Markers for riders waiting elsewhere (one per possible offer). */
+/** Markers for the other riders waiting (fares.ts deals five at once). */
 const MARKERS = 4;
-/** Under this many seconds of patience a waiting rider's ring blinks. */
-const IMPATIENT = 15;
 const ARM_DOWN = Math.PI - 0.15;
 
 // Road chevrons: a run painted on the tarmac along the route, marching forward.
@@ -150,11 +148,7 @@ export class Navigation {
   private readonly turnGeometry = turnGeometry(false);
   private readonly uTurnGeometry = turnGeometry(true);
   /** Pickup-tier paints, parsed once so the per-frame tint is a copy, never a string parse. */
-  private readonly tierTint: Record<Tier, THREE.Color> = {
-    short: new THREE.Color(TIER_COLORS.short),
-    medium: new THREE.Color(TIER_COLORS.medium),
-    long: new THREE.Color(TIER_COLORS.long),
-  };
+  private readonly tierTint = Object.fromEntries(Object.entries(TIER_COLORS).map(([t, c]) => [t, new THREE.Color(c)])) as Record<Tier, THREE.Color>;
   private readonly goldTint = new THREE.Color(GOLD);
   private turnKind: TurnKind = 'none';
   private turnNode = -1;
@@ -378,16 +372,15 @@ export class Navigation {
     this.markers.forEach((m, i) => {
       while (next < game.offers.length && game.offers[next] === game.focused) next++;
       const o: Offer | undefined = game.offers[next++];
-      m.group.visible = !!o && show;
-      if (!o || !show) return;
-      const p = router.node(o.place.node)!;
+      const p = o && router.node(o.place.node);
+      m.group.visible = !!p && show;
+      if (!o || !p || !show) return;
       m.group.position.set(p[0], p[1], p[2]);
       const color = TIER_COLORS[o.tier];
       m.ring.material.color.set(color);
       m.beam.material.color.set(color);
-      const blink = o.patience < IMPATIENT ? 0.5 + 0.5 * Math.sin(time * 10) : 1;
-      m.ring.material.opacity = (aboard ? 0.3 : 0.75) * blink;
-      m.beam.material.opacity = (aboard ? 0.08 : 0.22) * blink;
+      m.ring.material.opacity = aboard ? 0.3 : 0.75;
+      m.beam.material.opacity = aboard ? 0.08 : 0.22;
       // The rider stands on the curb beside the stop, facing the street, waving when you're close.
       const q = o.place.face;
       let dx = q[0] - p[0], dz = q[2] - p[2];

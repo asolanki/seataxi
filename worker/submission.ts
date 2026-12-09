@@ -12,7 +12,7 @@ const DAILY_RE = /^daily-(\d{4}-\d{2}-\d{2})$/;
 const CHALLENGE_RE = /^challenge-[A-Za-z0-9]{1,24}$/;
 const HANDLE_RE = /^[A-Za-z0-9_\-. ]{2,16}$/;
 
-/** Plausibility bounds: a shift is 180 s plus a time bonus per ride; a challenge run is minutes. */
+/** Plausibility bounds: a shift is 90 s plus a time bonus per ride; a challenge run is minutes. */
 const DAILY = { minScore: -100_000, centsPerSecond: 300, slackCents: 30_000, minSeconds: 30, maxSeconds: 3600 };
 const CHALLENGE = { minMs: 20_000, maxMs: 3_600_000 };
 const STAT_MAX = { rides: 200, clips: 5000, crashes: 1000 };

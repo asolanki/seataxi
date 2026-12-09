@@ -184,12 +184,6 @@
       #rider-portrait { width: 54px; height: 54px; border-radius: 50%; box-shadow: 0 0 0 2px #15151a; }
       #rider-name { display: block; font: 900 15px/1.1 var(--sign-font); }
       #rider-role { display: block; font: 900 10px/1.2 var(--sign-font); letter-spacing: 0.08em; text-transform: uppercase; color: #0f7c52; }
-      #rider-bio { margin: 3px 0 0; font-size: 11.5px; line-height: 1.3; font-style: italic; opacity: 0.85; }
-      #heart { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; padding: 5px 8px 3px; border-radius: 10px; background: #15151a; color: #ff4d6d; font: 900 13px/1 var(--sign-font); }
-      #heart svg { flex: 1; height: 20px; overflow: hidden; }
-      #heart polyline { animation: ecg var(--beat, 0.8s) linear infinite; }
-      #heart.stressed { color: #ff2d2d; background: #2a0d12; }
-      @keyframes ecg { from { transform: translateX(0); } to { transform: translateX(-40px); } }
       #offers { list-style: none; margin: 0 8px 8px; padding: 0; display: grid; gap: 5px; flex: 0 1 auto; min-height: 0; overflow: auto; }
       #offers li { position: relative; display: grid; grid-template-columns: 30px 1fr auto; gap: 8px; align-items: center; padding: 6px 8px 8px; border-radius: 10px; background: #fff; box-shadow: inset 4px 0 0 var(--tier); opacity: 0.62; }
       #offers li > div { min-width: 0; }
@@ -200,10 +194,6 @@
       #offers b { font-weight: 900; font-size: 13px; }
       #offers span { color: #66666c; }
       #offers em { font: italic 900 18px/1 var(--arcade-font); color: var(--tier); -webkit-text-stroke: 4px #15151a; paint-order: stroke fill; }
-      #offers .bio { display: none; grid-column: 1 / -1; margin: 2px 0 0; font-style: italic; font-size: 11px; line-height: 1.3; color: #333; }
-      #offers li.focus .bio { display: block; }
-      #offers i { position: absolute; left: 8px; right: 8px; bottom: 3px; height: 2px; border-radius: 1px; background: var(--tier); transform-origin: left; }
-      #offers li.late i { animation: flicker 0.5s steps(1) infinite; }
       /* Two or more riders waiting: a header that says Tab (or a tap) picks who the route leads to. */
       #offers-hint { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin: 0 10px 4px; font: 900 11px/1.2 var(--sign-font); letter-spacing: 0.08em; }
       #offers-hint[hidden] { display: none; }
@@ -490,7 +480,6 @@
         #street-sub, #street-next, #help, #ticker, #bubble, #data, #wallet-kept, #corner kbd { display: none !important; }
         #toast { bottom: 12px; max-width: 46vw; font-size: 13px; padding: 6px 10px; }
         #phone { left: 12px; right: auto; top: 62px; width: 220px; max-height: calc(100vh - 78px); padding: 6px; border-radius: 20px; }
-        #rider-bio, #offers .bio { display: none !important; }
         #wallet { width: 210px; padding: 7px 10px 8px; }
         #wallet-cut-value { font-size: 28px; }
         #wallet-time-value { font-size: 20px; }
@@ -540,7 +529,7 @@
         body.touch #rider-card { margin: 0 6px 6px; grid-template-columns: 40px 1fr; gap: 7px; }
         body.touch #rider-portrait { width: 40px; height: 40px; }
         body.touch #rider-name { font-size: 14px; }
-        body.touch #heart, body.touch #clock-out, body.touch #rider-role, body.touch #street-sub { display: none; }
+        body.touch #clock-out, body.touch #rider-role, body.touch #street-sub { display: none; }
         body.touch #start-shift { width: calc(100% - 12px); margin: 0 6px 7px; padding: 9px 6px 7px; font-size: 15px; }
         body.touch #offers { margin: 0 6px 6px; gap: 4px; }
         body.touch #offers li { grid-template-columns: 24px 1fr auto; gap: 6px; padding: 4px 7px 6px; }
@@ -658,8 +647,7 @@
           </div>
           <div id="rider-card" hidden>
             <canvas id="rider-portrait" width="128" height="128"></canvas>
-            <div><b id="rider-name"></b><span id="rider-role"></span><p id="rider-bio"></p></div>
-            <div id="heart" aria-label="Rider heart rate"><span id="heart-bpm">72 BPM</span><svg viewBox="0 0 120 20" preserveAspectRatio="none"><polyline points="0,11 12,11 16,3 20,18 24,11 40,11 52,11 56,3 60,18 64,11 80,11 92,11 96,3 100,18 104,11 120,11 132,11 136,3 140,18 144,11 160,11" fill="none" stroke="currentColor" stroke-width="2.2" /></svg></div>
+            <div><b id="rider-name"></b><span id="rider-role"></span></div>
           </div>
           <div id="offers-hint" hidden>NEXT RIDER<kbd data-hint="Tab">Tab</kbd><span>tap a rider</span></div>
           <ol id="offers" hidden aria-label="Riders waiting (Tab picks the route)"></ol>
