@@ -1438,7 +1438,9 @@ async function main() {
       grid: joined,
       coarse: joinRaster(joined, COARSE_CELL, 2, source, (o) => o.coarse, (n) => new Uint16Array(n)),
       ground: joinRaster(joined, GROUND_CELL, 1, source, (o) => o.ground, (n) => new Uint8Array(n)),
-      shore: joinRaster(joined, SHORE_CELL, 1, source, (o) => o.shore, (n) => new Uint8Array(n)),
+      // Past the core's grid where no square owns the point, open sea: the water there reads as it
+      // does beyond the grid (src/water.ts openBay), not as foam along the core's edge column.
+      shore: joinRaster(joined, SHORE_CELL, 1, source, (o) => o.shore, (n) => new Uint8Array(n), Math.round((SEABED - SHORE_BASE) / SHORE_STEP)),
     };
     console.log(`areas: ${cellPieces.map((p) => p.id).join(' ')} joined with the core on a ${joined.cols}x${joined.rows} grid from ${gx0},${gz0}`);
   }
