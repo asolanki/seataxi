@@ -104,8 +104,8 @@ export const ROUTES: Record<string, RouteSpec> = {
   // northbound where i5_NB starts, the low Spokane St bridge west from the East Duwamish Waterway bridge, Harbor Ave SW round Duwamish Head onto
   // Alki Ave SW (across z 3500), Delridge Way SW south across z 5500, Admiral Way across x -4000,
   // California Ave SW through the Junction across z 3500 and 5500, SW Alaska St across x -4000 and -2000.
-  ws_bridge_W: { wps: [[875, 45, 1530], [450, null, 4575], [-3022, null, 5164]] },
-  ws_bridge_E: { wps: [[-3083, null, 5244], [450, null, 4587], [1037, 31, 1996]] },
+  ws_bridge_W: { wps: [[875, 45, 1530], [450, 15.3, 4575], [-3022, null, 5164]] },
+  ws_bridge_E: { wps: [[-3083, null, 5244], [450, 14.8, 4587], [1037, 31, 1996]] },
   ws_spokane_W: { wps: [[-870, null, 4594], [-2400, null, 4575]] },
   ws_harbor_alki: { wps: [[-2779, null, 4430], [-3739, null, 2108], [-5600, null, 3651]] },
   ws_delridge_S: { wps: [[-2030, null, 4622], [-2193, null, 7000]] },

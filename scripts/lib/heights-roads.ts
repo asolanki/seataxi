@@ -789,8 +789,12 @@ export function solveRoadHeights<R extends NetRoad>(roads: R[], input: NetworkIn
           // ramps over 3rd Ave S) is a junction, as the old deck layout had it. Not a carriageway it
           // is stacked on: I-5's southbound deck runs 340 m over the express lanes from Republican St
           // to Lakeview Blvd, its run line straight between landings 800 m apart, and where that line
-          // passed their bare earth sharing their level sagged the deck to 0.4 m over them.
-          const meets = step <= MEETS_LEVEL && !roads[up].overCover && !stacked;
+          // passed their bare earth sharing their level sagged the deck to 0.4 m over them. Nor a
+          // deck at a lower OSM level that it crosses: two decks OSM layers apart cross, one over
+          // the other, however near their run lines pass (SR 99's decks over the West Seattle
+          // Bridge's at x -425). Decks alongside still meet: a ramp's deck merging beside I-5's
+          // southbound deck at its landing (1000,4790) is one roadway with it there.
+          const meets = step <= MEETS_LEVEL && !roads[up].overCover && !stacked && !(roads[down].bridge && !alongside);
           const rides = (e: 0 | 1) => (e === 0 ? us : ut - us) < LANDING && landed[up][e] && (step <= RIDE_LEVEL || leavesLanding(up, e, down));
           if (meets || rides(0) || rides(1)) {
             if (inside) soft(upRef, downRef, SHARE_WEIGHT);
@@ -1011,6 +1015,8 @@ export function solvedStreets(terrain: Float32Array, roads: Road[], cells: reado
   /** The best claim on each cell from past a road's end, held apart until every roadway has claimed (lay). */
   const capD = new Float32Array(N).fill(Infinity);
   const capH = new Float32Array(N);
+  /** The cells such a claim holds in the end (lay's last call): past a ground road's end, under the deck it runs onto. */
+  const pastEnd = new Uint8Array(N);
   const sum = new Float64Array(N);
   const total = new Float64Array(N);
   const ground = roads.filter((r) => !r.bridge && r.pts.length >= 2);
@@ -1019,7 +1025,11 @@ export function solvedStreets(terrain: Float32Array, roads: Road[], cells: reado
   // ground there is its approach, not a lip it lands on. A lifted stretch's cells stay the lower
   // road's, and so does every cell in another roadway (a street span landing over the SR 520 lid
   // keeps off the freeway under it, whose own heights are the street surface there).
-  const stubs = new Set<Road>();
+  /**
+   * Each landing stub, with where the deck runs on past its inward end: that end, the way on and
+   * the deck's fall per metre along it where it falls (none: the stub is the whole deck).
+   */
+  const stubs = new Map<Road, { x: number; z: number; ux: number; uz: number; fall: number } | null>();
   for (const road of roads) {
     if (!road.bridge || lifted.has(road) || road.pts.length < 2) continue;
     const s = arcLengths(road.pts);
@@ -1034,7 +1044,14 @@ export function solvedStreets(terrain: Float32Array, roads: Road[], cells: reado
       const [a, b] = e === 0 ? [0, k < 0 ? last : Math.max(1, k)] : [k < 0 ? 0 : Math.min(last - 1, k), last];
       const stub = { ...road, bridge: false, pts: road.pts.slice(a, b + 1), heights: road.heights.slice(a, b + 1) };
       ground.push(stub);
-      stubs.add(stub);
+      const [inner, next] = e === 0 ? [b, b + 1] : [a, a - 1];
+      if (k < 0 || next < 0 || next > last) stubs.set(stub, null);
+      else {
+        const [ix, iz] = road.pts[inner];
+        const len = Math.hypot(road.pts[next][0] - ix, road.pts[next][1] - iz) || 1;
+        const fall = Math.min(0, (road.heights[next] - road.heights[inner]) / len);
+        stubs.set(stub, { x: ix, z: iz, ux: (road.pts[next][0] - ix) / len, uz: (road.pts[next][1] - iz) / len, fall });
+      }
     }
   }
   /** Every street cell within `reach` (m) of a road's centreline: its index, distance, segment and place along it. */
@@ -1076,6 +1093,9 @@ export function solvedStreets(terrain: Float32Array, roads: Road[], cells: reado
     });
   };
   for (const road of ground) sweep(road, (k) => (inRoadway[k] = 1));
+  /** The cells in a roadway at grade, landing stubs aside: past a road's square end is off it. */
+  const atGrade = new Uint8Array(N);
+  for (const road of ground) if (!stubs.has(road)) sweep(road, (k) => (atGrade[k] = 1));
   /** Clamp `grid` under every lifted deck, off every roadway, to the deck's surface. */
   const underLifted = (grid: Float32Array) => {
     for (const deck of lifted) {
@@ -1126,6 +1146,7 @@ export function solvedStreets(terrain: Float32Array, roads: Road[], cells: reado
   const lay = (cross?: Float32Array) => {
     nearD.fill(Infinity);
     capD.fill(Infinity);
+    pastEnd.fill(0);
     sum.fill(0);
     total.fill(0);
     for (const pass of [0, 1] as const) {
@@ -1145,6 +1166,7 @@ export function solvedStreets(terrain: Float32Array, roads: Road[], cells: reado
           if (capD[k] < nearD[k] && (nearD[k] > 1 || capH[k] - nearH[k] <= HEADROOM)) {
             nearD[k] = capD[k];
             nearH[k] = capH[k];
+            pastEnd[k] = 1;
           }
         }
       }
@@ -1167,8 +1189,14 @@ export function solvedStreets(terrain: Float32Array, roads: Road[], cells: reado
         const even = cross && !FREEWAY.test(highway(road)) ? evenBare : null;
         const evenBase = even ? road.pts.map(([x, z]) => sampleGrid(even, x, z)) : null;
         const keep = fallKept.get(road)!;
+        // A stub's roadway runs on past its inward end, under the deck, at that end's level: where
+        // the deck falls away from the hillside it lands on, that level would stand over it. Past
+        // that end the stub's cells follow the deck down; under a deck that climbs on they keep
+        // the end's level.
+        const onward = stub ? stubs.get(road) : null;
         eachCell(road, outer, (k, d, i, t) => {
           let h = road.heights[i - 1] + (road.heights[i] - road.heights[i - 1]) * t;
+          if (onward) h += onward.fall * Math.max(0, (X0 + (k % COLS) * CELL - onward.x) * onward.ux + (Z0 + Math.floor(k / COLS) * CELL - onward.z) * onward.uz);
           if (cross && base) {
             let rise = cross[k] - (base[i - 1] + (base[i] - base[i - 1]) * t);
             if (even && evenBase) {
@@ -1290,6 +1318,32 @@ export function solvedStreets(terrain: Float32Array, roads: Road[], cells: reado
       const reach = Math.min(DECK_EASE, total / 2);
       road.heights = road.heights.map((h, j) => h + by * (1 - smoothstep(0, reach, e === 0 ? s[j] : total - s[j])));
     }
+  }
+  // Under a deck's last stretch onto the ground, the cells the road it lands on lays past its end
+  // (lay's cap) keep under the deck's surface. That road lays them at its end's level and fall
+  // across, and where the deck falls away from its landing that stood over it, a step down off
+  // its edge: I-5 southbound's deck at z 4791, 6 m short of its landing at 4797, ran 0.17 m under
+  // such a shelf, and northbound's at z 4056 (landing at 4066) 0.3 m under its high side. A cell
+  // in a roadway at grade stays that road's, so no ledge stands in the lanes of a street the deck
+  // lands across.
+  for (const deck of roads) {
+    if (!deck.bridge || lifted.has(deck) || deck.pts.length < 2) continue;
+    const last = deck.pts.length - 1;
+    const ends = ([0, 1] as const).filter((e) => onGround.has(pointKey(...deck.pts[e === 0 ? 0 : last])));
+    if (ends.length === 0) continue;
+    const s = arcLengths(deck.pts);
+    const total = s[last];
+    const reach = deck.width / 2 + LANDING_STUB;
+    eachCell(deck, deck.width / 2, (k, _, i, t) => {
+      if (!pastEnd[k] || atGrade[k] || (i === 1 && t === 0) || (i === last && t === 1)) return;
+      const at = s[i - 1] + (s[i] - s[i - 1]) * t;
+      if (!ends.some((e) => (e === 0 ? at : total - at) >= CELL && (e === 0 ? at : total - at) <= reach)) return;
+      const [ax, az] = deck.pts[i - 1];
+      const [bx, bz] = deck.pts[i];
+      const lateral = ((X0 + (k % COLS) * CELL - ax) * (az - bz) + (Z0 + Math.floor(k / COLS) * CELL - az) * (bx - ax)) / (Math.hypot(bx - ax, bz - az) || 1);
+      const bank = deck.bank ? deck.bank[i - 1] + (deck.bank[i] - deck.bank[i - 1]) * t : 0;
+      out[k] = Math.min(out[k], deck.heights[i - 1] + (deck.heights[i] - deck.heights[i - 1]) * t + bank * lateral);
+    });
   }
   return underLifted(out);
 }

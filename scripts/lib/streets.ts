@@ -5417,6 +5417,23 @@ function trimLaps(decks: Road[], level: number, gore: boolean, outsideBends: boo
 }
 
 /**
+ * Whether another way is this deck split at a joint: one of the same name, except a divided
+ * street's carriageways side by side, two decks whose parapets stood in each other's lanes: two
+ * street spans over a covered freeway (Montlake Blvd over SR 520), and two oneway ways of the
+ * name heading opposite ways (15th Ave W's carriageways converging onto the Ballard Bridge, the
+ * West Seattle Bridge's eastbound and westbound decks lapping by a metre east of Harbor Island).
+ */
+function sameDeck(self: Road, road: Road): boolean {
+  if (self.name === '' || road.name !== self.name || (self.overCover && road.overCover)) return false;
+  if (!self.oneway || !road.oneway) return true;
+  const ux = self.pts[self.pts.length - 1][0] - self.pts[0][0];
+  const uz = self.pts[self.pts.length - 1][1] - self.pts[0][1];
+  const vx = road.pts[road.pts.length - 1][0] - road.pts[0][0];
+  const vz = road.pts[road.pts.length - 1][1] - road.pts[0][1];
+  return ux * vx + uz * vz > -0.5 * Math.hypot(ux, uz) * Math.hypot(vx, vz);
+}
+
+/**
  * Where a city deck's edges and centre line lie on another deck's ribbon at its own level: the
  * edge a crossing street's lanes run across, the centre line it paints over. Those stretches get
  * no parapet, no fascia and no paint; everywhere else the deck keeps them, so a parapet only
@@ -5471,27 +5488,11 @@ class DeckCover {
     return set;
   }
 
-  /**
-   * Whether another way is this deck split at a joint: one of the same name, except a divided
-   * street's carriageways side by side, two decks whose parapets stood in each other's lanes: two
-   * street spans over a covered freeway (Montlake Blvd over SR 520), and two oneway ways of the
-   * name heading opposite ways (15th Ave W's carriageways converging onto the Ballard Bridge).
-   */
-  private sameDeck(self: Road, road: Road): boolean {
-    if (self.name === '' || road.name !== self.name || (self.overCover && road.overCover)) return false;
-    if (!self.oneway || !road.oneway) return true;
-    const ux = self.pts[self.pts.length - 1][0] - self.pts[0][0];
-    const uz = self.pts[self.pts.length - 1][1] - self.pts[0][1];
-    const vx = road.pts[road.pts.length - 1][0] - road.pts[0][0];
-    const vz = road.pts[road.pts.length - 1][1] - road.pts[0][1];
-    return ux * vx + uz * vz > -0.5 * Math.hypot(ux, uz) * Math.hypot(vx, vz);
-  }
-
   /** True when the point (x, z) at height h lies on another deck's ribbon within OVERLAP_OPEN_LEVEL of it. */
   covers(x: number, z: number, h: number, self: Road): boolean {
     const same = this.continuations(self);
     for (const { road, i } of this.cells.get((Math.floor(x / 16) + 4096) * 8192 + Math.floor(z / 16) + 4096) ?? []) {
-      if (road === self || road.way.id === self.way.id || same.has(road) || this.sameDeck(self, road)) continue;
+      if (road === self || road.way.id === self.way.id || same.has(road) || sameDeck(self, road)) continue;
       const [ax, az] = road.pts[i - 1];
       const [bx, bz] = road.pts[i];
       const vx = bx - ax;
@@ -5521,7 +5522,7 @@ class DeckCover {
     const same = this.continuations(self);
     const out: { road: Road; diff: number; rise: number }[] = [];
     for (const { road, i } of this.cells.get((Math.floor(x / 16) + 4096) * 8192 + Math.floor(z / 16) + 4096) ?? []) {
-      if (road === self || road.way.id === self.way.id || same.has(road) || this.sameDeck(self, road)) continue;
+      if (road === self || road.way.id === self.way.id || same.has(road) || sameDeck(self, road)) continue;
       const [ax, az] = road.pts[i - 1];
       const [bx, bz] = road.pts[i];
       const vx = bx - ax;
@@ -5627,11 +5628,13 @@ export function auditDeckLedges(roads: Road[]): { summary: string; details: stri
  * Openings in a deck's edge where another road joins or crosses it at deck level. The gap is the
  * other road's half-width plus sidewalk, projected along the deck. A road passing underneath a
  * viaduct is not a junction and leaves the parapet and fascia closed. Returns merged intervals
- * along the deck (m), so a four-way deck crossing counts once per deck run.
+ * along the deck (m) on its left (+n) and right edges, so a four-way deck crossing counts once
+ * per deck run.
  */
-function deckOpenings(road: Road, spans: RoadSpan[], along: Float64Array, city: boolean): [number, number][] {
+function deckOpenings(road: Road, spans: RoadSpan[], along: Float64Array, city: boolean): [[number, number][], [number, number][]] {
   const total = along[along.length - 1];
   const gaps: [number, number][] = [];
+  const sides: [[number, number][], [number, number][]] = [[], []];
   const dirAt = (r: Road, i: number): [number, number] => {
     const [ax, az] = r.pts[Math.max(0, i - 1)];
     const [bx, bz] = r.pts[Math.min(r.pts.length - 1, i + 1)];
@@ -5649,9 +5652,11 @@ function deckOpenings(road: Road, spans: RoadSpan[], along: Float64Array, city: 
     maxZ = Math.max(maxZ, z);
   }
   for (const span of spans) {
+    // A way split at a joint is the same deck: no opening, the parapet runs on. A divided street's
+    // other carriageway (sameDeck) is no junction: its parapet opens only where their roadways lap.
     const other = span.road;
-    // A way split at a joint is the same deck: no opening, the parapet runs on.
-    if (other === road || (road.name !== '' && other.name === road.name)) continue;
+    const twin = road.name !== '' && other.name === road.name;
+    if (other === road || (twin && sameDeck(road, other))) continue;
     // A city deck meets another deck exactly (DeckCover): only ground streets are tested here.
     if (city && other.bridge) continue;
     if (span.maxX < minX - 40 || span.minX > maxX + 40 || span.maxZ < minZ - 40 || span.minZ > maxZ + 40) continue;
@@ -5688,9 +5693,16 @@ function deckOpenings(road: Road, spans: RoadSpan[], along: Float64Array, city: 
         }
       }
       if (near < overlap * overlap && Math.abs(road.heights[i] - other.heights[nj]) <= OVERLAP_OPEN_LEVEL) {
-        gaps.push([Math.max(0, along[i] - 2), Math.min(total, along[i] + 2)]);
+        const gap: [number, number] = [Math.max(0, along[i] - 2), Math.min(total, along[i] + 2)];
+        // The other carriageway laps one edge only: the outer one keeps its parapet.
+        if (!twin) gaps.push(gap);
+        else {
+          const [dx, dz] = dirAt(road, i);
+          sides[(other.pts[nj][0] - road.pts[i][0]) * -dz + (other.pts[nj][1] - road.pts[i][1]) * dx >= 0 ? 0 : 1].push(gap);
+        }
       }
     }
+    if (twin) continue;
     const hb = road.heights[bi];
     const ho = other.heights[oi];
     // A street below (or a deck above) is not a junction; only a shared deck level breaks the
@@ -5702,7 +5714,7 @@ function deckOpenings(road: Road, spans: RoadSpan[], along: Float64Array, city: 
     const gap = Math.min(30, (other.width / 2 + other.sidewalk + 1) / Math.max(0.5, sin));
     gaps.push([Math.max(0, along[bi] - gap), Math.min(total, along[bi] + gap)]);
   }
-  return mergeGaps(gaps);
+  return [mergeGaps([...gaps, ...sides[0]]), mergeGaps([...gaps, ...sides[1]])];
 }
 
 /** Two decks meeting end to end within this angle (cosine) run on as one road: their joint is mitred. */
@@ -5943,11 +5955,11 @@ export function buildStreetMesh(
     // A city deck opens its edges and drops its paint exactly where another deck's ribbon lies
     // over them; freeway decks and the Ship Canal Bridge keep their per-junction openings.
     const city = !freeway && !/^(motorway|trunk)/.test(road.way.tags.highway ?? '');
-    const gaps = deckOpenings(road, spans, along, city);
+    const [left, right] = deckOpenings(road, spans, along, city);
     const lap = city ? cover.coverage(road, st, along, half) : null;
-    const openLeft = mergeGaps([...gaps, ...(lap?.left ?? [])]);
-    const openRight = mergeGaps([...gaps, ...(lap?.right ?? [])]);
-    openings += gaps.length + (lap ? lap.left.length + lap.right.length : 0);
+    const openLeft = mergeGaps([...left, ...(lap?.left ?? [])]);
+    const openRight = mergeGaps([...right, ...(lap?.right ?? [])]);
+    openings += Math.max(left.length, right.length) + (lap ? lap.left.length + lap.right.length : 0);
     if (openLeft.length || openRight.length) runs++;
     /** The station at along-distance d inside segment i, for a run that starts or ends mid-segment. */
     const at = (i: number, d: number) => lerpStation(st[i - 1], st[i], (d - along[i - 1]) / (along[i] - along[i - 1] || 1));
