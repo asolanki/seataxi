@@ -255,6 +255,9 @@ game.onEvent = (kind) => {
     rating: game.rating, autonomy: game.autonomy,
     career,
     daily: daily ? { day: dateLabel(daily.date) } : undefined,
+    handle: loadHandle(),
+    // The shared picture names the place and the real date, not the slot's weekday.
+    place: daily ? daily.start.label : SLOT_LABELS[game.slot.id].split(', ')[1],
   });
   if (!daily) return;
   markDailyPlayed(daily.date);

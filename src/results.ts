@@ -9,6 +9,8 @@ import './fonts';
 import type { ShiftCosts } from './fares';
 import { tierAt, type Filed } from './career';
 import { CAREER_TIERS, UNLOCKS } from './lore';
+import { drawReceipt, RECEIPT_SIZES, shareText, type ReceiptFormat, type Statement } from './receipt';
+import { canShareFile, copy, download, fileName, loadShareFonts, postToX, shareFile, toBlob } from './share';
 
 export interface ShiftStats {
   slotId: 'mon' | 'sat' | 'fri' | 'sun' | 'thu';
@@ -47,6 +49,10 @@ export interface ShiftStats {
   autonomy: { before: number; after: number; memos: string[] } | null;
   /** A daily shift: the statement prints the day's board and Retry replays the same day. */
   daily?: { day: string };
+  /** The driver's board handle, if this device has one: it signs the shared picture. */
+  handle?: string | null;
+  /** Where the shift was driven ("Pier 66"), for the shared picture, which prints it with the real date. */
+  place?: string;
   /** The career: this shift filed on the driver file (career.ts); absent, no career block. */
   career?: Filed;
 }
@@ -145,9 +151,12 @@ const COST_EPS = 0.005;
 /** Enter restarts only after this long, so a key held from driving cannot restart by accident. */
 const ENTER_ARM_MS = 600;
 
-const SKIP_LABEL = 'Skip the tally · Enter';
-const RESTART_LABEL = 'One more shift · Enter';
-const DAILY_RESTART_LABEL = "Retry today's shift · Enter";
+/** Buttons name their key (" · Enter") only where there is a keyboard to press it on. */
+const KEY_HINTS = !matchMedia('(pointer: coarse)').matches;
+const key = (name: string) => (KEY_HINTS ? ` · ${name}` : '');
+const SKIP_LABEL = `Skip the tally${key('Enter')}`;
+const RESTART_LABEL = `One more shift${key('Enter')}`;
+const DAILY_RESTART_LABEL = `Retry today's shift${key('Enter')}`;
 
 const TIERS: Record<TierId, Tier> = {
   platinum: { label: 'Platinum Partner', blurb: 'Congratulations. Your bonus is a badge.' },
@@ -262,6 +271,47 @@ const STYLE = `
   }
   #st-results .st-meter-word { margin-right: auto; }
   #st-results .st-meter-side { color: #ffb000; opacity: 0.62; font-weight: 700; font-size: 9px; }
+  /* Share: an amber key on the meter housing, lit once the statement has printed. */
+  #st-results .st-share {
+    margin-left: 10px; padding: 4px 8px 3px; border: 1.5px solid #ffb000; border-radius: 4px; box-shadow: 0 0 8px rgba(255, 138, 0, 0.35);
+    background: transparent; color: #ffb000; font: 900 11px/1 'Doto', monospace; letter-spacing: 0.08em; text-transform: uppercase;
+    text-shadow: inherit; cursor: pointer;
+  }
+  #st-results .st-share:hover, #st-results .st-share:focus-visible { background: #ffb000; color: #111; text-shadow: none; }
+  #st-results .st-share:focus-visible { outline: 3px solid #ffe400; outline-offset: 2px; }
+  #st-results .st-share-sheet {
+    position: absolute; inset: 0; z-index: 6; display: flex; align-items: center; justify-content: center;
+    padding: 12px; box-sizing: border-box; background: #0b0b0d;
+  }
+  #st-results .st-share-paper { width: 100%; max-height: 100%; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; color: #efece3; }
+  #st-results .st-share-title {
+    margin: 0; font: 900 15px/1 'Doto', monospace; letter-spacing: 0.1em; text-transform: uppercase;
+    color: #ffb000; text-shadow: 0 0 8px rgba(255, 138, 0, 0.55);
+  }
+  #st-results .st-share-shapes { display: flex; }
+  #st-results .st-share-shapes button {
+    flex: 1 1 0; padding: 7px 8px 6px; border: 3px solid #0b0b0d; background: #232327; color: #efece3; cursor: pointer;
+    font: italic 900 12px/1.1 'Rubik', sans-serif; text-transform: uppercase;
+  }
+  #st-results .st-share-shapes button:first-child { border-radius: 7px 0 0 7px; }
+  #st-results .st-share-shapes button:last-child { border-radius: 0 7px 7px 0; border-left-width: 0; }
+  #st-results .st-share-shapes button[aria-pressed="true"] { background: #ffb000; color: #14130f; }
+  #st-results .st-share-shapes small { display: block; font: 500 8.5px/1.3 'IBM Plex Mono', monospace; font-style: normal; opacity: 0.75; }
+  #st-results .st-share-img {
+    display: block; width: 100%; min-height: 80px; max-height: calc(44dvh / var(--st-zoom)); object-fit: contain;
+    border-radius: 4px; background: #000; box-shadow: 0 0 0 2px #000, 0 8px 20px rgba(0, 0, 0, 0.6);
+  }
+  #st-results .st-share-say { margin: 0; font: 500 10px/1.45 'IBM Plex Mono', monospace; color: #c9c5ba; }
+  #st-results .st-share-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  #st-results .st-share-actions button, #st-results .st-share-done {
+    min-height: 40px; padding: 6px 8px; border: 3px solid #0b0b0d; border-radius: 8px; cursor: pointer;
+    font: italic 900 12.5px/1.05 'Rubik', sans-serif; text-transform: uppercase;
+    color: #efece3; background: #232327; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 4px 0 #0b0b0d;
+  }
+  #st-results .st-share-actions .st-share-go { grid-column: 1 / -1; color: #14130f; background: #ffe400; font-size: 15px; }
+  #st-results .st-share-actions button:active, #st-results .st-share-done:active { transform: translateY(3px); box-shadow: 0 1px 0 #0b0b0d; }
+  #st-results .st-share-actions button:focus-visible, #st-results .st-share-done:focus-visible, #st-results .st-share-shapes button:focus-visible { outline: 3px solid #ffb000; outline-offset: 2px; }
+  #st-results .st-share-done { background: transparent; box-shadow: none; border-color: #38383d; font-size: 11px; }
 
   /* Stage: dark printer throat. Clips the paper while it feeds in. */
   #st-results .st-stage {
@@ -939,6 +989,17 @@ export class ResultsScreen {
   private bestBar = 0;
   private userScrolled = false;
   private takeBest = false;
+  /** What the statement printed, for the shared picture; null before the first shift. */
+  private statement: Statement | null = null;
+  private readonly shareButton: HTMLButtonElement;
+  private readonly shareEl: HTMLElement;
+  private readonly shareImg: HTMLImageElement;
+  private readonly shareSay: HTMLElement;
+  private readonly shareGo: HTMLButtonElement;
+  private readonly shareCopy: HTMLButtonElement;
+  private shareFormat: ReceiptFormat = matchMedia('(pointer: coarse)').matches ? 'tall' : 'wide';
+  /** The pictures drawn for this statement, by shape (dropped when the statement changes). */
+  private shareFiles: Partial<Record<ReceiptFormat, { file: File; url: string }>> = {};
 
   constructor() {
     const style = document.createElement('style');
@@ -950,10 +1011,11 @@ export class ResultsScreen {
     this.root.hidden = true;
     this.root.innerHTML = `
       <section class="st-card" role="dialog" aria-modal="true" aria-labelledby="st-results-title">
-        <div class="st-meter" aria-hidden="true">
-          <span class="st-meter-led"></span>
-          <span class="st-meter-word">SeaTaxi meter</span>
-          <span class="st-meter-side">No. 0042 · tallying</span>
+        <div class="st-meter">
+          <span class="st-meter-led" aria-hidden="true"></span>
+          <span class="st-meter-word" aria-hidden="true">SeaTaxi meter</span>
+          <span class="st-meter-side" aria-hidden="true">No. 0042 · tallying</span>
+          <button class="st-share" type="button" hidden>Share ↗</button>
         </div>
         <div class="st-stage">
           <div class="st-paper">
@@ -1116,14 +1178,32 @@ export class ResultsScreen {
             <p class="st-memo-auto"></p>
             <ul class="st-memos st-memo-notes"></ul>
             <div class="st-memo-actions">
-              <button class="st-memo-watch" type="button" hidden>Watch it drive · Enter</button>
-              <button class="st-memo-ok" type="button">Noted · Enter</button>
+              <button class="st-memo-watch" type="button" hidden>Watch it drive${key('Enter')}</button>
+              <button class="st-memo-ok" type="button">Noted${key('Enter')}</button>
             </div>
+          </div>
+        </div>
+        <div class="st-share-sheet" role="dialog" aria-modal="true" aria-labelledby="st-share-title" hidden>
+          <div class="st-share-paper">
+            <h3 class="st-share-title" id="st-share-title">Share this statement</h3>
+            <div class="st-share-shapes" role="group" aria-label="Picture shape">
+              <button type="button" data-format="wide">Link card <small>${RECEIPT_SIZES.wide.width}×${RECEIPT_SIZES.wide.height}</small></button>
+              <button type="button" data-format="tall">Phone <small>${RECEIPT_SIZES.tall.width}×${RECEIPT_SIZES.tall.height}</small></button>
+            </div>
+            <img class="st-share-img" alt="Your shift statement as a picture" />
+            <p class="st-share-say"></p>
+            <div class="st-share-actions">
+              <button class="st-share-go" type="button">Share…</button>
+              <button class="st-share-x" type="button">Save + post on X</button>
+              <button class="st-share-save" type="button">Save PNG</button>
+              <button class="st-share-copy" type="button">Copy</button>
+            </div>
+            <button class="st-share-done" type="button">Back to the statement${key('Esc')}</button>
           </div>
         </div>
         <div class="st-actions">
           <button class="st-primary" type="button" aria-keyshortcuts="Enter">${SKIP_LABEL}</button>
-          <button class="st-secondary" type="button" aria-keyshortcuts="Escape">Free drive · Esc</button>
+          <button class="st-secondary" type="button" aria-keyshortcuts="Escape">Free drive${key('Esc')}</button>
           <button class="st-daily" type="button">Play today's shift</button>
         </div>
       </section>`;
@@ -1184,6 +1264,38 @@ export class ResultsScreen {
     this.memoNotes = q<HTMLUListElement>('.st-memo-notes');
     this.memoWatch = q<HTMLButtonElement>('.st-memo-watch');
     this.memoOk = q<HTMLButtonElement>('.st-memo-ok');
+    this.shareButton = q<HTMLButtonElement>('.st-share');
+    this.shareEl = q('.st-share-sheet');
+    this.shareImg = q<HTMLImageElement>('.st-share-img');
+    this.shareSay = q('.st-share-say');
+    this.shareGo = q<HTMLButtonElement>('.st-share-go');
+    this.shareCopy = q<HTMLButtonElement>('.st-share-copy');
+    this.shareButton.addEventListener('click', () => void this.openShare());
+    q('.st-share-done').addEventListener('click', () => this.closeShare());
+    for (const b of this.shareEl.querySelectorAll<HTMLButtonElement>('[data-format]')) {
+      b.addEventListener('click', () => { this.shareFormat = b.dataset.format as ReceiptFormat; void this.openShare(); });
+    }
+    this.shareGo.addEventListener('click', () => {
+      const pic = this.shareFiles[this.shareFormat];
+      if (pic && this.statement) void shareFile(pic.file, shareText(this.statement));
+    });
+    q('.st-share-x').addEventListener('click', () => {
+      const pic = this.shareFiles[this.shareFormat];
+      if (!pic || !this.statement) return;
+      // X takes no file from a link: the picture lands in downloads to attach by hand.
+      download(pic.file, pic.file.name);
+      postToX(shareText(this.statement));
+    });
+    q('.st-share-save').addEventListener('click', () => {
+      const pic = this.shareFiles[this.shareFormat];
+      if (pic) download(pic.file, pic.file.name);
+    });
+    this.shareCopy.addEventListener('click', async () => {
+      const pic = this.shareFiles[this.shareFormat];
+      if (!pic || !this.statement) return;
+      const what = await copy(pic.file, shareText(this.statement));
+      this.shareCopy.textContent = what === 'image' ? 'Copied' : what === 'text' ? 'Copied the text' : 'Copy failed';
+    });
     this.memoWatch.addEventListener('click', this.watch);
     this.memoOk.addEventListener('click', () => this.nextMemo());
 
@@ -1299,7 +1411,8 @@ export class ResultsScreen {
     this.renderRating(stats.rating);
     this.renderAutonomy(stats.autonomy);
     this.renderCareer(stats.career ?? null);
-    this.renderTier(tierFor(takeHome, stats.rating));
+    const tier = tierFor(takeHome, stats.rating);
+    this.renderTier(tier);
     this.renderFinePrint(kept, takeHome, incidents, scares, incidentData + scareData, crashes);
     this.bestLine.textContent = this.takeBest || this.bestBar <= 0
       ? ''
@@ -1359,6 +1472,26 @@ export class ResultsScreen {
         note.classList.remove('st-on');
       }
     }
+
+    // The same page as a picture to share: what printed, line by line.
+    const printed = (cost: boolean): Statement['earned'] => this.lines
+      .filter((line) => !line.el.hidden && line.cost === cost)
+      .map((line) => ({
+        label: line.el.querySelector('.st-key')?.firstChild?.textContent?.trim() ?? '',
+        note: line.note?.textContent || undefined,
+        amount: line.value,
+      }));
+    this.statement = {
+      day: stats.daily?.day ?? new Date().toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }),
+      place: stats.place ?? stats.slotLabel, daily: !!stats.daily, rides, hours,
+      earned: printed(false), costs: printed(true),
+      takeHome, hourly, minimumWage, kept, verdict,
+      stamp: this.stampMain.textContent ?? '', stampSub: this.stampSub.textContent ?? '',
+      tier: TIERS[tier].label, handle: stats.handle ?? null, rank: null,
+    };
+    this.dropShareFiles();
+    this.shareButton.hidden = true;
+    this.shareEl.hidden = true;
 
     this.totalPanel.classList.remove('st-on', 'st-neg');
     this.totalSign.textContent = '';
@@ -1435,6 +1568,13 @@ export class ResultsScreen {
     if (this.handleInput === document.activeElement) this.primary.focus({ preventScroll: true });
     if (view.state === 'posting') { this.boardStatus.textContent = `Filing as ${view.handle}…`; return; }
     if (view.state === 'offline') { this.boardStatus.textContent = view.message; return; }
+    if (this.statement) {
+      // The picture signs itself once the board knows who drove.
+      this.statement.handle = view.handle;
+      this.statement.rank = view.rank;
+      this.dropShareFiles();
+      if (!this.shareEl.hidden) void this.openShare();
+    }
     this.boardStatus.textContent = view.best
       ? `Filed as ${view.handle}: #${view.rank} today.`
       : `Filed as ${view.handle}. Your better shift today keeps you at #${view.rank}; this one took home ${money(view.score)}.`;
@@ -1465,6 +1605,40 @@ export class ResultsScreen {
     this.boardList.replaceChildren(...rows);
   }
 
+  /** The share sheet: the picture in the chosen shape (drawn once per statement and shape), and the ways out. */
+  private async openShare() {
+    const s = this.statement;
+    if (!s) return;
+    const opening = this.shareEl.hidden;
+    this.shareEl.hidden = false;
+    for (const b of this.shareEl.querySelectorAll<HTMLButtonElement>('[data-format]')) b.setAttribute('aria-pressed', String(b.dataset.format === this.shareFormat));
+    this.shareCopy.textContent = 'Copy';
+    this.shareSay.textContent = `“${shareText(s)}”`;
+    const format = this.shareFormat;
+    let pic = this.shareFiles[format];
+    if (!pic) {
+      this.shareImg.removeAttribute('src');
+      await loadShareFonts();
+      const blob = await toBlob(drawReceipt(s, format));
+      if (this.statement !== s) return;
+      pic = this.shareFiles[format] ??= { file: new File([blob], fileName(`statement-${format}`, 'png'), { type: 'image/png' }), url: URL.createObjectURL(blob) };
+    }
+    if (this.shareFormat !== format || this.shareEl.hidden) return;
+    this.shareImg.src = pic.url;
+    this.shareGo.hidden = !canShareFile(pic.file);
+    if (opening) (this.shareGo.hidden ? this.shareEl.querySelector<HTMLButtonElement>('.st-share-x')! : this.shareGo).focus({ preventScroll: true });
+  }
+
+  private closeShare() {
+    this.shareEl.hidden = true;
+    this.shareButton.focus({ preventScroll: true });
+  }
+
+  private dropShareFiles() {
+    for (const pic of Object.values(this.shareFiles)) URL.revokeObjectURL(pic.url);
+    this.shareFiles = {};
+  }
+
   hide() {
     if (!this.visible) return;
     this.visible = false;
@@ -1474,6 +1648,7 @@ export class ResultsScreen {
     this.root.hidden = true;
     this.memoEl.hidden = true;
     this.memoQueue = [];
+    this.shareEl.hidden = true;
     const focused = document.activeElement;
     if (focused instanceof HTMLElement && this.root.contains(focused)) focused.blur();
   }
@@ -1606,6 +1781,7 @@ export class ResultsScreen {
     this.stampEl.classList.add(this.reduced ? 'st-shown' : 'st-slam');
     this.reveal(this.stampEl);
     this.meterSide.textContent = 'No. 0042 · printed';
+    this.shareButton.hidden = false;
     this.primary.textContent = this.daily ? DAILY_RESTART_LABEL : RESTART_LABEL;
     if (!this.signForm.hidden) this.handleInput.focus({ preventScroll: true });
     this.srEl.textContent = this.summary();
@@ -1812,7 +1988,7 @@ export class ResultsScreen {
       return li;
     }));
     this.memoWatch.hidden = !this.memoFinal || !this.onWatch;
-    this.memoOk.textContent = this.memoWatch.hidden ? 'Noted · Enter' : 'Later · Esc';
+    this.memoOk.textContent = this.memoWatch.hidden ? `Noted${key('Enter')}` : `Later${key('Esc')}`;
     // A fresh memo slides in again.
     this.memoEl.hidden = true;
     void this.memoEl.offsetWidth;
@@ -1852,6 +2028,16 @@ export class ResultsScreen {
 
   private readonly onKeyDown = (e: KeyboardEvent) => {
     if (!this.visible) return;
+    // The share sheet takes Escape (back to the statement); its own buttons take Enter.
+    if (!this.shareEl.hidden) {
+      if (e.code !== 'Enter' && e.code !== 'Escape') return;
+      e.stopImmediatePropagation();
+      if (e.code === 'Escape') {
+        e.preventDefault();
+        if (!e.repeat) this.closeShare();
+      }
+      return;
+    }
     // A promotion memo takes Enter (its main button) and Escape (dismiss) first.
     if (!this.memoEl.hidden) {
       if (e.code !== 'Enter' && e.code !== 'Escape') return;
