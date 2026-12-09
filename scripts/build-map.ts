@@ -1732,7 +1732,7 @@ async function main() {
   const allLakes = [...lakes, ...(region?.lakes ?? [])];
   // The water sensor's marks (watertable.ts): the bay wherever the ground is under sea level, the
   // lake-level water in its rings (Lake Union, Portage Bay, the ship canal and the region's lakes).
-  const water = waterTable(terrain, [{ level: MAP_WATER_LEVEL, rings: [] }, { level: LAKE_LEVEL, rings: allLakes }]);
+  const water = waterTable(terrain, [{ level: MAP_WATER_LEVEL }, { level: LAKE_LEVEL, rings: allLakes }]);
   console.log(`water table: ${water.cells.reduce((n, v) => n + (v ? 1 : 0), 0)} wet 2 m cells at ${water.levels.join(', ')} m`);
   for (const [i, j] of cellsSorted) {
     // A joined map's lattice squares bring their own tiles (below).

@@ -9,7 +9,10 @@ import { COLS, ROWS, ringMask, type Ring } from './mapdata.ts';
 
 /**
  * A water surface at `level` (m): inside `rings`, or over the listed core-grid `cells` (an upland
- * lake's, which has its own level), or with neither wherever the ground is under it (the bay).
+ * lake's, which has its own level), or with neither wherever the ground is under it (the bay). An
+ * empty `rings` is no water: a lattice square with no lake in its grid used to mark the lake's
+ * surface over all its ground under 6.1 m, sea and low shore streets included, and the water
+ * sensor towed the taxi off those streets.
  */
 export interface WaterBody {
   level: number;
@@ -35,7 +38,8 @@ export function waterTable(terrain: Float32Array, bodies: WaterBody[]): WaterTab
       for (const k of body.cells) mark(k);
       continue;
     }
-    const inside = body.rings?.length ? ringMask(body.rings) : null;
+    if (body.rings && !body.rings.length) continue;
+    const inside = body.rings ? ringMask(body.rings) : null;
     for (let k = 0; k < terrain.length; k++) if (!inside || inside[k]) mark(k);
   }
   // The page draws the ground between cells bilinearly and the lake plane to its ring, while the
