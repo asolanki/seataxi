@@ -14,7 +14,7 @@
  */
 import { CELL, COLS, ROWS, X0, Z0, sampleGrid, smoothstep, type Tags } from './mapdata.ts';
 import { solveHeights, type Profile, type Ref, type Relation } from './heights.ts';
-import { deckFloors, EDGE_REACH, fitDeckJunctions, isDrivableCover, isTunnel, QUAY_LEVEL, type Road } from './streets.ts';
+import { deckFloors, EDGE_REACH, fitDeckJunctions, flatPad, isDrivableCover, isTunnel, QUAY_LEVEL, type Road } from './streets.ts';
 
 /** What the solve needs of a road: the core's streets.ts Road and the region's highways.ts RegRoad both are. */
 export interface NetRoad {
@@ -152,7 +152,7 @@ const BLEND_LEVEL = 1;
 const SEAM_PASSES = 10;
 /** Passes of the bare-earth blur (the old street surface's, σ ≈ 11 m) whose fall across a roadway its cells keep. */
 const CROSS_PASSES = 45;
-/** A deck's landing stub ranks after every roadway (ranks run -10·level + depth): it lays only cells no roadway holds. */
+/** A deck's landing stub ranks after every roadway and freeway pad (ranks run -10·level + depth): it lays only cells none of them holds. */
 const STUB_RANK = 50;
 /** A deck landing on a ground road eases onto the street surface over this far (m). */
 const DECK_EASE = 12;
@@ -166,6 +166,8 @@ const highway = (r: NetRoad) => r.way.tags.highway ?? '';
 const isBore = (r: NetRoad) => isTunnel(r.way.tags) && !isDrivableCover(r.way.tags);
 /** OSM's level: decks above the ground, covered freeways and bores under it; ground roads are all on the terrain. */
 const levelOf = (r: NetRoad) => (r.bridge ? Math.max(1, r.layer) : isTunnel(r.way.tags) ? Math.min(-1, r.layer) : 0);
+/** How far (m) a road's lanes reach out from its centreline. */
+const laneReach = (r: NetRoad) => Math.max(LANE_REACH, r.width / 2 - LANE_MARGIN);
 const pointKey = (x: number, z: number) => `${Math.round(x * 100)},${Math.round(z * 100)}`;
 
 function arcLengths(pts: [number, number][]): Float64Array {
@@ -433,6 +435,9 @@ export function solveRoadHeights<R extends NetRoad>(roads: R[], input: NetworkIn
     target.forEach((h, i) => (target[i] = Math.max(h, lidLines[p][i])));
     estimate[p] = target;
   });
+  // A covered freeway's line between the open roads it runs on from: its bare earth is its lid, so
+  // where it passes under an open carriageway that line, not the lid, says how far under it runs.
+  const coverLine = runLines(roads, bare, roads.map((road, p) => free[p] || (isTunnel(road.way.tags) && isDrivableCover(road.way.tags))));
 
   // Stations drawn as one point.
   const at = new Map<string, Ref[]>();
@@ -658,9 +663,32 @@ export function solveRoadHeights<R extends NetRoad>(roads: R[], input: NetworkIn
         const alongside = Math.abs(((bx - ax) * hit.dx + (bz - az) * hit.dz) / len) > ALONGSIDE;
         const edgeGap = hit.d - other.width / 2 - road.width / 2;
         // Carriageways side by side are one level whatever OSM's layers say (I-5's express lanes,
-        // layer -1 under the Convention Center, beside the open mainline), unless one is a bore. A
-        // street beside a covered freeway is not: the freeway's bare earth is that street.
+        // layer -1 under the Convention Center, beside the open mainline), unless one is a bore or
+        // one passes under the other (below). A street beside a covered freeway is not: the
+        // freeway's bare earth is that street.
         const carriageways = FREEWAY.test(highway(road)) && FREEWAY.test(highway(other)) && !isBore(road) && !isBore(other);
+        // …and one drawn along over the other at another OSM level runs either centreline in the
+        // other's lanes: a stack.
+        const stacked = carriageways && alongside && levels[p] !== levels[q] && hit.d <= Math.max(laneReach(road), laneReach(other));
+        // A covered carriageway whose roadway laps an open one's is not one roadway with it,
+        // whatever their widths say, where its line between the open roads it runs on from passes
+        // under the open one's bare earth: a wall stands between them, and the open one keeps its
+        // clearance over it where they are stacked (liftOverLower decks it there). Sharing a level
+        // stood the express lanes' reversible ramps under Eastlake Ave 2.7 m under the express
+        // lanes they pass under, whose deck then hung in the ramps' lanes. Near where they meet,
+        // and where the line runs at or over the open one's level, they share it as above: at the
+        // express lanes' north portal (388,-743) the line stands over I-5's lanes, and keeping
+        // those a clearance over it pulled the open express lanes 7 m down beside their ramp. So do
+        // carriageways beside each other whose roadways do not lap: downtown the express lanes'
+        // line runs 4.5 m under the mainline beside them (300,653), and leaving its level there
+        // stood a crest in the express lanes (313,675).
+        if (!road.bridge && !other.bridge && carriageways && alongside && edgeGap < 0 && levels[p] !== levels[q] && Math.max(levels[p], levels[q]) >= 0 && joined >= JOINED_FAR) {
+          const [lowRef, highRef]: Ref[] = levels[p] < levels[q] ? [{ p, i }, hit.ref] : [hit.ref, { p, i }];
+          if (heightAt(estimate, highRef) - heightAt(coverLine, lowRef) > RIDE_LEVEL) {
+            if (stacked) relations.push({ terms: [{ ref: highRef, c: 1 }, { ref: lowRef, c: -1 }], lo: CLEARANCE, hi: Infinity });
+            continue;
+          }
+        }
         if (!road.bridge && !other.bridge && alongside && (levels[p] === levels[q] || carriageways)) {
           // …where the bare earth has them at one level: further apart there is a wall between.
           // Roadways that lap have no room for a wall: they are one level over a wider step. Streets
@@ -669,7 +697,7 @@ export function solveRoadHeights<R extends NetRoad>(roads: R[], input: NetworkIn
           const step = Math.abs(estimate[p][i] - heightAt(estimate, hit.ref));
           const level = edgeGap < 0 ? LAPPING_LEVEL : NEAR_LEVEL;
           const near = (1 - smoothstep(0, NEAR_GAP, Math.max(0, edgeGap))) * (1 - smoothstep(level, 2 * level, step));
-          const laneGap = hit.d - Math.max(LANE_REACH, road.width / 2 - LANE_MARGIN) - Math.max(LANE_REACH, other.width / 2 - LANE_MARGIN);
+          const laneGap = hit.d - laneReach(road) - laneReach(other);
           const walled = FREEWAY.test(highway(road)) || FREEWAY.test(highway(other)) ? 0 : (1 - smoothstep(WALL_ROOM - 1, WALL_ROOM + 1, laneGap)) * (1 - smoothstep(WALL_STEP, WALL_STEP + WALL_FADE, step));
           const weight = Math.max(atJoin, near, walled);
           if (weight > 0) soft({ p, i }, hit.ref, SHARE_WEIGHT * weight);
@@ -721,21 +749,33 @@ export function solveRoadHeights<R extends NetRoad>(roads: R[], input: NetworkIn
         // the deck lands in, whatever the bare earth says of their levels: OSM drew Denny Way's deck
         // over I-5 from a node 3 m short of Eastlake Ave's, where the express-lane ramp leaves, and
         // keeping its clearance over that ramp stood the deck's landing 6 m over the junction.
+        let clearance = isShipCanal(roads[up]) && isShipCanal(roads[down]) ? SHIP_CANAL_STACK : CLEARANCE;
         if (!isTunnel(roads[down].way.tags)) {
           const us = arcAt(upRef);
           const ut = profiles[up].s[profiles[up].s.length - 1];
           const step = Math.abs(heightAt(estimate, upRef) - heightAt(estimate, downRef));
           // A deck whose run passes within MEETS_LEVEL of the road under it meets that road there,
           // landing or not: OSM's bridge over a street the bare earth has at its own level (the I-90
-          // ramps over 3rd Ave S) is a junction, as the old deck layout had it.
-          const meets = step <= MEETS_LEVEL && !roads[up].overCover;
+          // ramps over 3rd Ave S) is a junction, as the old deck layout had it. Not a carriageway it
+          // is stacked on: I-5's southbound deck runs 340 m over the express lanes from Republican St
+          // to Lakeview Blvd, its run line straight between landings 800 m apart, and where that line
+          // passed their bare earth sharing their level sagged the deck to 0.4 m over them.
+          const meets = step <= MEETS_LEVEL && !roads[up].overCover && !stacked;
           const rides = (e: 0 | 1) => (e === 0 ? us : ut - us) < LANDING && landed[up][e] && (step <= RIDE_LEVEL || leavesLanding(up, e, down));
           if (meets || rides(0) || rides(1)) {
             if (inside) soft(upRef, downRef, SHARE_WEIGHT);
             continue;
           }
+          // A deck stacked on the carriageway it lands beside (the southbound deck leaves the ground
+          // beside the express lanes north of Republican St) climbs off it from its landing no faster than its
+          // own grade and bend limits let it, the carriageway keeping to its ground: its clearance
+          // eases in over that climb, which takes a smoothstep's 1.5·C/L slope and 6·C/L² bend.
+          if (stacked) {
+            const from = Math.min(landed[up][0] ? us : Infinity, landed[up][1] ? ut - us : Infinity);
+            const climb = Math.max((1.5 * clearance) / profiles[up].grade!, Math.sqrt((6 * clearance) / (profiles[up].bend as number)));
+            clearance *= smoothstep(LANDING, LANDING + climb, from);
+          }
         }
-        const clearance = isShipCanal(roads[up]) && isShipCanal(roads[down]) ? SHIP_CANAL_STACK : CLEARANCE;
         relations.push({ terms: [{ ref: upRef, c: 1 }, { ref: downRef, c: -1 }], lo: clearance, hi: Infinity });
       }
     });
@@ -1023,6 +1063,7 @@ export function solvedStreets(terrain: Float32Array, roads: Road[], cells: reado
         const level = levelOf(road);
         const stub = stubs.has(road);
         const half = road.width / 2;
+        const pad = stub ? 0 : flatPad(road);
         const outer = half + road.sidewalk + CELL;
         const base = cross ? road.pts.map(([x, z]) => sampleGrid(cross, x, z)) : null;
         eachCell(road, outer, (k, d, i, t) => {
@@ -1030,9 +1071,12 @@ export function solvedStreets(terrain: Float32Array, roads: Road[], cells: reado
           if (cross && base) h += cross[k] - (base[i - 1] + (base[i] - base[i - 1]) * t);
           if (pass === 0) {
             // The cell is the road's whose roadway it lies in, the higher level first (a street
-            // crossing over a covered freeway), then the one it lies deeper in, a deck's landing
-            // stub last; off every roadway, the nearest roadway's.
-            const rank = d <= half ? (stub ? STUB_RANK : -10 * level) + d / half : 100 + d - half;
+            // crossing over a covered freeway), then the one it lies deeper in; then a freeway's
+            // pad, the flat run of its surface out under its barriers (carveRoads); a deck's landing
+            // stub last; off every roadway, the nearest roadway's. Roy St's deck lands 0.8 m from
+            // the I-5 express lanes' west link and 5.5 m over it: its stub laid the link's pad at
+            // its own level, and the cell's slope stood in the link's lanes.
+            const rank = d <= half ? (stub ? STUB_RANK : -10 * level) + d / half : d <= half + pad ? STUB_RANK - 1 + (d - half) / pad : 100 + d - half;
             if (rank < nearD[k]) {
               nearD[k] = rank;
               nearH[k] = h;

@@ -1475,7 +1475,9 @@ const SHOULDER = 5;
  */
 const WALLED_PAD = CELL;
 const WALLED = /^(motorway|trunk)(_link)?$/;
-const flatPad = (road: Road) => (road.sidewalk === 0 && WALLED.test(road.way.tags.highway ?? '') ? WALLED_PAD : 0);
+export const flatPad = (road: Road) => (road.sidewalk === 0 && WALLED.test(road.way.tags.highway ?? '') ? WALLED_PAD : 0);
+/** A pad cell carries its neighbours within this (m) of the one nearest its own road's level. */
+const PAD_LEVEL = 1;
 /** No street is below the tide line: the bare-earth DEM calls the seawall and piers water. */
 export const QUAY_LEVEL = 2.6;
 /** Masked 3x3 box-blur passes over street cells: σ ≈ CELL·√(2n/3) ≈ 11 m. */
@@ -1592,17 +1594,53 @@ export function carveRoads(terrain: Float32Array, roads: Road[], locked?: Uint8A
   // walled road's pad (flat <= 0) keeps the carried height whole: the street surface runs on
   // under its barriers without joining the blur, which would pull its own grade. The pad is
   // carried first, ring by ring from the street cells only, so a higher road's shoulder beside
-  // it cannot lift it.
+  // it cannot lift it. With the solver, a pad cell carries only the neighbours at its own road's
+  // level: the express lanes' reversible ramp leaves the Eastlake Ave lid 6.5 m under the street,
+  // and a pad cell between the two took their mean, a slope standing in the ramp's lanes.
   const ext = new Float32Array(N).fill(NaN);
   for (const k of cells) ext[k] = a[k];
+  const padLevel = new Map<number, number>();
+  if (solver) {
+    for (const road of roads) {
+      const pad = flatPad(road);
+      if (road.bridge || !pad || road.heights.length !== road.pts.length) continue;
+      const outer = road.width / 2 + road.sidewalk;
+      const reach = outer + pad;
+      for (let i = 1; i < road.pts.length; i++) {
+        const [ax, az] = road.pts[i - 1];
+        const [bx, bz] = road.pts[i];
+        const dx = bx - ax;
+        const dz = bz - az;
+        const len2 = dx * dx + dz * dz || 1;
+        const c0 = Math.max(0, Math.floor((Math.min(ax, bx) - reach - X0) / CELL));
+        const c1 = Math.min(COLS - 1, Math.ceil((Math.max(ax, bx) + reach - X0) / CELL));
+        const r0 = Math.max(0, Math.floor((Math.min(az, bz) - reach - Z0) / CELL));
+        const r1 = Math.min(ROWS - 1, Math.ceil((Math.max(az, bz) + reach - Z0) / CELL));
+        for (let r = r0; r <= r1; r++) {
+          for (let c = c0; c <= c1; c++) {
+            const k = r * COLS + c;
+            if (street[k] || flat[k] > 0) continue;
+            const t = THREE.MathUtils.clamp(((X0 + c * CELL - ax) * dx + (Z0 + r * CELL - az) * dz) / len2, 0, 1);
+            const dist = Math.hypot(X0 + c * CELL - (ax + dx * t), Z0 + r * CELL - (az + dz * t));
+            // The pad of the road nearest it (as `flat` has it).
+            if (Math.abs(dist - reach - flat[k]) < 1e-3) padLevel.set(k, road.heights[i - 1] + (road.heights[i] - road.heights[i - 1]) * t);
+          }
+        }
+      }
+    }
+  }
   const carry = (from: number[], jacobi: boolean) => {
     const next: [number, number][] = [];
     for (const k of from) {
       if (!Number.isNaN(ext[k])) continue;
+      const around = [k - 1, k + 1, k - COLS, k + COLS].filter((nk) => nk >= 0 && nk < N && !Number.isNaN(ext[nk]));
+      const level = padLevel.get(k);
+      let ref = NaN;
+      if (level !== undefined) for (const nk of around) if (Number.isNaN(ref) || Math.abs(ext[nk] - level) < Math.abs(ref - level)) ref = ext[nk];
       let sum = 0;
       let n = 0;
-      for (const nk of [k - 1, k + 1, k - COLS, k + COLS]) {
-        if (nk < 0 || nk >= N || Number.isNaN(ext[nk])) continue;
+      for (const nk of around) {
+        if (!Number.isNaN(ref) && Math.abs(ext[nk] - ref) > PAD_LEVEL) continue;
         sum += ext[nk];
         n++;
       }
