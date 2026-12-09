@@ -168,6 +168,14 @@ const CROSS_PASSES = 45;
 const STUB_RANK = 50;
 /** A deck landing on a ground road eases onto the street surface over this far (m). */
 const DECK_EASE = 12;
+/**
+ * …and a freeway's deck carrying on the freeway it lands on takes that roadway's fall across where
+ * it lifts its edge more than this (m); less is the surface's grain, not a fall (a 0.08 m twist laid
+ * into the West Seattle Bridge's deck end at 1080,4519 stood a 0.16 m step on it).
+ */
+const BANK_MIN = 0.1;
+/** …fitted as a line across the lanes, which no sample there may leave by more than this (m). */
+const PLANE_FIT = 0.15;
 /** …and lays the street surface under its last this much (m), so the ground there is its approach, not a lip. */
 const LANDING_STUB = 6;
 /**
@@ -1319,13 +1327,65 @@ export function solvedStreets(terrain: Float32Array, roads: Road[], cells: reado
       road.heights = road.heights.map((h, j) => h + by * (1 - smoothstep(0, reach, e === 0 ? s[j] : total - s[j])));
     }
   }
+  // A freeway's deck carrying on the freeway it lands on (one carriageway, one name, one class,
+  // running straight on) takes that roadway's fall across at its end. The freeway keeps its fall
+  // across up to the deck (lay; fallKept levels only streets), and a deck is level across: I-5
+  // northbound's deck landed level at z 4066 on a roadway falling 0.9 m across it, a lip under the
+  // low side and a step off the high one. The bank eases back to the deck's own over the length a
+  // car at the freeway's design speed takes that twist at its edge within BEND_ACCEL (6·A/L² is a
+  // smoothstep's sharpest bend). Only such an end: a ramp landing on a street, or a deck landing at
+  // a junction, meets roadways it would twist away from.
+  /** Each deck end that took its landing's fall across, and how far in. */
+  const banked = new Map<Road, [0 | 1, number][]>();
+  const groundEnds = new Map<string, Road[]>();
+  for (const road of ground) {
+    if (stubs.has(road)) continue;
+    for (const p of [road.pts[0], road.pts[road.pts.length - 1]]) groundEnds.set(pointKey(...p), [...(groundEnds.get(pointKey(...p)) ?? []), road]);
+  }
+  for (const deck of roads) {
+    if (!deck.bridge || lifted.has(deck) || deck.pts.length < 2 || !/^(motorway|trunk)$/.test(highway(deck))) continue;
+    const s = arcLengths(deck.pts);
+    const total = s[s.length - 1];
+    const half = deck.width / 2;
+    for (const e of [0, 1] as const) {
+      const i = e === 0 ? 0 : deck.pts.length - 1;
+      const [x, z] = deck.pts[i];
+      const [ax, az] = deck.pts[e === 0 ? 1 : i - 1];
+      const len = Math.hypot(x - ax, z - az) || 1;
+      // Outward from the deck, and its +n side (stations: the left of the way's direction).
+      const [ux, uz] = [(x - ax) / len, (z - az) / len];
+      const [nx, nz] = e === 0 ? [uz, -ux] : [-uz, ux];
+      const meeting = groundEnds.get(pointKey(x, z)) ?? [];
+      const on = meeting.length === 1 ? meeting[0] : undefined;
+      if (!on || highway(on) !== highway(deck) || on.name !== deck.name) continue;
+      const [bx, bz] = on.pts[pointKey(...on.pts[0]) === pointKey(x, z) ? 1 : on.pts.length - 2];
+      if (((bx - x) * ux + (bz - z) * uz) / (Math.hypot(bx - x, bz - z) || 1) < Math.cos(Math.PI / 12)) continue;
+      // The fall across is a line fitted to the landing's surface CELL m out, across the lanes the
+      // deck and the landing share (their shoulders and pads fall away to the ground beside: I-90's
+      // at x 1949 read as a 0.3 m fall on a level roadway). A surface no line fits (a crown, a gore)
+      // has no one fall.
+      const across = Math.max(LANE_REACH, Math.min(half, on.width / 2) - LANE_REACH);
+      const [cx, cz] = [x + ux * CELL, z + uz * CELL];
+      const offsets = [-1, -0.5, 0, 0.5, 1].map((f) => f * across);
+      const heights = offsets.map((o) => sampleGrid(out, cx + nx * o, cz + nz * o));
+      const mean = heights.reduce((a, h) => a + h, 0) / heights.length;
+      const fall = offsets.reduce((a, o, j) => a + o * heights[j], 0) / offsets.reduce((a, o) => a + o * o, 0);
+      if (Math.abs(mean - deck.heights[i]) > BLEND_LEVEL || heights.some((h, j) => Math.abs(h - mean - fall * offsets[j]) > PLANE_FIT)) continue;
+      const twist = fall - (deck.bank?.[i] ?? 0);
+      if (Math.abs(twist) * half < BANK_MIN) continue;
+      const reach = Math.min(total, Math.max(DECK_EASE, DESIGN_SPEED[highway(deck)] * Math.sqrt((6 * Math.abs(twist) * half) / BEND_ACCEL)));
+      deck.bank = (deck.bank ?? deck.pts.map(() => 0)).map((b, j) => b + twist * (1 - smoothstep(0, reach, e === 0 ? s[j] : total - s[j])));
+      banked.set(deck, [...(banked.get(deck) ?? []), [e, reach]]);
+    }
+  }
   // Under a deck's last stretch onto the ground, the cells the road it lands on lays past its end
   // (lay's cap) keep under the deck's surface. That road lays them at its end's level and fall
   // across, and where the deck falls away from its landing that stood over it, a step down off
   // its edge: I-5 southbound's deck at z 4791, 6 m short of its landing at 4797, ran 0.17 m under
-  // such a shelf, and northbound's at z 4056 (landing at 4066) 0.3 m under its high side. A cell
-  // in a roadway at grade stays that road's, so no ledge stands in the lanes of a street the deck
-  // lands across.
+  // such a shelf, and northbound's at z 4056 (landing at 4066) 0.3 m under its high side. So do
+  // all the cells under a stretch that took its landing's fall across, which its stub laid level.
+  // A cell in a roadway at grade stays that road's, so no ledge stands in the lanes of a street the
+  // deck lands across.
   for (const deck of roads) {
     if (!deck.bridge || lifted.has(deck) || deck.pts.length < 2) continue;
     const last = deck.pts.length - 1;
@@ -1334,12 +1394,14 @@ export function solvedStreets(terrain: Float32Array, roads: Road[], cells: reado
     const s = arcLengths(deck.pts);
     const total = s[last];
     const reach = deck.width / 2 + LANDING_STUB;
+    const tilts = banked.get(deck) ?? [];
     eachCell(deck, deck.width / 2, (k, _, i, t) => {
-      if (!pastEnd[k] || atGrade[k] || (i === 1 && t === 0) || (i === last && t === 1)) return;
+      if (atGrade[k] || (i === 1 && t === 0) || (i === last && t === 1)) return;
       const at = s[i - 1] + (s[i] - s[i - 1]) * t;
       const h = deck.heights[i - 1] + (deck.heights[i] - deck.heights[i - 1]) * t;
-      // Only where the deck has come down from that end: under one climbing on from it, the end's level is under the deck already.
-      if (!ends.some((e) => (e === 0 ? at : total - at) >= CELL && (e === 0 ? at : total - at) <= reach && h < deck.heights[e === 0 ? 0 : last])) return;
+      const into = (e: 0 | 1) => (e === 0 ? at : total - at);
+      // Past an end, only where the deck has come down from it: under one climbing on from it, the end's level is under the deck already.
+      if (!(pastEnd[k] && ends.some((e) => into(e) >= CELL && into(e) <= reach && h < deck.heights[e === 0 ? 0 : last])) && !tilts.some(([e, r]) => into(e) <= r)) return;
       const [ax, az] = deck.pts[i - 1];
       const [bx, bz] = deck.pts[i];
       const lateral = ((X0 + (k % COLS) * CELL - ax) * (az - bz) + (Z0 + Math.floor(k / COLS) * CELL - az) * (bx - ax)) / (Math.hypot(bx - ax, bz - az) || 1);
