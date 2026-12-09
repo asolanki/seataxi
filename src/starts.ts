@@ -16,19 +16,21 @@ export interface Start {
   yaw: number;
 }
 
+// The first is the default (and the one the map loads while nobody has picked yet): a long clear
+// street. Pike Place is last: held throttle from there runs into the Market's crowd within seconds.
 export const STARTS: readonly Start[] = [
-  // Pike St down to the Market sign, short of 1st Ave's crosswalk and the crowd under the clock.
-  { id: 'pike-place', name: 'Pike Place', x: -440, y: 36.5, z: 422, yaw: -1.03 },
   // Broad St up the hill to the Space Needle.
   { id: 'seattle-center', name: 'Seattle Center', x: -1400.3, y: 28.6, z: -451.4, yaw: 2.41 },
   // Alaskan Way north past the Great Wheel.
   { id: 'waterfront', name: 'Waterfront', x: -442.3, y: 4.6, z: 808.8, yaw: -2.603 },
+  // Fremont Ave N onto the Fremont Bridge.
+  { id: 'fremont', name: 'Fremont', x: -1200.1, y: 16.8, z: -3875.8, yaw: 3.141 },
   // E Pine St at Broadway, west over the rainbow crosswalk toward downtown.
   { id: 'capitol-hill', name: 'Capitol Hill', x: 988.9, y: 95.3, z: -273.5, yaw: -1.567 },
   // Yesler Way up from the water to Smith Tower.
   { id: 'pioneer-square', name: 'Pioneer Square', x: -170.3, y: 4.7, z: 1231, yaw: 1.571 },
-  // Fremont Ave N onto the Fremont Bridge.
-  { id: 'fremont', name: 'Fremont', x: -1200.1, y: 16.8, z: -3875.8, yaw: 3.141 },
+  // Pike St down to the Market sign, short of 1st Ave's crosswalk and the crowd under the clock.
+  { id: 'pike-place', name: 'Pike Place', x: -440, y: 36.5, z: 422, yaw: -1.03 },
 ];
 
 const KEY = 'seataxi.start';
