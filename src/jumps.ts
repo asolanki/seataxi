@@ -17,13 +17,13 @@ import type { CarTelemetry } from './car';
  */
 
 /** $ for a clean-or-not 1 s, 0 m jump at 45 mph, before the landing, extras and chain. */
-export const JUMP_RATE = 1.6;
+export const JUMP_RATE = 1.4;
 /** Shorter than this (s of all four wheels off the ground) is a bump, not a jump. */
 export const MIN_HANG = 0.35;
 /** Hang time's exponent: a 2 s jump is worth 2.8 one-second jumps. */
 const HANG_POWER = 1.5;
-/** Each this many metres of peak height adds one more 1 s jump's worth. */
-const HEIGHT_SCALE = 6;
+/** Each this many metres of peak height adds the hang time's worth again. */
+const HEIGHT_SCALE = 10;
 /** A clean landing pays this many times a sketchy one. */
 export const CLEAN_BONUS = 2;
 /** Shares added for what the flight cleared. */
@@ -115,7 +115,7 @@ export function chainBonus(chain: number): number {
   return Math.min(CHAIN_MAX, 1 + CHAIN_STEP * Math.max(0, chain - 1));
 }
 
-/** A jump's size before speed: hang^1.5 × (1 + height / 6). */
+/** A jump's size before speed: hang^1.5 × (1 + height / 10). */
 export function jumpSize(hang: number, height: number): number {
   return hang ** HANG_POWER * (1 + Math.max(0, height) / HEIGHT_SCALE);
 }
@@ -171,6 +171,8 @@ export class JumpTracker {
   private stunnedUntil = 0;
   private steps = 0;
   private lastY = 0;
+  /** Any wheel was down on the previous step: a flight only starts from the ground. */
+  private wasDown = true;
   private readonly start = { x: 0, y: 0, z: 0, road: -1, dx: 0, dz: 0 };
   private readonly apex = { x: 0, y: -Infinity, z: 0, t: 0 };
   private readonly land = { x: 0, y: 0, z: 0, t: 0, hang: 0, aligned: false, level: false, bounced: false };
@@ -196,9 +198,11 @@ export class JumpTracker {
     this.clock += dt;
     const vy = (y - this.lastY) / dt;
     this.lastY = y;
+    const wasDown = this.wasDown;
+    this.wasDown = t.grounded > 0;
     const f = this.flight;
     if (this.phase === 'ground') {
-      if (t.grounded > 0 || this.clock < this.stunnedUntil) return;
+      if (t.grounded > 0 || !wasDown || this.clock < this.stunnedUntil) return;
       // The step the last wheel leaves.
       this.phase = 'air';
       this.steps = 0;

@@ -3,7 +3,7 @@ import { AIR_GRAVITY, GRAVITY, SOLID_GROUPS, type Car } from './car';
 import type { CarAudio } from './audio';
 import type { ChaseCamera } from './camera';
 import type { Juice } from './juice';
-import { CLEAN_BONUS, MIN_HANG, OVER_CAR, OVER_ROAD, OVER_WATER, jumpName, type Jump, type JumpProbe, type JumpTracker } from './jumps';
+import { CLEAN_BONUS, MIN_HANG, chainBonus, OVER_CAR, OVER_ROAD, OVER_WATER, jumpName, type Jump, type JumpProbe, type JumpTracker } from './jumps';
 
 /**
  * How a jump looks and sounds (jumps.ts scores it): bullet time at the apex of a big one with the
@@ -38,7 +38,7 @@ const STYLE = `
   #jump-letterbox i { position: absolute; left: 0; right: 0; height: 7vh; background: #000; transform: scaleY(0); }
   #jump-letterbox i:first-child { top: 0; transform-origin: 50% 0; }
   #jump-letterbox i:last-child { bottom: 0; transform-origin: 50% 100%; }
-  #jump-banner { position: absolute; left: 50%; top: 23%; display: flex; flex-direction: column; align-items: center; gap: 4px; white-space: nowrap; opacity: 0; transform: translateX(-50%) rotate(-3deg); }
+  #jump-banner { position: absolute; left: 50%; top: 28%; display: flex; flex-direction: column; align-items: center; gap: 4px; white-space: nowrap; opacity: 0; transform: translateX(-50%) rotate(-3deg); }
   #jump-banner.on { opacity: 1; transition: opacity 0.1s; }
   #jump-banner.off { opacity: 0; transition: opacity 0.35s; }
   #jump-banner.on .jb-title { animation: jb-punch 0.32s cubic-bezier(0.3, 1.7, 0.5, 1); }
@@ -186,14 +186,14 @@ export class JumpShow {
   /** A jump was graded and banked: the banner, if it was one worth naming. */
   landed(j: Jump): void {
     if (j.hang < BANNER_MIN_HANG && j.chain < 2 && j.over === 0) return;
-    this.title.textContent = j.chain > 1 ? `${jumpName(j.hang)} ×${j.chain}` : jumpName(j.hang);
+    this.title.textContent = jumpName(j.hang);
     this.grade.textContent = j.clean ? `Clean landing ×${CLEAN_BONUS}` : 'Sketchy landing';
     this.grade.className = `jb-grade ${j.clean ? 'clean' : 'sketchy'}`;
     const extra: string[] = [];
     if (j.over & OVER_WATER) extra.push('over the water');
     if (j.over & OVER_CAR) extra.push('over a car');
     if (j.over & OVER_ROAD) extra.push('over the road');
-    if (j.chain > 1) extra.push(`${j.chain} in a row`);
+    if (j.chain > 1) extra.push(`${j.chain} in a row ×${chainBonus(j.chain)}`);
     if (j.distance >= 10) extra.push(`${Math.round(j.distance)} m long`);
     this.extra.textContent = extra.join(' · ');
     this.shownHang = j.hang;
