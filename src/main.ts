@@ -247,6 +247,7 @@ game.onEvent = (kind) => {
     rating: game.rating, autonomy: game.autonomy,
     career,
     daily: daily ? { day: dateLabel(daily.date) } : undefined,
+    handle: loadHandle(),
   });
   if (!daily) return;
   markDailyPlayed(daily.date);
