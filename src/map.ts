@@ -10,14 +10,14 @@ import { createFarField, farStandIns } from './farfield';
 import { createRegion, regionStandIns, type RegionMeta } from './highways';
 import { meshDecoderReady, type PackedLayerMeta } from './meshpack';
 import {
-  decodeStreamTile, StreamWorld, tileDistance,
+  decodeStreamTile, StreamWorld,
   type Crop, type HeightSampler, type StreamStats, type StreamTileData, type StreamTileMeta,
 } from './streamtiles';
 import { Router, type Place, type RouteBackbone } from './routing';
 import { completeBackbone, decodeBackbone, Districts, type DistrictMeta, type DistrictsMeta, type RouteMeta } from './districts';
 import { decodeDistrict, type DistrictTables } from './tables';
 import { decodeDeltas, decodeInt32, stampOf, viewOf, type BufferView } from './binview';
-import { RESIDENT_RADIUS } from './streamconfig';
+import { inFirstDrive, RESIDENT_RADIUS } from './streamconfig';
 import { MAP_CACHE, takePrefetched } from './prefetch';
 import type { VectorChunksMeta } from './minimap';
 
@@ -294,9 +294,10 @@ export async function loadMap(spawn: { x: number; z: number; yaw: number }, repo
   const meta = await metaPromise;
   meta.spawn = { x: spawn.x, z: spawn.z, yaw: spawn.yaw };
   // The spawn ring is what the first frame needs: its buildings, decks, colliders, props and the
-  // street surface under the taxi, and the districts under it (streets for traffic and the street
-  // names, the local route graph). Fetch them while map.bin is still in flight.
-  const spawnTiles = meta.tiles.list.filter((tile) => tileDistance(tile, meta.tiles.size, meta.spawn.x, meta.spawn.z) <= RESIDENT_RADIUS);
+  // street surface ahead of the taxi (behind it only the near tiles), and the districts under it
+  // (streets for traffic and the street names, the local route graph). Fetch them while map.bin is
+  // still in flight.
+  const spawnTiles = meta.tiles.list.filter((tile) => inFirstDrive(tile.x, tile.z, meta.tiles.size, spawn.x, spawn.z, spawn.yaw));
   const spawnDistricts = meta.districts.list.flatMap((d, index) => (districtDistance(meta.districts, d, meta.spawn.x, meta.spawn.z) <= RESIDENT_RADIUS ? [{ d, index }] : []));
   tileTotal = spawnTiles.reduce((sum, tile) => sum + tile.bytes, 0) + spawnDistricts.reduce((sum, { d }) => sum + d.bytes, 0);
   const tilesPromise = Promise.all(spawnTiles.map(async (tile) => {

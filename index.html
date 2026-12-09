@@ -262,8 +262,9 @@
       #receipt .you { font-weight: 700; }
       #receipt .ft { margin-top: 4px; text-align: center; }
 
-      /* Dispatch radio: a King County Metro LED headsign. */
-      #ticker { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); display: flex; align-items: center; gap: 10px; max-width: 480px; padding: 7px 12px 5px 7px; border-radius: 7px; background: #050505; box-shadow: inset 0 0 0 3px #2a2a2a, 0 4px 0 #0008; }
+      /* Dispatch radio: a King County Metro LED headsign, for when the taxi is stopped: it fades while you drive. */
+      #ticker { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); display: flex; align-items: center; gap: 10px; max-width: 480px; padding: 7px 12px 5px 7px; border-radius: 7px; background: #050505; box-shadow: inset 0 0 0 3px #2a2a2a, 0 4px 0 #0008; transition: opacity 0.5s; }
+      #ticker.driving { opacity: 0; }
       #ticker .route { flex: none; padding: 4px 6px 2px; border-radius: 3px; background: #fff; color: #000; font: 900 15px/1 var(--sign-font); }
       #ticker .scroll { overflow: hidden; white-space: nowrap; }
       #ticker-text { display: inline-block; font: 700 21px/1.1 var(--led-font); color: #ff9d00; text-shadow: 0 0 6px #ff7b00; letter-spacing: 0.04em; text-transform: uppercase; }
@@ -272,6 +273,7 @@
       @keyframes marquee { to { transform: translateX(var(--shift, 0)); } }
 
       #help { position: absolute; left: 16px; bottom: 16px; max-width: 250px; padding: 7px 10px 5px; border-radius: 8px; background: #0b0b0dcc; font: 700 12px/1.9 var(--sign-font); }
+      #help span:not([hidden]) ~ span:not([hidden])::before { content: ' · '; }
       @media (max-width: 1120px) { #help { bottom: 64px; } }
       #attribution { position: absolute; left: 50%; bottom: 2px; transform: translateX(-50%); font: 600 10px/1 var(--sign-font); opacity: 0.8; white-space: nowrap; text-shadow: 0 1px 0 #000a; }
       #attribution a { color: inherit; text-decoration: none; pointer-events: auto; }
@@ -643,8 +645,8 @@
         <svg id="minimap-car" viewBox="-9 -12 18 22"><path d="M0 -10 L7 8 L0 4 L-7 8 Z" /></svg>
       </div>
       <div id="corner">
-        <button id="map-toggle" aria-controls="map-overlay" aria-expanded="false">MAP<kbd>M</kbd></button>
-        <button id="menu-toggle" aria-controls="menu" aria-expanded="false">MENU<kbd>Esc</kbd></button>
+        <button id="map-toggle" aria-controls="map-overlay" aria-expanded="false">MAP<kbd data-hint="KeyM">M</kbd></button>
+        <button id="menu-toggle" aria-controls="menu" aria-expanded="false">MENU<kbd data-hint="Escape">Esc</kbd></button>
       </div>
       <section id="phone" aria-label="SeaTaxi Driver app">
         <div class="screen">
@@ -659,9 +661,9 @@
             <div><b id="rider-name"></b><span id="rider-role"></span><p id="rider-bio"></p></div>
             <div id="heart" aria-label="Rider heart rate"><span id="heart-bpm">72 BPM</span><svg viewBox="0 0 120 20" preserveAspectRatio="none"><polyline points="0,11 12,11 16,3 20,18 24,11 40,11 52,11 56,3 60,18 64,11 80,11 92,11 96,3 100,18 104,11 120,11 132,11 136,3 140,18 144,11 160,11" fill="none" stroke="currentColor" stroke-width="2.2" /></svg></div>
           </div>
-          <div id="offers-hint" hidden>NEXT RIDER<kbd>Tab</kbd><span>tap a rider</span></div>
+          <div id="offers-hint" hidden>NEXT RIDER<kbd data-hint="Tab">Tab</kbd><span>tap a rider</span></div>
           <ol id="offers" hidden aria-label="Riders waiting (Tab picks the route)"></ol>
-          <button id="start-shift">Go online <kbd>Enter</kbd></button>
+          <button id="start-shift">Go online <kbd data-hint="Enter">Enter</kbd></button>
           <button id="clock-out" hidden>Clock out</button>
         </div>
       </section>
@@ -681,10 +683,10 @@
           </div>
           <div id="data"><span>TRAINING</span><span id="data-count" class="seg">0</span><span>CLIPS $</span><span id="data-value" class="seg">0.00</span><span id="data-best"></span></div>
           <div id="wallet-kept">SEATAXI KEPT <b id="wallet-kept-value">$0.00</b></div>
-          <div id="override" title="Every clip you sell charges it; hold E to boost"><span>LIMITER</span><div><i></i></div><kbd>E</kbd></div>
+          <div id="override" title="Every clip you sell charges it; hold E to boost"><span>LIMITER</span><div><i></i></div><kbd data-hint="KeyE">E</kbd></div>
         </div>
       </div>
-      <div id="help"><kbd>W</kbd><kbd>S</kbd> drive · <kbd>A</kbd><kbd>D</kbd> steer · <kbd>Space</kbd> drift · <kbd>E</kbd> boost · <kbd>Tab</kbd> rider · <kbd>R</kbd> reset</div>
+      <div id="help"><span data-hint="KeyW KeyS"><kbd>W</kbd><kbd>S</kbd> drive</span><span data-hint="KeyA KeyD"><kbd>A</kbd><kbd>D</kbd> steer</span><span data-hint="Space"><kbd>Space</kbd> drift</span><span data-hint="KeyE"><kbd>E</kbd> boost</span><span data-hint="Tab"><kbd>Tab</kbd> rider</span><span data-hint="KeyR"><kbd>R</kbd> reset</span></div>
       <div id="ticker" aria-live="polite"><span class="route">SEA</span><div class="scroll"><span id="ticker-text"></span></div></div>
       <div id="attribution"><a href="https://adarshsolanki.com" target="_blank" rel="noopener">built by adarsh solanki</a> · <span id="attribution-data"></span></div>
     </div>

@@ -120,6 +120,7 @@ class Picker {
     this.focusStart = start;
     const choice = { start, mode };
     this.pending = choice;
+    performance.mark('seataxi-pick');
     this.root.classList.add('pk-busy');
     for (const tile of this.tiles) tile.classList.toggle('pk-on', tile.dataset.id === start.id);
     this.paintBar();

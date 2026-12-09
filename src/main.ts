@@ -12,7 +12,7 @@ import { Minimap } from './minimap';
 import { PostFX } from './post';
 import { createSky } from './sky';
 import { TireEffects } from './effects';
-import { compass, StreetLookup } from './streets';
+import { StreetLookup } from './streets';
 import { CarAudio, type DriveSound } from './audio';
 import { FareGame, FOOTING_TEXT, type RideReceipt } from './fares';
 import { Navigation, TIER_COLORS } from './navigation';
@@ -534,6 +534,27 @@ muteButton.addEventListener('click', () => {
   muteButton.setAttribute('aria-pressed', String(userMuted));
 });
 addEventListener('pointerdown', () => audio.start());
+/**
+ * Key hints (the help line, the keycaps on the Map, Menu and limiter, Tab on the riders, Enter on
+ * Go online) go once their key has been used, remembered on this device: a driver learns them once,
+ * then sees the road.
+ */
+const KEYS_USED = 'seataxi.keysUsed';
+const keysUsed = new Set<string>((() => { try { return JSON.parse(localStorage.getItem(KEYS_USED) ?? '[]') as string[]; } catch { return []; } })());
+const help = document.getElementById('help')!;
+function hideUsedHints() {
+  for (const el of document.querySelectorAll<HTMLElement>('[data-hint]')) {
+    el.hidden = el.dataset.hint!.split(' ').some((code) => keysUsed.has(code));
+  }
+  help.hidden = !help.querySelector('span:not([hidden])');
+}
+hideUsedHints();
+addEventListener('keydown', (e) => {
+  if (keysUsed.has(e.code) || !document.querySelector(`[data-hint~="${e.code}"]`)) return;
+  keysUsed.add(e.code);
+  try { localStorage.setItem(KEYS_USED, JSON.stringify([...keysUsed])); } catch { /* private mode: hints again next time */ }
+  hideUsedHints();
+});
 addEventListener('keydown', (e) => {
   audio.start();
   if (e.code === 'Enter' && !e.repeat && !(e.target instanceof HTMLButtonElement) && !menu.open &&
@@ -574,6 +595,10 @@ const TOAST_CHARS_PER_SECOND = 16;
 const TOAST_MAX_SECONDS = 9;
 /** The windshield shows a red alert at most this often (s); the money feed lists every one. */
 const ALERT_GAP = 30;
+/** Once the taxi is past TOAST_MOVING (m/s), a notice that has been up TOAST_GLANCE seconds goes. */
+const TOAST_GLANCE = 2.5;
+const TOAST_MOVING = 6;
+let toastUp = 0;
 
 /** Restart a one-shot CSS animation by toggling its class. */
 function restart(el: Element, cls = 'fresh') {
@@ -687,7 +712,7 @@ function updateFareHud(dt: number) {
   const label = game.phase === 'ended' ? 'Go online again' : 'Go online';
   if (startButton.dataset.label !== label) {
     startButton.dataset.label = label;
-    startButton.innerHTML = `${label} <kbd>Enter</kbd>`;
+    startButton.innerHTML = `${label} <kbd data-hint="Enter"${keysUsed.has('Enter') ? ' hidden' : ''}>Enter</kbd>`;
   }
   const rating = game.rating;
   appRating.textContent = rating ? `★ ${rating.toFixed(2)}` : '';
@@ -706,9 +731,19 @@ function updateFareHud(dt: number) {
       toast.hidden = false;
       restart(toast);
       toastLeft = Math.min(TOAST_MAX_SECONDS, TOAST_SECONDS + game.message.length / TOAST_CHARS_PER_SECOND);
+      toastUp = 0;
       if (active) restart(phone, 'buzz');
     }
-  } else if (toastLeft > 0 && (toastLeft -= HUD_STEP) <= 0) toast.hidden = true;
+  } else if (toastLeft > 0) {
+    toastLeft -= HUD_STEP;
+    toastUp += HUD_STEP;
+    // A notice is a glance: with the taxi moving it goes after TOAST_GLANCE, the road comes first.
+    if (toastLeft <= 0 || (toastUp >= TOAST_GLANCE && car.speed > TOAST_MOVING)) {
+      toastLeft = 0;
+      toast.hidden = true;
+    }
+  }
+  tickerBox.classList.toggle('driving', car.speed > TOAST_MOVING);
   riderCard.hidden = !occupied;
   if (occupied && game.riderSeed !== shownRiderSeed) {
     shownRiderSeed = game.riderSeed;
@@ -846,6 +881,7 @@ const TICKER_SECONDS = 11;
 /** Headsign marquee speed (CSS px per second) for announcements longer than the sign. */
 const TICKER_SCROLL_SPEED = 55;
 const tickerText = document.getElementById('ticker-text')!;
+const tickerBox = document.getElementById('ticker')!;
 const ticker = {
   timer: 0,
   queue: [] as string[],
@@ -1005,7 +1041,7 @@ function updateStreetHud(dt: number) {
     streetName.textContent = shown ?? 'Off street';
     streetName.classList.toggle('off', shown === null);
   }
-  streetSub.textContent = `${streets.neighborhood(p.x, p.z)} · heading ${compass(heading.x, heading.z)}`;
+  streetSub.textContent = streets.neighborhood(p.x, p.z);
   const next = shown ? streets.nextCross(p.x, p.z, heading.x, heading.z, shown) : null;
   streetNext.textContent = next ? `Next: ${next}` : '';
 }
@@ -1340,6 +1376,7 @@ renderer.setAnimationLoop((now) => {
     const { x, y, z, yaw } = choice.start;
     car.placeAt(x, y, z, yaw);
     picker.close();
+    performance.mark('seataxi-shown');
     track('start', { start: choice.start.id, mode: choice.mode, wait: Math.round(performance.now() - at) });
     // Rides from the picker start on Saturday afternoon: daylight, like the tile that was picked.
     if (choice.mode === 'rides') startShift(null, SLOTS.find((s) => s.id === 'sat'));
