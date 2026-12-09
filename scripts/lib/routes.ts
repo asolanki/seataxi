@@ -504,6 +504,13 @@ export function buildRoutes(roads: Road[], osm: OsmData, spawn: { x: number; z: 
   const graph: Pick<GraphBuild, 'nodes' | 'edges'> = { nodes: [], edges: [] };
   const speed: number[] = [];
   const shared = new Map<number, number>();
+  /**
+   * Where the build cut a way into runs (spanCovers' and liftOverLower's decks between its ground
+   * stretches), the ends that meet are one node, keyed by the way and the point as its OSM nodes
+   * are by id. Apart, each run between two cuts was an island the graph dropped: I-5's express
+   * lanes north of Denny Way, lifted over the Mercer St ramps, had no node for 320 m.
+   */
+  const cuts = new Map<string, number>();
   const pickupNodes = new Set<number>();
   const rampNodes = new Set<number>();
   /** Freeway and ramp centreline segments with their half widths and heights. */
@@ -539,10 +546,12 @@ export function buildRoutes(roads: Road[], osm: OsmData, spawn: { x: number; z: 
       const [x, z] = road.pts[i];
       const osmId = originals.get(key(x, z));
       if (osmId === undefined && (i + base) % 4 !== 0 && i !== 0 && i !== road.pts.length - 1) continue;
-      let id = osmId === undefined ? undefined : shared.get(osmId);
+      const cut = osmId === undefined && (i === 0 || i === road.pts.length - 1) ? `${road.way.id} ${key(x, z)}` : '';
+      let id = osmId !== undefined ? shared.get(osmId) : cut ? cuts.get(cut) : undefined;
       if (id === undefined) {
         id = addNode(x, road.heights[i], z, typical);
         if (osmId !== undefined) shared.set(osmId, id);
+        else if (cut) cuts.set(cut, id);
       } else {
         speed[id] = Math.max(speed[id], typical);
       }
