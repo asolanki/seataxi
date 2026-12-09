@@ -20,7 +20,7 @@ import { fromArrayBuffer } from 'geotiff';
 import * as THREE from 'three';
 import { CACHE_DIR, REGION_RECTS } from '../area.ts';
 import {
-  CELL, COLS, I90_BOX, LAKE_LEVEL, project, regionOwnsI90, ringBounds, ROWS, SEABED, smoothstep, unproject,
+  CELL, COLS, I90_BOX, LAKE_LEVEL, LOWLAND_WATER_MIN_AREA, project, regionOwnsI90, ringBounds, ROWS, SEABED, smoothstep, unproject,
   WATER_DEM, X0, X1, Z0, Z1, type Ring, type Tags,
 } from './mapdata.ts';
 import { endKey, isRoadway, isTunnel, roadWidth, roundCorners, solveEnds, type Road } from './streets.ts';
@@ -431,7 +431,7 @@ function regionLakes(osm: RegOsm, dem: (x: number, z: number) => number, coreLak
   }
   // A lake's DEM surface is hydro-flattened near 5 m, the Sound is 0 and hilltop ponds are high.
   const chosen = features.filter((f) => {
-    if (f.area < 30_000) return false;
+    if (f.area < LOWLAND_WATER_MIN_AREA) return false;
     const ring = f.outer.reduce((a, b) => (Math.abs(ringArea(b)) > Math.abs(ringArea(a)) ? b : a));
     let sum = 0;
     let n = 0;

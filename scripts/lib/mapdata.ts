@@ -17,8 +17,15 @@ export const SEABED = -3;
 export const LAKE_LEVEL = 6.1;
 /** Water polygons whose DEM surface is below this are lake-level, not hilltop ponds. */
 export const LAKE_LEVEL_MAX = 12;
-/** Lakes smaller than this are ponds, fountains and marina basins: the bay plane still covers them. */
+/** Upland lakes smaller than this are ponds and fountains: no water sheet of their own. */
 const LAKE_MIN_AREA = 100_000;
+/**
+ * Lake-level and tidal water at least this big (m²) is a lake plane over a dropped bed: the core's,
+ * each lattice square's and the highway region's (highways.ts regionLakes) alike, so a plane one of
+ * them draws never stands over another's undropped DEM (the Fremont and Montlake Cuts, 84,000 and
+ * 37,000 m², read as 1.1 m shallows bank to bank). Smaller is marina basins and ponds.
+ */
+export const LOWLAND_WATER_MIN_AREA = 30_000;
 
 // ---------- projection: meters, origin pinned, +x east, +z south, +y up ----------
 /**
@@ -341,7 +348,7 @@ export function waterLevelRings(osm: OsmData, terrain: Float32Array): { lakes: R
   const lakes: Ring[] = [];
   const tidal: Ring[] = [];
   for (const ring of waterRings(osm)) {
-    if (Math.abs(signedArea(ring)) < LAKE_MIN_AREA) continue;
+    if (Math.abs(signedArea(ring)) < LOWLAND_WATER_MIN_AREA) continue;
     // Sample the ring outline rather than its interior: a lake's DEM surface is flat, so its
     // shoreline is as representative as its middle and line tests are enormously cheaper. Only
     // vertices inside the grid count; a lake that continues past the map edge (Lake Union does)
