@@ -618,6 +618,8 @@ export function buildRoutes(roads: Road[], osm: OsmData, spawn: { x: number; z: 
       if (osmId === undefined && (i + base) % 4 !== 0 && i !== 0 && i !== road.pts.length - 1) continue;
       const cut = osmId === undefined && (i === 0 || i === road.pts.length - 1) ? `${road.way.id} ${key(x, z)}` : '';
       let id = osmId !== undefined ? shared.get(osmId) : cut ? cuts.get(cut) : undefined;
+      // A cut's two ends are one node only where they meet in height too (0.5 m): apart, the road steps there.
+      if (cut && id !== undefined && Math.abs(graph.nodes[id][1] - road.heights[i]) > 0.5) id = undefined;
       if (id === undefined) {
         id = addNode(x, road.heights[i], z, typical);
         if (osmId !== undefined) shared.set(osmId, id);
