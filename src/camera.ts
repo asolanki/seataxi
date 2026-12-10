@@ -34,6 +34,11 @@ const TURN_ROLL = 0.035;
 /** Minimum height above whatever is under the camera; a crest must not swallow it. */
 const GROUND_CLEAR = 0.55;
 /**
+ * The aim sits this far (m) above the look-ahead point: a flatter look that frames the skyline (a
+ * start's landmark, its top included) over the taxi instead of the street just ahead of it.
+ */
+const LOOK_RISE = 1.0;
+/**
  * Air: the chase pulls back and drops a little, the lens widens, and the aim slides toward where
  * the car will land. Each scales with how long and how fast the flight is (0 on a kerb hop).
  */
@@ -245,9 +250,11 @@ export class ChaseCamera {
       const floorY = this.camera.position.y + 0.5 - floor.timeOfImpact;
       if (this.camera.position.y < floorY + GROUND_CLEAR) this.camera.position.y = floorY + GROUND_CLEAR;
     }
-    // Look ahead of the taxi along the view direction, less so when looking back at it.
-    const ahead = (4 + Math.min(speed / 15, 3)) * Math.max(0, Math.cos(yaw));
-    this.target.addScaledVector(this.orbitDir, ahead);
+    // Look ahead of the taxi along the view direction, and up toward the skyline, less so when
+    // looking back at it.
+    const forward = Math.max(0, Math.cos(yaw));
+    this.target.addScaledVector(this.orbitDir, (4 + Math.min(speed / 15, 3)) * forward);
+    this.target.y += LOOK_RISE * forward;
     if (this.air > 0.01) this.target.lerp(this.aim.copy(tel.landAt), AIR_LOOK * this.air * Math.max(0, Math.cos(yaw)) * (1 - cine));
     this.camera.lookAt(this.target);
     if (this.turnRoll !== 0) this.camera.rotateZ(this.turnRoll);

@@ -158,7 +158,7 @@ jobs:
       - name: Check the starts' first frames
         id: firstframe
         if: github.event_name == 'pull_request'
-        timeout-minutes: 6
+        timeout-minutes: 15
         run: pnpm firstframe:check --url "https://pr-${{ github.event.pull_request.number }}-seataxi.adarsh-solanki.workers.dev/" --shots firstframe
       - name: Keep the first frames
         if: always() && steps.firstframe.outcome != 'skipped'

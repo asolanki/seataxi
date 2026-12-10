@@ -19,7 +19,7 @@
  * The two sizes run side by side, in a tab each.
  *
  *   pnpm firstframe:check --url https://pr-12-seataxi.adarsh-solanki.workers.dev/ [--only fremont]
- *                         [--sizes desktop,phone] [--modes rides,drive] [--shots dir]
+ *                         [--sizes desktop,phone] [--modes rides,drive] [--scale 0.5] [--shots dir]
  *                         [--browser ws://… | http://host:port] [--chrome path]
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -33,6 +33,8 @@ const { values } = parseArgs({
     only: { type: 'string' },
     sizes: { type: 'string', default: 'desktop,phone' },
     modes: { type: 'string', default: 'rides,drive' },
+    // Device pixels per CSS pixel: CI draws on SwiftShader, so a quarter of the pixels by default.
+    scale: { type: 'string', default: '0.5' },
     shots: { type: 'string' },
     timeout: { type: 'string', default: '90' },
     browser: { type: 'string' },
@@ -193,6 +195,7 @@ const HUD_OVER = (x: number, y: number, margin: number): Box[] => {
 type Mode = 'rides' | 'drive';
 
 async function check(tab: Tab, start: Start, size: Size, mode: Mode, shots?: string): Promise<{ ok: boolean; line: string }> {
+  const began = Date.now();
   await tab.send('Page.navigate', { url: values.url });
   // The picker: the mode, then the start's tile, as a player taps them.
   const tile = `#picker .pk-tile[data-id="${start.id}"]`;
@@ -219,7 +222,8 @@ async function check(tab: Tab, start: Start, size: Size, mode: Mode, shots?: str
   if (s.front && s.hidden * 2 > s.samples) problems.push(`hidden by something ${s.nearest.toFixed(0)} m out`);
   const hfov = (2 * Math.atan(Math.tan((s.fov * Math.PI) / 360) * s.aspect) * 180) / Math.PI;
   const where = `${l.name} at (${x.toFixed(0)}, ${y.toFixed(0)}) of ${width}x${height}, ${s.distance.toFixed(0)} m, ${s.hidden}/${s.samples} hidden; lens ${hfov.toFixed(0)}° x ${s.fov.toFixed(0)}°`;
-  return { ok: !problems.length, line: `${problems.length ? 'FAIL' : 'ok  '} ${start.id.padEnd(15)} ${size.padEnd(8)} ${mode.padEnd(6)} ${where}${problems.length ? `: ${problems.join('; ')}` : ''}` };
+  const took = `${((Date.now() - began) / 1000).toFixed(0)} s`;
+  return { ok: !problems.length, line: `${problems.length ? 'FAIL' : 'ok  '} ${start.id.padEnd(15)} ${size.padEnd(8)} ${mode.padEnd(6)} ${where} (${took})${problems.length ? `: ${problems.join('; ')}` : ''}` };
 }
 
 const started = Date.now();
@@ -235,7 +239,7 @@ const lines = await Promise.all(sizes.map(async (size) => {
   await tab.send('Runtime.enable');
   await tab.send('Page.enable');
   await tab.send('Page.addScriptToEvaluateOnNewDocument', { source: HOOK });
-  await tab.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile });
+  await tab.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: Number(values.scale), mobile });
   if (mobile) {
     await tab.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
     await tab.send('Emulation.setEmulatedMedia', { features: [{ name: 'pointer', value: 'coarse' }, { name: 'hover', value: 'none' }] });
