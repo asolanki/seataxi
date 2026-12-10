@@ -43,7 +43,7 @@ import {
 import { BUILDINGS_FILE, BuildingIndex, decodeBuildings, ringCentroid } from './lib/buildingdata.ts';
 import { buildCoreFreewayBarriers, buildEdgeBarricades, buildRoads, buildStreetMesh, carveRoads, closeSidewalks, exportStreets, freewayRoads, groundBridges, metroDecks, moveRoadbeds, parkRings, placeFurniture, roadRoughness, SegmentIndex, sinkCoveredFreeway, spanCovers, surfaceOf, type Road } from './lib/streets.ts';
 import { buildPassages, buildPiers, buildPortals, buildTrusses, buildTubes, raiseLids } from './lib/structures.ts';
-import { buildBuildings, collectFootprints, footprintRaster, NEIGHBORHOODS, placeTrees, residentialLand, SHOPFRONT_AREA, StreetPoints, type ResidentialLand } from './lib/city.ts';
+import { buildBuildings, collectFootprints, footprintRaster, NEIGHBORHOODS, placeTrees, residentialLand, SHOPFRONT_AREA, StreetPoints, trimToRoadways, type ResidentialLand } from './lib/city.ts';
 import { loadFacades, splitOutlines } from './lib/facades.ts';
 import { buildLandmarks, LANDMARK_BUILDING_NAMES, northSites, PARK_LANDMARK_WAYS, RESERVOIR_WAY, type ParkLandmarks, type PikeCorner, type PoolRing } from './lib/landmarks.ts';
 import { trollReady } from './lib/troll.ts';
@@ -1123,6 +1123,9 @@ async function main() {
       if (f.data) matched++;
     }
   }
+  // Walls out of the drivable roadways beside them (city.ts trimToRoadways), parts with their outlines.
+  const trim = trimToRoadways(outlines, parts, roads);
+  console.log(`roadway trim: ${trim.trimmed} footprints cut back to their roadway's edge, ${trim.kept} kept whole (more than the trim's share in the road)`);
   // Facade zones (scripts/lib/facades.ts): outlines cut into their buildings along parcel lines, and
   // each building's facade record (scripts/data/facades/).
   const facades = loadFacades();

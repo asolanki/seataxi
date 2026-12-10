@@ -1046,6 +1046,197 @@ export class StreetPoints {
   }
 }
 
+/** A wall trimmed out of a roadway stands this far (m) outside its edge, or outside its sidewalk's walked band. */
+const ROADWAY_CLEAR = 0.3;
+/** The band of a sidewalk past the kerb that walkers keep to (src/streetlife.ts WALK_EDGE_MIN): a trimmed wall stands behind it. */
+const WALK_EDGE_MIN = 1.7;
+/** Where an edge runs into a roadway it is cut into pieces this long (m), so the wall bends around the road's edge. */
+const TRIM_STEP = 1;
+/** A trim that would take more than this share of a footprint is the road's or the outline's mapping fault: the footprint stays whole. */
+const TRIM_MAX_SHARE = 0.4;
+/** Points of a trimmed ring this close to the line through their neighbours (m) are dropped. */
+const TRIM_TOLERANCE = 0.05;
+
+/**
+ * Footprints cut back out of the drivable roadways beside them: OSM outlines and centrelines
+ * disagree by metres (Loew Hall stood 3.7 m into Jefferson Rd NE), and the wall stood in the lane.
+ * A footprint with a wall point inside a roadway has every point within its reach (the half width,
+ * the sidewalk's walked band where it has one, and ROADWAY_CLEAR, around the centreline as built)
+ * moved straight out to that reach, edges running into it cut into TRIM_STEP pieces first; so the
+ * wall stands behind the walk, not on it. A road whose centreline enters the footprint runs
+ * through it (a building passage, a tunnel, a building over the street: StreetPoints.under) and
+ * keeps it whole, as do bridges, raised parts (min_height) and canopies, which stand over the
+ * street. A building:part is trimmed only with the outline it stands in (or with none): a part cut
+ * back under a whole outline would leave that outline uncovered and drawn over its parts
+ * (planSolids). Mutates `outer`; returns how many footprints were trimmed and how many kept whole
+ * past TRIM_MAX_SHARE.
+ */
+export function trimToRoadways(outlines: Footprint[], parts: Footprint[], roads: Road[]): { trimmed: number; kept: number } {
+  interface Seg { road: Road; ax: number; az: number; bx: number; bz: number; half: number; r: number }
+  const SIZE = 32;
+  const cell = (v: number) => Math.floor(v / SIZE);
+  const grid = new Map<string, Seg[]>();
+  for (const road of roads) {
+    if (road.bridge || road.rank < 1 || road.way.tags.highway === 'pedestrian') continue;
+    const half = road.width / 2;
+    const r = half + (road.sidewalk > 0 ? WALK_EDGE_MIN : 0) + ROADWAY_CLEAR;
+    for (let i = 1; i < road.pts.length; i++) {
+      const [ax, az] = road.pts[i - 1];
+      const [bx, bz] = road.pts[i];
+      const seg: Seg = { road, ax, az, bx, bz, half, r };
+      for (let cz = cell(Math.min(az, bz) - r); cz <= cell(Math.max(az, bz) + r); cz++) {
+        for (let cx = cell(Math.min(ax, bx) - r); cx <= cell(Math.max(ax, bx) + r); cx++) {
+          const list = grid.get(`${cx},${cz}`);
+          if (list) list.push(seg);
+          else grid.set(`${cx},${cz}`, [seg]);
+        }
+      }
+    }
+  }
+  // Each part's outline: the smallest whose ring holds the part's centroid, found before any trim.
+  const OUTLINE_CELL = 64;
+  const byCell = new Map<string, Footprint[]>();
+  for (const o of outlines) {
+    const b = ringBounds(o.outer);
+    for (let cz = Math.floor(b.minZ / OUTLINE_CELL); cz <= Math.floor(b.maxZ / OUTLINE_CELL); cz++) {
+      for (let cx = Math.floor(b.minX / OUTLINE_CELL); cx <= Math.floor(b.maxX / OUTLINE_CELL); cx++) {
+        const list = byCell.get(`${cx},${cz}`);
+        if (list) list.push(o);
+        else byCell.set(`${cx},${cz}`, [o]);
+      }
+    }
+  }
+  const outlineOf = new Map<Footprint, Footprint>();
+  for (const p of parts) {
+    const [px, pz] = centroid(p.outer);
+    let best: Footprint | null = null;
+    for (const o of byCell.get(`${Math.floor(px / OUTLINE_CELL)},${Math.floor(pz / OUTLINE_CELL)}`) ?? []) {
+      if (pointInRing(px, pz, o.outer) && (!best || Math.abs(signedArea(o.outer)) < Math.abs(signedArea(best.outer)))) best = o;
+    }
+    if (best) outlineOf.set(p, best);
+  }
+  const cut = new Set<Footprint>();
+  let trimmed = 0;
+  let kept = 0;
+  for (const f of [...outlines, ...parts]) {
+    const host = outlineOf.get(f);
+    if (host && !cut.has(host)) continue;
+    const t = f.tags;
+    if (t.building === 'roof' || t.building === 'carport' || (parseFloat(t.min_height ?? '') || 0) > 0 || (parseFloat(t['building:min_level'] ?? '') || 0) > 0) continue;
+    const ring = f.outer;
+    const b = ringBounds(ring);
+    const near = new Set<Seg>();
+    for (let cz = cell(b.minZ); cz <= cell(b.maxZ); cz++) {
+      for (let cx = cell(b.minX); cx <= cell(b.maxX); cx++) for (const s of grid.get(`${cx},${cz}`) ?? []) near.add(s);
+    }
+    if (!near.size) continue;
+    // Roads running into the footprint keep it whole; the rest trim it where they come within reach.
+    const through = new Set<Road>();
+    for (const s of near) {
+      if (through.has(s.road)) continue;
+      if (pointInRing(s.ax, s.az, ring) || pointInRing(s.bx, s.bz, ring)) { through.add(s.road); continue; }
+      for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+        if (segmentsCross(s.ax, s.az, s.bx, s.bz, ring[j][0], ring[j][1], ring[i][0], ring[i][1])) { through.add(s.road); break; }
+      }
+    }
+    const segs = [...near].filter((s) => !through.has(s.road));
+    if (!segs.length) continue;
+    const reach = (ax: number, az: number, bx: number, bz: number) => segs.some((s) =>
+      Math.min(offSegment(ax, az, s), offSegment(bx, bz, s), offSegment(s.ax, s.az, { ax, az, bx, bz }), offSegment(s.bx, s.bz, { ax, az, bx, bz })) < s.r);
+    // Densify the edges that come within reach; `fixed` marks the outline's own corners.
+    const pts: { x: number; z: number; fixed: boolean; moved: boolean }[] = [];
+    for (let i = 0; i < ring.length; i++) {
+      const [ax, az] = ring[i];
+      const [bx, bz] = ring[(i + 1) % ring.length];
+      pts.push({ x: ax, z: az, fixed: true, moved: false });
+      if (!reach(ax, az, bx, bz)) continue;
+      const n = Math.ceil(Math.hypot(bx - ax, bz - az) / TRIM_STEP);
+      for (let k = 1; k < n; k++) pts.push({ x: ax + ((bx - ax) * k) / n, z: az + ((bz - az) * k) / n, fixed: false, moved: false });
+    }
+    if (!pts.some((p) => segs.some((s) => offSegment(p.x, p.z, s) < s.half))) continue;
+    // Out to the nearest reach; a corner where two roads meet settles over a few passes.
+    let any = false;
+    for (let pass = 0; pass < 3; pass++) {
+      for (const p of pts) {
+        for (const s of segs) {
+          const dx = s.bx - s.ax, dz = s.bz - s.az;
+          const len2 = dx * dx + dz * dz;
+          const u = len2 > 0 ? Math.max(0, Math.min(1, ((p.x - s.ax) * dx + (p.z - s.az) * dz) / len2)) : 0;
+          const qx = s.ax + dx * u, qz = s.az + dz * u;
+          const d = Math.hypot(p.x - qx, p.z - qz);
+          if (d >= s.r - 1e-6 || d < 1e-6) continue;
+          p.x = qx + ((p.x - qx) * s.r) / d;
+          p.z = qz + ((p.z - qz) * s.r) / d;
+          p.moved = any = true;
+        }
+      }
+    }
+    if (!any) continue;
+    const out = simplifyTrim(pts.filter((p) => p.fixed || p.moved));
+    const before = signedArea(ring);
+    const after = signedArea(out);
+    const valid = out.length >= 3 && Math.sign(after) === Math.sign(before) && Math.abs(after) >= Math.abs(before) * (1 - TRIM_MAX_SHARE) &&
+      isSimple(out) && f.holes.every((h) => h.every(([x, z]) => pointInRing(x, z, out)));
+    if (!valid) { kept++; continue; }
+    f.outer = out;
+    cut.add(f);
+    trimmed++;
+  }
+  return { trimmed, kept };
+}
+
+/** Distance from (x, z) to segment a-b. */
+function offSegment(x: number, z: number, s: { ax: number; az: number; bx: number; bz: number }): number {
+  const dx = s.bx - s.ax, dz = s.bz - s.az;
+  const len2 = dx * dx + dz * dz;
+  const u = len2 > 0 ? Math.max(0, Math.min(1, ((x - s.ax) * dx + (z - s.az) * dz) / len2)) : 0;
+  return Math.hypot(x - s.ax - dx * u, z - s.az - dz * u);
+}
+
+/** Whether segments a-b and c-d cross or touch. */
+function segmentsCross(ax: number, az: number, bx: number, bz: number, cx: number, cz: number, dx: number, dz: number): boolean {
+  const o = (px: number, pz: number, qx: number, qz: number, rx: number, rz: number) => (qx - px) * (rz - pz) - (qz - pz) * (rx - px);
+  const d1 = o(cx, cz, dx, dz, ax, az), d2 = o(cx, cz, dx, dz, bx, bz);
+  const d3 = o(ax, az, bx, bz, cx, cz), d4 = o(ax, az, bx, bz, dx, dz);
+  return ((d1 > 0) !== (d2 > 0) || d1 === 0 || d2 === 0) && ((d3 > 0) !== (d4 > 0) || d3 === 0 || d4 === 0) &&
+    Math.max(ax, bx) >= Math.min(cx, dx) && Math.max(cx, dx) >= Math.min(ax, bx) && Math.max(az, bz) >= Math.min(cz, dz) && Math.max(cz, dz) >= Math.min(az, bz);
+}
+
+/** A trimmed ring without repeated points or points within TRIM_TOLERANCE of the line through their neighbours (the outline's moved corners included). */
+function simplifyTrim(pts: { x: number; z: number; fixed: boolean; moved: boolean }[]): Ring {
+  let ring = pts;
+  for (let changed = true; changed && ring.length > 3;) {
+    changed = false;
+    const keep: typeof pts = [];
+    for (let i = 0; i < ring.length; i++) {
+      const a = keep.length ? keep[keep.length - 1] : ring[(i + ring.length - 1) % ring.length];
+      const p = ring[i];
+      const c = ring[(i + 1) % ring.length];
+      const len = Math.hypot(c.x - a.x, c.z - a.z);
+      const off = len > 1e-9 ? Math.abs((c.x - a.x) * (p.z - a.z) - (c.z - a.z) * (p.x - a.x)) / len : Math.hypot(p.x - a.x, p.z - a.z);
+      // Unmoved outline corners stay as mapped; anything the trim touched or made goes when it adds no shape.
+      if ((p.moved || !p.fixed) && off < TRIM_TOLERANCE) { changed = true; continue; }
+      keep.push(p);
+    }
+    ring = keep;
+  }
+  return ring.map((p) => [p.x, p.z] as [number, number]);
+}
+
+/** No two non-adjacent edges of the ring cross. */
+function isSimple(ring: Ring): boolean {
+  const n = ring.length;
+  for (let i = 0; i < n; i++) {
+    const [ax, az] = ring[i], [bx, bz] = ring[(i + 1) % n];
+    for (let j = i + 2; j < n; j++) {
+      if (i === 0 && j === n - 1) continue;
+      const [cx, cz] = ring[j], [dx, dz] = ring[(j + 1) % n];
+      if (segmentsCross(ax, az, bx, bz, cx, cz, dx, dz)) return false;
+    }
+  }
+  return true;
+}
+
 /** Clear height kept under any building a street runs beneath. */
 const PASSAGE_CLEARANCE = 6;
 /** Wall within this many meters of a passage street's roadway stays open down to the street. */
