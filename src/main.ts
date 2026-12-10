@@ -723,8 +723,6 @@ function updateFareHud(dt: number) {
     retrainingEl.style.setProperty('--left', `${(game.retraining / DRIVER_COSTS.RETRAINING_SECONDS) * 100}%`);
   }
   startButton.hidden = active || challenges.racing;
-  // Keyboard hints (the Enter on the start button, Tab in the dispatch notice) are for keyboards.
-  const touch = document.body.classList.contains('touch');
   const label = game.phase === 'ended' ? 'Go online again' : 'Go online';
   if (startButton.dataset.label !== label) {
     startButton.dataset.label = label;
