@@ -160,6 +160,14 @@ for (const s of STARTS) {
   const nearest = game.offers[road.indexOf(Math.min(...road))];
   check(game.offers.length === 5 && Math.min(...road) < 200 && (nearest.tier === 'red' || nearest.tier === 'orange') && game.focused === nearest,
     `start ${s.name}: ${game.offers.length} riders; nearest ${Math.round(Math.min(...road))} m by road, ${nearest.tier}, ${game.focused === nearest ? 'leads' : 'NOT the route'}; ${game.offers.map((o) => o.tier).join(' ')}`);
+  // Rolled in along the route to them and stopped, the ride's route goes on: no U-turn on the spot.
+  const [a, b] = game.route.slice(-2).map((n) => node(n));
+  game.update(0.1, a[0], a[1], a[2], idle);
+  for (let i = 0; i < 10 && game.phase === 'pickup'; i++) game.update(0.1, b[0], b[1], b[2], idle);
+  const [c, d] = game.route.slice(0, 2).map((n) => node(n));
+  const on = ((d[0] - c[0]) * (b[0] - a[0]) + (d[2] - c[2]) * (b[2] - a[2])) / ((Math.hypot(b[0] - a[0], b[2] - a[2]) * Math.hypot(d[0] - c[0], d[2] - c[2])) || 1);
+  check(game.phase === 'dropoff' && on > -0.5,
+    `start ${s.name}: picked up, the ride to ${game.target?.name} (${Math.round(router.distance(game.route))} m) goes on from the pickup (${on.toFixed(2)})`);
 }
 // Every theme names places on the map (the ordinary day names none).
 const named = new Set(places.map((p) => p.name));

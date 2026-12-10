@@ -36,6 +36,12 @@ const TIERS: [Tier, number, number, number][] = [
 ];
 /** Streets run between this much and this much longer than the straight line: where to look for a colour's places. */
 const DETOUR: [number, number] = [1.1, 1.6];
+/** Places tried by road for a rider's ride before settling. */
+const DEAL_TRIES = 6;
+/** A route's first hop this far against the taxi's heading (cosine) turns back on it. */
+const U_TURN = 0.5;
+/** The most (m) a ride's route goes out of its way to go round rather than turn back. */
+const ROUND_MAX = 600;
 
 /** A rider waiting for a pickup: who, where to, and roughly what it pays. */
 export interface Offer {
@@ -509,6 +515,32 @@ export class FareGame {
     return best;
   }
 
+  /**
+   * The route from `from` to `to` for a taxi heading (hx, hz): the cheapest, unless that starts by
+   * turning back, a three-point turn on most streets. Then the cheapest that goes on and never
+   * comes back through `from`: round the block, as a driver would, if that is at most ROUND_MAX
+   * longer.
+   */
+  private onward(from: number, to: number): readonly number[] {
+    const path = this.router.route(from, to);
+    if (path.length < 2 || !(this.hx || this.hz) || this.heading(from, path[1]) > -U_TURN) return path;
+    let best = path, cost = this.router.distance(path) + ROUND_MAX;
+    for (const n of this.router.neighbours(from)) {
+      if (!this.router.node(n) || this.heading(from, n) <= -U_TURN) continue;
+      const rest = this.router.route(n, to, from);
+      if (!rest.length) continue;
+      const d = this.router.distance([from, n]) + this.router.distance(rest);
+      if (d < cost) { cost = d; best = [from, ...rest]; }
+    }
+    return best;
+  }
+
+  /** Cosine between the hop a→b and the taxi's heading. */
+  private heading(a: number, b: number): number {
+    const p = this.router.node(a)!, q = this.router.node(b)!;
+    return ((q[0] - p[0]) * this.hx + (q[2] - p[2]) * this.hz) / (Math.hypot(q[0] - p[0], q[2] - p[2]) || 1);
+  }
+
   /** Riders farther than GONE from (x, z), or on a district that has left, are gone. */
   private prune(x: number, z: number) {
     for (let i = this.offers.length - 1; i >= 0; i--) {
@@ -560,7 +592,7 @@ export class FareGame {
       const spot = this.draw(pool.length ? pool : open.filter((s) => !s.junction));
       if (!spot) return;
       spots.splice(spots.indexOf(spot), 1);
-      const offer = this.deal(spot, first);
+      const offer = this.deal(spot, first, reach);
       if (offer) this.offers.push(offer);
     }
   }
@@ -591,11 +623,16 @@ export class FareGame {
   /**
    * A rider at `spot`: a ride length (one of the `first` shortest colours if any place is that
    * far, else red or orange, else any), a named place that far by road (or nearer, coloured by
-   * the road it really is), and someone who would go there. Null if nowhere routes.
+   * the road it really is), and someone who would go there. Null if nowhere routes. The ride goes
+   * on the way the taxi comes in where it can: a route that starts back toward the taxi (`reach`:
+   * its distances by road) asks for a U-turn on the spot, a three-point turn on most streets.
    */
-  private deal(spot: { node: number }, first: number): Offer | null {
+  private deal(spot: { node: number; road: number }, first: number, reach: ReadonlyMap<number, number>): Offer | null {
     const [sx, , sz] = this.router.node(spot.node)!;
-    const bands: { place: Place; weight: number }[][] = TIERS.map(() => []);
+    const here = this.router.node(this.from)!;
+    // The way the taxi arrives, roughly: from where it is now to the spot.
+    const inX = sx - here[0], inZ = sz - here[2];
+    const bands: { place: Place; weight: number; on: boolean }[][] = TIERS.map(() => []);
     let nearest = this.dests[0], near = Infinity;
     for (const place of this.dests) {
       const [x, z] = this.at(place);
@@ -603,21 +640,27 @@ export class FareGame {
       if (crow < near) { near = crow; nearest = place; }
       if (place === this.lastPlace) continue;
       const weight = (this.boost?.(place) ?? 1) * (this.recent.includes(place.name) ? RECENT_WEIGHT : 1);
-      TIERS.forEach(([, lo, hi], i) => { if (crow * DETOUR[0] < hi && crow * DETOUR[1] >= lo) bands[i].push({ place, weight }); });
+      // On past the spot, the way the taxi comes in: tried first.
+      const on = (x - sx) * inX + (z - sz) * inZ > 0;
+      TIERS.forEach(([, lo, hi], i) => { if (crow * DETOUR[0] < hi && crow * DETOUR[1] >= lo) bands[i].push({ place, weight, on }); });
     }
     const weigh = (upTo: number) => TIERS.map(([, , , weight], i) => ({ i, weight: bands[i].length && i < upTo ? weight : 0 }));
     const aim = this.draw(weigh(first)) ?? this.draw(weigh(2)) ?? this.draw(weigh(TIERS.length));
     if (!aim) return null;
     const band = bands[aim.i], [, lo, hi] = TIERS[aim.i];
-    // A few tries for a place that far by road; else the longest ride tried that is no farther.
-    let ride: { place: Place; distance: number } | null = null;
-    for (let tries = 0; tries < 4 && !(ride && ride.distance >= lo); tries++) {
-      const c = this.draw(band);
+    // A few tries for a place that far by road, places on past the spot first; else the longest
+    // ride tried that goes on and is no farther, else the longest tried.
+    let ride: { place: Place; distance: number; onward: boolean } | null = null;
+    for (let tries = 0; tries < DEAL_TRIES && !(ride && ride.onward && ride.distance >= lo); tries++) {
+      const ahead = band.filter((b) => b.on);
+      const c = this.draw(ahead.length ? ahead : band);
       if (!c) break;
       band.splice(band.indexOf(c), 1);
       const path = this.router.route(spot.node, c.place.node);
       const distance = path.length ? this.router.distance(path) : Infinity;
-      if (distance >= TIERS[0][1] && distance < hi && (!ride || distance > ride.distance)) ride = { place: c.place, distance };
+      if (distance < TIERS[0][1] || distance >= hi) continue;
+      const onward = path.length < 2 || (reach.get(path[1]) ?? Infinity) >= spot.road;
+      if (!ride || (onward && !ride.onward) || (onward === ride.onward && distance > ride.distance)) ride = { place: c.place, distance, onward };
     }
     if (!ride) return null;
     const { place, distance } = ride;
@@ -681,7 +724,7 @@ export class FareGame {
     this.offers.splice(this.offers.indexOf(offer), 1);
     this.focused = null;
     this.rider = offer.name; this.riderKind = offer.rider; this.riderSeed = offer.seed;
-    this.phase = 'dropoff'; this.target = offer.dest; this.route = this.router.route(offer.place.node, offer.dest.node);
+    this.phase = 'dropoff'; this.target = offer.dest; this.route = this.onward(offer.place.node, offer.dest.node);
     this.from = offer.place.node; this.ridePickup = offer.place.name; this.routeTimer = this.dwell = this.rideTime = this.rideIncidents = 0;
     this.rideDistance = this.router.distance(this.route);
     this.rideAllowance = this.rideLeft = (RIDE_SECONDS + this.rideDistance / RIDE_PACE) * this.patience;
@@ -731,13 +774,18 @@ export class FareGame {
       this.prune(x, z);
       this.fillOffers();
       if (this.phase === 'pickup') this.refocus();
-      else if ((moved || this.router.version !== this.routeVersion) && this.target) this.route = this.router.route(from, this.target.node);
+      else if (this.target && this.router.version !== this.routeVersion) this.route = this.onward(from, this.target.node);
+      else if (this.target && moved) {
+        // Still on the route, it just gets shorter (a fresh one could turn back on the taxi); off it, a new one.
+        const k = this.route.indexOf(from);
+        this.route = k >= 0 ? this.route.slice(k) : this.onward(from, this.target.node);
+      }
       this.routeVersion = this.router.version;
     } else if (this.routeTimer <= LOOKAHEAD_WINDOW && this.phase === 'dropoff' && this.target) {
       // The check runs on the first frame that takes the timer to 0: that many frames of this one.
       const ahead = Math.ceil(this.routeTimer / dt) * dt;
       const next = this.router.nearest(x + vx * ahead, z + vz * ahead);
-      if (next !== this.from || this.router.version !== this.routeVersion) this.router.prefetch(next, this.target.node, LOOKAHEAD_BUDGET);
+      if ((next !== this.from && !this.route.includes(next)) || this.router.version !== this.routeVersion) this.router.prefetch(next, this.target.node, LOOKAHEAD_BUDGET);
     }
     if (this.phase === 'pickup') {
       // Any waiting rider can be picked up, not just the one the route leads to.

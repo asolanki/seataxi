@@ -577,8 +577,16 @@ export class Router {
   /**
    * The cheapest route from `from` to `to` over what is loaded (jumps across the rest), `from`
    * first. Empty when either end is not resident or no route exists. Shared: never mutate it.
+   * With `avoid`, the cheapest that never passes that node (not cached).
    */
-  route(from: number, to: number): readonly number[] {
+  route(from: number, to: number, avoid = -1): readonly number[] {
+    if (avoid >= 0) {
+      const search = this.now;
+      this.start(search, from, to, false);
+      if (!search.path && avoid !== from && avoid !== to && this.node(avoid)) search.closed[this.slot(avoid)] = search.stamp;
+      this.run(search, Infinity);
+      return search.path!;
+    }
     const hit = this.routes.get(from)?.get(to);
     if (hit) return hit;
     let search = this.ahead;
