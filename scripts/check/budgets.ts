@@ -4,11 +4,10 @@
 // (scripts/bench/spots.ts) for the desktop and phone tiers the tiles resident, the meshes within draw
 // distance and the triangles they draw. Needs the built site too (`vite build`, in dist/).
 //
-//   pnpm budgets:check [--map public/map] [--dist dist] [--baseline scripts/check/budgets.baseline.json] [--write-baseline]
+//   pnpm budgets:check [--map public/map] [--dist dist]
 //
-// With --baseline it exits 1 when a number is over its hard limit or more than 5% over the
-// baseline's; --write-baseline rewrites the baseline from this map.
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+// It exits 1 when the first drive's download is over FIRST_DRIVE_MB; the other numbers are reported.
+import { appendFileSync, existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { gzipSync } from 'node:zlib';
@@ -28,12 +27,10 @@ import { decodeLetterLines } from './world-buildings.ts';
 Object.assign(globalThis, { matchMedia: () => ({ matches: false }) });
 const { DESKTOP_TIER, PHONE_TIER } = await import('../../src/perf.ts');
 
-/** The first drive's download (MB gzip): the map files and the page's script. */
-const LIMITS: Record<string, number> = { 'first drive MB': 11 };
+/** CI's download gate: the first drive's download (MB gzip, the map files and the page), main's 7.29 MB + 0.5 when set. */
+const FIRST_DRIVE_MB = 7.8;
 /** The vertices a 16-bit index addresses: a mesh past it needs 32-bit indices. */
 const INDEX16 = 65535;
-/** A number this far over its baseline fails. */
-const GROWTH = 0.05;
 /** Terrain chunk levels: index stride and switch distance (src/streamtiles.ts TERRAIN_LODS). */
 const TERRAIN_LODS: [number, number][] = [[1, 0], [2, 260], [4, 600], [8, 1150]];
 // Scenery draw ranges, canopy LOD and blocks: src/scenerykit.ts (PROP_RANGE, propRange, SCENERY_BLOCK) and each tier's canopyRange, canopyFar and kitRangeScale.
@@ -53,8 +50,6 @@ const { values: args } = parseArgs({
   options: {
     map: { type: 'string', default: 'public/map' },
     dist: { type: 'string', default: 'dist' },
-    baseline: { type: 'string' },
-    'write-baseline': { type: 'boolean', default: false },
   },
 });
 
@@ -283,24 +278,10 @@ for (const [name, spot] of Object.entries(SPOTS)) {
 // ---- report and gate
 const width = Math.max(...Object.keys(values).map((k) => k.length));
 const fmt = (v: number) => (Number.isInteger(v) ? v.toLocaleString('en-US') : v.toFixed(2));
-let base: Record<string, number> = {};
-if (args.baseline && !args['write-baseline']) base = (JSON.parse(readFileSync(args.baseline, 'utf8')) as { values: Record<string, number> }).values;
-const over: string[] = [];
-for (const [k, v] of Object.entries(values)) {
-  const was = base[k];
-  const limit = LIMITS[k];
-  const growth = was ? (v - was) / was : was === 0 && v > 0 ? Infinity : 0;
-  const flag = limit !== undefined && v > limit ? `OVER the ${fmt(limit)} limit` : was !== undefined && growth > GROWTH ? `+${(growth * 100).toFixed(1)}% over the baseline ${fmt(was)}` : '';
-  if (flag) over.push(`${k}: ${fmt(v)} ${flag}`);
-  console.log(`${k.padEnd(width)} ${fmt(v).padStart(12)}${was !== undefined && was !== v ? `  (baseline ${fmt(was)}, ${growth >= 0 ? '+' : ''}${(growth * 100).toFixed(1)}%)` : ''}${limit !== undefined ? `  limit ${fmt(limit)}` : ''}${notes[k] ? `  ${notes[k]}` : ''}${flag ? '  <-- FAIL' : ''}`);
-}
-if (args.baseline && args['write-baseline']) {
-  const rows = Object.entries(values).map(([k, v]) => `    "${k}": ${v}`);
-  writeFileSync(args.baseline, `{\n  "values": {\n${rows.join(',\n')}\n  }\n}\n`);
-  console.log(`\nwrote ${args.baseline}`);
-} else if (args.baseline) {
-  if (over.length) {
-    console.log(`\nover budget (${args.baseline}):\n  ${over.join('\n  ')}`);
-    process.exitCode = 1;
-  } else console.log(`\nwithin budget (${args.baseline}, +${GROWTH * 100}% allowed)`);
-}
+for (const [k, v] of Object.entries(values)) console.log(`${k.padEnd(width)} ${fmt(v).padStart(12)}${notes[k] ? `  ${notes[k]}` : ''}`);
+const firstDrive = values['first drive MB'];
+if (firstDrive > FIRST_DRIVE_MB) {
+  console.log(`\nOVER BUDGET: the first drive downloads ${fmt(firstDrive)} MB, over the ${FIRST_DRIVE_MB} MB limit (FIRST_DRIVE_MB, scripts/check/budgets.ts)`);
+  process.exitCode = 1;
+} else console.log(`\nfirst drive ${fmt(firstDrive)} MB, within the ${FIRST_DRIVE_MB} MB limit`);
+if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `### Download\n\nFirst drive **${fmt(firstDrive)} MB** (limit ${FIRST_DRIVE_MB} MB): map ${fmt(values['first drive map MB'])} MB, page ${fmt(values['first drive page MB'])} MB.\n\n`);

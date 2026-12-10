@@ -105,7 +105,8 @@ export function dailyShift(date: string): DailyShift {
   const day = Math.round(Date.UTC(yy, mm - 1, dd) / 86_400_000);
   const start = STARTS[rota(STARTS.length, 'starts', day)];
   const slot = SLOTS[rota(SLOTS.length, 'slots', day)];
-  const weather = weighted(DAILY_WEATHER, stream(seed, 'weather'));
+  // A sunset shift gets a dry day: the light is the point of it.
+  const weather = weighted(slot.sunset === undefined ? DAILY_WEATHER : DAILY_WEATHER.filter((w) => !w.rain), stream(seed, 'weather'));
   // Only themes that tilt someone who works the slot (or the ordinary day) can come up, and not
   // the theme yesterday would have drawn.
   const themeOn = (d: number, avoid: DailyTheme | null) => {

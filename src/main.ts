@@ -7,20 +7,21 @@ import { Car, GRAVITY, SOLID_GROUPS } from './car';
 import { Input } from './input';
 import { buildMap, fetchVectorChunk, loadMap, onMapStale } from './map';
 import { picker, type Choice } from './picker';
-import { toonGradient } from './materials';
+import { GOLDEN, toonGradient } from './materials';
 import { Minimap } from './minimap';
 import { PostFX } from './post';
-import { createSky } from './sky';
+import { createSky, DAY_SUN, daylight, MOUNTAIN_OUT_BELOW, type Daylight } from './sky';
 import { TireEffects } from './effects';
 import { StreetLookup } from './streets';
 import { CarAudio, type DriveSound } from './audio';
 import { FareGame, FOOTING_TEXT, type RideReceipt } from './fares';
 import { Navigation, TIER_COLORS } from './navigation';
-import { CAMP_PASSED, CAREER_TIERS, DISPATCH, DRIVER_COSTS, DRIVER_CUT, FULL_AUTONOMY_RADIO, LIVERIES, loadAutonomy, PARTNER_RADIO, RETRAIN_RATING, SEATTLE_MINIMUM_WAGE, SLOTS, SWEEP_NOTICES, type Slot, type SlotId } from './lore';
+import { CAMP_PASSED, CAREER_TIERS, DISPATCH, DRIVER_COSTS, DRIVER_CUT, FULL_AUTONOMY_RADIO, LIVERIES, loadAutonomy, MOUNTAIN_OUT, PARTNER_RADIO, RETRAIN_RATING, SEATTLE_MINIMUM_WAGE, SLOTS, SWEEP_NOTICES, type Slot, type SlotId } from './lore';
 import { BOUNTIES, StuntTracker, STREAK_WINDOW } from './stunts';
 import { LedgerFeed } from './ledger';
 import type { VoidCause } from './shortcut';
 import { Juice } from './juice';
+import { JumpShow, makeJumpProbe } from './jumpfx';
 import { ResultsScreen } from './results';
 import { FlyCam } from './flycam';
 import { PhotoMode } from './photomode';
@@ -78,7 +79,8 @@ scene.matrixAutoUpdate = false;
 const HORIZON = new THREE.Color('#d9e3ea');
 scene.background = HORIZON;
 scene.fog = new THREE.Fog(HORIZON, 480, 2500); // retuned per frame for overcast (applyLight)
-const SUN_DIR = new THREE.Vector3(-0.62, 0.52, 0.58).normalize();
+/** Toward the key light; moves with a sunset shift's sun (setTimeOfDay). Water and sky hold it by reference. */
+const SUN_DIR = DAY_SUN.clone();
 
 const hemi = new THREE.HemisphereLight('#d4e3ef', '#6e6a5c', 1.3);
 scene.add(hemi);
@@ -93,8 +95,14 @@ const SUN_DISTANCE = 400;
 // Shadow-map texel grid in light space. The shadow frustum follows the car; snapping its
 // center to whole texels stops shadow edges from crawling across walls as you drive.
 let shadowTexel = (sun.shadow.camera.right - sun.shadow.camera.left) / sun.shadow.mapSize.x;
-const LIGHT_RIGHT = new THREE.Vector3().crossVectors(SUN_DIR, new THREE.Vector3(0, 1, 0)).normalize();
-const LIGHT_UP = new THREE.Vector3().crossVectors(LIGHT_RIGHT, SUN_DIR).normalize();
+const LIGHT_RIGHT = new THREE.Vector3();
+const LIGHT_UP = new THREE.Vector3();
+/** The shadow map's light-space axes, after the sun moves. */
+const alignShadowAxes = () => {
+  LIGHT_RIGHT.crossVectors(SUN_DIR, THREE.Object3D.DEFAULT_UP).normalize();
+  LIGHT_UP.crossVectors(LIGHT_RIGHT, SUN_DIR).normalize();
+};
+alignShadowAxes();
 const shadowFocus = new THREE.Vector3();
 const snapToTexel = (axis: THREE.Vector3) => {
   const d = shadowFocus.dot(axis);
@@ -204,6 +212,7 @@ const SLOT_LABELS: Record<SlotId, string> = {
   sat: 'Saturday afternoon, Pier 66',
   fri: 'Friday night, Capitol Hill',
   sun: 'Sunday evening, Climate Pledge',
+  thu: 'Thursday sunset, Queen Anne',
 };
 /** "Friday night from SoDo": a daily shift's slot, starting where the day says. */
 const dailyLabel = (daily: DailyShift) => `${SLOT_LABELS[daily.slot.id].split(',')[0]} from ${daily.start.name}`;
@@ -306,6 +315,8 @@ results.onSign = (raw) => {
   void fileScore(checked.handle);
 };
 const stunts = new StuntTracker();
+stunts.jumps.probe = makeJumpProbe(physics, streets, world.terrain, car.body);
+const jumpShow = new JumpShow(juice, chase, audio, document.getElementById('hud')!);
 const override = new Override();
 const surroundings = new Surroundings(physics, streets, world.stream, scene);
 car.hooks = { knock: (c) => traffic.knock(c), props: (...a) => surroundings.step(...a) };
@@ -338,7 +349,8 @@ stunts.onBank = (s) => {
     juice.pop(paid ? `SHORTCUT +$${paid.toFixed(2)}` : 'SHORTCUT!', car.mesh.position, '#43ff7a');
     juice.slowMo(0.3);
   } else if (s.multiplier >= 3) juice.pop(`×${s.multiplier}!`, car.mesh.position, '#6dff4a');
-  if (s.kind === 'air' && s.base > 1.2) juice.slowMo(0.35);
+  // A jump's own bullet time was at its apex (jumpfx.ts); landing it gets the banner.
+  if (s.jump) jumpShow.landed(s.jump);
   // Bullet time when a streak reaches ×4 and ×5, not on every clip after (back to back it read as lag).
   else if (s.kind !== 'shortcut' && s.multiplier >= 4 && s.multiplier > slowMoStreak) juice.slowMo(0.3, 0.45);
   slowMoStreak = s.multiplier;
@@ -439,6 +451,7 @@ const startShift = (daily: DailyShift | null = null, slot?: Slot) => {
   }
   challenges.cancel();
   stunts.reset();
+  jumpShow.clear();
   // Career perks reach free shifts only: the daily asks for the standard loadout (career.ts).
   const kit = loadout(driverFile, daily !== null);
   override.reset(kit.fullOverride);
@@ -469,7 +482,7 @@ const startShift = (daily: DailyShift | null = null, slot?: Slot) => {
     const perks = [kit.patience > 1 ? 'priority dispatch' : '', kit.fullOverride ? 'Override pre-charged' : ''].filter(Boolean);
     moneyFeed.ledger.add({ key: 'perks', amount: 0, tone: 'note', reason: 'Career perks', detail: `${perks.join(' · ')} · free shifts only` });
   }
-  setTimeOfDay(game.slot.night);
+  setTimeOfDay(game.slot.night, game.slot.sunset === undefined ? null : game.slot.sunset - game.slot.start);
   ticker.restart(daily ? `Today's shift: ${daily.theme.line}` : game.slot.headline);
   if (daily) ticker.queue.push(game.slot.headline);
   const swept = encampments.sweep(SWEEPS_PER_SHIFT);
@@ -479,7 +492,9 @@ const startShift = (daily: DailyShift | null = null, slot?: Slot) => {
   if (swept.length) ticker.queue.push(notice.replace('{site}', swept[0]).replace('{n}', String(sweptTents)));
   streetLife.setMix({ ...game.slot.crowd, night: game.slot.night });
   traffic.setMix({ ...game.slot.traffic, night: game.slot.night });
-  weather.set(daily ? { rain: daily.weather.rain, overcast: daily.weather.overcast } : SHIFT_WEATHER[game.slot.id] ?? FREE_DRIVE_WEATHER);
+  const shiftWeather = daily ? daily.weather : SHIFT_WEATHER[game.slot.id] ?? FREE_DRIVE_WEATHER;
+  weather.set({ rain: shiftWeather.rain, overcast: shiftWeather.overcast });
+  if (shiftWeather.rain === 0 && shiftWeather.overcast < MOUNTAIN_OUT_BELOW) ticker.queue.push(MOUNTAIN_OUT);
 };
 /** Hand the car to the autopilot for one lap of the block from where it stands (off shift only). */
 function startLap() {
@@ -491,6 +506,7 @@ function startLap() {
   const [x, z] = points[0];
   placeCar(x, router.node(node)![1], z, Math.atan2(points[1][0] - x, points[1][1] - z));
   stunts.reset();
+  jumpShow.clear();
   lap = new Autopilot(points, LAP_SPEED, traffic);
   lapTime = 0;
   ticker.restart('Autopilot engaged. Hands in your lap, please. This is what you trained.');
@@ -929,6 +945,8 @@ const ticker = {
 /** 0 = day, 1 = night: lights, sky, haze, water reflections, lit windows and street lamps. */
 const DAY_LIGHT = { sky: new THREE.Color('#d4e3ef'), ground: new THREE.Color('#6e6a5c'), hemi: 1.3, sun: new THREE.Color('#ffe7c4'), sunI: 2.3, horizon: HORIZON.clone() };
 const NIGHT_LIGHT = { sky: new THREE.Color('#4c5a88'), ground: new THREE.Color('#22222c'), hemi: 0.6, sun: new THREE.Color('#93a6dc'), sunI: 0.55, horizon: new THREE.Color('#1d2440') };
+/** Golden hour: a warm, strong, low key light; a cooler, weaker sky fill, so shadows go blue; a peach haze. */
+const GOLDEN_LIGHT = { sky: new THREE.Color('#9fb1d8'), ground: new THREE.Color('#6a5850'), hemi: 1.0, sun: new THREE.Color('#ffaa5e'), sunI: 2.8, horizon: new THREE.Color('#ead0b8') };
 /**
  * Overcast tints, [day, night]: a flat silver lid by day; at night the cloud deck glows with the
  * city's light (warm sodium grey), which is brighter than a clear night sky.
@@ -951,29 +969,51 @@ const FOG = { near: 600, far: 16000, overcastNear: 300, overcastFar: 8000, rainN
 let nightLevel = 0;
 const tint = new THREE.Color();
 const overcastTint = (pair: THREE.Color[]) => tint.lerpColors(pair[0], pair[1], nightLevel);
+const light: Daylight = { night: 0, golden: 0, afterglow: 0, sun: SUN_DIR, disc: new THREE.Vector3(), shadow: 1 };
+/** Clock minutes to sunset the light was last set for (NaN: a fixed-light slot). */
+let litToSunset = NaN;
 
-function setTimeOfDay(n: number) {
-  nightLevel = n;
-  sky.setNight(n);
-  world.setNight(n);
-  headlights.intensity = n * HEADLIGHT_INTENSITY;
-  monorailTrains.setNight(n);
-  ferries.setNight(n);
-  traffic.setNight(n);
+/**
+ * `n`: 0 = day, 1 = night. `toSunset`: on a sunset shift, clock minutes until the sun sets; the sun's
+ * height then sets the light (`daylight` in sky.ts) and `n` is not used.
+ */
+function setTimeOfDay(n: number, toSunset: number | null = null) {
+  daylight(n, toSunset, light);
+  litToSunset = toSunset ?? NaN;
+  nightLevel = light.night;
+  alignShadowAxes();
+  sky.setDaylight(light);
+  world.setNight(nightLevel);
+  headlights.intensity = nightLevel * HEADLIGHT_INTENSITY;
+  monorailTrains.setNight(nightLevel);
+  ferries.setNight(nightLevel);
+  traffic.setNight(nightLevel);
   applyLight();
+}
+
+/** A sunset shift's light follows its clock (a game minute a second), re-set every few game seconds. */
+function followSunset() {
+  const { sunset, start } = game.slot;
+  if (sunset === undefined) return;
+  const toSunset = sunset - start - game.elapsed;
+  if (!(Math.abs(toSunset - litToSunset) < 0.1)) setTimeOfDay(nightLevel, toSunset);
 }
 
 /** Lights, haze and the shared horizon color from the time of day plus the current overcast. */
 function applyLight() {
   const n = nightLevel;
+  const g = light.golden;
   const o = weather.overcast;
-  hemi.color.lerpColors(DAY_LIGHT.sky, NIGHT_LIGHT.sky, n).lerp(overcastTint(OVERCAST.sky), o);
-  hemi.groundColor.lerpColors(DAY_LIGHT.ground, NIGHT_LIGHT.ground, n).lerp(overcastTint(OVERCAST.ground), o);
-  hemi.intensity = THREE.MathUtils.lerp(DAY_LIGHT.hemi, NIGHT_LIGHT.hemi, n) * (1 + OVERCAST_HEMI_GAIN * o);
-  sun.color.lerpColors(DAY_LIGHT.sun, NIGHT_LIGHT.sun, n).lerp(overcastTint(OVERCAST.sun), o);
-  sun.intensity = THREE.MathUtils.lerp(DAY_LIGHT.sunI, NIGHT_LIGHT.sunI, n) * (1 - OVERCAST_SUN_LOSS * o);
+  // What glass and water throw back of the low sun goes behind a thickening deck.
+  GOLDEN.value = g * (1 - THREE.MathUtils.smoothstep(o, 0.3, 0.8));
+  hemi.color.lerpColors(DAY_LIGHT.sky, GOLDEN_LIGHT.sky, g).lerp(NIGHT_LIGHT.sky, n).lerp(overcastTint(OVERCAST.sky), o);
+  hemi.groundColor.lerpColors(DAY_LIGHT.ground, GOLDEN_LIGHT.ground, g).lerp(NIGHT_LIGHT.ground, n).lerp(overcastTint(OVERCAST.ground), o);
+  hemi.intensity = THREE.MathUtils.lerp(THREE.MathUtils.lerp(DAY_LIGHT.hemi, GOLDEN_LIGHT.hemi, g), NIGHT_LIGHT.hemi, n) * (1 + OVERCAST_HEMI_GAIN * o);
+  sun.color.lerpColors(DAY_LIGHT.sun, GOLDEN_LIGHT.sun, g).lerp(NIGHT_LIGHT.sun, n).lerp(overcastTint(OVERCAST.sun), o);
+  // A set sun leaves only the sky's light until the moon takes over.
+  sun.intensity = THREE.MathUtils.lerp(THREE.MathUtils.lerp(DAY_LIGHT.sunI, GOLDEN_LIGHT.sunI, g), NIGHT_LIGHT.sunI, n) * (1 - OVERCAST_SUN_LOSS * o) * (0.35 + 0.65 * light.shadow);
   // Background, fog and the water's sky reflection all share this color.
-  HORIZON.lerpColors(DAY_LIGHT.horizon, NIGHT_LIGHT.horizon, n).lerp(overcastTint(OVERCAST.horizon), o);
+  HORIZON.lerpColors(DAY_LIGHT.horizon, GOLDEN_LIGHT.horizon, light.afterglow).lerp(NIGHT_LIGHT.horizon, n).lerp(overcastTint(OVERCAST.horizon), o);
   const fog = scene.fog as THREE.Fog;
   // THREE.Fog copies its color, so it doesn't share HORIZON: keep it in step (the distant city
   // used to fade into daytime haze on night shifts).
@@ -983,7 +1023,7 @@ function applyLight() {
   fog.near = THREE.MathUtils.lerp(THREE.MathUtils.lerp(FOG.near, FOG.overcastNear, o), FOG.rainNear, mist);
   fog.far = THREE.MathUtils.lerp(THREE.MathUtils.lerp(FOG.far, FOG.overcastFar, o), FOG.rainFar, mist);
   // A full lid casts no hard shadows: they fade out, then the shadow pass stops rendering.
-  sun.shadow.intensity = 1 - THREE.MathUtils.smoothstep(o, 0.55, 0.95);
+  sun.shadow.intensity = (1 - THREE.MathUtils.smoothstep(o, 0.55, 0.95)) * light.shadow;
   sun.shadow.autoUpdate = sun.shadow.intensity > 0.01 || !sun.shadow.map;
 }
 
@@ -1369,9 +1409,13 @@ renderer.setAnimationLoop((now) => {
   const silent = userMuted || paused || flying;
   if (audio.muted !== silent) audio.setMuted(silent);
   profiler.section('juice');
+  jumpShow.update(dt, car, stunts.jumps, !paused && !flying && !freeCam && !challenges.racing);
   juice.update(dt, car.speed, car.telemetry.boosting);
+  // Slow-mo slows the simulation and everything living in it (the shift clock, traffic, people);
+  // the camera, HUD and sound stay on real time.
+  const simDt = dt * juice.timeScale;
   profiler.section('physics');
-  accumulator += dt * juice.timeScale; // slow-mo slows only the simulation
+  accumulator += simDt;
   // A teleport (challenge retry, reset, dispatch, dev move) holds the taxi until the destination
   // tiles and their colliders are resident. Priority loading starts on this call.
   const streamHold = world.streamHold(car.mesh.position.x, car.mesh.position.z);
@@ -1423,6 +1467,8 @@ renderer.setAnimationLoop((now) => {
     }
     car.step(STEP, drive);
     stepPhysics();
+    const at = car.body.translation();
+    stunts.jumps.step(STEP, car.telemetry, at.x, at.y, at.z, heading.x, heading.z);
     if (dunk) wallow(STEP);
     else if (!flying && !streamHold) senseWater();
     accumulator -= STEP;
@@ -1437,12 +1483,12 @@ renderer.setAnimationLoop((now) => {
   const t = car.telemetry;
   const jolts = car.takeJolts();
   const p = car.mesh.position;
-  game.update(flying ? 0 : dt, p.x, p.y, p.z, t, jolts, streets.roadAt(p.x, p.z, heading.x, heading.z, 0) < 0);
+  game.update(flying ? 0 : simDt, p.x, p.y, p.z, t, jolts, streets.roadAt(p.x, p.z, heading.x, heading.z, 0) < 0);
   sound.speed = t.speed; sound.slipSpeed = t.slipSpeed; sound.torque = t.torque;
   sound.drifting = t.drifting; sound.grounded = t.grounded > 0;
   sound.rain = weather.rain; sound.wet = weather.wet;
   sound.boosting = t.boosting; sound.throttle = t.throttle;
-  Object.assign(sound, { airborne: t.grounded === 0, wheelSpin: t.wheelSpin, scrape: t.scrape });
+  Object.assign(sound, { airborne: t.grounded === 0, wheelSpin: t.wheelSpin, scrape: t.scrape, airLift: jumpShow.lift, timeScale: juice.timeScale });
   boostFX.update(dt, t.boosting, t.speed);
   car.setBoost(t.boosting);
   if (t.boosting && !wasBoosting) juice.kick(0.25); // ignition shove
@@ -1457,7 +1503,7 @@ renderer.setAnimationLoop((now) => {
     input.rumble(Math.min(1, jolts.hit * 1.25), 180);
     juice.kick(jolts.kind === 'land' ? Math.min(0.8, jolts.hit * 1.25) : jolts.hit);
   }
-  effectTime += dt;
+  effectTime += simDt;
   profiler.section('challenges');
   if (!photo.active) challenges.update(flying ? 0 : dt, camera.position, effectTime);
   profiler.section('camera');
@@ -1485,8 +1531,8 @@ renderer.setAnimationLoop((now) => {
   const worldTime = photo.time(now / 1000);
   sky.update(camera, worldTime);
   world.water.update(worldTime, camera.position.x, camera.position.z);
-  monorailTrains.update(dt);
-  ferries.update(dt);
+  monorailTrains.update(simDt);
+  ferries.update(simDt);
   world.updateProps(camera);
   world.districts.update(camera.position.x, camera.position.z);
 
@@ -1498,14 +1544,15 @@ renderer.setAnimationLoop((now) => {
   if (dt > 0) {
     const v = car.body.linvel();
     carVelocity.set(v.x, v.y, v.z);
-    streetLife.update(dt, carState, effectTime, camera);
-    sitters.update(dt, car.mesh.position.x, car.mesh.position.y, car.mesh.position.z, car.speed);
+    streetLife.update(simDt, carState, effectTime, camera);
+    sitters.update(simDt, car.mesh.position.x, car.mesh.position.y, car.mesh.position.z, car.speed);
     profiler.section('traffic');
-    traffic.update(dt, carState, effectTime);
+    traffic.update(simDt, carState, effectTime);
     if (traffic.takeHonks() > 0) audio.honk();
   }
   profiler.section('weather');
   weather.update(dt, camera, carVelocity);
+  followSunset();
   applyLight();
   profiler.section('stunts');
   // Route optimization watches the route only with a rider aboard.
@@ -1522,7 +1569,7 @@ renderer.setAnimationLoop((now) => {
       ? streetLife.encounters.concat(sitters.hits.map((h): PersonEvent => ({ ...h, event: 'hit', where: 'sidewalk' })))
       : streetLife.encounters;
     for (const m of traffic.nearMisses) around.grazes.push({ id: m.id + TRAFFIC_ID_OFFSET, label: m.label });
-    stunts.update(dt, t, jolts, around);
+    stunts.update(simDt, t, jolts, around);
   }
   // People living outside: the car sees them, the training set is told not to.
   if (dt > 0 && !freeCam && !flying && car.speed > 4) {
@@ -1539,7 +1586,7 @@ renderer.setAnimationLoop((now) => {
   updateWallet(frameDt);
   override.updateHud();
   profiler.section('effects');
-  if (dt > 0) effects.update(dt, car.telemetry, effectTime);
+  if (dt > 0) effects.update(simDt, car.telemetry, effectTime);
   profiler.section('hud');
   updateFareHud(frameDt);
   ticker.update(frameDt);

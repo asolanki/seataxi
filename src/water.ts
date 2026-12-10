@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { LOOK, NIGHT, WET } from './materials';
+import { GOLDEN, LOOK, NIGHT, WET } from './materials';
 import type { HeightCrop, StreamWorld } from './streamtiles';
 
 /**
@@ -411,7 +411,7 @@ function waterMaterial(
       uniform vec2 texel, shore;
       uniform float level, ocean, time;
       uniform vec3 sunDir, horizon;
-      uniform float night, wet, upgrade;
+      uniform float night, wet, upgrade, golden;
       varying vec3 vWorld;
       #include <fog_pars_fragment>
 
@@ -510,7 +510,7 @@ function waterMaterial(
           // Warm horizon colours: sun-side peach by day, the city's sodium glow at night.
           vec2 az = normalize(V.xz + vec2(1e-5, 0.0));
           float sunSide = max(dot(az, normalize(sunDir.xz)), 0.0);
-          skyRef += vec3(1.0, 0.68, 0.42) * pow(sunSide, 6.0) * pow(1.0 - up, 5.0) * 0.10 * (1.0 - night);
+          skyRef += vec3(1.0, 0.68, 0.42) * pow(sunSide, 6.0) * pow(1.0 - up, 5.0) * 0.10 * (1.0 + 4.0 * golden) * (1.0 - night);
           float cityBand = (1.0 - smoothstep(0.0, 0.16, up)) * night * (1.0 - wet * 0.7);
           float cityClump = 0.55 + 0.45 * noise(vec2(p.x * 0.012, p.y * 0.012) + time * 0.05);
           skyRef += vec3(1.0, 0.47, 0.18) * cityBand * cityClump * 0.10;
@@ -527,6 +527,16 @@ function waterMaterial(
           // The path is broad near the camera and narrows toward the sun.
           float path = pow(max(dot(-az, normalize(sunDir.xz)), 0.0), 3.0);
           col += sunTint * (glint * 1.5 + pow(sunDot, 24.0) * 0.035) * (0.45 + 0.55 * path) * (1.0 - night * 0.75);
+
+          // Golden hour: the low sun lays a glittering road across the water toward it, out to the
+          // horizon: a column under the sun, broad close in and narrowing with distance, broken into
+          // sparkles near the camera and a shimmering band past where they would alias.
+          if (golden > 0.0) {
+            float toward = max(dot(-az, normalize(sunDir.xz)), 0.0);
+            float road = pow(toward, mix(70.0, 360.0, smoothstep(40.0, 2500.0, viewDist)));
+            float glitter = mix(step(0.6, noise(vec2(p.x * 0.35, p.y * 0.12) + vec2(time * 0.7, -time * 0.4))), 0.35, smoothstep(200.0, 1200.0, viewDist));
+            col += vec3(1.0, 0.7, 0.38) * road * (0.08 + 1.6 * glitter) * golden * (1.0 - max(V.y, 0.0)) * (1.0 - wet * 0.7);
+          }
 
           // Night city glitter: warm windows shivering on the low water.
           float cityGlint = step(0.965, noise(vec2(p.x * 0.08, p.y * 0.5) + vec2(time * 0.15, 0.0)));
@@ -552,6 +562,7 @@ function waterMaterial(
   material.uniforms.sunDir.value = sunDir;
   material.uniforms.horizon.value = horizon;
   material.uniforms.night = NIGHT; // shared by reference with the buildings and lamps
+  material.uniforms.golden = GOLDEN;
   material.uniforms.wet = WET;
   return material;
 }

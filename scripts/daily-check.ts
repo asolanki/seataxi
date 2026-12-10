@@ -6,7 +6,7 @@ import { gunzipSync } from 'node:zlib';
 import type { CarTelemetry } from '../src/car.ts';
 import { addDays, BoardError, checkHandle, dailyShift, fetchBoard, postScore, seattleDate, type DailyShift } from '../src/daily.ts';
 import { FareGame } from '../src/fares.ts';
-import { DAILY_THEMES, SCENARIOS } from '../src/lore.ts';
+import { DAILY_THEMES, SCENARIOS, SLOTS } from '../src/lore.ts';
 import { STARTS } from '../src/starts.ts';
 import { Router, type Place } from '../src/routing.ts';
 import { decodeBackbone, type DistrictsMeta, type RouteMeta } from '../src/districts.ts';
@@ -40,7 +40,7 @@ function check(ok: boolean, what: string) {
 
 const idle: CarTelemetry = {
   speed: 0, forwardSpeed: 0, throttle: 0, braking: false, boosting: false, drifting: false, slipSpeed: 0, slipAngle: 0, grounded: 4, rear: [], torque: 0,
-  airTime: 0, wheelSpin: 0, scrape: 0, landings: 0, landSpeed: 0, landAt: { x: 0, y: 0, z: 0 },
+  airTime: 0, wheelSpin: 0, scrape: 0, landings: 0, landSpeed: 0, landAt: { x: 0, y: 0, z: 0 }, landIn: 0,
 };
 const airborne: CarTelemetry = { ...idle, grounded: 0 };
 const still = { impact: 0, landing: 0, hit: 0, kind: null };
@@ -107,7 +107,7 @@ console.log();
 // Any 14 days hold at least one whole run of the start rota, so every start comes up.
 check(distinct((d) => d.start.name) === STARTS.length, `start places vary: ${distinct((d) => d.start.name)} of ${STARTS.length} starts over 14 days`);
 check(days.every((d, i) => !i || d.start.name !== days[i - 1].start.name), 'no two days in a row start in the same place');
-check(distinct((d) => d.slot.id) === 4, `slots vary: ${distinct((d) => d.slot.id)}`);
+check(distinct((d) => d.slot.id) === SLOTS.length, `slots vary: ${distinct((d) => d.slot.id)}`);
 check(days.every((d, i) => !i || d.slot.id !== days[i - 1].slot.id), 'no two days in a row in the same slot');
 check(distinct((d) => d.weather.label) >= 3, `weather varies: ${distinct((d) => d.weather.label)}`);
 check(distinct((d) => d.theme.line) >= 5, `themes vary: ${distinct((d) => d.theme.line)}`);

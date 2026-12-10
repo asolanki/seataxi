@@ -44,6 +44,12 @@ export const GROUND_COLORS = [
 export const NIGHT = { value: 0 };
 
 /**
+ * 0..1 golden hour: a low warm sun that glass throws back (building shader, water) and a warm grade
+ * (post). Written by the time of day (main.ts setTimeOfDay). Shared by reference.
+ */
+export const GOLDEN = { value: 0 };
+
+/**
  * 0..1 street wetness, written by `Weather` (rain now, drying slowly afterwards). Darkens
  * pavement, adds a grazing-angle sky sheen and puddles in the ground shader. Shared by reference.
  */
@@ -122,6 +128,7 @@ const FACADE_GLSL = /* glsl */ `
   vec3 darkGlass = vec3(0.13, 0.17, 0.21);
   float vTop = wallH;
   float glow = 0.0; // lit window share at night
+  float sheen = 0.0; // glass share, for the low sun's glint
   float neon = 0.0; // lit signage and lanterns: their own colour, brighter at night
   vec3 lit = vec3(0.0); // a sculpture's baked light (kind 11)
   float selfLit = 0.0; // lightbox faces: the surface itself glows, brighter at night
@@ -162,12 +169,14 @@ const FACADE_GLSL = /* glsl */ `
       float glassMask = mullion * spandrel;
       // Lit panes per window; far away (sub-pixel panes) the wall glows at the average share.
       glow = mix(0.22, glassMask * step(0.6, h21(id * 1.7 + seed * 5.0)), detail) * upper;
+      sheen = mix(0.75, glassMask, detail) * upper;
       vec3 detailed = mix(base * 1.08, mix(tower, glass, 0.35), glassMask);
       col = mix(mix(base, tower, 0.82), detailed, detail);
       col = mix(base, col, upper);
     } else {
       float win = box1(f.x, 0.27, 0.73, aa.x) * box1(f.y, 0.24, 0.88, aa.y);
       glow = mix(0.14, win * step(0.5, h21(id * 1.3 + seed * 9.0)), detail) * upper;
+      sheen = mix(0.2, win, detail) * upper;
       float sill = box1(f.x, 0.22, 0.78, aa.x) * box1(f.y, 0.16, 0.24, aa.y);
       vec3 detailed = mix(base, glass, win);
       detailed = mix(detailed, base * 1.28, sill);
@@ -188,6 +197,7 @@ const FACADE_GLSL = /* glsl */ `
     // After hours only some shops keep their lights on, a few bays each.
     float open = step(0.55, h21(vec2(floor(u / (shopBay * 3.0)), seed * 3.1)));
     glow = max(glow, shop * shopsOn * open * 0.7);
+    sheen = max(sheen, shop * shopsOn);
 
     diffuseColor.rgb = col;
   } else if (kind > 3.5 && kind < 4.5) {
@@ -240,6 +250,7 @@ const FACADE_GLSL = /* glsl */ `
     // the other kinds' (seeds 0..1), so the lit rooms scatter alike on every GPU.
     float roomSeed = fract(packedS * 0.618034);
     glow = mix(0.5 * share, glassM * step(0.5, h21(id * 1.3 + roomSeed * 9.0)), detail) * onWall;
+    sheen = mix(share, glassM, detail) * onWall;
     if (streetBand > 0.5) col *= mix(0.84, 1.0, smoothstep(0.0, 5.0, v));
     diffuseColor.rgb = col;
   } else if (kind > 12.5) {
@@ -292,6 +303,7 @@ const FACADE_GLSL = /* glsl */ `
     // the floor, and not every bay alike, so a lit front reads as a room, not a lamp.
     float lamps = mix(0.3, 0.55, smoothstep(0.1, 0.9, v / max(glassH, 0.5))) * mix(0.7, 1.0, h21(vec2(floor(u / bayW), seed * 13.0)));
     glow = (1.0 - frame) * lamps;
+    sheen = 1.0 - frame;
   } else if (kind > 10.5) {
     // ---- lit sculpture (kind 11): light baked per vertex where the toon ramp has none to give, a daylight
     // lift in u (a statue in a bridge's shade) and warm floodlights in v at night, both x1000 ----
@@ -424,9 +436,26 @@ const FACADE_GLSL = /* glsl */ `
   totalEmissiveRadiance += diffuseColor.rgb * wash * night;
 `;
 
+/**
+ * Golden hour: glass facing the low sun throws it back (after the lights, where the sun's direction
+ * and its shadow are known). Each pane sits a hair off true, so a wall catches the sun in patches as
+ * you pass, warm gold from blocks away; glass in shadow stays dark.
+ */
+const SUN_GLINT_GLSL = /* glsl */ `
+  #if NUM_DIR_LIGHTS > 0
+  if (golden > 0.0 && sheen > 0.0) {
+    vec3 mirror = reflect(-geometryViewDir, geometryNormal);
+    float tilt = (h21(floor(vFacade.xy * vec2(0.35, 0.27)) + vFacade.z) - 0.5) * 0.08;
+    float catchSun = smoothstep(0.9, 0.985, dot(mirror, directLight.direction) + tilt);
+    totalEmissiveRadiance += directLight.color * sheen * catchSun * golden * SUN_GLINT;
+  }
+  #endif
+`;
+
 const FACADE_HELPERS = /* glsl */ `
   varying vec4 vFacade;
-  uniform float night;
+  uniform float night, golden;
+  const float SUN_GLINT = 0.55;
   uniform sampler2D glyphAtlas;
   uniform vec2 glyphTexel;
   uniform sampler2D artAtlas;
@@ -525,6 +554,7 @@ export function buildingMaterial(gradient: THREE.Texture, art: ArtUniforms = NO_
   material.alphaToCoverage = true;
   material.onBeforeCompile = (shader) => {
     shader.uniforms.night = NIGHT;
+    shader.uniforms.golden = GOLDEN;
     shader.uniforms.glyphAtlas = GLYPH_ATLAS;
     shader.uniforms.glyphTexel = GLYPH_TEXEL;
     shader.uniforms.artAtlas = art.atlas;
@@ -534,10 +564,12 @@ export function buildingMaterial(gradient: THREE.Texture, art: ArtUniforms = NO_
       `#include <begin_vertex>
        vFacade = vec4(aFacade.x * 0.1, aFacade.y * 0.1 - 100.0, aFacade.z / 1000.0, aFacade.w);`,
     );
-    shader.fragmentShader = `${FACADE_HELPERS}\n${shader.fragmentShader}`.replace('#include <color_fragment>', `#include <color_fragment>\n${FACADE_GLSL}`);
+    shader.fragmentShader = `${FACADE_HELPERS}\n${shader.fragmentShader}`
+      .replace('#include <color_fragment>', `#include <color_fragment>\n${FACADE_GLSL}`)
+      .replace('#include <lights_fragment_begin>', `#include <lights_fragment_begin>\n${SUN_GLINT_GLSL}`);
   };
   // Cache key changes whenever FACADE_GLSL does; the shader is patched in, so three.js can't tell.
-  material.customProgramCacheKey = () => 'seataxi-facade-v11';
+  material.customProgramCacheKey = () => 'seataxi-facade-v12';
   return material;
 }
 

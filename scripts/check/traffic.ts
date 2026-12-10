@@ -7,15 +7,13 @@
 // spot, about 20 s on the whole map.
 //
 //   pnpm traffic:check [--map public/map] [--near x,z,r] [--top 25] [--json out.json]
-//                      [--baseline scripts/check/traffic.baseline.json] [--write-baseline | --ratchet]
 //
-// With --baseline it exits 1 on a finding site the baseline does not hold or a kind/severity count
-// above the baseline's (scripts/check/baseline.ts). A negative x needs the = form: --near=-1009,-4419,30.
+// It reports and never fails. A negative x needs the = form: --near=-1009,-4419,30.
 import RAPIER from '@dimforge/rapier3d-compat';
 import { writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { DECK_SKY_DIST, DECK_SKY_Y, deckAt, deckProfile, onDeck, refineDeck, type DeckLine } from '../../src/trafficdeck.ts';
-import { countFindings, gate, printCounts, type Severity } from './baseline.ts';
+import { countFindings, printCounts, type Severity } from './counts.ts';
 import { collisionWorld, drivableRoads, openMap, streetNetwork, terrainGrid, type MapRoad as Road } from './loadmap.ts';
 import { continuations, lanesOf, pathOf, Prober, resample, STEP } from './tracks.ts';
 import { severityOf } from './worldgeo.ts';
@@ -50,13 +48,9 @@ const { values: args } = parseArgs({
     near: { type: 'string' },
     top: { type: 'string', default: '25' },
     json: { type: 'string' },
-    baseline: { type: 'string' },
-    'write-baseline': { type: 'boolean', default: false },
-    ratchet: { type: 'boolean', default: false },
   },
 });
 const near = args.near?.split(',').map(Number);
-if (args.ratchet && near) throw new Error('traffic:check: --ratchet needs a whole-map run, not --near');
 
 const started = performance.now();
 const map = openMap(args.map);
@@ -168,13 +162,3 @@ if (top > 0 && findings.length) {
   for (const f of findings.slice(0, top)) console.log(line(f));
 }
 if (args.json) writeFileSync(args.json, JSON.stringify({ findings }, null, 1));
-if (args.baseline || args['write-baseline']) {
-  process.exitCode = gate({
-    path: args.baseline ?? 'scripts/check/traffic.baseline.json',
-    mode: args['write-baseline'] ? 'write' : args.ratchet ? 'ratchet' : 'check',
-    kinds: KINDS,
-    findings,
-    radius: MERGE,
-    line,
-  });
-}

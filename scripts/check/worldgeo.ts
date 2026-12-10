@@ -2,7 +2,7 @@
 // the solid surfaces of a tile's meshes by grid cell, and a few plane helpers. Everything is built
 // from the shipped map (scripts/check/loadmap.ts).
 import type { StreamTileMeta } from '../../src/streamtiles.ts';
-import type { Severity } from './baseline.ts';
+import type { Severity } from './counts.ts';
 import { drivableRoads, streetNetwork, terrainGrid, tileMesh, type MapTile, type ShippedMap, type TerrainGrid, type TileMesh } from './loadmap.ts';
 
 /** One world:check finding. */
