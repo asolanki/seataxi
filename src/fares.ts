@@ -1,6 +1,6 @@
 import type { CarTelemetry } from './car';
 import { bountyRate, DELUXE_THANKS, DELUXE_TIP, DRIVER_COSTS, DRIVER_CUT, isHome, loadAutonomy, RIDERS, saveAutonomy, SLOTS, type Rider, type Slot } from './lore';
-import type { Place, Router } from './routing';
+import { PEDESTRIAN_ROUTE_SPEED, type Place, type Router } from './routing';
 import type { Footing } from './streetlife';
 import type { Stunt } from './stunts';
 
@@ -63,7 +63,7 @@ export interface Offer {
 
 /** Riders waiting at once, all within reach of the taxi. */
 const OFFER_COUNT = 5;
-/** Riders wait this far from the taxi by road (m), on streets slower than SPAWN_SPEED (m/s): not on a freeway. */
+/** Riders wait this far from the taxi, on street lanes, not pedestrian links or freeways. */
 const SPAWN_MIN = 60;
 const SPAWN_MAX = 400;
 const SPAWN_SPEED = 18;
@@ -565,7 +565,8 @@ export class FareGame {
     const spots: { node: number; road: number; ahead: number; junction: boolean; weight: number }[] = [];
     const reach = this.router.within(this.from, SPAWN_MAX);
     for (const [node, road] of reach) {
-      if (road < SPAWN_MIN || this.router.speedOf(node) > SPAWN_SPEED) continue;
+      const speed = this.router.speedOf(node);
+      if (road < SPAWN_MIN || speed <= PEDESTRIAN_ROUTE_SPEED || speed > SPAWN_SPEED) continue;
       const [x, , z] = this.router.node(node)!;
       const dx = x - here[0], dz = z - here[2];
       const ahead = (dx * this.hx + dz * this.hz) / (Math.hypot(dx, dz) || 1);
