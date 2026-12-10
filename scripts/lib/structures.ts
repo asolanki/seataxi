@@ -444,7 +444,8 @@ export function buildPassages(tubes: Tube[], terrain: Float32Array, decks: MeshD
 
 /**
  * Piers under bridge decks that stand clear of the ground: a pair of columns (one on narrow
- * decks) and a cap beam every PIER_SPACING. Columns never stand in a ground roadway.
+ * decks) and a cap beam every PIER_SPACING. Columns never stand in a ground roadway, nor rise
+ * through another deck under this one.
  * Returns how many piers were built.
  */
 export function buildPiers(roads: Road[], terrain: Float32Array, index: SegmentIndex, decks: MeshData): number {
@@ -472,13 +473,20 @@ export function buildPiers(roads: Road[], terrain: Float32Array, index: SegmentI
       const cols = offsets
         .map((o) => ({ o, x: x - uz * o, z: z + ux * o }))
         .filter((c) => index.clearance(c.x, c.z, -1) > PIER_SIZE)
-        // A column rising to an upper deck would spear a lower deck of the same structure: OSM
-        // draws the Ship Canal Bridge's express lanes beside the mainline, not under it, so the
-        // mainline's piers land on the lower roadway. That deck's own columns carry the stack.
-        .filter((c) => !roads.some((o) => o !== road && o.bridge && o.layer < road.layer && o.name === road.name
-          && o.heights.length === o.pts.length && o.pts.some(([ox, oz]) => Math.hypot(ox - c.x, oz - c.z) < o.width / 2)))
         .map((c) => ({ ...c, g: sampleGrid(terrain, c.x, c.z) }))
-        .filter((c) => soffitAt(c.o) - c.g > PIER_MIN_GAP);
+        .filter((c) => soffitAt(c.o) - c.g > PIER_MIN_GAP)
+        // A column rising to an upper deck would spear a deck under it: OSM draws the Ship Canal
+        // Bridge's express lanes beside the mainline, not under it, so the mainline's piers landed on
+        // the lower roadway, and SR 99's stood in the West Seattle Bridge's eastbound lanes at x -424.
+        // The lower deck's own columns carry the stack.
+        .filter((c) => !roads.some((o) => o !== road && o.bridge && o.heights.length === o.pts.length && o.pts.some((_, j) => {
+          if (j === 0) return false;
+          const [px, pz] = o.pts[j - 1];
+          const [qx, qz] = o.pts[j];
+          const t = Math.min(1, Math.max(0, ((c.x - px) * (qx - px) + (c.z - pz) * (qz - pz)) / ((qx - px) ** 2 + (qz - pz) ** 2 || 1)));
+          const h = o.heights[j - 1] + (o.heights[j] - o.heights[j - 1]) * t;
+          return Math.hypot(px + (qx - px) * t - c.x, pz + (qz - pz) * t - c.z) < o.width / 2 + PIER_SIZE && h > c.g && h < soffitAt(c.o);
+        })));
       if (!cols.length) continue;
       next = along + PIER_SPACING;
       const s = PIER_SIZE / 2;

@@ -34,7 +34,7 @@ import * as THREE from 'three';
 import { existsSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { assertPinnedData, BUILD_CELL, CACHE_DIR, MAP_AREAS, OUT_DIR, type CellId } from './area.ts';
-import { buildPiecesApart, openEdges } from './lib/cellplan.ts';
+import { buildPiecesApart, openEdges, writeCoreDecks } from './lib/cellplan.ts';
 import { cutStreets, joinGraphs, joinLakes, joinRaster, mergeVectorChunks, readCellPiece, type Grid, type Overview } from './lib/join.ts';
 import {
   buildTerrain, CELL, COLS, DEPTH, LAKE_LEVEL, MeshData, pointInRing, project, rawDem, ringBounds, ringMask, ROWS, sampleGrid, SEABED, signedArea, UPLAND_LAKE_DEPTH, uplandLakes, waterHoles, waterLevelRings, WIDTH, wayRing, X0, X1, Z0, Z1, loadOsm,
@@ -1014,6 +1014,12 @@ async function main() {
     await writeFile(new URL('decks.json', OUT_DIR), JSON.stringify(decks));
     console.log(`metro decks: ${Object.keys(decks).length} of ${ways.size} ways solved (${Object.values(decks).filter((d) => d === 'ground').length} grounded)`);
     return;
+  }
+  // A joined map's core: the decks it solved across its tile lines, for the squares beyond to lay
+  // as it did (cellplan.ts writeCoreDecks); they wait for them.
+  if (!BUILD_CELL && MAP_AREAS.length > 1) {
+    const squares = MAP_AREAS.filter((a): a is CellId => a !== 'core');
+    console.log(`areas: the core hands ${await writeCoreDecks(roads, osm.nodes, squares)} decks across its tile lines to the squares`);
   }
 
   const marks = new MeshData();

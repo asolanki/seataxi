@@ -156,12 +156,12 @@ export const CELL_GROUPS = {
   north: ['d3_0', 'd4_0', 'd3_1', 'd4_1', 'd3_2', 'd4_2'],
   /** Ballard, the Locks, Salmon Bay and the Ballard Bridge, Interbay and Magnolia's east slope; Golden Gardens, Shilshole and Crown Hill to the north. */
   ballard: ['d1_0', 'd2_0', 'd1_1', 'd2_1', 'd1_2', 'd2_2', 'd2_3', 'd3_3'],
-  /** The West Seattle Bridge, Harbor Island, the Duwamish and Delridge to the Junction. */
-  westSeattle: ['d2_7', 'd3_7', 'd4_7', 'd2_8', 'd2_9'],
+  /** The West Seattle Bridge, Harbor Island, the Duwamish and Delridge; Alki Beach, Duwamish Head, the Admiral District and California Ave SW to the Junction. */
+  westSeattle: ['d1_6', 'd2_6', 'd1_7', 'd2_7', 'd3_7', 'd4_7', 'd1_8', 'd2_8', 'd2_9'],
 } satisfies Record<string, CellId[]>;
 
 /** What the map is built from: the core (AREA, with today's inputs) and these lattice squares. */
-export const MAP_AREAS: readonly ('core' | CellId)[] = ['core', ...CELL_GROUPS.north, ...CELL_GROUPS.ballard];
+export const MAP_AREAS: readonly ('core' | CellId)[] = ['core', ...CELL_GROUPS.north, ...CELL_GROUPS.ballard, ...CELL_GROUPS.westSeattle];
 
 export const CACHE_DIR = new URL('../data/cache/', import.meta.url);
 /**

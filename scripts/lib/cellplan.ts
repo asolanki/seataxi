@@ -22,12 +22,13 @@ import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { platform } from 'node:os';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { AREAS_CACHE, CACHE_DIR, CORE_AREA, REGION_RECTS, type CellId, type CellPlan, type Rect } from '../area.ts';
-import { cellGrid, cellRect, HALO_M } from './lattice.ts';
+import { cellGrid, cellRect, CORE_TILES, HALO_M, inCoreTile } from './lattice.ts';
 import { project, unproject, X0 as CORE_X0, Z0 as CORE_Z0 } from './mapdata.ts';
 import { loadOsmPbf } from './osmpbf.ts';
-import { freewayWays } from './streets.ts';
+import { freewayWays, metroDecks, type MetroDecks, type Road } from './streets.ts';
 import { STREAM_TILE } from '../../src/streamconfig.ts';
 
 const REPO = new URL('../../', import.meta.url);
@@ -352,6 +353,56 @@ async function solveDecks(group: { members: Corridor[]; rect: Rect }, code: stri
   return file;
 }
 
+/**
+ * A joined map's core decks for its neighbours: every deck the core's build solved that crosses one
+ * of its tile lines into a listed square, as metroDecks lays it, with its extent. The core and a
+ * square each solve such a deck in their own network solve, and the two solves part by up to half
+ * a metre where the line cuts it (I-5's southbound viaduct at z 3500); a square that sees one lays
+ * the core's instead (planPiece), so the deck meets itself at the line. Written by the core's build
+ * once its road heights are solved; only ways the core holds whole, from their first node to their last.
+ */
+export const CORE_DECKS = new URL('core-decks.json', AREAS_BUILD);
+type CoreDecks = Record<string, { box: Rect; deck: MetroDecks[string] }>;
+
+export async function writeCoreDecks(roads: Road[], nodes: ReadonlyMap<number, [number, number]>, squares: readonly CellId[]): Promise<number> {
+  const owners = squares.map((id) => cellRect(id));
+  const inSquare = ([x, z]: [number, number]) => !inCoreTile(x, z) && owners.some((o) => x >= o.x0 && x < o.x1 && z >= o.z0 && z < o.z1);
+  const runs = new Map<number, number>();
+  for (const r of roads) runs.set(r.way.id, (runs.get(r.way.id) ?? 0) + 1);
+  const whole = (r: Road) => {
+    const first = nodes.get(r.way.nodes[0]);
+    const last = nodes.get(r.way.nodes[r.way.nodes.length - 1]);
+    const a = r.pts[0], b = r.pts[r.pts.length - 1];
+    return runs.get(r.way.id) === 1 && !!first && !!last && Math.hypot(first[0] - a[0], first[1] - a[1]) < 1 && Math.hypot(last[0] - b[0], last[1] - b[1]) < 1;
+  };
+  const crossing = roads.filter((r) => r.bridge && r.pts.some(([x, z]) => inCoreTile(x, z)) && r.pts.some(inSquare) && whole(r));
+  const solved = metroDecks(crossing, new Set(crossing.map((r) => r.way.id)));
+  const out: CoreDecks = {};
+  for (const r of crossing) {
+    const xs = r.pts.map((p) => p[0]), zs = r.pts.map((p) => p[1]);
+    out[r.way.id] = { box: { x0: Math.min(...xs), z0: Math.min(...zs), x1: Math.max(...xs), z1: Math.max(...zs) }, deck: solved[r.way.id] };
+  }
+  await mkdir(AREAS_BUILD, { recursive: true });
+  const tmp = new URL('core-decks.json.tmp', AREAS_BUILD);
+  await writeFile(tmp, JSON.stringify(out));
+  await rename(tmp, CORE_DECKS);
+  return crossing.length;
+}
+
+/** Whether a rectangle reaches into the core's tiles (lattice.ts CORE_TILES). */
+const meetsCore = (r: Rect) =>
+  r.x1 > CORE_TILES.i0 * STREAM_TILE && r.x0 < CORE_TILES.i1 * STREAM_TILE && r.z1 > CORE_TILES.j0 * STREAM_TILE && r.z0 < CORE_TILES.j1 * STREAM_TILE;
+
+/** The core's decks (writeCoreDecks), once its build beside this process has written them. */
+async function coreDecks(): Promise<CoreDecks> {
+  const t0 = Date.now();
+  while (!existsSync(CORE_DECKS)) {
+    if (Date.now() - t0 > 40 * 60_000) throw new Error(`areas: no ${fileURLToPath(CORE_DECKS)} from the core's build after 40 min`);
+    await sleep(2000);
+  }
+  return JSON.parse(await readFile(CORE_DECKS, 'utf8')) as CoreDecks;
+}
+
 /** A built piece of the map: a square's build output and what it cost. */
 export interface Piece {
   id: CellId;
@@ -380,13 +431,21 @@ export async function planPiece(id: CellId, others: readonly CellId[], code: str
   const osm = new URL(`${id}-${await metroKey()}-${[grid.x0, grid.z0, grid.x1, grid.z1].join('_')}.osm.pbf`, AREAS_BUILD);
   await extract(grid, osm);
   const fw = await freeways();
-  // The deck solves of every long structure the grid reads, as one file.
+  // The deck solves of every long structure the grid reads, and the core's decks crossing into a
+  // square it reads (writeCoreDecks; the core's over a solve's of the same way), as one file.
   const decks: Record<string, unknown> = {};
   let anyDeck = false;
   for (const g of await deckGroups()) {
     if (!g.members.some((c) => c.x1 >= grid.x0 && c.x0 <= grid.x1 && c.z1 >= grid.z0 && c.z0 <= grid.z1)) continue;
     Object.assign(decks, JSON.parse(await readFile(await solveDecks(g, code), 'utf8')));
     anyDeck = true;
+  }
+  if (meetsCore(grid)) {
+    for (const [way, { box, deck }] of Object.entries(await coreDecks())) {
+      if (box.x1 < grid.x0 || box.x0 > grid.x1 || box.z1 < grid.z0 || box.z0 > grid.z1) continue;
+      decks[way] = deck;
+      anyDeck = true;
+    }
   }
   const decksFile = new URL('decks.json', work);
   if (anyDeck) await writeFile(decksFile, JSON.stringify(decks));
@@ -422,7 +481,8 @@ export async function buildPieces(cells: readonly CellId[], jobs: number): Promi
   await mkdir(AREAS_BUILD, { recursive: true });
   const code = await codeHash();
   const pieces: Piece[] = [];
-  const queue = [...cells];
+  // The squares beside the core last: they wait for its decks (coreDecks).
+  const queue = [...cells].sort((a, b) => Number(meetsCore(cellGrid(cellRect(a), { x: CORE_X0, z: CORE_Z0 }))) - Number(meetsCore(cellGrid(cellRect(b), { x: CORE_X0, z: CORE_Z0 }))));
   const worker = async () => {
     for (let id = queue.shift(); id; id = queue.shift()) {
       const { plan, planFile, work, area, inputs, key } = await planPiece(id, cells, code);
@@ -457,6 +517,8 @@ export async function buildPiecesApart(cells: readonly CellId[], jobs: number): 
   if (!cells.length) return [];
   await mkdir(AREAS_BUILD, { recursive: true });
   await rm(PIECES_FILE, { force: true });
+  // The core's build beside this one writes its decks afresh (writeCoreDecks).
+  await rm(CORE_DECKS, { force: true });
   const child = spawn(process.execPath, ['--import', 'tsx', fileURLToPath(import.meta.url), String(jobs), ...cells], { cwd: fileURLToPath(REPO), env: process.env, stdio: 'inherit' });
   const [code] = (await once(child, 'close')) as [number | null];
   if (code !== 0) throw new Error(`the lattice squares' build (scripts/lib/cellplan.ts ${jobs} ${cells.join(' ')}) exited ${code}`);
