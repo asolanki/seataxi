@@ -40,8 +40,10 @@ const DETOUR: [number, number] = [1.1, 1.6];
 const DEAL_TRIES = 6;
 /** A route's first hop this far against the taxi's heading (cosine) turns back on it. */
 const U_TURN = 0.5;
-/** The most (m) a ride's route goes out of its way to go round rather than turn back. */
-const ROUND_MAX = 300;
+/** The most (m) a route goes out of its way to go round rather than turn back. */
+const ROUND_MAX = 500;
+/** Nodes a way-round search may settle (a few ms) before the taxi turns back after all. */
+const ROUND_BUDGET = 30_000;
 
 /** A rider waiting for a pickup: who, where to, and roughly what it pays. */
 export interface Offer {
@@ -503,11 +505,11 @@ export class FareGame {
     return fee;
   }
 
-  /** The candidate nearest `from` by road, the first listed on a tie; null if none routes. */
+  /** The candidate nearest `from` by road (going on, the way the taxi faces), the first listed on a tie; null if none routes. */
   private closest(from: number, candidates: Place[]): Place | null {
     let best: Place | null = null, distance = Infinity;
     for (const c of candidates) {
-      const path = this.router.route(from, c.node);
+      const path = this.onward(from, c.node);
       if (!path.length) continue;
       const d = this.router.distance(path);
       if (d < distance) { best = c; distance = d; }
@@ -527,7 +529,7 @@ export class FareGame {
     let best = path, cost = this.router.distance(path) + ROUND_MAX;
     for (const n of this.router.neighbours(from)) {
       if (!this.router.node(n) || this.heading(from, n) <= -U_TURN) continue;
-      const rest = this.router.route(n, to, from);
+      const rest = this.router.route(n, to, from, ROUND_BUDGET);
       if (!rest.length) continue;
       const d = this.router.distance([from, n]) + this.router.distance(rest);
       if (d < cost) { cost = d; best = [from, ...rest]; }
@@ -684,7 +686,7 @@ export class FareGame {
     if (offer !== this.focused) this.dwell = 0;
     this.focused = offer;
     this.target = offer.place;
-    this.route = this.from >= 0 ? this.router.route(this.from, offer.place.node) : [];
+    this.route = this.from >= 0 ? this.onward(this.from, offer.place.node) : [];
     this.rider = offer.name; this.riderKind = offer.rider; this.riderSeed = offer.seed;
   }
 
