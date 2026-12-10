@@ -76,8 +76,8 @@ const JUICE_STYLE = `
  * Every value is driven by real (unscaled) dt; only `timeScale` is meant for the simulation.
  */
 export class Juice {
-  /** Fov kick, in degrees, that `apply` adds on top of the chase camera's fov. */
-  private fovKick = 0;
+  /** Boost's fov kick, in degrees of the chase camera's lens (`ChaseCamera.update` adds it). */
+  fovKick = 0;
 
   /** 0..1 shake energy; the visible shake is its square. */
   private trauma = 0;
@@ -218,18 +218,8 @@ export class Juice {
     this.movePops(dt);
   }
 
-  /** Call after the chase camera has positioned the camera, before rendering: adds shake and boost FOV kick. */
+  /** Call after the chase camera has positioned the camera, before rendering: adds shake. */
   apply(camera: THREE.PerspectiveCamera): void {
-    // The chase camera rebuilds the projection from its own fov every frame, so the kick has to
-    // go back on every frame too (baking it only on change let it snap off mid-boost). It's
-    // taken back out of `camera.fov` once the matrix has it: nothing accumulates across frames.
-    if (this.fovKick > 0) {
-      const base = camera.fov;
-      camera.fov = base + this.fovKick;
-      camera.updateProjectionMatrix();
-      camera.fov = base;
-    }
-
     // Undo last frame's offset first, so the shake stays centred on wherever the chase camera
     // put the camera this frame instead of feeding its own wobble back into the follow lerp.
     if (this.shookLastFrame) {

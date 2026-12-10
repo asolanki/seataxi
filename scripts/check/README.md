@@ -10,6 +10,8 @@ else reports:
   severe together, over `keystreets.baseline.json`, the only stored baseline. A PR that improves a key
   street lowers its line there (`--write-key-streets`; the job summary says when). Target 0/0.
 - `budgets:check`: the first drive's download under `FIRST_DRIVE_MB` (`budgets.ts`), main's + 0.5 MB.
+- `firstframe:check` (after the preview's smoke test, the one check in a browser): each start's
+  landmark in its first frame, at desktop and phone size (`firstframe.ts`, `landmark` in `src/starts.ts`).
 - Everything else roads, traffic and world find is counted in the `report` job's summary against
   main's last run (`report.ts`) and never fails. Use the checks as tools: `--near=x,z,r`, `--json`.
 
@@ -25,6 +27,8 @@ else reports:
   `traffic-over` (floating over it), minor/major/severe at 0.5/1.5/3 m; about a minute on the whole map. See the header of `traffic.ts`.
 - `pnpm world:check`: buildings, props and people, places, water and storefront signs (below).
 - `pnpm budgets:check`: the first drive's download (gated), mesh and per-spot draw numbers (below).
+- `pnpm firstframe:check --url <deployed build>`: taps each start's tile and fails when its landmark
+  is off screen, under the HUD or behind something in the first frame. See the header of `firstframe.ts`.
 
 ## world:check
 

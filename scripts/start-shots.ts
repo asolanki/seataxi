@@ -1,15 +1,17 @@
 /**
  * The neighbourhood picker's tiles: each start's first frame (src/starts.ts), from a running dev
  * build (`pnpm dev`, or `pnpm dev:prodmap` on the deployed map), without the HUD, written as
- * small webp files the picker shows (public/starts/<id>.webp). Re-run when a start moves or the
- * city around one changes.
+ * small webp files the picker shows (public/starts/<id>.webp). Each is the game's own first frame:
+ * the page opened on the start as a tap on its tile opens it, shot when scripts/check/firstframe.ts
+ * looks at it (FIRST_FRAME_MS after it is shown). Re-run when a start moves, the chase camera
+ * changes or the city around one changes.
  *
  *   pnpm starts:shots --url http://localhost:5173/ [--only fremont,ballard] [--out public/starts] [--browser …]
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { browserUrl, Cdp, sleep } from './cdp.ts';
-import { STARTS } from '../src/starts.ts';
+import { FIRST_FRAME_MS, STARTS } from '../src/starts.ts';
 
 const { values } = parseArgs({
   options: {
@@ -24,8 +26,6 @@ const { values } = parseArgs({
 const WIDTH = 1440;
 const HEIGHT = 900;
 const SCALE = 1 / 3;
-/** After the stream hold lets go: long enough for the street's props, signs and the far field to come in. */
-const SETTLE = 4000;
 
 const only = values.only?.split(',');
 const starts = STARTS.filter((s) => !only || only.includes(s.id));
@@ -35,19 +35,21 @@ const tab = await cdp.openTab();
 await tab.send('Runtime.enable');
 await tab.send('Page.enable');
 await tab.send('Emulation.setDeviceMetricsOverride', { width: WIDTH, height: HEIGHT, deviceScaleFactor: 1, mobile: false });
-const url = new URL(values.url!);
-url.searchParams.set('start', starts[0].id);
-await tab.send('Page.navigate', { url: url.href });
-await tab.until(`!!window.__game && !document.querySelector('#picker:not(.pk-exit)')`, 120_000, 'the first start');
 // The frame as the player first sees it, minus the HUD and the minimap (drawn into the canvas).
-await tab.eval(`document.getElementById('hud').style.visibility = 'hidden'; document.getElementById('touch').hidden = true; __game.minimap.render = () => {}; void 0`);
+await tab.send('Page.addScriptToEvaluateOnNewDocument', { source: `addEventListener('DOMContentLoaded', () => {
+  const style = document.createElement('style');
+  style.textContent = '#hud, #touch { visibility: hidden !important; }';
+  document.head.append(style);
+})` });
 for (const s of starts) {
-  await tab.eval(`__game.car.placeAt(${s.x}, ${s.y}, ${s.z}, ${s.yaw}); void 0`);
-  await sleep(500);
-  await tab.until('!__game.world.streamHold(__game.car.mesh.position.x, __game.car.mesh.position.z)', 60_000, `${s.id}'s tiles`);
-  // Set it down again on the loaded street, then let the camera and the street settle.
-  await tab.eval(`__game.car.placeAt(${s.x}, ${s.y}, ${s.z}, ${s.yaw}); void 0`);
-  await sleep(SETTLE);
+  const url = new URL(values.url!);
+  url.searchParams.set('start', s.id);
+  url.searchParams.set('mode', 'rides');
+  await tab.send('Page.navigate', { url: url.href });
+  await tab.until('!!window.__game', 120_000, `${s.id}'s game`);
+  await tab.eval('__game.minimap.render = () => {}; void 0');
+  await tab.until(`performance.getEntriesByName('seataxi-shown').length > 0 && !document.querySelector('#picker:not(.pk-exit)')`, 120_000, `${s.id} shown`);
+  await sleep(FIRST_FRAME_MS);
   const { data } = await tab.send<{ data: string }>('Page.captureScreenshot', { format: 'webp', quality: 78, clip: { x: 0, y: 0, width: WIDTH, height: HEIGHT, scale: SCALE } });
   const file = `${values.out}/${s.id}.webp`;
   writeFileSync(file, Buffer.from(data, 'base64'));

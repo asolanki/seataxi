@@ -7,6 +7,27 @@ const HEIGHT = 3.0;
 const BASE_FOV = 62;
 const SPEED_FOV = 28;
 /**
+ * The lens is set for a 16:10 screen: one narrower (a portrait phone, a 4:3 tablet) keeps that
+ * screen's horizontal field and sees more above and below, instead of a keyhole of the middle.
+ */
+const LENS_ASPECT = 1.6;
+
+/** The vertical fov (degrees) that shows `aspect` the width a LENS_ASPECT screen sees at `fov`. */
+export function screenFov(fov: number, aspect: number): number {
+  if (aspect >= LENS_ASPECT) return fov;
+  return THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(fov) / 2) * LENS_ASPECT / aspect));
+}
+
+/**
+ * How large the lens draws the city on a `width` x `height` screen against a landscape screen of
+ * the same short side, which the render tiers are tuned for: 1 down to LENS_ASPECT's width, then
+ * smaller (a portrait phone draws it at 1 / LENS_ASPECT).
+ */
+export function lensScale(width: number, height: number): number {
+  return Math.min(1, width / (LENS_ASPECT * Math.min(width, height)));
+}
+
+/**
  * At speed the chase pulls in and drops: a tighter, lower frame makes the road come at you and
  * the car read as planted, instead of the camera ballooning away as it did before.
  */
@@ -21,6 +42,11 @@ const TURN_LOOK_TAU = 0.3;
 const TURN_ROLL = 0.035;
 /** Minimum height above whatever is under the camera; a crest must not swallow it. */
 const GROUND_CLEAR = 0.55;
+/**
+ * The aim sits this far (m) above the look-ahead point: a flatter look that frames the skyline (a
+ * start's landmark, its top included) over the taxi instead of the street just ahead of it.
+ */
+const LOOK_RISE = 1.0;
 /**
  * Air: the chase pulls back and drops a little, the lens widens, and the aim slides toward where
  * the car will land. Each scales with how long and how fast the flight is (0 on a kerb hop).
@@ -99,6 +125,8 @@ export class ChaseCamera {
   private dipRate = 0;
   private landings = 0;
   private readonly aim = new THREE.Vector3();
+  /** The lens (degrees, at LENS_ASPECT), eased toward the speed's. */
+  private lens = BASE_FOV;
   /** 0..1 bullet-time swing (already eased by the caller) and the side it swings to (+1 left of travel). */
   private cine = 0;
   private cineSide = 1;
@@ -147,7 +175,8 @@ export class ChaseCamera {
     }, { passive: false });
   }
 
-  update(dt: number, car: Car): void {
+  /** `fovKick`: degrees of lens added this frame (boost), on top of the speed's. */
+  update(dt: number, car: Car, fovKick = 0): void {
     const p = car.mesh.position;
     this.carFwd.set(0, 0, 1).applyQuaternion(car.mesh.quaternion).setY(0).normalize();
     const v = car.body.linvel();
@@ -230,15 +259,18 @@ export class ChaseCamera {
       const floorY = this.camera.position.y + 0.5 - floor.timeOfImpact;
       if (this.camera.position.y < floorY + GROUND_CLEAR) this.camera.position.y = floorY + GROUND_CLEAR;
     }
-    // Look ahead of the taxi along the view direction, less so when looking back at it.
-    const ahead = (4 + Math.min(speed / 15, 3)) * Math.max(0, Math.cos(yaw));
-    this.target.addScaledVector(this.orbitDir, ahead);
+    // Look ahead of the taxi along the view direction, and up toward the skyline, less so when
+    // looking back at it.
+    const forward = Math.max(0, Math.cos(yaw));
+    this.target.addScaledVector(this.orbitDir, (4 + Math.min(speed / 15, 3)) * forward);
+    this.target.y += LOOK_RISE * forward;
     if (this.air > 0.01) this.target.lerp(this.aim.copy(tel.landAt), AIR_LOOK * this.air * Math.max(0, Math.cos(yaw)) * (1 - cine));
     this.camera.lookAt(this.target);
     if (this.turnRoll !== 0) this.camera.rotateZ(this.turnRoll);
 
     const fov = BASE_FOV + SPEED_FOV * THREE.MathUtils.smoothstep(speed, 8, 55) + AIR_FOV * this.air + CINE_FOV * cine;
-    this.camera.fov += (fov - this.camera.fov) * (1 - Math.exp(-(cine > 0 ? CINE_FOV_RATE : 4) * dt));
+    this.lens += (fov - this.lens) * (1 - Math.exp(-(cine > 0 ? CINE_FOV_RATE : 4) * dt));
+    this.camera.fov = screenFov(this.lens + fovKick, this.camera.aspect);
     this.camera.updateProjectionMatrix();
   }
 }

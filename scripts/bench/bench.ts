@@ -3,7 +3,7 @@
  * the phone tier (844×390 @3x, touch, 4x CPU throttle), against a dev server (`pnpm dev`; the page
  * half is scripts/bench/page.ts, which only a dev build serves).
  *
- *   pnpm bench --url http://localhost:5173/ [--runs 3] [--tiers desktop,phone] [--spots downtown,freeway,capitol]
+ *   pnpm bench --url http://localhost:5173/ [--runs 3] [--tiers desktop,phone,portrait] [--spots downtown,freeway,capitol]
  *              [--seconds 60] [--realtime] [--out results.json] [--profile dir] [--shots dir] [--browser ws://… | http://host:port]
  *   pnpm bench compare before.json after.json
  *
@@ -31,6 +31,8 @@ import type { BenchResult, PassName } from './page';
 const TIERS = {
   desktop: { width: 1440, height: 875, deviceScaleFactor: 1, mobile: false, touch: false, throttle: 1 },
   phone: { width: 844, height: 390, deviceScaleFactor: 3, mobile: true, touch: true, throttle: 4 },
+  /** The phone held upright, as most are: the chase camera's tallest lens (src/camera.ts screenFov). */
+  portrait: { width: 390, height: 844, deviceScaleFactor: 3, mobile: true, touch: true, throttle: 4 },
 } as const;
 type TierName = keyof typeof TIERS;
 

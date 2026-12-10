@@ -153,6 +153,22 @@ jobs:
           path: smoke.png
           if-no-files-found: ignore
           retention-days: 14
+      # Each start's first frame on the preview (scripts/check/firstframe.ts), at desktop and phone
+      # size, as a tap on its tile opens it (Take rides; Just drive has the same camera and less HUD):
+      # fails when the start's landmark is off screen, under the HUD or behind something.
+      - name: Check the starts' first frames
+        id: firstframe
+        if: github.event_name == 'pull_request'
+        timeout-minutes: 12
+        run: pnpm firstframe:check --url "https://pr-${{ github.event.pull_request.number }}-seataxi.adarsh-solanki.workers.dev/" --modes rides --timeout 180 --shots firstframe
+      - name: Keep the first frames
+        if: always() && steps.firstframe.outcome != 'skipped'
+        uses: actions/upload-artifact@v4
+        with:
+          name: firstframe
+          path: firstframe
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Deploy to production
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'

@@ -84,8 +84,9 @@
       #street-next:empty { display: none; }
       #street-sub { background: #6b3f1f; color: #f6ead8; font: 800 11px/1 var(--sign-font); padding: 5px 8px 3px; border-radius: 3px; letter-spacing: 0.06em; text-transform: uppercase; box-shadow: 0 2px 0 #0008; }
 
-      /* Roof top-light: status and clock in amber dot matrix. */
-      #toplight { position: absolute; left: 50%; top: 10px; transform: translateX(-50%); background: linear-gradient(#26262a, #0d0d10); border-radius: 18px 18px 6px 6px; padding: 9px 22px 6px; box-shadow: 0 4px 0 #000a, inset 0 0 0 2px #3b3b40; white-space: nowrap; }
+      /* Roof top-light: status and clock in amber dot matrix, bottom left over the key hints, off the skyline. */
+      #foot-left { position: absolute; left: 16px; bottom: 16px; display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }
+      #toplight { background: linear-gradient(#26262a, #0d0d10); border-radius: 18px 18px 6px 6px; padding: 9px 22px 6px; box-shadow: 0 4px 0 #000a, inset 0 0 0 2px #3b3b40; white-space: nowrap; }
       #status-text { font: 900 21px/1 var(--led-font); color: var(--amber); text-shadow: 0 0 8px #ff8a00; letter-spacing: 0.06em; }
       #toplight.off #status-text { color: #8a2b20; text-shadow: none; }
       #toplight.fresh #status-text { animation: flicker 0.35s steps(1) both; }
@@ -262,9 +263,9 @@
       #ticker .scroll.marquee #ticker-text { animation: flicker 0.35s steps(1), marquee var(--dur, 8s) linear 1.2s forwards; }
       @keyframes marquee { to { transform: translateX(var(--shift, 0)); } }
 
-      #help { position: absolute; left: 16px; bottom: 16px; max-width: 250px; padding: 7px 10px 5px; border-radius: 8px; background: #0b0b0dcc; font: 700 12px/1.9 var(--sign-font); }
+      #help { max-width: 250px; padding: 7px 10px 5px; border-radius: 8px; background: #0b0b0dcc; font: 700 12px/1.9 var(--sign-font); }
       #help span:not([hidden]) ~ span:not([hidden])::before { content: ' · '; }
-      @media (max-width: 1120px) { #help { bottom: 64px; } }
+      @media (max-width: 1120px) { #foot-left { bottom: 64px; } }
       #attribution { position: absolute; left: 50%; bottom: 2px; transform: translateX(-50%); font: 600 10px/1 var(--sign-font); opacity: 0.8; white-space: nowrap; text-shadow: 0 1px 0 #000a; }
       #attribution a { color: inherit; text-decoration: none; pointer-events: auto; }
       #attribution a:hover { text-decoration: underline; }
@@ -519,6 +520,8 @@
       body.touch #wallet-cut { margin-top: 0; gap: 14px; }
       body.touch #wallet .m-row { gap: 14px; }
       body.touch #toast { bottom: 86px; }
+      /* The status chip clears the thumb stick's ghost. */
+      body.touch #foot-left { bottom: 150px; }
       /* Phones, either way up: the dash phone and the meter shrink to fit beside the thumbs. */
       @media (max-height: 500px), (max-width: 700px) {
         body.touch #phone { left: 12px; right: auto; width: 204px; padding: 5px; border-radius: 18px; }
@@ -549,11 +552,14 @@
         body.touch #toast { top: 54px; bottom: auto; }
         body.touch #stunt { top: 104px; }
         body.touch #ledger, body.touch #challenge-hud:not([hidden]) ~ #ledger { top: 172px; }
+        body.touch #foot-left { display: contents; }
+        body.touch #toplight { position: absolute; left: 50%; top: 10px; transform: translateX(-50%); }
       }
       /* Portrait phone: sign and status up top, the meter a strip under them, the dash phone below that. */
       @media (orientation: portrait) and (max-width: 700px) {
         body.touch { --map: 104px; }
-        body.touch #toplight { left: 12px; top: 8px; transform: none; padding: 6px 12px 4px; }
+        body.touch #foot-left { display: contents; }
+        body.touch #toplight { position: absolute; left: 12px; top: 8px; padding: 6px 12px 4px; }
         body.touch #status-text { font-size: 14px; letter-spacing: 0.03em; }
         body.touch #street { top: 52px; left: 12px; gap: 5px; }
         body.touch #street-name { font-size: 22px; padding: 6px 12px 3px; }
@@ -563,12 +569,21 @@
         body.touch #dash { left: 12px; right: 12px; top: 158px; bottom: auto; transform: none; }
         body.touch #wallet { justify-content: space-between; }
         body.touch #phone { top: 224px; max-height: 190px; }
+        /* The driver app folds to one line across the screen (who, where, how far); a tap opens it with the riders waiting. */
+        body.touch #phone:not(.open) { right: 12px; width: auto; padding: 3px; border-radius: 12px; }
+        body.touch #phone:not(.open) .screen { border-radius: 9px; }
+        body.touch #phone:not(.open) .app-bar, body.touch #phone:not(.open) #rider-card, body.touch #phone:not(.open) #offers-hint, body.touch #phone:not(.open) #offers { display: none; }
+        body.touch #phone:not(.open) #app-nav { margin: 0; display: flex; align-items: baseline; gap: 7px; white-space: nowrap; cursor: pointer; }
+        body.touch #phone:not(.open) #fare-title { flex: none; font-size: 14px; }
+        body.touch #phone:not(.open) #fare-objective { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; }
+        body.touch #phone:not(.open) #app-nav::after { content: '▾'; flex: none; font-size: 13px; }
+        body.touch #phone:not(.open) #start-shift { margin: 4px 0 0; width: 100%; padding: 7px 6px 5px; font-size: 14px; }
         body.touch #challenge-hud { left: 12px; top: 224px; }
-        body.touch #toast { top: 536px; bottom: auto; max-width: calc(100vw - 24px); font-size: 14px; }
-        body.touch #stunt { top: 300px; }
-        /* Portrait: three money lines across the screen under the dash phone, the notice below them. */
-        body.touch #ledger, body.touch #challenge-hud:not([hidden]) ~ #ledger { left: 12px; right: 12px; top: 420px; width: auto; transform: none; gap: 3px; }
-        body.touch #ledger li:nth-child(n+4) { display: none; }
+        /* Below the taxi, above the thumbs: notices and combos on the road behind it, two money lines over them; the road ahead and the sky stay clear. */
+        body.touch #toast { top: auto; bottom: 186px; max-width: calc(100vw - 24px); font-size: 14px; }
+        body.touch #stunt { top: auto; bottom: 186px; }
+        body.touch #ledger, body.touch #challenge-hud:not([hidden]) ~ #ledger { left: 12px; right: 12px; top: auto; bottom: 272px; width: auto; transform: none; gap: 3px; }
+        body.touch #ledger li:nth-child(n+3) { display: none; }
       }
 
       /*
@@ -619,7 +634,6 @@
         <div id="street-next"></div>
         <div id="street-sub"></div>
       </div>
-      <div id="toplight"><span id="status-text">AVAILABLE</span></div>
       <div id="stunt"><b id="stunt-label">Drift</b><div id="stunt-row"><span id="stunt-value">$0.00</span><span id="stunt-streak">×1</span></div><div id="streak-bar"><i></i></div></div>
       <div id="challenge-hud" hidden>
         <div class="ch-head"><span id="challenge-name"></span><span id="challenge-goal"></span></div>
@@ -674,7 +688,10 @@
           <div id="override" title="Every clip you sell charges it; hold E to boost"><span>LIMITER</span><div><i></i></div><kbd data-hint="KeyE">E</kbd></div>
         </div>
       </div>
-      <div id="help"><span data-hint="KeyW KeyS"><kbd>W</kbd><kbd>S</kbd> drive</span><span data-hint="KeyA KeyD"><kbd>A</kbd><kbd>D</kbd> steer</span><span data-hint="Space"><kbd>Space</kbd> drift</span><span data-hint="KeyE"><kbd>E</kbd> boost</span><span data-hint="Tab"><kbd>Tab</kbd> rider</span><span data-hint="KeyR"><kbd>R</kbd> reset</span></div>
+      <div id="foot-left">
+        <div id="toplight"><span id="status-text">AVAILABLE</span></div>
+        <div id="help"><span data-hint="KeyW KeyS"><kbd>W</kbd><kbd>S</kbd> drive</span><span data-hint="KeyA KeyD"><kbd>A</kbd><kbd>D</kbd> steer</span><span data-hint="Space"><kbd>Space</kbd> drift</span><span data-hint="KeyE"><kbd>E</kbd> boost</span><span data-hint="Tab"><kbd>Tab</kbd> rider</span><span data-hint="KeyR"><kbd>R</kbd> reset</span></div>
+      </div>
       <div id="ticker" aria-live="polite"><span class="route">SEA</span><div class="scroll"><span id="ticker-text"></span></div></div>
       <div id="attribution"><a href="https://adarshsolanki.com" target="_blank" rel="noopener">built by adarsh solanki</a> · <span id="attribution-data"></span></div>
     </div>
