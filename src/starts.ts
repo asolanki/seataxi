@@ -43,13 +43,13 @@ export const STARTS: readonly Start[] = [
     landmark: { name: 'Fremont Bridge', x: -1200.2, y: 25, z: -3947.6, r: 4 } },
   // E Pine St at Broadway, west over the rainbow crosswalk toward downtown.
   { id: 'capitol-hill', name: 'Capitol Hill', x: 988.9, y: 95.3, z: -273.5, yaw: -1.567,
-    landmark: { name: 'rainbow crosswalk', x: 975, y: 95.3, z: -280, r: 1 } },
+    landmark: { name: 'rainbow crosswalk', x: 980, y: 97, z: -280, r: 1 } },
   // Yesler Way up from the water to Smith Tower.
   { id: 'pioneer-square', name: 'Pioneer Square', x: -170.3, y: 4.7, z: 1231, yaw: 1.571,
     landmark: { name: 'Smith Tower', x: 135.7, y: 140, z: 1209.9, r: 10 } },
   // Pike St down to the Market sign, short of 1st Ave's crosswalk and the crowd under the clock.
   { id: 'pike-place', name: 'Pike Place', x: -440, y: 36.5, z: 422, yaw: -1.03,
-    landmark: { name: 'Public Market sign', x: -517, y: 35, z: 462.8, r: 3 } },
+    landmark: { name: 'Public Market sign', x: -517, y: 49, z: 462.8, r: 3 } },
 ];
 
 const KEY = 'seataxi.start';
