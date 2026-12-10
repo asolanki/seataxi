@@ -272,7 +272,7 @@ export async function collisionWorld(map: ShippedMap): Promise<CollisionWorld> {
     const holes = map.meta.farHoles ?? [];
     const inHole = (x: number, z: number) => holes.some((h) => x >= h.x0 && x < h.x1 && z >= h.z0 && z < h.z1);
     for (let c = 0; c < t.length / COLLISION_WORDS; c++) {
-      const desc = holes.length ? colliderDesc(bin, 0, t, c, inHole) : colliderDesc(bin, 0, t, c);
+      const desc = colliderDesc(bin, 0, t, c, holes);
       if (desc) add(desc, 'region');
     }
     // The region's collider boxes ride in region.json, fetched with region.bin.
