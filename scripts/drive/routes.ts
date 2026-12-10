@@ -103,8 +103,7 @@ export const ROUTES: Record<string, RouteSpec> = {
   // (where i5_to_lander starts; over the core's z 3500 line) to Fauntleroy Way SW and back to I-5
   // northbound where i5_NB starts, the low Spokane St bridge west from the East Duwamish Waterway bridge, Harbor Ave SW round Duwamish Head onto
   // Alki Ave SW (across z 3500), Delridge Way SW south across z 5500, Admiral Way across x -4000,
-  // California Ave SW through the Junction across z 3500 and 5500, SW Alaska St across x -4000 and -2000,
-  // and I-5 southbound across z 3500 beside the deck edge where the core's ground and d4_7's meet 0.77 m apart.
+  // California Ave SW through the Junction across z 3500 and 5500, SW Alaska St across x -4000 and -2000.
   ws_bridge_W: { wps: [[875, 45, 1530], [450, 15.3, 4575], [-3022, null, 5164]] },
   ws_bridge_E: { wps: [[-3083, null, 5244], [450, 14.8, 4587], [1037, 31, 1996]] },
   ws_spokane_W: { wps: [[-870, null, 4594], [-2400, null, 4575]] },
@@ -113,5 +112,4 @@ export const ROUTES: Record<string, RouteSpec> = {
   ws_admiral_W: { wps: [[-2850, null, 4545], [-5200, null, 3930]] },
   ws_california_S: { wps: [[-3963, null, 3700], [-3990, null, 6500]] },
   ws_alaska_E: { wps: [[-4600, null, 5741], [-2190, null, 5750]] },
-  ws_i5_S: { wps: [[1045, null, 3400], [1055, null, 3948]] },
 };
