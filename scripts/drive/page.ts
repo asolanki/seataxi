@@ -90,7 +90,7 @@ interface Game {
   streetLife: { setMix(mix: object): void };
   setFreeCam(pos: null): void;
   /** The fare game (src/fares.ts), as much of it as the shift driver reads. */
-  game: { start(x: number, z: number, options: { heading: [number, number] }): void; route: readonly number[]; phase: string; inZone: boolean; completed: number; earnings: number; elapsed: number; incidents: number; crashes: number };
+  game: { start(x: number, z: number, options: { heading: [number, number] }): void; route: readonly number[]; phase: string; inZone: boolean; completed: number; earnings: number; elapsed: number; incidents: number; crashes: number; strikeFines: readonly number[] };
   map: { meta: { places: { name: string; node: number; yaw: number }[] } };
 }
 
@@ -576,7 +576,7 @@ function go(maxSeconds?: number) {
 
 /**
  * What a naive shift did, on the shift's own clock: seconds of each pickup and drop-off, riders who
- * ran out of time, resets, incident reports and crashes, and every second [t, x, z, aboard, m/s, m left, strikes, $].
+ * ran out of time, resets, incident reports and crashes, and every second [t, x, z, aboard, m/s, m left, incidents, $, strikes].
  */
 export interface ShiftResult {
   done: boolean; t: number; pickups: number[]; drops: number[]; late: number; resets: number; incidents: number; crashes: number;
@@ -702,7 +702,7 @@ function shiftGo(seconds: number) {
     else if (still > 1.5) { hold('KeyR', true); reset = 0.1; still = 0; tries = 0; f.resets++; }
     if (f.t - logged >= 1) {
       logged = f.t;
-      f.trace.push([round(f.t, 1), Math.round(p.x), Math.round(p.z), fares.phase === 'dropoff' ? 1 : 0, round(speed, 1), Math.round(left), fares.incidents, round(fares.earnings, 2)]);
+      f.trace.push([round(f.t, 1), Math.round(p.x), Math.round(p.z), fares.phase === 'dropoff' ? 1 : 0, round(speed, 1), Math.round(left), fares.incidents, round(fares.earnings, 2), fares.strikeFines.length]);
     }
     requestAnimationFrame(frame);
   };

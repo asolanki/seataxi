@@ -41,7 +41,7 @@ const DEAL_TRIES = 6;
 /** A route's first hop this far against the taxi's heading (cosine) turns back on it. */
 const U_TURN = 0.5;
 /** The most (m) a ride's route goes out of its way to go round rather than turn back. */
-const ROUND_MAX = 600;
+const ROUND_MAX = 300;
 
 /** A rider waiting for a pickup: who, where to, and roughly what it pays. */
 export interface Offer {
@@ -270,7 +270,7 @@ export class FareGame {
   private boostSeconds = 0;
   private lastX = NaN;
   private lastZ = NaN;
-  /** The way the taxi last moved (unit), for dealing riders ahead of it. */
+  /** The way the taxi last faced on the move (unit): riders are dealt ahead of it, and rides go on that way. */
   private hx = 0;
   private hz = 0;
   private fines = 0;
@@ -743,10 +743,11 @@ export class FareGame {
     const step = Math.hypot(x - this.lastX, z - this.lastZ);
     const paced = step < MAX_ODOMETER_STEP;
     if (paced) this.odometer += step;
-    // The taxi's pace for the route look-ahead (none across a teleport or a reset), and its heading.
+    // The taxi's pace for the route look-ahead (none across a teleport or a reset), and the way it
+    // faces (backing up, the other way to how it moves).
     const vx = paced ? (x - this.lastX) / dt : 0, vz = paced ? (z - this.lastZ) / dt : 0;
     const speed = Math.hypot(vx, vz);
-    if (speed > 2) { this.hx = vx / speed; this.hz = vz / speed; }
+    if (speed > 2) { const facing = t.forwardSpeed < 0 ? -speed : speed; this.hx = vx / facing; this.hz = vz / facing; }
     this.lastX = x; this.lastZ = z;
     if (t.boosting) this.boostSeconds += dt;
     // Expiry wins over arrival: a late delivery never earns money or rescues an expired run.
