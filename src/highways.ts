@@ -297,7 +297,7 @@ export function createRegion(
     const staticBody = physics.createRigidBody(RAPIER.RigidBodyDesc.fixed());
     const table = new Int32Array(bin, meta.collision.offset, meta.collision.length);
     for (let c = 0; c < table.length / COLLISION_WORDS; c++) {
-      const desc = holes.length ? colliderDesc(bin, 0, table, c, inHole) : colliderDesc(bin, 0, table, c);
+      const desc = colliderDesc(bin, 0, table, c, holes);
       if (!desc) continue;
       const collider = physics.createCollider(desc.setFriction(0.7), staticBody);
       // The physics world holds its own copy of the triangles; the collider's JS-side shape

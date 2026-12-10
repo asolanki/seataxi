@@ -22,8 +22,9 @@ import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { platform } from 'node:os';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { AREAS_CACHE, CACHE_DIR, CORE_AREA, REGION_RECTS, type CellId, type CellPlan, type Rect } from '../area.ts';
+import { AREAS_CACHE, CACHE_DIR, CORE_AREA, REGION_RECTS, type CellId, type CellPlan, type Rect, type RegionSeam } from '../area.ts';
 import { cellGrid, cellRect, HALO_M } from './lattice.ts';
 import { project, unproject, X0 as CORE_X0, Z0 as CORE_Z0 } from './mapdata.ts';
 import { loadOsmPbf } from './osmpbf.ts';
@@ -250,10 +251,13 @@ type Segment = [number, number, number, number];
 /**
  * The stretches of `owner`'s sides with no map beyond: outside every one of `others`, the core's
  * AREA and the highway region (REGION_RECTS, which carries its own roads on to barricades). A road
- * crossing one ends at a ROAD CLOSED barricade (streets.ts buildEdgeBarricades).
+ * crossing one ends at a ROAD CLOSED barricade (streets.ts buildEdgeBarricades). Given the region's
+ * `seams` into the square, region ground carries on only where a region road crosses: everywhere
+ * else on it the side is the map's edge, since the region draws ground there but no street.
  */
-export function openEdges(owner: Rect, others: Rect[]): Segment[] {
-  const covers = [CORE_AREA, ...REGION_RECTS].map(rectOfDegrees).concat(others);
+export function openEdges(owner: Rect, others: Rect[], seams?: readonly RegionSeam[]): Segment[] {
+  const covers = [CORE_AREA].map(rectOfDegrees).concat(others);
+  const region = REGION_RECTS.map(rectOfDegrees);
   const edges: Segment[] = [];
   for (const side of [
     { vertical: false, at: owner.z0, out: owner.z0 - 1, from: owner.x0, to: owner.x1 },
@@ -261,9 +265,19 @@ export function openEdges(owner: Rect, others: Rect[]): Segment[] {
     { vertical: true, at: owner.x0, out: owner.x0 - 1, from: owner.z0, to: owner.z1 },
     { vertical: true, at: owner.x1, out: owner.x1 + 1, from: owner.z0, to: owner.z1 },
   ]) {
+    const facing = (r: Rect) => (side.vertical ? side.out >= r.x0 && side.out < r.x1 : side.out >= r.z0 && side.out < r.z1);
+    const along = (r: Rect) => (side.vertical ? [r.z0, r.z1] : [r.x0, r.x1]);
+    const regionCover = seams
+      ? seams
+          .filter((c) => Math.abs((side.vertical ? c.x : c.z) - side.at) < 0.5)
+          .map((c) => (side.vertical ? c.z : c.x))
+          .filter((v) => region.some((r) => facing(r) && v >= along(r)[0] && v < along(r)[1]))
+          .map((v) => [v - SEAM_GAP, v + SEAM_GAP])
+      : region.filter(facing).map(along);
     const covered = covers
-      .filter((r) => (side.vertical ? side.out >= r.x0 && side.out < r.x1 : side.out >= r.z0 && side.out < r.z1))
-      .map((r) => (side.vertical ? [r.z0, r.z1] : [r.x0, r.x1]))
+      .filter(facing)
+      .map(along)
+      .concat(regionCover)
       .sort((a, b) => a[0] - b[0]);
     const gap = (a: number, b: number) => {
       const [p, q] = [Math.round(a * 10) / 10, Math.round(b * 10) / 10];
@@ -278,6 +292,75 @@ export function openEdges(owner: Rect, others: Rect[]): Segment[] {
     if (from < side.to) gap(from, side.to);
   }
   return edges;
+}
+
+/**
+ * Where the highway region's roads run into the listed squares (CellPlan.region), written by the
+ * core's build once its region is built (build-map.ts) and read by every square that faces region
+ * ground (buildPieces), which waits for it. The region is built and height-solved on its own 4 m
+ * ground in the core's process; a square solves the same roads again on its own, so without the
+ * handoff the two surfaces would meet with a step wherever a freeway or street crosses the line.
+ */
+export const REGION_SEAMS = new URL('region-seams.json', AREAS_BUILD);
+/** How far (m) along a region road either side of a square's side its surface is handed over. */
+const SEAM_REACH = 40;
+/** A side facing region ground stays open this far (m) either side of where a region road crosses it. */
+const SEAM_GAP = 10;
+
+/** The crossings of `roads` (the region's: centrelines and surface heights) into each of `squares` from region ground no other listed square holds. */
+export async function writeRegionSeams(roads: readonly { pts: [number, number][]; heights: number[] }[], squares: readonly CellId[]): Promise<number> {
+  const owners = squares.map((id) => ({ id, r: cellRect(id) }));
+  const inside = (r: Rect, [x, z]: [number, number]) => x >= r.x0 && x < r.x1 && z >= r.z0 && z < r.z1;
+  const mm = (v: number) => Math.round(v * 1000) / 1000;
+  const out: Record<string, RegionSeam[]> = {};
+  let count = 0;
+  for (const { pts, heights } of roads) {
+    if (heights.length !== pts.length) continue;
+    const s = [0];
+    for (let i = 1; i < pts.length; i++) s.push(s[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
+    for (let i = 1; i < pts.length; i++) {
+      for (const { id, r } of owners) {
+        const a = inside(r, pts[i - 1]);
+        if (a === inside(r, pts[i])) continue;
+        const beyond = a ? pts[i] : pts[i - 1];
+        if (owners.some((o) => inside(o.r, beyond))) continue;
+        // The crossing: the segment's point on the square's side, found by halving.
+        let lo = 0, hi = 1;
+        for (let k = 0; k < 30; k++) {
+          const t = (lo + hi) / 2;
+          const p: [number, number] = [pts[i - 1][0] + (pts[i][0] - pts[i - 1][0]) * t, pts[i - 1][1] + (pts[i][1] - pts[i - 1][1]) * t];
+          if (inside(r, p) === a) lo = t;
+          else hi = t;
+        }
+        const t = (lo + hi) / 2;
+        const x = pts[i - 1][0] + (pts[i][0] - pts[i - 1][0]) * t;
+        const z = pts[i - 1][1] + (pts[i][1] - pts[i - 1][1]) * t;
+        const at = s[i - 1] + (s[i] - s[i - 1]) * t;
+        const line: [number, number, number][] = [];
+        for (let j = 0; j < pts.length; j++) {
+          if (j === i) line.push([mm(x), mm(z), mm(heights[i - 1] + (heights[i] - heights[i - 1]) * t)]);
+          if (Math.abs(s[j] - at) <= SEAM_REACH) line.push([mm(pts[j][0]), mm(pts[j][1]), mm(heights[j])]);
+        }
+        (out[id] ??= []).push({ x: mm(x), z: mm(z), pts: line });
+        count++;
+      }
+    }
+  }
+  await mkdir(AREAS_BUILD, { recursive: true });
+  const tmp = new URL('region-seams.json.tmp', AREAS_BUILD);
+  await writeFile(tmp, JSON.stringify(out));
+  await rename(tmp, REGION_SEAMS);
+  return count;
+}
+
+/** The region's seams (writeRegionSeams), once the core's build beside this process has written them. */
+async function regionSeams(): Promise<Record<string, RegionSeam[]>> {
+  const t0 = Date.now();
+  while (!existsSync(REGION_SEAMS)) {
+    if (Date.now() - t0 > 40 * 60_000) throw new Error(`areas: no ${fileURLToPath(REGION_SEAMS)} from the core's build after 40 min`);
+    await sleep(2000);
+  }
+  return JSON.parse(await readFile(REGION_SEAMS, 'utf8')) as Record<string, RegionSeam[]>;
 }
 
 /** What one build-map.ts run cost and where its log is. */
@@ -368,8 +451,9 @@ export interface Piece {
 /**
  * One square's plan beside `others` (the other listed squares, which close its edges): its read
  * area, extract, deck solves and inputs, written to <work>/plan.json, and the key of its piece.
+ * `seams`: the region's roads into it, when it faces region ground (openEdges, CellPlan.region).
  */
-export async function planPiece(id: CellId, others: readonly CellId[], code: string) {
+export async function planPiece(id: CellId, others: readonly CellId[], code: string, seams?: readonly RegionSeam[]) {
   const sq = cellRect(id);
   const owner: Rect = { x0: sq.x0, z0: sq.z0, x1: sq.x1, z1: sq.z1 };
   const area = await readArea(owner);
@@ -391,19 +475,20 @@ export async function planPiece(id: CellId, others: readonly CellId[], code: str
   const decksFile = new URL('decks.json', work);
   if (anyDeck) await writeFile(decksFile, JSON.stringify(decks));
   const buildings = new URL(`buildings/${id}.bin`, AREAS_CACHE);
-  const edges = openEdges(owner, others.filter((c) => c !== id).map((c) => cellRect(c)));
+  const edges = openEdges(owner, others.filter((c) => c !== id).map((c) => cellRect(c)), seams);
   const [west, north] = unproject(grid.x0, grid.z0);
   const [east, south] = unproject(grid.x1, grid.z1);
   const plan: CellPlan = {
     id, owner, grid, area: { south, west, north, east }, edges,
     osm: fileURLToPath(osm), freeways: fileURLToPath(fw), decks: anyDeck ? fileURLToPath(decksFile) : null,
     buildings: existsSync(buildings) ? fileURLToPath(buildings) : null, out: fileURLToPath(new URL('piece/', work)),
+    ...(seams?.length ? { region: [...seams] } : {}),
   };
   const planFile = new URL('plan.json', work);
   await writeFile(planFile, JSON.stringify(plan, null, 1));
   const inputs = {
     code,
-    plan: { owner, grid, edges },
+    plan: { owner, grid, edges, region: seams ?? null },
     osm: sha(await readFile(osm)),
     freeways: sha(await readFile(fw)),
     decks: anyDeck ? sha(await readFile(decksFile)) : 'none',
@@ -422,10 +507,15 @@ export async function buildPieces(cells: readonly CellId[], jobs: number): Promi
   await mkdir(AREAS_BUILD, { recursive: true });
   const code = await codeHash();
   const pieces: Piece[] = [];
-  const queue = [...cells];
+  // The squares facing region ground wait for the core's build to hand over its roads there
+  // (writeRegionSeams), so they go last.
+  const rects = (id: CellId) => cells.filter((c) => c !== id).map((c) => cellRect(c));
+  const facing = new Set(cells.filter((id) => JSON.stringify(openEdges(cellRect(id), rects(id))) !== JSON.stringify(openEdges(cellRect(id), rects(id), []))));
+  const seams = facing.size ? regionSeams() : null;
+  const queue = [...cells].sort((a, b) => Number(facing.has(a)) - Number(facing.has(b)));
   const worker = async () => {
     for (let id = queue.shift(); id; id = queue.shift()) {
-      const { plan, planFile, work, area, inputs, key } = await planPiece(id, cells, code);
+      const { plan, planFile, work, area, inputs, key } = await planPiece(id, cells, code, facing.has(id) ? ((await seams!)[id] ?? []) : undefined);
       const out = pathToFileURL(`${plan.out}/`);
       const done = new URL('piece.json', work);
       const prior = existsSync(done) ? (JSON.parse(await readFile(done, 'utf8')) as { key: string; wallS: number; rssMB: number }) : null;
@@ -440,6 +530,8 @@ export async function buildPieces(cells: readonly CellId[], jobs: number): Promi
       const t = await runBuild(planFile, new URL('build.log', work));
       await writeFile(done, JSON.stringify({ key, inputs, wallS: t.wallS, rssMB: Math.round(t.rssMB) }, null, 1));
       console.log(`areas: ${id} built in ${t.wallS.toFixed(1)} s, ${t.rssMB.toFixed(0)} MB peak (log ${t.log})`);
+      // Its region seams as it laid them (heights-roads.ts solvedStreets), where CI's job log keeps them.
+      for (const line of (await readFile(t.log, 'utf8')).split('\n')) if (line.startsWith('road heights: region seam')) console.log(`areas: ${id} ${line.slice('road heights: '.length)}`);
       pieces.push({ id, owner: plan.owner, edges: plan.edges, dir: out, key, built: true, wallS: t.wallS, rssMB: t.rssMB });
     }
   };
@@ -457,6 +549,8 @@ export async function buildPiecesApart(cells: readonly CellId[], jobs: number): 
   if (!cells.length) return [];
   await mkdir(AREAS_BUILD, { recursive: true });
   await rm(PIECES_FILE, { force: true });
+  // The core's build beside this one writes the region's seams afresh (writeRegionSeams).
+  await rm(REGION_SEAMS, { force: true });
   const child = spawn(process.execPath, ['--import', 'tsx', fileURLToPath(import.meta.url), String(jobs), ...cells], { cwd: fileURLToPath(REPO), env: process.env, stdio: 'inherit' });
   const [code] = (await once(child, 'close')) as [number | null];
   if (code !== 0) throw new Error(`the lattice squares' build (scripts/lib/cellplan.ts ${jobs} ${cells.join(' ')}) exited ${code}`);

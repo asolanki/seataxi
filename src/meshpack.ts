@@ -175,11 +175,43 @@ export function lodGeometry(full: THREE.BufferGeometry, lod: Uint16Array | Uint3
 }
 
 /**
+ * The part of a convex polygon (x, y, z triples) on one side of an axis line: x (axis 0) or z
+ * (axis 2) below `at`, or at and above it; heights are interpolated along the cut edges.
+ */
+function clipAxis(p: number[], axis: 0 | 2, at: number, below: boolean): number[] {
+  const out: number[] = [];
+  const n = p.length / 3;
+  for (let i = 0; i < n; i++) {
+    const a = i * 3;
+    const b = ((i + 1) % n) * 3;
+    const da = p[a + axis] - at;
+    const db = p[b + axis] - at;
+    const inA = below ? da < 0 : da >= 0;
+    if (inA) out.push(p[a], p[a + 1], p[a + 2]);
+    if (inA !== (below ? db < 0 : db >= 0)) {
+      const t = da / (da - db);
+      out.push(p[a] + (p[b] - p[a]) * t, p[a + 1] + (p[b + 1] - p[a + 1]) * t, p[a + 2] + (p[b + 2] - p[a + 2]) * t);
+    }
+  }
+  return out;
+}
+
+/** A convex polygon less a hole ([x0, x1) x [z0, z1)): its convex pieces west, east, north and south of it. */
+function outsideHole(p: number[], h: Hole): number[][] {
+  const pieces = [clipAxis(p, 0, h.x0, true), clipAxis(p, 0, h.x1, false)];
+  const across = clipAxis(clipAxis(p, 0, h.x0, false), 0, h.x1, true);
+  if (across.length >= 9) pieces.push(clipAxis(across, 2, h.z0, true), clipAxis(across, 2, h.z1, false));
+  return pieces.filter((q) => q.length >= 9);
+}
+
+/**
  * Collider `c` of a collision table as a Rapier trimesh in world space, decoded straight into the
  * arrays Rapier copies. `base` is where the table's stream offsets count from inside `bin`. With
- * `cut` (the lattice squares a joined map now covers), the triangles whose centre lies where it
- * holds are left out, and null comes back when none is left: the region's ground and decks reach
- * into a square in colliders that also cover its own ground, which would stand invisible in the square.
+ * `holes` (the lattice squares a joined map now covers), what lies inside them is cut away: a
+ * triangle across a hole's side is clipped there, as the region's draw units discard their pixels
+ * there, so its road meets the square's at the line with neither a gap nor an overlap. Null comes
+ * back when nothing is left: the region's ground and decks reach into a square in colliders that
+ * also cover its own ground, which would stand invisible in the square.
  *
  * The collider is massless (STATIC_DENSITY): these meshes hang off one shared fixed body, and Rapier
  * re-sums the mass of every collider on a body whenever one is added or removed. At density 1 that
@@ -187,8 +219,8 @@ export function lodGeometry(full: THREE.BufferGeometry, lod: Uint16Array | Uint3
  * a tile streams in); a fixed body's mass is never used.
  */
 export function colliderDesc(bin: ArrayBuffer, base: number, table: Int32Array, c: number): RAPIER.ColliderDesc;
-export function colliderDesc(bin: ArrayBuffer, base: number, table: Int32Array, c: number, cut: (x: number, z: number) => boolean): RAPIER.ColliderDesc | null;
-export function colliderDesc(bin: ArrayBuffer, base: number, table: Int32Array, c: number, cut?: (x: number, z: number) => boolean): RAPIER.ColliderDesc | null {
+export function colliderDesc(bin: ArrayBuffer, base: number, table: Int32Array, c: number, holes: readonly Hole[]): RAPIER.ColliderDesc | null;
+export function colliderDesc(bin: ArrayBuffer, base: number, table: Int32Array, c: number, holes?: readonly Hole[]): RAPIER.ColliderDesc | null {
   const w = c * COLLISION_WORDS;
   const n = table[w];
   const count = table[w + 1];
@@ -197,22 +229,46 @@ export function colliderDesc(bin: ArrayBuffer, base: number, table: Int32Array, 
   let indices = new Uint32Array(count);
   MeshoptDecoder.decodeIndexBuffer(new Uint8Array(indices.buffer), count, 4, new Uint8Array(bin, base + table[w + 4], table[w + 5]));
   const ox = table[w + 6], oy = table[w + 7], oz = table[w + 8];
-  const vertices = new Float32Array(n * 3);
+  let vertices = new Float32Array(n * 3);
   for (let i = 0; i < n; i++) {
     vertices[i * 3] = (lanes[i * 4] + ox) * COLLISION_GRID_XZ;
     vertices[i * 3 + 1] = (lanes[i * 4 + 1] + oy) * COLLISION_GRID_Y;
     vertices[i * 3 + 2] = (lanes[i * 4 + 2] + oz) * COLLISION_GRID_XZ;
   }
-  if (cut) {
-    let kept = 0;
+  if (holes?.length) {
+    const kept: number[] = [];
+    const added: number[] = [];
     for (let t = 0; t < count; t += 3) {
       const [a, b, d] = [indices[t] * 3, indices[t + 1] * 3, indices[t + 2] * 3];
-      if (cut((vertices[a] + vertices[b] + vertices[d]) / 3, (vertices[a + 2] + vertices[b + 2] + vertices[d + 2]) / 3)) continue;
-      indices.copyWithin(kept, t, t + 3);
-      kept += 3;
+      const x0 = Math.min(vertices[a], vertices[b], vertices[d]), x1 = Math.max(vertices[a], vertices[b], vertices[d]);
+      const z0 = Math.min(vertices[a + 2], vertices[b + 2], vertices[d + 2]), z1 = Math.max(vertices[a + 2], vertices[b + 2], vertices[d + 2]);
+      const meets = holes.filter((h) => x1 >= h.x0 && x0 < h.x1 && z1 >= h.z0 && z0 < h.z1);
+      if (!meets.length) {
+        kept.push(indices[t], indices[t + 1], indices[t + 2]);
+        continue;
+      }
+      let pieces = [[a, b, d].flatMap((v) => [vertices[v], vertices[v + 1], vertices[v + 2]])];
+      for (const h of meets) pieces = pieces.flatMap((p) => outsideHole(p, h));
+      for (const p of pieces) {
+        const first = n + added.length / 3;
+        added.push(...p);
+        for (let k = 2; k < p.length / 3; k++) {
+          // A cut through a vertex leaves slivers of no area: nothing to collide with.
+          const [ux, uy, uz] = [p[k * 3 - 3] - p[0], p[k * 3 - 2] - p[1], p[k * 3 - 1] - p[2]];
+          const [vx, vy, vz] = [p[k * 3] - p[0], p[k * 3 + 1] - p[1], p[k * 3 + 2] - p[2]];
+          if (Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx) < 1e-4) continue;
+          kept.push(first, first + k - 1, first + k);
+        }
+      }
     }
-    if (!kept) return null;
-    if (kept < count) indices = indices.slice(0, kept);
+    if (!kept.length) return null;
+    if (added.length) {
+      const grown = new Float32Array(vertices.length + added.length);
+      grown.set(vertices);
+      grown.set(added, vertices.length);
+      vertices = grown;
+    }
+    indices = Uint32Array.from(kept);
   }
   return RAPIER.ColliderDesc.trimesh(vertices, indices, table[w + 9] ? RAPIER.TriMeshFlags.FIX_INTERNAL_EDGES : undefined).setDensity(STATIC_DENSITY);
 }

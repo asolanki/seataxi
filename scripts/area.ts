@@ -57,6 +57,12 @@ export interface CellPlan {
   decks: string | null;
   /** Its measured buildings (data/cache/areas/buildings/<id>.bin), or null to build from tags and estimates. */
   buildings: string | null;
+  /**
+   * The highway region's roads where they run into the square from region ground the region still
+   * draws (scripts/lib/cellplan.ts regionSeams): the square's same roads take the region's heights
+   * there (heights-roads.ts regionPins), so the two surfaces meet at one height on the line.
+   */
+  region?: RegionSeam[];
   /** The directory it writes its piece of the map to. */
   out: string;
   /**
@@ -66,6 +72,9 @@ export interface CellPlan {
    */
   solve?: { ways: number[] };
 }
+
+/** A region road crossing into a lattice square: the crossing on the square's side, and the region's road surface (x, z, height) either side of it. */
+export interface RegionSeam { x: number; z: number; pts: [number, number, number][] }
 
 /** The lattice square this process builds (`--cell=<plan.json>`), or null for the core. */
 export const BUILD_CELL: CellPlan | null = (() => {
@@ -158,10 +167,17 @@ export const CELL_GROUPS = {
   ballard: ['d1_0', 'd2_0', 'd1_1', 'd2_1', 'd1_2', 'd2_2', 'd2_3', 'd3_3'],
   /** The West Seattle Bridge, Harbor Island, the Duwamish and Delridge to the Junction. */
   westSeattle: ['d2_7', 'd3_7', 'd4_7', 'd2_8', 'd2_9'],
+  /**
+   * Downtown Bellevue (Bellevue Square, Downtown Park, Meydenbauer Bay, the Transit Center, I-405
+   * through downtown), SR 520 at Bellevue Way with the whole SR 520/I-405 interchange, and the
+   * I-90 way in: I-90 from the highway region's end on Mercer Island over the East Channel Bridge
+   * to the Bellevue Way exit, and Bellevue Way SE up to Main St.
+   */
+  bellevue: ['d9_3', 'd8_4', 'd9_4', 'd8_5', 'd9_5', 'd8_6', 'd9_6', 'd8_7', 'd9_7'],
 } satisfies Record<string, CellId[]>;
 
 /** What the map is built from: the core (AREA, with today's inputs) and these lattice squares. */
-export const MAP_AREAS: readonly ('core' | CellId)[] = ['core', ...CELL_GROUPS.north, ...CELL_GROUPS.ballard];
+export const MAP_AREAS: readonly ('core' | CellId)[] = ['core', ...CELL_GROUPS.north, ...CELL_GROUPS.ballard, ...CELL_GROUPS.bellevue];
 
 export const CACHE_DIR = new URL('../data/cache/', import.meta.url);
 /**
