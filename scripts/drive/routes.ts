@@ -37,10 +37,10 @@ export const ROUTES: Record<string, RouteSpec> = {
   kirkland_caphill: { wps: [[10439, null, -7450], [1053, null, -1379]] },
   // Capitol Hill to Bellevue Square over SR 520 and back; Mount Baker to Bellevue Way SE at Main St
   // over I-90's floating bridge and the East Channel Bridge, and back.
-  caphill_bellevue_520: { wps: [[1053, null, -1379], [7000, null, -2770], [9790, null, -180]] },
-  bellevue_caphill_520: { wps: [[9790, null, -180], [7000, null, -2790], [1053, null, -1379]] },
-  i90_bellevue: { wps: [[1200, null, 2030], [5596, 8, 2609], [9800, null, 3830], [9920, null, 600]] },
-  bellevue_i90: { wps: [[9920, null, 600], [9800, null, 3810], [5602, 8, 2561], [1200, null, 2030]] },
+  caphill_bellevue_520: { wps: [[1053, null, -1379], [7000, null, -2770], [10100, null, -3150], [9785, null, -121]] },
+  bellevue_caphill_520: { wps: [[9785, null, -121], [10100, null, -3150], [7000, null, -2790], [1053, null, -1379]] },
+  i90_bellevue: { wps: [[1200, null, 2030], [5596, 8, 2609], [8300, null, 3200], [9800, null, 3830], [10700, null, 3000], [9920, null, 600]] },
+  bellevue_i90: { wps: [[9920, null, 600], [10700, null, 3000], [9800, null, 3810], [8300, null, 3180], [5602, 8, 2561], [1200, null, 2030]] },
   // Pine Street and Boren Avenue: both streets, and the turns between them.
   pine_E: { wps: [[97, 46.9, -61], [296, null, -184], [439, null, -270]], cap: 25 },
   boren_S: { wps: [[175, null, -376], [296, null, -184], [431, null, 35]], cap: 25 },

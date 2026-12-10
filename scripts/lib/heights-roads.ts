@@ -1051,6 +1051,23 @@ export function solvedStreets(terrain: Float32Array, roads: Road[], cells: reado
       `${solve.iterations} iterations, worst violation ${solve.primal.toFixed(3)} m${solve.converged ? '' : ' (not converged)'}, ${(solve.ms / 1000).toFixed(1)} s`,
   );
   for (const line of solve.violations) console.log(`road heights: limit not held: ${line}`);
+  // Each region seam as the square laid it: the region's height on the line against the square's
+  // nearest station of a road running through it.
+  for (const seam of BUILD_CELL?.region ?? []) {
+    const at = seam.pts.reduce((b, p) => (Math.hypot(p[0] - seam.x, p[1] - seam.z) < Math.hypot(b[0] - seam.x, b[1] - seam.z) ? p : b));
+    let near: { road: Road; i: number; d: number } | null = null;
+    for (const road of roads) {
+      road.pts.forEach(([x, z], i) => {
+        const d = Math.hypot(x - seam.x, z - seam.z);
+        if (d < 4 && (!near || d < near.d)) near = { road, i, d };
+      });
+    }
+    const hit = near as { road: Road; i: number; d: number } | null;
+    console.log(
+      `road heights: region seam ${seam.x.toFixed(0)},${seam.z.toFixed(0)}: region ${at[2].toFixed(2)} m, ` +
+        (hit ? `${hit.road.name || hit.road.way.tags.highway} ${hit.road.heights[hit.i].toFixed(2)} m ${hit.d.toFixed(1)} m off${pins?.get(hit.road)?.has(hit.i) ? ', pinned' : ', NOT pinned'}` : 'no square road within 4 m'),
+    );
+  }
   // A deck that ends in the air (at a tunnel mouth over the roads it crosses) is closed by a
   // barricade (buildEdgeBarricades), not left as a drop. One the terrain grid's edge cut runs on in
   // the map beyond (the region's SR 520 floating span, past the core's east edge): closing it stood
