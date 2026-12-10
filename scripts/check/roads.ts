@@ -26,6 +26,7 @@ import * as THREE from 'three';
 import { countFindings, printCounts, SEVERITIES, type Severity } from './counts.ts';
 import { KEY_STREETS, keyStreetsReport, type KeyCounts } from './keystreets.ts';
 import { collisionWorld, drivableRoads, openMap } from './loadmap.ts';
+import { X0 as CORE_X0, X1 as CORE_X1, Z0 as CORE_Z0, Z1 as CORE_Z1 } from '../lib/mapdata.ts';
 import { continuations, EXTEND, lanesOf, pathOf, Prober, RAY_DOWN, RAY_UP, resample, STEP, WHEEL_X, type Samples, type Track } from './tracks.ts';
 
 // src/car.ts pulls in src/perf.ts, which reads matchMedia at load: stub it before the import runs.
@@ -452,14 +453,21 @@ async function scan(dir: string, part: number, parts: number, near?: number[], t
   const prober = new Prober(world);
   // Where the map ends: the ground stops there, so roads leaving it are not checked across it. A
   // joined map ends at its open edges (map.json `openEdges`, each a barricaded line), not at its
-  // terrain's edge: the core's old edge barricades stand there only where no square joins.
+  // terrain's edge: the core's old edge barricades stand there only where no square joins. The
+  // core grid's own sides stay an edge too wherever no square lies beyond them (the highway
+  // region's joins with the core, never checked while they were the terrain's edge as well).
   const { x0, z0, cell, cols, rows } = map.meta.terrain;
   const x1 = x0 + (cols - 1) * cell, z1 = z0 + (rows - 1) * cell;
   const open = map.meta.openEdges;
+  const squares = map.meta.farHoles ?? [];
+  const inSquare = (x: number, z: number) => squares.some((h) => x >= h.x0 && x < h.x1 && z >= h.z0 && z < h.z1);
+  const coreSide = (x: number, z: number) =>
+    (z > CORE_Z0 - EDGE && z < CORE_Z1 + EDGE && ((Math.abs(x - CORE_X0) < EDGE && !inSquare(CORE_X0 - 1, z)) || (Math.abs(x - CORE_X1) < EDGE && !inSquare(CORE_X1 + 1, z)))) ||
+    (x > CORE_X0 - EDGE && x < CORE_X1 + EDGE && ((Math.abs(z - CORE_Z0) < EDGE && !inSquare(x, CORE_Z0 - 1)) || (Math.abs(z - CORE_Z1) < EDGE && !inSquare(x, CORE_Z1 + 1))));
   const atEdge = (x: number, z: number) => {
     const inside = x > x0 && x < x1 && z > z0 && z < z1;
     const d = inside ? Math.min(x - x0, x1 - x, z - z0, z1 - z) : Math.max(x0 - x, x - x1, z0 - z, z - z1, 0);
-    if (d < EDGE) return true;
+    if (d < EDGE || coreSide(x, z)) return true;
     // An axis-aligned stretch [ax, az]-[bx, bz]: the distance to its nearest point.
     return !!open?.some(([ax, az, bx, bz]) => Math.hypot(x - Math.min(Math.max(x, ax), bx), z - Math.min(Math.max(z, az), bz)) < EDGE);
   };
