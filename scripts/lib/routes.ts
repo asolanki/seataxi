@@ -1,3 +1,4 @@
+import { PEDESTRIAN_ROUTE_SPEED } from '../../src/routing.ts';
 import type { GraphBuild } from './tables.ts';
 import { project, type OsmData } from './mapdata.ts';
 import { alongStart, signText, type Road } from './streets.ts';
@@ -517,15 +518,19 @@ export function buildRoutes(roads: Road[], osm: OsmData, spawn: { x: number; z: 
     return id;
   };
   for (const road of roads) {
-    if (road.rank < 1 || road.way.tags.highway === 'pedestrian') continue;
-    const cls = road.way.tags.highway ?? '';
+    const { highway, lanes } = road.way.tags;
+    const pedestrian = highway === 'pedestrian';
+    // A carriageway through a pedestrian street is still drivable in the game (e.g. Pike at the
+    // Market). Keep it in directions at low speed, not as a shortcut through a plaza.
+    if (road.rank < 1 || (pedestrian && !(Number(lanes) > 0))) continue;
+    const cls = highway ?? '';
     const freeway = /^(motorway|trunk)$/.test(cls);
     const ramp = /^(motorway_link|trunk_link)$/.test(cls);
     const express = /express/i.test(road.name);
     // A freeway or ramp tagged one-way is driven one way; the express lanes are reversible, and
     // surface one-ways stay open both ways because the arcade rules allow it.
     const directed = (freeway || ramp) && road.oneway && !express;
-    const typical = freeway ? (express ? EXPRESS_SPEED : FREEWAY_SPEED) : ramp ? RAMP_SPEED : road.rank >= 5 ? ARTERIAL_SPEED : STREET_SPEED;
+    const typical = pedestrian ? PEDESTRIAN_ROUTE_SPEED : freeway ? (express ? EXPRESS_SPEED : FREEWAY_SPEED) : ramp ? RAMP_SPEED : road.rank >= 5 ? ARTERIAL_SPEED : STREET_SPEED;
     const originals = new Map<string, number>();
     for (const id of road.way.nodes) {
       const p = osm.nodes.get(id);
@@ -551,7 +556,7 @@ export function buildRoutes(roads: Road[], osm: OsmData, spawn: { x: number; z: 
         rampNodes.add(id);
         if (i > 0) laneSegs.push({ ax: road.pts[i - 1][0], az: road.pts[i - 1][1], ay: road.heights[i - 1], bx: x, bz: z, by: road.heights[i], half: road.width / 2 });
       }
-      else if (!road.bridge && road.name) {
+      else if (!road.bridge && !pedestrian && road.name) {
         pickupNodes.add(id);
         const streets = nodeStreets.get(id);
         if (!streets) nodeStreets.set(id, [road.name]);

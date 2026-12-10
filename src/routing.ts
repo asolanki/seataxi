@@ -13,6 +13,9 @@
  * street geometry appears once the district does.
  */
 
+/** Routing speed (m/s) for pedestrian streets that still have a carriageway. Not a pickup lane. */
+export const PEDESTRIAN_ROUTE_SPEED = 4;
+
 /** The whole graph as the build makes it (scripts/lib/routes.ts) before it is cut into districts. */
 export interface RouteGraphData {
   /** Road surface positions: x, y, z in meters. */
