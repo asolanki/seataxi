@@ -561,7 +561,7 @@ export function routeReach(count: number, edges: readonly (readonly [number, num
     return { seen, order };
   };
   const from = walk(ahead), to = walk(behind);
-  return { kept: [...from.order, ...to.order.filter((n) => !from.seen[n])], both: from.seen.map((v, i) => v & to.seen[i]) };
+  return { kept: [...from.order], both: from.seen.map((v, i) => v & to.seen[i]) };
 }
 
 /** Bucket (m) for the ramp-lane probe, and how close in height (m) a ramp's roadway is at a street's level. */
