@@ -74,6 +74,17 @@ export interface GroundSpec {
   awnings?: (AwningRecord & { bays: number[] })[];
   /** Storefronts also wrap round faces onto side streets (default: only the longest face's street). */
   wrap?: boolean;
+  /**
+   * Open stall fronts: bays (0-based as `entries`, or every bay on every storefront face: `true`)
+   * with no glass, open from the sidewalk to the head onto a lit stall interior `depth` m deep, as a
+   * market arcade's produce and fish counters are. The piers between them stand as columns.
+   */
+  open?: number[] | true;
+  /** How far an open bay runs into the building, m (default 3; never through its far wall). */
+  depth?: number;
+  /** An open bay's back wall (default a dim warm interior), and a counter along it when given. */
+  interior?: string;
+  counter?: string;
 }
 
 export type TopKind = 'cornice' | 'parapet' | 'flat';
@@ -196,7 +207,14 @@ export function loadFacades(): { zones: FacadeZone[]; problems: string[] } {
         const g = r.ground;
         if (!g || !(g.head > 1.8 && g.height >= g.head && g.glass >= 0 && g.glass <= 1 && g.bays >= 0) || !HEX.test(g.frame ?? '')) problems.push(`${where}: ground needs height >= head > 1.8, bays >= 0, glass 0..1, frame #rrggbb`);
         if (g?.bulkhead && !HEX.test(g.bulkhead.colour)) problems.push(`${where}: bulkhead colour ${g.bulkhead.colour}`);
-        for (const a of g?.awnings ?? []) if (!HEX.test(a.colour ?? '') || !a.bays?.length) problems.push(`${where}: an awning needs a colour and bays`);
+        for (const a of g?.awnings ?? []) {
+          if (!HEX.test(a.colour ?? '') || !a.bays?.length) problems.push(`${where}: an awning needs a colour and bays`);
+          if (a.posts && !(a.posts.spacing >= 1.5 && HEX.test(a.posts.colour ?? '#000000'))) problems.push(`${where}: an awning's posts need a spacing of 1.5 m or more and a colour #rrggbb`);
+          if (a.planters !== undefined && !HEX.test(a.planters)) problems.push(`${where}: awning planters colour ${a.planters}`);
+        }
+        if (g?.open !== undefined && g.open !== true && !(Array.isArray(g.open) && g.open.every((k) => Number.isInteger(k) && k >= 0))) problems.push(`${where}: ground open is true or a list of bays`);
+        if (g?.depth !== undefined && !(g.depth >= 0.8 && g.depth <= 12)) problems.push(`${where}: ground depth ${g.depth} (0.8-12 m)`);
+        for (const c of [g?.interior, g?.counter]) if (c !== undefined && !HEX.test(c)) problems.push(`${where}: ground colour ${c}`);
         for (const u of [r.upper].flat()) {
           if (!u || !WINDOW_KINDS.includes(u.windows) || !(u.bay >= 1 && u.bay <= 7.2) || !(u.width > 0.2 && u.width <= 1) || !(u.height > 0.25 && u.height <= 1)) {
             problems.push(`${where}: upper needs windows (${WINDOW_KINDS.join('/')}), bay 1-7.2 m, width 0.2-1, height 0.25-1`);
@@ -538,6 +556,19 @@ const ENTRY_DEPTH = 1.3;
 const ENTRY_WIDTH = 1.7;
 const ENTRY_FLOOR = new THREE.Color('#8f8b84');
 const DEFAULT_TRIM = '#d9d2c3';
+/** Facade.Lit (city.ts): u and v carry a daylight lift and a night light, x1000. */
+const LIT = 11;
+type Light = [number, number];
+/** An open stall bay: its depth (m), its interior, and how its back wall and ceiling are lit by day and by night. */
+const OPEN_DEPTH = 3;
+const OPEN_INTERIOR = '#7a6550';
+const OPEN_BACK: Light = [40, 900];
+const OPEN_CEILING: Light = [120, 1300];
+const OPEN_CEILING_COLOUR = new THREE.Color('#d8d2c4');
+/** Pendant lamps over the stalls: their spacing along the bay (m), colour and light (bright by day, brighter at night). */
+const LAMP_SPACING = 2.4;
+const LAMP = new THREE.Color('#ffe2a8');
+const LAMP_LIGHT: Light = [600, 3500];
 /**
  * A street face is a wall whose outside, at any of these distances out (plazas and wide sidewalks
  * set some walls back), is within STREET_REACH of a roadway.
@@ -609,23 +640,49 @@ export function drawFacade(r: FacadeRecord, c: FacadeContext): FacadeGround | nu
     const p = (t: number, y: number, u: number, v: number) => mesh.vert(e.ax + e.dx * t + e.nx * out, y, e.az + e.dz * t + e.nz * out, colour, u, v, seed, w);
     mesh.quad(p(t0, y0, u0, y0 - v0), p(t1, y0, u0 + t1 - t0, y0 - v0), p(t1, y1, u0 + t1 - t0, y1 - v0), p(t0, y1, u0, y1 - v0));
   };
-  // A quad across the wall: from depth o0 to o1 (negative: into the building) at t, or a horizontal one at y.
-  const side = (e: Edge, t: number, y0: number, y1: number, o0: number, o1: number, colour: THREE.Color) => {
-    const p = (o: number, y: number) => mesh.vert(e.ax + e.dx * t + e.nx * o, y, e.az + e.dz * t + e.nz * o, colour, 0, 0, 0, PLAIN + 16);
+  // A quad across the wall: from depth o0 to o1 (negative: into the building) at t, or a horizontal one
+  // at y; `light` draws it lit as a room ([daylight lift, night light] x1000, Facade.Lit).
+  const side = (e: Edge, t: number, y0: number, y1: number, o0: number, o1: number, colour: THREE.Color, light?: Light) => {
+    const p = (o: number, y: number) => mesh.vert(e.ax + e.dx * t + e.nx * o, y, e.az + e.dz * t + e.nz * o, colour, light?.[0] ?? 0, light?.[1] ?? 0, 0, light ? LIT : PLAIN + 16);
     mesh.quad(p(o0, y0), p(o1, y0), p(o1, y1), p(o0, y1));
   };
-  const flat = (e: Edge, t0: number, t1: number, y: number, o0: number, o1: number, colour: THREE.Color) => {
-    const p = (t: number, o: number) => mesh.vert(e.ax + e.dx * t + e.nx * o, y, e.az + e.dz * t + e.nz * o, colour, 0, 0, 0, PLAIN + 16);
+  const flat = (e: Edge, t0: number, t1: number, y: number, o0: number, o1: number, colour: THREE.Color, light?: Light) => {
+    const p = (t: number, o: number) => mesh.vert(e.ax + e.dx * t + e.nx * o, y, e.az + e.dz * t + e.nz * o, colour, light?.[0] ?? 0, light?.[1] ?? 0, 0, light ? LIT : PLAIN + 16);
     mesh.quad(p(t0, o0), p(t1, o0), p(t1, o1), p(t0, o1));
   };
-  // A box standing out of the wall: t0..t1 along it, y0..y1, out o0..o1; front face in its own kind.
-  const box = (e: Edge, t0: number, t1: number, y0: number, y1: number, o0: number, o1: number, colour: THREE.Color, front?: { w: number; seed: number; v0: number }) => {
-    if (front) quad(e, t0, t1, y0, y1, o1, colour, front.w, 0, front.v0, front.seed);
+  // A plane parallel to the wall, `out` from it, lit as a room.
+  const litPlane = (e: Edge, t0: number, t1: number, y0: number, y1: number, out: number, colour: THREE.Color, light: Light) => {
+    const p = (t: number, y: number) => mesh.vert(e.ax + e.dx * t + e.nx * out, y, e.az + e.dz * t + e.nz * out, colour, light[0], light[1], 0, LIT);
+    mesh.quad(p(t0, y0), p(t1, y0), p(t1, y1), p(t0, y1));
+  };
+  // How far the building runs in from the wall at t: to the nearest wall across it.
+  const inward = (e: Edge, t: number) => {
+    const px = e.ax + e.dx * t - e.nx * 0.05;
+    const pz = e.az + e.dz * t - e.nz * 0.05;
+    let best = Infinity;
+    for (let i = 0; i < n; i++) {
+      const [ax, az] = outer[i];
+      const [bx, bz] = outer[(i + 1) % n];
+      const sx = bx - ax;
+      const sz = bz - az;
+      const den = -e.nx * sz + e.nz * sx;
+      if (Math.abs(den) < 1e-9) continue;
+      const s = ((ax - px) * sz - (az - pz) * sx) / den;
+      const q = ((ax - px) * -e.nz + (az - pz) * e.nx) / den;
+      if (s > 0 && q >= 0 && q <= 1) best = Math.min(best, s);
+    }
+    return best + 0.05;
+  };
+  // A box standing out of the wall: t0..t1 along it, y0..y1, out o0..o1; front face in its own kind,
+  // or every face lit (`light`).
+  const box = (e: Edge, t0: number, t1: number, y0: number, y1: number, o0: number, o1: number, colour: THREE.Color, front?: { w: number; seed: number; v0: number }, light?: Light) => {
+    if (light) litPlane(e, t0, t1, y0, y1, o1, colour, light);
+    else if (front) quad(e, t0, t1, y0, y1, o1, colour, front.w, 0, front.v0, front.seed);
     else quad(e, t0, t1, y0, y1, o1, colour, PLAIN + 16, 0, 0, 0);
-    flat(e, t0, t1, y1, o0, o1, colour.clone().multiplyScalar(1.05));
-    flat(e, t0, t1, y0, o1, o0, colour.clone().multiplyScalar(0.7));
-    side(e, t0, y0, y1, o1, o0, colour.clone().multiplyScalar(0.85));
-    side(e, t1, y0, y1, o0, o1, colour.clone().multiplyScalar(0.85));
+    flat(e, t0, t1, y1, o0, o1, colour.clone().multiplyScalar(1.05), light);
+    flat(e, t0, t1, y0, o1, o0, colour.clone().multiplyScalar(light ? 1 : 0.7), light);
+    side(e, t0, y0, y1, o1, o0, colour.clone().multiplyScalar(0.85), light);
+    side(e, t1, y0, y1, o0, o1, colour.clone().multiplyScalar(0.85), light);
   };
 
   const groundH = Math.min(r.ground.height, Math.max(2.4, eaves - Math.max(...edges.map((e) => e.g)) - 0.6));
@@ -733,6 +790,29 @@ export function drawFacade(r: FacadeRecord, c: FacadeContext): FacadeGround | nu
     const bulk = new THREE.Color(r.ground.bulkhead?.colour ?? r.ground.frame);
     // Bay index as the record counts it: left to right seen from the street on the primary face.
     const recorded = (k: number) => (e === primary ? k : -1);
+    // An open stall bay: no glass, the bay open to its back wall `depth` in, under a lit ceiling with
+    // pendant lamps, a counter along the back when recorded. The piers stand in front as columns.
+    const openStall = (k: number, t0: number, t1: number) => {
+      const stall = r.ground.open === true || !!r.ground.open?.includes(recorded(k));
+      if (!stall) return false;
+      const depth = Math.min(r.ground.depth ?? OPEN_DEPTH, ...[t0 + 0.1, (t0 + t1) / 2, t1 - 0.1].map((t) => inward(e, t) - 0.25));
+      if (depth < 0.6) return false;
+      const top = g + head;
+      litPlane(e, t0, t1, bottom, top, -depth, new THREE.Color(r.ground.interior ?? OPEN_INTERIOR), OPEN_BACK);
+      side(e, t0, bottom, top, 0, -depth, reveal);
+      side(e, t1, bottom, top, -depth, 0, reveal);
+      mesh.visualOnly(() => {
+        flat(e, t0, t1, top, -depth, 0, OPEN_CEILING_COLOUR, OPEN_CEILING);
+        flat(e, t0, t1, g + 0.03, 0, -depth, ENTRY_FLOOR);
+        const lamps = Math.max(1, Math.round((t1 - t0) / LAMP_SPACING));
+        for (let i = 0; i < lamps; i++) {
+          const t = t0 + ((i + 0.5) * (t1 - t0)) / lamps;
+          box(e, t - 0.14, t + 0.14, top - 0.55, top - 0.3, -depth * 0.55 - 0.14, -depth * 0.55 + 0.14, LAMP, undefined, LAMP_LIGHT);
+        }
+        if (r.ground.counter && depth > 1.6) box(e, t0 + 0.1, t1 - 0.1, bottom, g + 0.95, -depth, -depth + 0.8, new THREE.Color(r.ground.counter));
+      });
+      return true;
+    };
     // Fascia (sign band) over the whole face, and the piers between the openings.
     quad(e, 0, e.len, g + head, g + groundH, 0, colour, wallW, 0, g, none);
     for (let k = 0; k <= bays; k++) {
@@ -746,6 +826,7 @@ export function drawFacade(r: FacadeRecord, c: FacadeContext): FacadeGround | nu
         quad(e, t0, t1, bottom, g + head, 0, colour, wallW, t0, g, none);
         continue;
       }
+      if (openStall(k, t0, t1)) continue;
       const entry = r.ground.entries?.includes(recorded(k)) && open > ENTRY_WIDTH + 1;
       // Glass set back in its opening, a bulkhead under it; the reveals and soffit are drawn only.
       const glass = (a: number, b: number, depth: number, door: number | null) => {

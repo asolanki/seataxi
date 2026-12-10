@@ -1,0 +1,658 @@
+{
+ "zone": "Pike Place Market spawn blocks (Pike St from Pike Pl to 2nd Ave, both sides, and the blocks north to Pine St)",
+ "about": "Where every drive starts: the taxi spawns on Pike St just east of 1st Ave facing the Public Market sign. Every building a player sees from the spawn camera.",
+ "box": {
+  "south": 47.6083,
+  "west": -122.3424,
+  "north": 47.6103,
+  "east": -122.3388
+ },
+ "sources": {
+  "m1118033835409396": {
+   "title": "Mapillary image 1118033835409396",
+   "url": "https://www.mapillary.com/app/?pKey=1118033835409396",
+   "author": "Mapillary contributors",
+   "licence": "CC BY-SA 4.0",
+   "date": "2022-03-16",
+   "mapillary": "1118033835409396"
+  },
+  "m1156751238911713": {
+   "title": "Mapillary 360 image 1156751238911713",
+   "url": "https://www.mapillary.com/app/?pKey=1156751238911713",
+   "author": "Mapillary contributors",
+   "licence": "CC BY-SA 4.0",
+   "date": "2023-05-12",
+   "mapillary": "1156751238911713"
+  },
+  "m1003741724286674": {
+   "title": "Mapillary 360 image 1003741724286674",
+   "url": "https://www.mapillary.com/app/?pKey=1003741724286674",
+   "author": "Mapillary contributors",
+   "licence": "CC BY-SA 4.0",
+   "date": "2023-05-12",
+   "mapillary": "1003741724286674"
+  },
+  "m1445720136068929": {
+   "title": "Mapillary 360 image 1445720136068929",
+   "url": "https://www.mapillary.com/app/?pKey=1445720136068929",
+   "author": "Mapillary contributors",
+   "licence": "CC BY-SA 4.0",
+   "date": "2024-04-10",
+   "mapillary": "1445720136068929"
+  },
+  "m971049977713435": {
+   "title": "Mapillary 360 image 971049977713435",
+   "url": "https://www.mapillary.com/app/?pKey=971049977713435",
+   "author": "Mapillary contributors",
+   "licence": "CC BY-SA 4.0",
+   "date": "2024-04-10",
+   "mapillary": "971049977713435"
+  },
+  "m379662301822275": {
+   "title": "Mapillary 360 image 379662301822275",
+   "url": "https://www.mapillary.com/app/?pKey=379662301822275",
+   "author": "Mapillary contributors",
+   "licence": "CC BY-SA 4.0",
+   "date": "2024-08-14",
+   "mapillary": "379662301822275"
+  },
+  "c-corner": {
+   "title": "File:Corner Market (Seattle, Washington).jpg",
+   "url": "https://commons.wikimedia.org/wiki/File:Corner_Market_(Seattle,_Washington).jpg",
+   "author": "Visitor7",
+   "licence": "CC BY-SA 3.0",
+   "date": "2011-11-30"
+  },
+  "c-sanitary": {
+   "title": "File:Sanitary Public Market and Triangle Building (2026).jpeg",
+   "url": "https://commons.wikimedia.org/wiki/File:Sanitary_Public_Market_and_Triangle_Building_(2026).jpeg",
+   "author": "Iiii I I I",
+   "licence": "CC BY-SA 4.0",
+   "date": "2026-07-31"
+  },
+  "c-lasalle": {
+   "title": "File:Seattle, WA (2022) - 177.jpg",
+   "url": "https://commons.wikimedia.org/wiki/File:Seattle,_WA_(2022)_-_177.jpg",
+   "author": "Another Believer",
+   "licence": "CC BY-SA 4.0",
+   "date": "2022-10-18"
+  },
+  "c-lasalle-back": {
+   "title": "File:Seattle, November 2022 - 228.jpg",
+   "url": "https://commons.wikimedia.org/wiki/File:Seattle,_November_2022_-_228.jpg",
+   "author": "Another Believer",
+   "licence": "CC BY-SA 4.0",
+   "date": "2022-11-08"
+  },
+  "c-colonnade": {
+   "title": "File:Colonnade Hotel NRHP SG100001443 King County, WA.jpg",
+   "url": "https://commons.wikimedia.org/wiki/File:Colonnade_Hotel_NRHP_SG100001443_King_County,_WA.jpg",
+   "author": "Jon Roanhaus",
+   "licence": "CC BY-SA 4.0",
+   "date": "2017-08-15"
+  },
+  "c-triangle": {
+   "title": "File:Triangle Bldg 8338.jpg",
+   "url": "https://commons.wikimedia.org/wiki/File:Triangle_Bldg_8338.jpg",
+   "author": "Chris Light",
+   "licence": "CC BY-SA 4.0",
+   "date": "2023-04-19"
+  },
+  "c-hahn": {
+   "title": "File:Seattle Green Tortoise Hostel 2007.jpg",
+   "url": "https://commons.wikimedia.org/wiki/File:Seattle_Green_Tortoise_Hostel_2007.jpg",
+   "author": "LWYang from USA",
+   "licence": "CC BY 2.0",
+   "date": "2007-12-15"
+  }
+ },
+ "buildings": {
+  "w206858876": {
+   "name": "Corner Market Building",
+   "address": "1530 Post Alley (1st Ave and Pike St, NW corner)",
+   "storeys": 2,
+   "wall": {
+    "material": "brick",
+    "colour": "#9a5f4a",
+    "trim": "#d6cbb0"
+   },
+   "ground": {
+    "height": 4.6,
+    "head": 3.4,
+    "bays": 7,
+    "glass": 0.75,
+    "frame": "#2f5446",
+    "bulkhead": {
+     "height": 0.5,
+     "colour": "#2f5446"
+    },
+    "awnings": [
+     {
+      "bays": [
+       0,
+       1,
+       2,
+       3,
+       4,
+       5,
+       6
+      ],
+      "type": "fixed",
+      "colour": "#2f5a48",
+      "src": "m1156751238911713",
+      "date": "2023-05-12"
+     }
+    ],
+    "wrap": true
+   },
+   "upper": {
+    "windows": "punched",
+    "bay": 6.0,
+    "width": 0.72,
+    "height": 0.8,
+    "frame": "dark",
+    "floor": 5.0
+   },
+   "top": {
+    "kind": "parapet",
+    "height": 2.2,
+    "colour": "#d6cbb0"
+   },
+   "src": "m1156751238911713",
+   "date": "2023-05-12",
+   "photo": "c-corner",
+   "notes": "1912 market hall at the head of Pike: cream terracotta piers and red-brown brick panels, a tall storey of round-arched windows (drawn square) over the stalls' green canopy, and a brick parapet with terracotta lozenges and the clock. Storefronts wrap onto 1st Ave."
+  },
+  "w206858888": {
+   "name": "Sanitary Public Market",
+   "address": "1st Ave and Pike Pl, Pike to Pine",
+   "storeys": 3,
+   "wall": {
+    "material": "stucco",
+    "colour": "#d4cfc2",
+    "trim": "#2c7f7a"
+   },
+   "ground": {
+    "height": 4.4,
+    "head": 3.2,
+    "bays": 9,
+    "glass": 0.8,
+    "frame": "#2c6f6a",
+    "bulkhead": {
+     "height": 0.45,
+     "colour": "#2c6f6a"
+    },
+    "wrap": true
+   },
+   "upper": {
+    "windows": "paired",
+    "bay": 4.2,
+    "width": 0.6,
+    "height": 0.62,
+    "frame": "dark",
+    "floor": 3.4
+   },
+   "top": {
+    "kind": "parapet",
+    "height": 0.9,
+    "colour": "#d4cfc2"
+   },
+   "details": [
+    {
+     "kind": "bay_windows",
+     "at": [
+      0.2,
+      0.5,
+      0.8
+     ],
+     "width": 3.0,
+     "depth": 0.6,
+     "floors": [
+      2,
+      3
+     ],
+     "windows": 3
+    }
+   ],
+   "src": "m1003741724286674",
+   "date": "2023-05-12",
+   "photo": "c-sanitary",
+   "notes": "Rebuilt after the 1941 fire: pale grey stucco with teal window frames and three-sided bays over a lit storefront band; the red neon SANITARY PUBLIC MARKET sign on the 1st Ave face."
+  },
+  "w231357660": {
+   "name": "Main Arcade (head of Pike, under the Meet the Producer sign)",
+   "storeys": 4,
+   "wall": {
+    "material": "stucco",
+    "colour": "#c8b991",
+    "trim": "#3d4a40"
+   },
+   "ground": {
+    "height": 4.4,
+    "head": 3.3,
+    "bays": 4,
+    "glass": 0.7,
+    "frame": "#2a3a32",
+    "bulkhead": {
+     "height": 0.4,
+     "colour": "#2a3a32"
+    }
+   },
+   "upper": {
+    "windows": "paired",
+    "bay": 3.6,
+    "width": 0.5,
+    "height": 0.6,
+    "frame": "dark",
+    "floor": 3.3
+   },
+   "top": {
+    "kind": "cornice",
+    "height": 0.8,
+    "depth": 0.45,
+    "colour": "#3d4a40"
+   },
+   "src": "c-lasalle",
+   "date": "2022-10-18",
+   "photo": "c-lasalle",
+   "notes": "The khaki block behind the PUBLIC MARKET sign and clock at the foot of Pike: paired dark-red-framed windows, a dark cornice, and the green MEET THE PRODUCER sign along its roof (not drawn)."
+  },
+  "w1271653801:1976200185": {
+   "name": "Main Arcade (Pike Pl stalls)",
+   "storeys": 1,
+   "wall": {
+    "material": "concrete",
+    "colour": "#cfc6b0",
+    "trim": "#2f5a46"
+   },
+   "ground": {
+    "height": 4.4,
+    "head": 3.2,
+    "bays": 10,
+    "glass": 0.35,
+    "frame": "#2f5a46",
+    "bulkhead": {
+     "height": 0.9,
+     "colour": "#3a5444"
+    },
+    "awnings": [
+     {
+      "bays": [
+       0,
+       1,
+       2,
+       3,
+       4,
+       5,
+       6,
+       7,
+       8,
+       9
+      ],
+      "type": "fixed",
+      "colour": "#2f5a48",
+      "src": "m379662301822275",
+      "date": "2024-08-14"
+     }
+    ]
+   },
+   "upper": {
+    "windows": "none",
+    "bay": 3,
+    "width": 0.5,
+    "height": 0.5
+   },
+   "top": {
+    "kind": "flat"
+   },
+   "src": "m379662301822275",
+   "date": "2024-08-14",
+   "photo": "m379662301822275",
+   "notes": "The open arcade of produce and fish stalls along Pike Pl under a continuous green canopy on green columns, the red PIKE PLACE MARKET / ESTABLISHED 1907 board along its edge."
+  },
+  "w363197068": {
+   "name": "LaSalle Hotel",
+   "address": "81-83 Pike St",
+   "storeys": 5,
+   "wall": {
+    "material": "stucco",
+    "colour": "#e2dac6",
+    "trim": "#7a3b2c"
+   },
+   "ground": {
+    "height": 4.2,
+    "head": 3.1,
+    "bays": 4,
+    "glass": 0.75,
+    "frame": "#2a2a2a",
+    "bulkhead": {
+     "height": 0.45,
+     "colour": "#2a2a2a"
+    }
+   },
+   "upper": {
+    "windows": "punched",
+    "bay": 3.2,
+    "width": 0.42,
+    "height": 0.55,
+    "frame": "dark",
+    "floor": 3.1
+   },
+   "top": {
+    "kind": "cornice",
+    "height": 0.7,
+    "depth": 0.6,
+    "colour": "#5f6a5c"
+   },
+   "details": [
+    {
+     "kind": "bay_windows",
+     "at": [
+      0.5
+     ],
+     "width": 2.6,
+     "depth": 0.5,
+     "floors": [
+      2,
+      5
+     ],
+     "windows": 3
+    }
+   ],
+   "src": "c-lasalle",
+   "date": "2022-10-18",
+   "photo": "c-lasalle-back",
+   "notes": "Cream stucco hotel (1909, the Outlook) on the south side of the foot of Pike: a full-height bay with red panels, punched windows, a deep bracketed cornice, and the vertical LA SALLE HOTEL sign."
+  },
+  "w363197067": {
+   "name": "Economy Market Building",
+   "address": "1st Ave and Pike St, SW corner",
+   "storeys": 2,
+   "wall": {
+    "material": "stucco",
+    "colour": "#bcae8c",
+    "trim": "#3b3327"
+   },
+   "ground": {
+    "height": 4.6,
+    "head": 3.4,
+    "bays": 8,
+    "glass": 0.8,
+    "frame": "#2a2a27",
+    "bulkhead": {
+     "height": 0.4,
+     "colour": "#2a2a27"
+    },
+    "wrap": true
+   },
+   "upper": {
+    "windows": "triple",
+    "bay": 5.5,
+    "width": 0.7,
+    "height": 0.6,
+    "frame": "dark",
+    "floor": 4.2
+   },
+   "top": {
+    "kind": "cornice",
+    "height": 0.9,
+    "depth": 0.7,
+    "colour": "#3b3327"
+   },
+   "src": "m1118033835409396",
+   "date": "2022-03-16",
+   "photo": "m1118033835409396",
+   "notes": "Two storeys of khaki stucco on the SW corner of 1st and Pike: wide grouped windows upstairs, a deep dark-brown cornice, and a dark storefront band wrapping both streets; its Pike Pl end is a glazed conservatory (drawn as storefront)."
+  },
+  "w231361933": {
+   "name": "Broderick Building",
+   "address": "1500 1st Ave (NE corner of Pike)",
+   "storeys": 2,
+   "wall": {
+    "material": "terracotta",
+    "colour": "#d3c6a4",
+    "trim": "#5b7363"
+   },
+   "ground": {
+    "height": 4.8,
+    "head": 3.6,
+    "bays": 5,
+    "glass": 0.88,
+    "frame": "#33352f",
+    "bulkhead": {
+     "height": 0.3,
+     "colour": "#33352f"
+    },
+    "awnings": [],
+    "wrap": true
+   },
+   "upper": {
+    "windows": "triple",
+    "bay": 5.0,
+    "width": 0.7,
+    "height": 0.6,
+    "frame": "dark",
+    "floor": 4.0
+   },
+   "top": {
+    "kind": "cornice",
+    "height": 0.7,
+    "depth": 0.5,
+    "colour": "#bfb08c"
+   },
+   "src": "m1445720136068929",
+   "date": "2024-04-10",
+   "photo": "m1445720136068929",
+   "notes": "The corner Starbucks: charcoal storefront between green terracotta pilasters under a glass canopy (not drawn), cream terracotta storey above with grouped windows."
+  },
+  "w357834361": {
+   "name": "S.J. Holmes Building",
+   "address": "1st Ave between Pike and Pine, east side",
+   "storeys": 2,
+   "wall": {
+    "material": "stucco",
+    "colour": "#cdbf9e",
+    "trim": "#3a3a36"
+   },
+   "ground": {
+    "height": 4.4,
+    "head": 3.3,
+    "bays": 4,
+    "glass": 0.8,
+    "frame": "#2e2e2b",
+    "bulkhead": {
+     "height": 0.45,
+     "colour": "#2e2e2b"
+    }
+   },
+   "upper": {
+    "windows": "ribbon",
+    "bay": 3.5,
+    "width": 0.8,
+    "height": 0.55,
+    "frame": "dark",
+    "floor": 3.6
+   },
+   "top": {
+    "kind": "cornice",
+    "height": 0.5,
+    "depth": 0.35,
+    "colour": "#e0d6bf"
+   },
+   "src": "m1156751238911713",
+   "date": "2023-05-12",
+   "photo": "m1156751238911713",
+   "notes": "Low two-storey beige block behind the street trees: dark shopfronts with a recycling station at the curb, a band of upper windows under a light cornice."
+  },
+  "w231361935": {
+   "name": "Colonnade Hotel (Palihotel Seattle)",
+   "address": "107 Pine St / 1532 1st Ave (SE corner of 1st and Pine)",
+   "storeys": 5,
+   "wall": {
+    "material": "brick",
+    "colour": "#9c4a33",
+    "trim": "#d7cdb5"
+   },
+   "ground": {
+    "height": 4.4,
+    "head": 3.3,
+    "bays": 7,
+    "glass": 0.75,
+    "frame": "#232323",
+    "bulkhead": {
+     "height": 0.5,
+     "colour": "#232323"
+    },
+    "awnings": [
+     {
+      "bays": [
+       1,
+       2,
+       4,
+       5
+      ],
+      "type": "retractable",
+      "colour": "#e9e6df",
+      "stripe": "#4a4e52",
+      "src": "m1003741724286674",
+      "date": "2023-05-12"
+     }
+    ],
+    "wrap": true
+   },
+   "upper": {
+    "windows": "punched",
+    "bay": 3.0,
+    "width": 0.45,
+    "height": 0.55,
+    "frame": "light",
+    "floor": 3.2
+   },
+   "top": {
+    "kind": "cornice",
+    "height": 0.8,
+    "depth": 0.6,
+    "colour": "#5a4038"
+   },
+   "src": "m1003741724286674",
+   "date": "2023-05-12",
+   "photo": "c-colonnade",
+   "notes": "Red brick 1903 hotel with stone lintels and white sash, grey-and-white striped awnings over the 1st Ave shops, a corbelled cornice."
+  },
+  "w231362204": {
+   "name": "First & Pine Building",
+   "address": "1st Ave and Pine St, SW corner",
+   "storeys": 6,
+   "wall": {
+    "material": "brick",
+    "colour": "#b98370",
+    "trim": "#cfa892"
+   },
+   "ground": {
+    "height": 4.2,
+    "head": 3.1,
+    "bays": 6,
+    "glass": 0.75,
+    "frame": "#5a2a24",
+    "bulkhead": {
+     "height": 0.45,
+     "colour": "#5a2a24"
+    },
+    "wrap": true
+   },
+   "upper": {
+    "windows": "punched",
+    "bay": 3.4,
+    "width": 0.4,
+    "height": 0.55,
+    "frame": "dark",
+    "floor": 3.0
+   },
+   "top": {
+    "kind": "parapet",
+    "height": 0.9,
+    "colour": "#b98370"
+   },
+   "src": "m1003741724286674",
+   "date": "2023-05-12",
+   "photo": "m1003741724286674",
+   "notes": "Six storeys of salmon brick on the 1st and Pine corner: plain punched windows, a stepped parapet over the 1st Ave face, and dark red shopfronts."
+  },
+  "w1190291980": {
+   "name": "Triangle Building",
+   "address": "Pike Pl, Post Alley and Pine St",
+   "storeys": 2,
+   "wall": {
+    "material": "brick",
+    "colour": "#a2553c",
+    "trim": "#c46b3a"
+   },
+   "ground": {
+    "height": 4.0,
+    "head": 3.0,
+    "bays": 6,
+    "glass": 0.7,
+    "frame": "#3c2a22",
+    "bulkhead": {
+     "height": 0.5,
+     "colour": "#3c2a22"
+    },
+    "wrap": true
+   },
+   "upper": {
+    "windows": "curtain",
+    "bay": 3.0,
+    "width": 0.8,
+    "height": 0.65,
+    "frame": "dark",
+    "floor": 3.2
+   },
+   "top": {
+    "kind": "flat"
+   },
+   "src": "c-triangle",
+   "date": "2023-04-19",
+   "photo": "c-triangle",
+   "notes": "Low brick wedge at the north end of the Sanitary Market: shops under an upper dining terrace with a rust-red balcony rail and blue umbrellas (drawn as a glazed upper floor)."
+  },
+  "w231361932": {
+   "name": "Hahn Building (Green Tortoise)",
+   "address": "105 Pike St",
+   "storeys": 3,
+   "wall": {
+    "material": "brick",
+    "colour": "#a24a35",
+    "trim": "#d8cdb6"
+   },
+   "ground": {
+    "height": 4.4,
+    "head": 3.3,
+    "bays": 4,
+    "glass": 0.75,
+    "frame": "#1f1f1f",
+    "bulkhead": {
+     "height": 0.55,
+     "colour": "#1f5a45"
+    }
+   },
+   "upper": {
+    "windows": "paired",
+    "bay": 3.4,
+    "width": 0.5,
+    "height": 0.6,
+    "frame": "light",
+    "floor": 3.3
+   },
+   "top": {
+    "kind": "cornice",
+    "height": 0.6,
+    "depth": 0.5,
+    "colour": "#3b3a36"
+   },
+   "src": "m971049977713435",
+   "date": "2024-04-10",
+   "photo": "c-hahn",
+   "notes": "Red brick hostel block on the south side of Pike east of 1st: black shopfronts on green tile bulkheads under a lit marquee, the green GREEN TORTOISE HOSTEL blade sign, white sash windows upstairs."
+  }
+ }
+}
