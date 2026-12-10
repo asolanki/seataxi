@@ -1091,13 +1091,6 @@ export class ResultsScreen {
                   </div>
                   <p class="st-note" data-note="deductibles"></p>
                 </div>
-                <div class="st-line" data-row="cleaning" data-cost="1" hidden>
-                  <div class="st-row">
-                    <span class="st-key">Cleaning fees</span>
-                    <span class="st-lead"></span>
-                    <span class="st-val"><b class="st-num">−$0.00</b></span>
-                  </div>
-                </div>
                 <div class="st-line" data-row="damage" data-cost="1" hidden>
                   <div class="st-row">
                     <span class="st-key">Crash damage</span>
@@ -1369,11 +1362,10 @@ export class ResultsScreen {
     const charging = positive(stats.costs?.charging);
     const insurance = positive(stats.costs?.insurance);
     const deductibles = positive(stats.costs?.fines);
-    const cleaning = positive(stats.costs?.cleaning);
     const damage = positive(stats.costs?.damage);
 
     const gross = fares + tips + trainingData;
-    const costTotal = lease + charging + insurance + deductibles + cleaning + damage;
+    const costTotal = lease + charging + insurance + deductibles + damage;
     const takeHome = gross - costTotal;
     const hourly = hours > COST_EPS ? takeHome / hours : 0;
     this.takeValue = takeHome;
@@ -1439,7 +1431,6 @@ export class ResultsScreen {
       charging,
       insurance,
       deductibles,
-      cleaning,
       damage,
     };
     const notes: Record<string, string> = {

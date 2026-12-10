@@ -14,7 +14,7 @@ import { createSky, DAY_SUN, daylight, MOUNTAIN_OUT_BELOW, type Daylight } from 
 import { TireEffects } from './effects';
 import { StreetLookup } from './streets';
 import { CarAudio, type DriveSound } from './audio';
-import { FareGame, FOOTING_TEXT, type RideReceipt } from './fares';
+import { FareGame, FOOTING_TEXT, TIP_SHARE, type RideReceipt } from './fares';
 import { Navigation, TIER_COLORS } from './navigation';
 import { CAMP_PASSED, CAREER_TIERS, DISPATCH, DRIVER_COSTS, DRIVER_CUT, FULL_AUTONOMY_RADIO, LIVERIES, loadAutonomy, MOUNTAIN_OUT, PARTNER_RADIO, RETRAIN_RATING, SEATTLE_MINIMUM_WAGE, SLOTS, SWEEP_NOTICES, type Slot, type SlotId } from './lore';
 import { BOUNTIES, StuntTracker, STREAK_WINDOW } from './stunts';
@@ -228,7 +228,7 @@ const applyLivery = () => {
 };
 applyLivery();
 game.onEvent = (kind) => {
-  audio.chime(kind);
+  audio.chime(kind === 'late' ? 'disengage' : kind);
   if (kind === 'dropoff') {
     // A shortcut still under way ends at the door, before the receipt lines.
     delivering = true;
@@ -237,7 +237,7 @@ game.onEvent = (kind) => {
     if (game.lastRide) {
       logRide(game.lastRide);
       const r = game.lastRide;
-      track('ride', { from: r.from, to: r.place, km: r.km, seconds: r.seconds, fare: r.fare, tip: r.tips, stars: r.stars });
+      track('ride', { from: r.from, to: r.place, km: r.km, seconds: r.seconds, fare: r.fare, tip: r.tips, stars: r.stars, grade: r.grade });
     }
   }
   if (kind !== 'gameover') return;
@@ -333,13 +333,9 @@ stunts.onBank = (s) => {
   if (!paid) {
     moneyFeed.ledger.add({ key: s.kind, amount: 0, tone: 'note', reason: `${s.label} · unpaid`, detail: 'off shift: SeaTaxi watches for free', streak: s.multiplier });
   } else {
-    // Why the amount isn't just rate × streak: the insider boost and SeaTaxi's autonomy memos.
-    const boost = aboard ? game.scenario.temperament.bountyBoost : 1;
-    const notes = [
-      boost > 1 ? `insider ×${boost}` : '',
-      game.bountyRate < 1 ? `autonomy rate −${Math.round((1 - game.bountyRate) * 100)}%` : '',
-    ].filter(Boolean);
-    const tip = aboard && !delivering ? paid * game.scenario.temperament.tipShare : 0;
+    // Why the amount isn't just rate × streak: SeaTaxi's autonomy memos.
+    const notes = game.bountyRate < 1 ? [`autonomy rate −${Math.round((1 - game.bountyRate) * 100)}%`] : [];
+    const tip = aboard && !delivering ? paid * TIP_SHARE : 0;
     moneyFeed.ledger.add({ key: s.kind, amount: paid, reason: s.label, detail: s.detail, notes, streak: s.multiplier, tip });
   }
   audio.bounty(s.multiplier);
@@ -375,6 +371,8 @@ stunts.onIncident = (label, where, dataValue, lostStreak, voided) => {
   const retraining = game.retrainings;
   const strikes = game.strikeFines.length;
   const fine = game.incident(label, where, dataValue);
+  // Part of the incident already reported: one crowd, one strike.
+  if (fine === null) return;
   const strike = game.strikeFines.length;
   const notes = [streakLost(lostStreak), voided ? `${BOUNTIES[voided].label.toLowerCase()} lost` : ''].filter(Boolean);
   const detail = `${label} ${FOOTING_TEXT[where]}`;
@@ -403,7 +401,7 @@ stunts.onShortcutVoid = (cause, value, run) => {
   });
   if (cause === 'reset') audio.chime('disengage');
 };
-/** A drop-off, line by line: your cut of the fare plus tips, what SeaTaxi kept, the time bonus, any cleaning fee. */
+/** A drop-off, line by line: your cut of the fare plus tips, what SeaTaxi kept, the time bonus. */
 function logRide(r: RideReceipt) {
   const fareCut = r.fare * DRIVER_CUT;
   moneyFeed.ledger.add({
@@ -412,10 +410,9 @@ function logRide(r: RideReceipt) {
   });
   moneyFeed.ledger.add({
     key: 'kept', amount: -r.kept, tone: 'kept', reason: "SeaTaxi's cut",
-    detail: `${Math.round((1 - DRIVER_CUT) * 100)}% of the $${r.fare.toFixed(2)} fare${r.comfortFee ? ` + Comfort Routing™ $${r.comfortFee.toFixed(2)}` : ''} · never reached you`,
+    detail: `${Math.round((1 - DRIVER_CUT) * 100)}% of the $${r.fare.toFixed(2)} fare · never reached you`,
   });
-  moneyFeed.ledger.add({ key: 'time', amount: r.timeBonus, unit: 's', reason: 'Time bonus', detail: `${'★'.repeat(r.stars)} drop-off` });
-  if (r.cleaning) moneyFeed.ledger.add({ key: 'cleaning', amount: -r.cleaning, reason: 'Cleaning fee', detail: 'rider left rattled · billed at shift end' });
+  moneyFeed.ledger.add({ key: 'time', amount: r.timeBonus, unit: 's', reason: 'Time bonus', detail: `${r.grade} drop-off` });
   if (r.deluxe) moneyFeed.ledger.add({ key: 'deluxe', amount: 0, tone: 'note', reason: `Paid in Deluxe · $${r.deluxe.toFixed(2)} of the tips`, detail: 'dropped in the lot · non-cash compensation, still taxable' });
 }
 const startButton = document.getElementById('start-shift') as HTMLButtonElement;
@@ -462,8 +459,8 @@ const startShift = (daily: DailyShift | null = null, slot?: Slot) => {
   if (daily) {
     const { x, y, z, yaw } = daily.start;
     placeCar(x, y, z, yaw);
-    game.start(x, z, { slot: daily.slot, dispatch: daily.dispatch(), chatter: daily.chatter(), boost: daily.boost, bountyRate: 1, patience: kit.patience });
-  } else game.start(car.mesh.position.x, car.mesh.position.z, { slot, patience: kit.patience });
+    game.start(x, z, { slot: daily.slot, dispatch: daily.dispatch(), chatter: daily.chatter(), boost: daily.boost, bountyRate: 1, patience: kit.patience, heading: [Math.sin(yaw), Math.cos(yaw)] });
+  } else game.start(car.mesh.position.x, car.mesh.position.z, { slot, patience: kit.patience, heading: [heading.x, heading.z] });
   shiftRandom = daily ? stream(daily.seed, 'radio') : Math.random;
   shiftPlace = daily ? daily.start.name : streets.neighborhood(car.mesh.position.x, car.mesh.position.z);
   track('shift_start', {
@@ -609,8 +606,6 @@ const HUD_STEP = 0.1;
 const BUBBLE_SECONDS = 4.5;
 /** Seconds a printed receipt hangs out of the meter before it's torn off. */
 const RECEIPT_SECONDS = 6;
-/** Under this many seconds of patience a waiting rider's row blinks. */
-const OFFER_LATE = 15;
 /** A windshield notification stays this long, plus reading time for its length. */
 const TOAST_SECONDS = 3;
 const TOAST_CHARS_PER_SECOND = 16;
@@ -661,9 +656,6 @@ const riderCard = document.getElementById('rider-card')!;
 const riderPortrait = document.getElementById('rider-portrait') as HTMLCanvasElement;
 const riderName = document.getElementById('rider-name')!;
 const riderRole = document.getElementById('rider-role')!;
-const riderBio = document.getElementById('rider-bio')!;
-const heart = document.getElementById('heart')!;
-const heartBpm = document.getElementById('heart-bpm')!;
 const bubble = document.getElementById('bubble')!;
 const bubbleWho = document.getElementById('bubble-who')!;
 const bubbleText = document.getElementById('bubble-text')!;
@@ -680,8 +672,9 @@ let shownSpeech = 0;
 let bubbleLeft = 0;
 let shownRide = 0;
 let receiptLeft = 0;
-/** Meters left on the current ride (refreshed with the fare HUD), for the meter's progress bar. */
-let rideRemaining = 0;
+/** Seconds the rider card stays up after a pickup. */
+const RIDER_CARD_SECONDS = 4;
+let riderCardLeft = 0;
 
 /** Phone, top-light, speech bubble, meter readouts and the receipt printer. */
 function updateFareHud(dt: number) {
@@ -705,9 +698,10 @@ function updateFareHud(dt: number) {
   fareTitle.textContent = occupied ? `Drop off ${game.rider}` : active ? (game.target ? `Pick up ${game.rider}` : 'Finding riders…') : game.phase === 'ended' ? 'Shift complete' : 'Offline';
   appNav.style.setProperty('--nav', occupied ? 'var(--arcade)' : game.focused ? TIER_COLORS[game.focused.tier] : '#8a8a90');
   const stopHint = game.inZone ? (game.stopProgress > 0 ? 'Stopping…' : 'In the ring: slow down.') : occupied ? 'Stop in the gold ring.' : 'Stop in any ring.';
+  const riderTime = occupied ? ` · ${Math.ceil(game.rideLeft)} s left` : '';
   objective.textContent = game.target
-    ? `${game.target.name} · ${(router.distance(game.route) / 1000).toFixed(1)} km. ${stopHint}`
-    : game.phase === 'ended' ? 'Dispatch has logged off.' : 'Free drive. Go online to take rides.';
+    ? `${game.target.name} · ${(router.distance(game.route) / 1000).toFixed(1)} km${riderTime}. ${stopHint}`
+    : game.phase === 'ended' ? 'Dispatch has logged off.' : active ? 'No riders here yet. Keep driving.' : 'Free drive. Go online to take rides.';
   menuMove.disabled = active || challenges.racing;
   menuMove.querySelector('small')!.textContent = active ? 'clock out first' : '';
   // Licence strikes this shift, and the retraining module's countdown while dispatch is paused.
@@ -729,8 +723,6 @@ function updateFareHud(dt: number) {
     retrainingEl.style.setProperty('--left', `${(game.retraining / DRIVER_COSTS.RETRAINING_SECONDS) * 100}%`);
   }
   startButton.hidden = active || challenges.racing;
-  // Keyboard hints (the Enter on the start button, Tab in the dispatch notice) are for keyboards.
-  const touch = document.body.classList.contains('touch');
   const label = game.phase === 'ended' ? 'Go online again' : 'Go online';
   if (startButton.dataset.label !== label) {
     startButton.dataset.label = label;
@@ -748,7 +740,7 @@ function updateFareHud(dt: number) {
     const now = performance.now() / 1000;
     if (!alert || now - alertShownAt >= ALERT_GAP) {
       if (alert) alertShownAt = now;
-      toastText.textContent = touch ? game.message.replace('Tab picks which one', 'Tap a rider to pick which one') : game.message;
+      toastText.textContent = game.message;
       toast.classList.toggle('alert', alert);
       toast.hidden = false;
       restart(toast);
@@ -766,20 +758,16 @@ function updateFareHud(dt: number) {
     }
   }
   tickerBox.classList.toggle('driving', car.speed > TOAST_MOVING);
-  riderCard.hidden = !occupied;
-  if (occupied && game.riderSeed !== shownRiderSeed) {
+  // Who got in: a name and a few words, for a few seconds after the pickup.
+  if (occupied && game.riderSeed !== shownRiderSeed && game.riderKind) {
     shownRiderSeed = game.riderSeed;
-    drawPortrait(riderPortrait, game.riderSeed, game.scenario.profile.look);
-    riderName.textContent = `${game.rider}, ${game.riderAge}`;
-    riderRole.textContent = game.scenario.label;
-    riderBio.textContent = game.riderBio;
+    drawPortrait(riderPortrait, game.riderSeed, game.riderKind.look);
+    riderName.textContent = game.rider;
+    riderRole.textContent = game.riderKind.who;
+    riderCard.hidden = false;
     restart(riderCard);
-  }
-  // Comfort is read off the rider's heart rate: the rougher the ride, the faster it beats.
-  const bpm = Math.round(66 + (100 - game.comfort) * 0.94);
-  heartBpm.textContent = `♥ ${bpm} BPM`;
-  heart.style.setProperty('--beat', `${(60 / bpm).toFixed(2)}s`);
-  heart.classList.toggle('stressed', game.comfort < 40);
+    riderCardLeft = RIDER_CARD_SECONDS;
+  } else if (!occupied || (riderCardLeft > 0 && (riderCardLeft -= HUD_STEP) <= 0)) riderCard.hidden = true;
 
   // Rider speech: a comic bubble that punches in, then goes after a few seconds.
   if (game.speech.seq !== shownSpeech) {
@@ -805,7 +793,6 @@ function updateFareHud(dt: number) {
     restart(receiptEl, 'torn');
   }
 
-  rideRemaining = occupied ? router.distance(game.route) : 0;
   dataCount.textContent = String(game.clips);
   dataValue.textContent = game.trainingData.toFixed(2);
   dataBest.textContent = game.bestStreak > 1 ? `BEST ×${game.bestStreak}` : '';
@@ -838,14 +825,12 @@ function updateFareHud(dt: number) {
 const leader = (label: string, value: string, cls = '') => `<div class="ln ${cls}"><span>${label}</span><i></i><span>${value}</span></div>`;
 function receiptHtml(r: RideReceipt) {
   return `<div class="hd">SeaTaxi ★ Ride ${String(r.n).padStart(3, '0')}</div><div>${r.rider} → ${r.place}</div>` +
-    leader('Fare', r.fare.toFixed(2)) + leader('Tips', r.tips.toFixed(2)) +
-    (r.deluxe ? leader('incl. 1 Deluxe', r.deluxe.toFixed(2)) : '') +
-    (r.comfortFee ? leader('Comfort Routing™', r.comfortFee.toFixed(2)) + '<div>(route unchanged)</div>' : '') +
+    leader('Fare', r.fare.toFixed(2)) + leader('Tips', r.tips.toFixed(2)) + (r.deluxe ? leader('incl. 1 Deluxe', r.deluxe.toFixed(2)) : '') +
     leader('Rider paid', r.paid.toFixed(2)) + leader('SeaTaxi kept', r.kept.toFixed(2)) + leader('You', r.yours.toFixed(2), 'you') +
-    `<div class="ft">${'★'.repeat(r.stars)}${'☆'.repeat(5 - r.stars)} · +${r.timeBonus}s<br>Thank you for your data</div>`;
+    `<div class="ft">${r.grade.toUpperCase()} · ${'★'.repeat(r.stars)}${'☆'.repeat(5 - r.stars)} · +${r.timeBonus}s<br>Thank you for your data</div>`;
 }
 
-/** Riders waiting: a ping each (ride-length color, portrait, fare, patience); the focused one shows their bio. */
+/** Riders waiting: a row each (ride-length colour, portrait, who, how far, fare). */
 const offersEl = document.getElementById('offers')!;
 /** 'NEXT RIDER [Tab]' (or 'tap a rider' on touch) above the list while there is a choice to make. */
 const offersHint = document.getElementById('offers-hint')!;
@@ -869,15 +854,12 @@ function updateOffers() {
       if (!seenOffers.has(o.id)) { seenOffers.add(o.id); li.classList.add('fresh'); }
       const face = document.createElement('canvas');
       face.width = face.height = 96;
-      drawPortrait(face, o.seed, o.scenario.profile.look);
+      drawPortrait(face, o.seed, o.rider.look);
       const text = document.createElement('div');
-      text.innerHTML = `<div><b>${o.rider}, ${o.age}</b> <span>${o.scenario.label}</span></div><div><span>${(o.rideDistance / 1000).toFixed(1)} km · ${o.place.name}</span></div>`;
+      text.innerHTML = `<div><b>${o.name}</b> <span>${o.rider.who}</span></div><div><span></span></div>`;
       const fare = document.createElement('em');
       fare.textContent = `$${o.fare.toFixed(0)}`;
-      const bio = document.createElement('p');
-      bio.className = 'bio';
-      bio.textContent = o.bio;
-      li.append(face, text, fare, bio, document.createElement('i'));
+      li.append(face, text, fare);
       return li;
     }));
     offerDots.length = 0;
@@ -889,12 +871,13 @@ function updateOffers() {
   }
   offersEl.hidden = game.phase !== 'pickup' || !game.offers.length;
   offersHint.hidden = offersEl.hidden || game.offers.length < 2;
+  const c = car.mesh.position;
   game.offers.forEach((o, i) => {
     const li = offersEl.children[i] as HTMLElement | undefined;
-    if (!li) return;
+    const p = router.node(o.place.node);
+    if (!li || !p) return;
     li.classList.toggle('focus', o === game.focused);
-    li.classList.toggle('late', o.patience < OFFER_LATE);
-    (li.lastElementChild as HTMLElement).style.transform = `scaleX(${(o.patience / o.maxPatience).toFixed(3)})`;
+    li.querySelector('div > div:last-child > span')!.textContent = `${Math.round(Math.hypot(p[0] - c.x, p[2] - c.z) / 10) * 10} m away`;
   });
 }
 
@@ -1039,7 +1022,7 @@ function updateWallet(dt: number) {
     earnings: game.earnings,
     kept: game.kept,
     fare: occupied ? game.meter : null,
-    progress: occupied && game.rideLength > 0 ? 1 - rideRemaining / game.rideLength : 0,
+    progress: occupied ? game.rideLeft / game.rideAllowance : 0,
   }, fromReceipt ? receiptEl : moneyFeed.latestGain);
 }
 
@@ -1453,16 +1436,13 @@ renderer.setAnimationLoop((now) => {
     }
     drive.boost = override.gate(drive.boost && game.phase !== 'ended', STEP);
     if (drive.reset) {
-      // Reset costs shift time (and, aboard, rider comfort) and voids any shortcut under way.
+      // Reset costs shift time and voids any shortcut under way.
       // At a standstill a reset means the taxi was stuck; at speed it's a bail-out.
       track(car.speed * MS_TO_MPH < 2 ? 'stuck' : 'reset', whereTaxi());
-      const time = game.timeLeft, comfort = game.comfort;
+      const time = game.timeLeft;
       game.resetPenalty();
       const lost = time - game.timeLeft;
-      if (lost > 0) {
-        const shaken = comfort - game.comfort;
-        moneyFeed.ledger.add({ key: 'reset', amount: -lost, unit: 's', reason: 'Reset', detail: shaken > 0 ? `rider comfort −${Math.round(shaken)}` : undefined });
-      }
+      if (lost > 0) moneyFeed.ledger.add({ key: 'reset', amount: -lost, unit: 's', reason: 'Reset' });
       stunts.noteReset();
     }
     car.step(STEP, drive);
@@ -1483,7 +1463,7 @@ renderer.setAnimationLoop((now) => {
   const t = car.telemetry;
   const jolts = car.takeJolts();
   const p = car.mesh.position;
-  game.update(flying ? 0 : simDt, p.x, p.y, p.z, t, jolts, streets.roadAt(p.x, p.z, heading.x, heading.z, 0) < 0);
+  game.update(flying ? 0 : simDt, p.x, p.y, p.z, t);
   sound.speed = t.speed; sound.slipSpeed = t.slipSpeed; sound.torque = t.torque;
   sound.drifting = t.drifting; sound.grounded = t.grounded > 0;
   sound.rain = weather.rain; sound.wet = weather.wet;

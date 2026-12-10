@@ -1,4 +1,5 @@
 import { CLEAN_BONUS, liveryUnlocked, tierAt, UNLOCK_LIST, type DriverFile } from './career';
+import { TIP_SHARE } from './fares';
 import { CAREER_TIERS, DRIVER_COSTS, LIVERIES, type LiveryId } from './lore';
 import { COARSE_POINTER } from './perf';
 import { BOUNTIES, MAX_MULTIPLIER, STREAK_WINDOW, type BountyRule } from './stunts';
@@ -212,7 +213,7 @@ export class Menu {
       : '')).join('');
     this.root.querySelector('#rules')!.innerHTML =
       `<p>SeaTaxi buys every risky clip as training data, at the rate below × your speed² (quoted at 45 mph; nothing under 18 mph). ` +
-      `Sell the next within ${STREAK_WINDOW} s for ×2 … ×${MAX_MULTIPLIER}. The money feed lists every dollar as it lands: ` +
+      `Sell the next within ${STREAK_WINDOW} s for ×2 … ×${MAX_MULTIPLIER}; touching another car ends the streak. A rider aboard tips ${TIP_SHARE * 100}% of every clip on top, paid only if you get them there in time. The money feed lists every dollar as it lands: ` +
       `green in, red out, amber is SeaTaxi's cut, struck through is a clip that was voided.</p><table class="menu-table">${pays}</table>`;
     const c = DRIVER_COSTS;
     const costs = [
@@ -221,7 +222,6 @@ export class Menu {
         `Ends your streak, costs the ride a star; a sidewalk strike also voids the sidewalk clip and any shortcut under way. The first strike each shift is a warning; ` +
         `from strike ${c.RETRAINING_STRIKE} (the third fine) on, dispatch pauses ${c.RETRAINING_SECONDS} s for a mandatory retraining module. Strikes reset every shift.`,
         c.STRIKE_FINES.map((f) => (f ? `$${f}` : 'warning')).join(' → ')),
-      row('Cleaning fee', `A rider who ends below ${c.CLEANING_COMFORT}% comfort.`, `$${c.CLEANING_FEE}`),
       row('Vehicle lease', 'Billed per hour on the shift clock.', `$${c.LEASE_PER_HOUR}/h`),
       row('Insurance', 'Commercial rideshare policy.', `$${c.INSURANCE_PER_HOUR.toFixed(2)}/h`),
       row('Charging', 'Per km driven, plus every second of boost.', `$${c.CHARGING_PER_KM.toFixed(2)}/km`),
