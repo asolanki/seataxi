@@ -6,6 +6,18 @@ import { spawn } from 'node:child_process';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { STARTS } from '../src/starts.ts';
+
+/**
+ * `url` straight past the neighbourhood picker: a link to a start (src/picker.ts reads ?start=), the
+ * first unless `url` names one. The picker holds the far field back until a pick, so a page loaded
+ * without one never finishes loading.
+ */
+export function pastPicker(url: string): string {
+  const u = new URL(url);
+  if (!u.searchParams.has('start')) u.searchParams.set('start', STARTS[0].id);
+  return u.href;
+}
 
 /** A DevTools protocol connection over the browser's WebSocket (flattened sessions). */
 export class Cdp {

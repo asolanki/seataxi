@@ -21,7 +21,7 @@
  */
 import { readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import { browserUrl, Cdp, sleep, type Tab } from '../cdp.ts';
+import { browserUrl, Cdp, pastPicker, sleep, type Tab } from '../cdp.ts';
 import type { DriveResult, Planned, ShiftResult } from './page';
 import { ROUTES } from './routes.ts';
 
@@ -168,7 +168,7 @@ async function main() {
     await tab.send('Page.addScriptToEvaluateOnNewDocument', { source: `import("/scripts/drive/page.ts").then((m) => m.install(${steps}))` });
     await tab.send('Emulation.setDeviceMetricsOverride', { width: t.width, height: t.height, deviceScaleFactor: t.deviceScaleFactor, mobile: t.mobile });
     await tab.send('Emulation.setTouchEmulationEnabled', { enabled: t.touch, maxTouchPoints: t.touch ? 5 : 1 });
-    await tab.send('Page.navigate', { url: values.url });
+    await tab.send('Page.navigate', { url: pastPicker(values.url) });
     await tab.until('!!window.__drive && !!window.__game && performance.getEntriesByName("seataxi-deferred-done").length > 0', 300_000, 'the map');
     const shifts: Record<string, ShiftResult> = {};
     for (const place of values.shift?.split(';') ?? []) {

@@ -25,7 +25,6 @@
  *   resets. It records when each pickup and drop-off happened, and the money and strikes.
  */
 import RAPIER from '@dimforge/rapier3d-compat';
-import { STARTS } from '../../src/starts';
 
 /** A waypoint: plan position, and the road height to match (null: any deck). */
 export type Waypoint = [number, number | null, number];
@@ -151,8 +150,7 @@ export function install(steps = 1) {
   frameDt = steps * STEP;
   const raf = window.requestAnimationFrame.bind(window);
   window.requestAnimationFrame = (cb) => raf(() => cb(((tick += steps) * 1000) / 60));
-  // Free drive from the first start, past the picker (src/picker.ts reads ?start=); no sound.
-  history.replaceState(null, '', `${location.pathname}?start=${STARTS[0].id}`);
+  // No sound.
   localStorage.setItem('seataxi.settings', JSON.stringify({ quality: 'auto', volume: 0 }));
   Object.defineProperty(window, '__game', {
     configurable: true,

@@ -160,6 +160,10 @@ for (const s of STARTS) {
   const nearest = game.offers[road.indexOf(Math.min(...road))];
   check(game.offers.length === 5 && Math.min(...road) < 200 && (nearest.tier === 'red' || nearest.tier === 'orange') && game.focused === nearest,
     `start ${s.name}: ${game.offers.length} riders; nearest ${Math.round(Math.min(...road))} m by road, ${nearest.tier}, ${game.focused === nearest ? 'leads' : 'NOT the route'}; ${game.offers.map((o) => o.tier).join(' ')}`);
+  // The route to them sets off the way the taxi faces: no U-turn off the start.
+  const [r0, r1] = game.route.slice(0, 2).map((n) => node(n));
+  const off = ((r1[0] - r0[0]) * Math.sin(yaw) + (r1[2] - r0[2]) * Math.cos(yaw)) / (Math.hypot(r1[0] - r0[0], r1[2] - r0[2]) || 1);
+  check(off > -0.5, `start ${s.name}: the route to ${game.focused?.place.name} sets off ahead of the taxi (${off.toFixed(2)})`);
   // Rolled in along the route to them and stopped, the ride's route goes on: no U-turn on the spot.
   const [a, b] = game.route.slice(-2).map((n) => node(n));
   game.update(0.1, a[0], a[1], a[2], idle);

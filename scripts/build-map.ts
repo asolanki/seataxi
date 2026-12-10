@@ -1601,7 +1601,7 @@ async function main() {
     const a = joined.audit;
     console.log(
       `areas: route graph ${a.kept}/${a.nodes} nodes reachable, ${a.edges} edges (${a.crossing} cross a piece line, ${a.snapped} landed by position, ${a.offMap} off the map's open edges, ` +
-        `${a.unresolved.length} unresolved${a.unresolved.length ? ` at ${a.unresolved.slice(0, 8).join(' ')}` : ''}); ${places.length} places (${a.movedPlaces} moved onto the joined graph, ${a.lostPlaces} lost)`,
+        `${a.unresolved.length} unresolved${a.unresolved.length ? ` at ${a.unresolved.slice(0, 8).join(' ')}` : ''}, ${a.turned} dead-end turnarounds); ${places.length} places (${a.movedPlaces} moved onto the joined graph, ${a.lostPlaces} lost)`,
     );
   }
   // What draws people onto the streets: the core's OSM (a joined map's squares have none yet).

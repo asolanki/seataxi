@@ -2,6 +2,7 @@ import type { GraphBuild } from './tables.ts';
 import { project, type OsmData } from './mapdata.ts';
 import { alongStart, signText, type Road } from './streets.ts';
 import { OWNER, owns } from './lattice.ts';
+import { MAP_AREAS } from '../area.ts';
 
 /** OSM name → the name riders use. Everything here is a pickup or drop-off point. */
 const DESTINATIONS = new Map([
@@ -328,6 +329,22 @@ const PLAN_GRID = 10;
 const STACK_GAP = 2.5;
 /** A region end marked joinCore was snapped onto a core endpoint; connect them within this. */
 const CORE_SNAP = 8;
+/**
+ * A pedestrian way OSM still gives lanes or a speed limit is a street closed to cars (Pike St's
+ * block down to 1st Ave at the Market, Volunteer Park Road): the build draws it as a roadway and the
+ * taxi drives it, so the graph takes it at this walking pace (m/s), so a route uses it to get off it
+ * or where it saves more than half the way. A plaza or a promenade has neither tag.
+ */
+const CLOSED_SPEED = 4;
+/**
+ * A one-way road's dead end (a barricade where the map ends, a tunnel portal the taxi cannot enter)
+ * is where it turns round: onto the nearest one-way road starting within TURN_REACH m in plan and
+ * TURN_DY m in height, the other carriageway. Without it the carriageway leaving the map is a trap
+ * and the one coming in has no way in: I-5 and SR 99 northbound from the south edge, I-405 south
+ * from Kirkland, I-90 west from Mercer Island.
+ */
+const TURN_REACH = 100;
+const TURN_DY = 8;
 const key = (x: number, z: number) => `${x.toFixed(4)},${z.toFixed(4)}`;
 
 /** Signs the OSM extract does not carry (see VENUES); lon/lat, not projected metres. */
@@ -496,6 +513,57 @@ function routeStations(pts: [number, number][]): number[] {
   return out;
 }
 
+/**
+ * Turn round at the one-way dead ends (TURN_REACH): a hop from each road end nothing leaves to the
+ * nearest road start nothing enters, and to each such start from the nearest such end. Adds them to
+ * `edges` and returns how many.
+ */
+export function turnarounds(nodes: readonly (readonly [number, number, number])[], edges: [number, number][]): number {
+  const into = new Uint32Array(nodes.length), out = new Uint32Array(nodes.length);
+  for (const [a, b] of edges) { out[a]++; into[b]++; }
+  const ends: number[] = [], starts: number[] = [];
+  for (let i = 0; i < nodes.length; i++) {
+    if (into[i] && !out[i]) ends.push(i);
+    else if (out[i] && !into[i]) starts.push(i);
+  }
+  const nearest = (from: number, pool: number[]) => {
+    const p = nodes[from];
+    let best = -1, d = TURN_REACH;
+    for (const i of pool) {
+      const q = nodes[i];
+      const e = Math.hypot(q[0] - p[0], q[2] - p[2]);
+      if (e < d && Math.abs(q[1] - p[1]) <= TURN_DY) { d = e; best = i; }
+    }
+    return best;
+  };
+  const hops = new Set<string>();
+  for (const end of ends) { const start = nearest(end, starts); if (start >= 0) hops.add(`${end},${start}`); }
+  for (const start of starts) { const end = nearest(start, ends); if (end >= 0) hops.add(`${end},${start}`); }
+  for (const hop of hops) edges.push(hop.split(',').map(Number) as [number, number]);
+  return hops.size;
+}
+
+/**
+ * What of a route graph to keep, from `root` (the node nearest the spawn): every node a route
+ * reaches from it or that reaches it, in that order (a carriageway coming in over a barricade, which
+ * nothing enters, still routes the taxi on); `both` marks the nodes routes go both ways through,
+ * where a place can stand (a fare that ends there goes on to the next).
+ */
+export function routeReach(count: number, edges: readonly (readonly [number, number])[], root: number): { kept: number[]; both: Uint8Array } {
+  const ahead: number[][] = Array.from({ length: count }, () => []);
+  const behind: number[][] = Array.from({ length: count }, () => []);
+  for (const [a, b] of edges) { ahead[a].push(b); behind[b].push(a); }
+  const walk = (hops: number[][]) => {
+    const seen = new Uint8Array(count);
+    const order = [root];
+    seen[root] = 1;
+    for (let i = 0; i < order.length; i++) for (const next of hops[order[i]]) if (!seen[next]) { seen[next] = 1; order.push(next); }
+    return { seen, order };
+  };
+  const from = walk(ahead), to = walk(behind);
+  return { kept: [...from.order, ...to.order.filter((n) => !from.seen[n])], both: from.seen.map((v, i) => v & to.seen[i]) };
+}
+
 /** Bucket (m) for the ramp-lane probe, and how close in height (m) a ramp's roadway is at a street's level. */
 const LANE_BUCKET = 32;
 const LANE_LEVEL = 2;
@@ -504,6 +572,13 @@ export function buildRoutes(roads: Road[], osm: OsmData, spawn: { x: number; z: 
   const graph: Pick<GraphBuild, 'nodes' | 'edges'> = { nodes: [], edges: [] };
   const speed: number[] = [];
   const shared = new Map<number, number>();
+  /**
+   * Where the build cut a way into runs (spanCovers' and liftOverLower's decks between its ground
+   * stretches), the ends that meet are one node, keyed by the way and the point as its OSM nodes
+   * are by id. Apart, each run between two cuts was an island the graph dropped: I-5's express
+   * lanes north of Denny Way, lifted over the Mercer St ramps, had no node for 320 m.
+   */
+  const cuts = new Map<string, number>();
   const pickupNodes = new Set<number>();
   const rampNodes = new Set<number>();
   /** Freeway and ramp centreline segments with their half widths and heights. */
@@ -517,7 +592,9 @@ export function buildRoutes(roads: Road[], osm: OsmData, spawn: { x: number; z: 
     return id;
   };
   for (const road of roads) {
-    if (road.rank < 1 || road.way.tags.highway === 'pedestrian') continue;
+    const { tags } = road.way;
+    const closed = tags.highway === 'pedestrian' && !!(tags.lanes || tags.maxspeed);
+    if (road.rank < 1 || (tags.highway === 'pedestrian' && !closed)) continue;
     const cls = road.way.tags.highway ?? '';
     const freeway = /^(motorway|trunk)$/.test(cls);
     const ramp = /^(motorway_link|trunk_link)$/.test(cls);
@@ -525,7 +602,7 @@ export function buildRoutes(roads: Road[], osm: OsmData, spawn: { x: number; z: 
     // A freeway or ramp tagged one-way is driven one way; the express lanes are reversible, and
     // surface one-ways stay open both ways because the arcade rules allow it.
     const directed = (freeway || ramp) && road.oneway && !express;
-    const typical = freeway ? (express ? EXPRESS_SPEED : FREEWAY_SPEED) : ramp ? RAMP_SPEED : road.rank >= 5 ? ARTERIAL_SPEED : STREET_SPEED;
+    const typical = closed ? CLOSED_SPEED : freeway ? (express ? EXPRESS_SPEED : FREEWAY_SPEED) : ramp ? RAMP_SPEED : road.rank >= 5 ? ARTERIAL_SPEED : STREET_SPEED;
     const originals = new Map<string, number>();
     for (const id of road.way.nodes) {
       const p = osm.nodes.get(id);
@@ -539,19 +616,22 @@ export function buildRoutes(roads: Road[], osm: OsmData, spawn: { x: number; z: 
       const [x, z] = road.pts[i];
       const osmId = originals.get(key(x, z));
       if (osmId === undefined && (i + base) % 4 !== 0 && i !== 0 && i !== road.pts.length - 1) continue;
-      let id = osmId === undefined ? undefined : shared.get(osmId);
+      const cut = osmId === undefined && (i === 0 || i === road.pts.length - 1) ? `${road.way.id} ${key(x, z)}` : '';
+      let id = osmId !== undefined ? shared.get(osmId) : cut ? cuts.get(cut) : undefined;
       if (id === undefined) {
         id = addNode(x, road.heights[i], z, typical);
         if (osmId !== undefined) shared.set(osmId, id);
+        else if (cut) cuts.set(cut, id);
       } else {
         speed[id] = Math.max(speed[id], typical);
       }
-      // Riders never wait on a freeway or a bridge, and never on a ramp (nor where one meets the street).
+      // Riders never wait on a freeway or a bridge, and never on a ramp (nor where one meets the
+      // street); a place's stop is on a street cars use.
       if (freeway || ramp) {
         rampNodes.add(id);
         if (i > 0) laneSegs.push({ ax: road.pts[i - 1][0], az: road.pts[i - 1][1], ay: road.heights[i - 1], bx: x, bz: z, by: road.heights[i], half: road.width / 2 });
       }
-      else if (!road.bridge && road.name) {
+      else if (!road.bridge && !closed && road.name) {
         pickupNodes.add(id);
         const streets = nodeStreets.get(id);
         if (!streets) nodeStreets.set(id, [road.name]);
@@ -650,28 +730,29 @@ export function buildRoutes(roads: Road[], osm: OsmData, spawn: { x: number; z: 
     graph.edges.push([end.node, best], [best, end.node]);
     joined++;
   }
+  // A piece of a joined map (a lattice square, or the core beside them) keeps every node: a street
+  // that looks like an island from here (Ballard seen from a spawn on the Magnolia shore, I-5
+  // southbound coming in over the core's north edge) joins through its neighbour, and
+  // scripts/lib/join.ts turns at the dead ends and drops the real islands once the pieces are joined.
+  const piece = !!OWNER || MAP_AREAS.length > 1;
+  const turned = piece ? 0 : turnarounds(graph.nodes, graph.edges);
   let root = -1;
   for (let i = 0, nearest = Infinity; i < graph.nodes.length; i++) {
     const d = (graph.nodes[i][0] - spawn.x) ** 2 + (graph.nodes[i][2] - spawn.z) ** 2;
     if (d < nearest) { nearest = d; root = i; }
   }
-  const adjacency = graph.nodes.map(() => [] as number[]);
-  for (const [a, b] of graph.edges) adjacency[a].push(b);
-  // A lattice square's build keeps every node: a street that looks like an island from this cell (Ballard
-  // seen from a spawn on the Magnolia shore) joins through its neighbour, and scripts/build-map.ts
-  // drops the real islands once the cells' graphs are joined.
-  const reached = new Set<number>(OWNER ? graph.nodes.keys() : [root]);
-  const queue = [root];
-  for (let i = 0; i < queue.length; i++) for (const next of adjacency[queue[i]]) {
-    if (!reached.has(next)) { reached.add(next); queue.push(next); }
-  }
-  // Drop disconnected street islands so nearest() can never strand a fare on one.
+  // Keep what a route reaches from the spawn or what reaches it, so nearest() never strands a fare on
+  // an island; places stand only where routes go both ways (`both`).
+  const { kept, both } = piece ? { kept: [...graph.nodes.keys()], both: null } : routeReach(graph.nodes.length, graph.edges, root);
   const remap = new Map<number, number>();
   const connectedNodes: [number, number, number][] = [];
   const connectedSpeed: number[] = [];
-  for (const id of reached) { remap.set(id, connectedNodes.length); connectedNodes.push(graph.nodes[id]); connectedSpeed.push(speed[id]); }
+  for (const id of kept) { remap.set(id, connectedNodes.length); connectedNodes.push(graph.nodes[id]); connectedSpeed.push(speed[id]); }
   const connected: GraphBuild = { nodes: connectedNodes, edges: [], speed: connectedSpeed };
-  for (const [a, b] of graph.edges) if (reached.has(a) && reached.has(b)) connected.edges.push([remap.get(a)!, remap.get(b)!]);
+  for (const [a, b] of graph.edges) {
+    const ra = remap.get(a), rb = remap.get(b);
+    if (ra !== undefined && rb !== undefined) connected.edges.push([ra, rb]);
+  }
   // A lattice square's build snaps only the places it owns (a home by its square, homeAddresses; any other
   // place by its own position); scripts/build-map.ts joins the cells' places after their graphs.
   const candidates = placeCandidates(osm).filter((c) => c.street !== undefined || owns(c.x, c.z));
@@ -681,14 +762,14 @@ export function buildRoutes(roads: Road[], osm: OsmData, spawn: { x: number; z: 
   const stubEnds: { node: number; x: number; z: number; street: string }[] = [];
   for (const end of ends) {
     const node = remap.get(end.node);
-    if (node !== undefined && end.barricaded && end.street) stubEnds.push({ node, x: end.x, z: end.z, street: end.street });
+    if (node !== undefined && (!both || both[end.node]) && end.barricaded && end.street) stubEnds.push({ node, x: end.x, z: end.z, street: end.street });
   }
-  /** The nearest untaken connected node of `pool` (pre-remap ids) within `reach` of (x, z). */
+  /** The nearest untaken node of `pool` (pre-remap ids) within `reach` of (x, z) that routes go both ways through. */
   const nearestOf = (pool: Iterable<number>, x: number, z: number, reach: number, accept: (old: number) => boolean = () => true) => {
     let best = -1, distance = reach;
     for (const old of pool) {
       const id = remap.get(old);
-      if (id === undefined || taken.has(id) || !accept(old)) continue;
+      if (id === undefined || taken.has(id) || (both && !both[old]) || !accept(old)) continue;
       const p = connected.nodes[id];
       const d = Math.hypot(p[0] - x, p[2] - z);
       if (d < distance) { distance = d; best = id; }
@@ -729,10 +810,10 @@ export function buildRoutes(roads: Road[], osm: OsmData, spawn: { x: number; z: 
   // A square's places are a share of the joined map's (scripts/build-map.ts joinGraphs): an
   // industrial cell (Harbor Island and the West Seattle Bridge) owns one home or none.
   if (!OWNER && places.length < 2) throw new Error('Fares need at least two reachable mapped places');
-  const regionReached = [...reached].filter((id) => id >= coreNodes).length;
+  const regionReached = kept.filter((id) => id >= coreNodes).length;
   console.log(
     `routing: ${connected.nodes.length} nodes, ${connected.edges.length} edges, ${places.length} reachable places; ` +
-      `${regionRoads.length} region roads, ${joined}/${ends.filter((e) => e.joinCore).length} core joins, ` +
+      `${regionRoads.length} region roads, ${joined}/${ends.filter((e) => e.joinCore).length} core joins, ${turned} dead-end turnarounds, ` +
       `${stubEnds.length} stub ends, ${regionReached} region nodes reached`,
   );
   if (regionRoads.length && !regionReached) console.log('routing: WARNING the region did not join the core graph');

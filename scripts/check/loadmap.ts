@@ -363,7 +363,8 @@ export interface MapRoad {
 const ON_LINE = 0.9;
 
 /**
- * The drivable roads (what the route graph takes: rank 1+, not pedestrian), with their height hints:
+ * The drivable roads (what the route graph takes: rank 1+, not pedestrian; the few pedestrian streets
+ * closed to cars it routes at a walk are left out), with their height hints:
  * the route graph nodes on their points. With `walk`, each road's own nodes along it too (`mid`),
  * found by walking its hops, and points matched within MATCH.
  */

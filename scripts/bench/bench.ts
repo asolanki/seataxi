@@ -25,7 +25,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
-import { browserUrl, Cdp, sleep, type Tab } from '../cdp.ts';
+import { browserUrl, Cdp, pastPicker, sleep, type Tab } from '../cdp.ts';
 import type { BenchResult, PassName } from './page';
 
 const TIERS = {
@@ -73,7 +73,7 @@ async function drive(tab: Tab, url: string, tier: TierName, spot: string, run: n
   await tab.send('Emulation.setCPUThrottlingRate', { rate: 1 });
   await tab.send('Emulation.setDeviceMetricsOverride', { width: t.width, height: t.height, deviceScaleFactor: t.deviceScaleFactor, mobile: t.mobile });
   await tab.send('Emulation.setTouchEmulationEnabled', { enabled: t.touch, maxTouchPoints: t.touch ? 5 : 1 });
-  await tab.send('Page.navigate', { url });
+  await tab.send('Page.navigate', { url: pastPicker(url) });
   await tab.until('!!window.__bench && !!window.__game && performance.getEntriesByName("seataxi-first-frame").length > 0', 240_000, 'the first frame');
   // Move the taxi only once the spawn ring, region and far field are in: a move before that
   // livelocks the stream on origin/main (StreamWorld.waitForArea re-pins the focus to the spawn).
