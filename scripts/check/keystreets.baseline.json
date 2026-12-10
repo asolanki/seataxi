@@ -1,0 +1,12 @@
+{
+  "Pike St": { "major": 0, "severe": 0 },
+  "Pine St": { "major": 0, "severe": 0 },
+  "Broadway": { "major": 0, "severe": 0 },
+  "Madison St": { "major": 0, "severe": 0 },
+  "Denny Way": { "major": 0, "severe": 0 },
+  "Aurora Ave N": { "major": 3, "severe": 6 },
+  "I-5": { "major": 3, "severe": 13 },
+  "I-90": { "major": 5, "severe": 46 },
+  "Mercer St": { "major": 0, "severe": 0 },
+  "Alaskan Way": { "major": 1, "severe": 5 }
+}

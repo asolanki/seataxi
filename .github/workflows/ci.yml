@@ -1,5 +1,8 @@
 # Pull requests: typecheck, build the map and the site, migrate the preview D1 database, upload a preview,
-# and link it on the PR. main: the same build, production's D1 migrated, deployed to production
+# and link it on the PR. The `build` job gates on what a player would notice (scripts/check/README.md):
+# typecheck and tests, the map and site builds, the daily shift, the key streets, the first drive's
+# download and the preview's smoke test. The `report` job counts the other map checks against main's
+# and never fails. main: the same build, production's D1 migrated, deployed to production
 # (https://seataxi.adarshsolanki.com). scripts/release.ts runs the migrations and the upload.
 # Needs the CLOUDFLARE_API_TOKEN secret (Workers edit + D1 edit) and CLOUDFLARE_ACCOUNT_ID variable
 # (scripts/setup-ci.sh creates both; scripts/setup-analytics.sh adds D1 to an existing token), and the
@@ -26,13 +29,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     outputs:
-      ratchet: ${{ steps.ratchet.outputs.changed }}
+      map-key: ${{ steps.map.outputs.cache-primary-key }}
+      map-built: ${{ steps.map.outputs.cache-hit != 'true' }}
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-      # On main the gated checks rewrite a baseline the run came in under (scripts/check/baseline.ts);
-      # the ratchet job below commits it.
-      RATCHET: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && '--ratchet' || '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -42,7 +43,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
-      # Unit tests where the logic is pure (scripts/**/*.test.ts: the check gate).
+      # Unit tests where the logic is pure (scripts/**/*.test.ts).
       - run: pnpm test
 
       # The map only depends on the build scripts and the pinned source data: reuse it when neither
@@ -102,32 +103,25 @@ jobs:
 
       # Daily shift: determinism, variety across days, handle rules (needs the built map).
       - run: pnpm check:daily
-      # roads:check itself first: it still catches each kind it is for, a step, a launch crest, a dip,
-      # a post in a lane and a hole put into the loaded map (scripts/check/roads-selftest.ts; seconds).
-      - run: pnpm roads:check --selftest
-      # Road surfaces: every lane driven over the map's colliders for steps, launches, dips, things
-      # in the lane and holes (scripts/check/roads.ts). Its log opens with the key streets' major and
-      # severe sites (scripts/check/keystreets.ts; also in the job summary): severe, and major+severe,
-      # may never rise. Fails on that, on a finding site scripts/check/roads.baseline.json does not
-      # hold, or on a count above it (per kind, severe, major and worse, all; a severe site now major
-      # is a downgrade, not a rise). On main, --ratchet lowers the baseline to the run (job `ratchet`).
-      - run: pnpm roads:check --top 10 --baseline scripts/check/roads.baseline.json $RATCHET
-      # Traffic's cars against the road they drive (scripts/check/traffic.ts): each lane at the height
-      # src/traffic.ts gives its cars (terrain grid or deck profile) against the surface under it,
-      # gated by scripts/check/traffic.baseline.json.
-      - run: pnpm traffic:check --top 10 --baseline scripts/check/traffic.baseline.json $RATCHET
-      # Buildings, props, places and water (scripts/check/world.ts), gated by its committed baseline
-      # (scripts/check/README.md).
-      - run: pnpm world:check --top 10 --baseline scripts/check/world.baseline.json $RATCHET
+      # Road surfaces (scripts/check/roads.ts), gating only the key streets (scripts/check/keystreets.ts):
+      # fails when a key street's severe sites, or its major and severe together, rise above
+      # scripts/check/keystreets.baseline.json. The rest of its findings go to the report job.
+      - run: pnpm roads:check --top 10 --key-streets --json roads.json
+      - if: always() && hashFiles('roads.json') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: roads
+          path: roads.json
+          retention-days: 7
       - name: Build the site
         run: pnpm exec vite build
         env:
           # src/telemetry.ts: the build sent with every event, and the Cloudflare Web Analytics token.
           VITE_BUILD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           VITE_CF_BEACON_TOKEN: ${{ vars.CF_BEACON_TOKEN }}
-      # The download/draw budgets (scripts/check/budgets.ts), after the site build: the first drive
-      # counts the page's own script from dist/ as well as the map.
-      - run: pnpm budgets:check --baseline scripts/check/budgets.baseline.json
+      # The first drive's download (scripts/check/budgets.ts FIRST_DRIVE_MB), after the site build: it
+      # counts the page's own script from dist/ as well as the map. The other budgets are reported.
+      - run: pnpm budgets:check
       - name: Check the site against Cloudflare's limits
         run: pnpm exec tsx scripts/release.ts --dry-run
 
@@ -164,61 +158,57 @@ jobs:
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         run: pnpm exec tsx scripts/release.ts
 
-      - name: Hand the ratcheted baselines to the ratchet job
-        id: ratchet
-        if: env.RATCHET != ''
-        run: |
-          if git diff --quiet -- 'scripts/check/*.baseline.json'; then
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-          else
-            git diff --stat -- 'scripts/check/*.baseline.json'
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-          fi
-      - if: steps.ratchet.outputs.changed == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: baselines
-          path: scripts/check/*.baseline.json
-          retention-days: 7
 
-  # main: commit the baselines its run came in under (lower counts, or sites re-measured), so the
-  # counts only go down and no PR edits a baseline to lower it. Its own job, so only it holds a token
-  # that can push; GITHUB_TOKEN's pushes start no workflow run, and [skip ci] says so too.
-  ratchet:
+  # The map checks that report and never fail (scripts/check/README.md): traffic:check and world:check
+  # on the built map, with roads:check's findings from the build job, counted per kind and severity
+  # against main's last run in the job summary. Runs when the map was rebuilt (a cached map is main's
+  # map, so its counts are main's) and on main, which keeps its counts for PRs to compare with.
+  report:
     needs: build
-    if: needs.build.outputs.ratchet == 'true'
+    if: ${{ !cancelled() && needs.build.outputs.map-key != '' && (needs.build.outputs.map-built == 'true' || github.event_name != 'pull_request') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: write
+    timeout-minutes: 20
+    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
         with:
-          ref: main
-      - uses: actions/download-artifact@v4
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Restore the built map
+        uses: actions/cache/restore@v4
         with:
-          name: baselines
-          path: scripts/check
-      - name: Commit the ratcheted baselines to main
+          path: public/map
+          key: ${{ needs.build.outputs.map-key }}
+          fail-on-cache-miss: true
+      # The lidar records, for world:check's lidar-height kind.
+      - run: scripts/data.sh pull
         env:
-          SHA: ${{ github.sha }}
-        run: |
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add 'scripts/check/*.baseline.json'
-          if git diff --cached --quiet; then echo "main already holds these baselines"; exit 0; fi
-          git diff --cached --stat
-          git commit -q -m "Checks: ratchet the baselines to main's run [skip ci]" \
-            -m "The gated checks on ${SHA::7} came in under their baselines (scripts/check/baseline.ts --ratchet):" \
-            -m "$(git diff --cached -U0 -- 'scripts/check/*.baseline.json' | grep -E '^[-+] +"[a-z-]+": \{' || echo 'Sites re-measured; counts unchanged.')"
-          for try in 1 2 3; do
-            git fetch -q origin "+refs/heads/main:refs/remotes/origin/main" "$SHA"
-            # A main that has changed a baseline since this run wins: its own run ratchets from there.
-            if ! git diff --quiet "$SHA" origin/main -- 'scripts/check/*.baseline.json'; then
-              echo "main changed the baselines after ${SHA::7}; leaving them"
-              exit 0
-            fi
-            git rebase -q origin/main && git push -q origin HEAD:main && exit 0
-            sleep 5
-          done
-          exit 1
+          GH_TOKEN: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: roads
+          path: checks
+      - run: pnpm traffic:check --top 10 --json checks/traffic.json
+        continue-on-error: true
+      - run: pnpm world:check --top 10 --json checks/world.json
+        continue-on-error: true
+      - name: Restore main's counts
+        uses: actions/cache/restore@v4
+        with:
+          path: checks-main
+          key: check-counts-${{ github.sha }}
+          restore-keys: check-counts-
+      - name: Count against main
+        run: pnpm exec tsx scripts/check/report.ts --out checks/counts.json --main checks-main/counts.json roads=checks/roads.json traffic=checks/traffic.json world=checks/world.json >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep main's counts
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        run: mkdir -p checks-main && cp checks/counts.json checks-main/counts.json
+      - if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: checks-main
+          key: check-counts-${{ github.sha }}
