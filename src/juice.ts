@@ -40,6 +40,13 @@ const SLOW_IN = 0.08;
 const SLOW_OUT = 0.25;
 const SLOW_SCALE = 0.35;
 const SLOW_FLOOR = 0.05;
+/**
+ * Bullet time (a big jump's apex): a slower, held slow-mo the caller steers frame by frame. Ease
+ * in and out (real s) and the scale at full depth.
+ */
+const BULLET_IN = 0.35;
+const BULLET_OUT = 0.3;
+const BULLET_SCALE = 0.3;
 /** Boost widens the lens by this much (deg), easing in and out with this time constant (s). */
 const BOOST_FOV = 6;
 const FOV_TAU = 0.22;
@@ -62,7 +69,7 @@ const JUICE_STYLE = `
 `;
 
 /**
- * Game feel: camera trauma shake, speed streaks, a boost FOV kick, short slow-mo, and
+ * Game feel: camera trauma shake, speed streaks, a boost FOV kick, short slow-mo, bullet time, and
  * screen-space money text. One instance per page; it builds its own overlay canvas and pop
  * layer, so the host only has to call the methods below at the right moments.
  *
@@ -79,6 +86,9 @@ export class Juice {
   private slowTarget = 1;
   private slowAmount = 0;
   private scale = 1;
+  /** Bullet time asked for this frame, and how far into it we are (0..1, linear: see `bulletAmount`). */
+  private bulletOn = false;
+  private bulletLevel = 0;
   /** Real seconds since construction: drives the smooth shake noise. */
   private clock = 0;
   /** The offset `apply` added last frame, removed before this frame's offset goes on. */
@@ -161,6 +171,20 @@ export class Juice {
     this.slowHold = Math.max(this.slowHold, seconds);
   }
 
+  /**
+   * Bullet time: call every frame, `on` while it should hold. Unlike slowMo it eases in slowly and
+   * holds exactly as long as it is asked for, then eases out.
+   */
+  bullet(on: boolean): void {
+    this.bulletOn = on;
+  }
+
+  /** 0..1 eased depth of bullet time, for the camera swing and the letterbox. */
+  get bulletAmount(): number {
+    const b = this.bulletLevel;
+    return b * b * (3 - 2 * b);
+  }
+
   /** 0..1 multiplier the game applies to its simulation dt (1 normally; eases back after slowMo). */
   get timeScale(): number {
     return this.scale;
@@ -181,7 +205,9 @@ export class Juice {
       if (this.slowAmount === 0) this.slowTarget = 1;
     }
     const eased = this.slowAmount * this.slowAmount * (3 - 2 * this.slowAmount);
-    this.scale = 1 + (this.slowTarget - 1) * eased;
+    this.bulletLevel = this.bulletOn ? Math.min(1, this.bulletLevel + dt / BULLET_IN) : Math.max(0, this.bulletLevel - dt / BULLET_OUT);
+    // The deeper of the two wins; they never multiply.
+    this.scale = Math.min(1 + (this.slowTarget - 1) * eased, 1 + (BULLET_SCALE - 1) * this.bulletAmount);
 
     // Boost widens the lens: a smooth exponential ease both ways, so tapping boost doesn't pump.
     const fovTarget = boosting ? BOOST_FOV : 0;

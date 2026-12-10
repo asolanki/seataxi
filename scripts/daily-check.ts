@@ -39,7 +39,7 @@ function check(ok: boolean, what: string) {
 
 const idle: CarTelemetry = {
   speed: 0, forwardSpeed: 0, throttle: 0, braking: false, boosting: false, drifting: false, slipSpeed: 0, slipAngle: 0, grounded: 4, rear: [], torque: 0,
-  airTime: 0, wheelSpin: 0, scrape: 0, landings: 0, landSpeed: 0, landAt: { x: 0, y: 0, z: 0 },
+  airTime: 0, wheelSpin: 0, scrape: 0, landings: 0, landSpeed: 0, landAt: { x: 0, y: 0, z: 0 }, landIn: 0,
 };
 const airborne: CarTelemetry = { ...idle, grounded: 0 };
 const still = { impact: 0, landing: 0, hit: 0, kind: null };

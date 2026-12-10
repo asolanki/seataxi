@@ -21,6 +21,7 @@ import { BOUNTIES, StuntTracker, STREAK_WINDOW } from './stunts';
 import { LedgerFeed } from './ledger';
 import type { VoidCause } from './shortcut';
 import { Juice } from './juice';
+import { JumpShow, makeJumpProbe } from './jumpfx';
 import { ResultsScreen } from './results';
 import { FlyCam } from './flycam';
 import { PhotoMode } from './photomode';
@@ -314,6 +315,8 @@ results.onSign = (raw) => {
   void fileScore(checked.handle);
 };
 const stunts = new StuntTracker();
+stunts.jumps.probe = makeJumpProbe(physics, streets, world.terrain, car.body);
+const jumpShow = new JumpShow(juice, chase, audio, document.getElementById('hud')!);
 const override = new Override();
 const surroundings = new Surroundings(physics, streets, world.stream, scene);
 car.hooks = { knock: (c) => traffic.knock(c), props: (...a) => surroundings.step(...a) };
@@ -346,7 +349,8 @@ stunts.onBank = (s) => {
     juice.pop(paid ? `SHORTCUT +$${paid.toFixed(2)}` : 'SHORTCUT!', car.mesh.position, '#43ff7a');
     juice.slowMo(0.3);
   } else if (s.multiplier >= 3) juice.pop(`×${s.multiplier}!`, car.mesh.position, '#6dff4a');
-  if (s.kind === 'air' && s.base > 1.2) juice.slowMo(0.35);
+  // A jump's own bullet time was at its apex (jumpfx.ts); landing it gets the banner.
+  if (s.jump) jumpShow.landed(s.jump);
   // Bullet time when a streak reaches ×4 and ×5, not on every clip after (back to back it read as lag).
   else if (s.kind !== 'shortcut' && s.multiplier >= 4 && s.multiplier > slowMoStreak) juice.slowMo(0.3, 0.45);
   slowMoStreak = s.multiplier;
@@ -444,6 +448,7 @@ const startShift = (daily: DailyShift | null = null) => {
   }
   challenges.cancel();
   stunts.reset();
+  jumpShow.clear();
   // Career perks reach free shifts only: the daily asks for the standard loadout (career.ts).
   const kit = loadout(driverFile, daily !== null);
   override.reset(kit.fullOverride);
@@ -497,6 +502,7 @@ function startLap() {
   const [x, z] = points[0];
   placeCar(x, router.node(node)![1], z, Math.atan2(points[1][0] - x, points[1][1] - z));
   stunts.reset();
+  jumpShow.clear();
   lap = new Autopilot(points, LAP_SPEED, traffic);
   lapTime = 0;
   ticker.restart('Autopilot engaged. Hands in your lap, please. This is what you trained.');
@@ -1336,9 +1342,13 @@ renderer.setAnimationLoop((now) => {
   const silent = userMuted || paused || flying;
   if (audio.muted !== silent) audio.setMuted(silent);
   profiler.section('juice');
+  jumpShow.update(dt, car, stunts.jumps, !paused && !flying && !freeCam && !challenges.racing);
   juice.update(dt, car.speed, car.telemetry.boosting);
+  // Slow-mo slows the simulation and everything living in it (the shift clock, traffic, people);
+  // the camera, HUD and sound stay on real time.
+  const simDt = dt * juice.timeScale;
   profiler.section('physics');
-  accumulator += dt * juice.timeScale; // slow-mo slows only the simulation
+  accumulator += simDt;
   // A teleport (challenge retry, reset, dispatch, dev move) holds the taxi until the destination
   // tiles and their colliders are resident. Priority loading starts on this call.
   const streamHold = world.streamHold(car.mesh.position.x, car.mesh.position.z);
@@ -1374,6 +1384,8 @@ renderer.setAnimationLoop((now) => {
     }
     car.step(STEP, drive);
     stepPhysics();
+    const at = car.body.translation();
+    stunts.jumps.step(STEP, car.telemetry, at.x, at.y, at.z, heading.x, heading.z);
     if (dunk) wallow(STEP);
     else if (!flying && !streamHold) senseWater();
     accumulator -= STEP;
@@ -1388,12 +1400,12 @@ renderer.setAnimationLoop((now) => {
   const t = car.telemetry;
   const jolts = car.takeJolts();
   const p = car.mesh.position;
-  game.update(flying ? 0 : dt, p.x, p.y, p.z, t, jolts, streets.roadAt(p.x, p.z, heading.x, heading.z, 0) < 0);
+  game.update(flying ? 0 : simDt, p.x, p.y, p.z, t, jolts, streets.roadAt(p.x, p.z, heading.x, heading.z, 0) < 0);
   sound.speed = t.speed; sound.slipSpeed = t.slipSpeed; sound.torque = t.torque;
   sound.drifting = t.drifting; sound.grounded = t.grounded > 0;
   sound.rain = weather.rain; sound.wet = weather.wet;
   sound.boosting = t.boosting; sound.throttle = t.throttle;
-  Object.assign(sound, { airborne: t.grounded === 0, wheelSpin: t.wheelSpin, scrape: t.scrape });
+  Object.assign(sound, { airborne: t.grounded === 0, wheelSpin: t.wheelSpin, scrape: t.scrape, airLift: jumpShow.lift, timeScale: juice.timeScale });
   boostFX.update(dt, t.boosting, t.speed);
   car.setBoost(t.boosting);
   if (t.boosting && !wasBoosting) juice.kick(0.25); // ignition shove
@@ -1408,7 +1420,7 @@ renderer.setAnimationLoop((now) => {
     input.rumble(Math.min(1, jolts.hit * 1.25), 180);
     juice.kick(jolts.kind === 'land' ? Math.min(0.8, jolts.hit * 1.25) : jolts.hit);
   }
-  effectTime += dt;
+  effectTime += simDt;
   profiler.section('challenges');
   if (!photo.active) challenges.update(flying ? 0 : dt, camera.position, effectTime);
   profiler.section('camera');
@@ -1436,8 +1448,8 @@ renderer.setAnimationLoop((now) => {
   const worldTime = photo.time(now / 1000);
   sky.update(camera, worldTime);
   world.water.update(worldTime, camera.position.x, camera.position.z);
-  monorailTrains.update(dt);
-  ferries.update(dt);
+  monorailTrains.update(simDt);
+  ferries.update(simDt);
   world.updateProps(camera);
   world.districts.update(camera.position.x, camera.position.z);
 
@@ -1449,10 +1461,10 @@ renderer.setAnimationLoop((now) => {
   if (dt > 0) {
     const v = car.body.linvel();
     carVelocity.set(v.x, v.y, v.z);
-    streetLife.update(dt, carState, effectTime, camera);
-    sitters.update(dt, car.mesh.position.x, car.mesh.position.y, car.mesh.position.z, car.speed);
+    streetLife.update(simDt, carState, effectTime, camera);
+    sitters.update(simDt, car.mesh.position.x, car.mesh.position.y, car.mesh.position.z, car.speed);
     profiler.section('traffic');
-    traffic.update(dt, carState, effectTime);
+    traffic.update(simDt, carState, effectTime);
     if (traffic.takeHonks() > 0) audio.honk();
   }
   profiler.section('weather');
@@ -1474,7 +1486,7 @@ renderer.setAnimationLoop((now) => {
       ? streetLife.encounters.concat(sitters.hits.map((h): PersonEvent => ({ ...h, event: 'hit', where: 'sidewalk' })))
       : streetLife.encounters;
     for (const m of traffic.nearMisses) around.grazes.push({ id: m.id + TRAFFIC_ID_OFFSET, label: m.label });
-    stunts.update(dt, t, jolts, around);
+    stunts.update(simDt, t, jolts, around);
   }
   // People living outside: the car sees them, the training set is told not to.
   if (dt > 0 && !freeCam && !flying && car.speed > 4) {
@@ -1491,7 +1503,7 @@ renderer.setAnimationLoop((now) => {
   updateWallet(frameDt);
   override.updateHud();
   profiler.section('effects');
-  if (dt > 0) effects.update(dt, car.telemetry, effectTime);
+  if (dt > 0) effects.update(simDt, car.telemetry, effectTime);
   profiler.section('hud');
   updateFareHud(frameDt);
   ticker.update(frameDt);
