@@ -18,6 +18,7 @@
     "storefronts": "tsx scripts/storefronts.ts",
     "storefronts:svg": "tsx scripts/storefront-svg.ts",
     "storefronts:shots": "tsx scripts/storefront-shots.ts",
+    "starts:shots": "tsx scripts/start-shots.ts",
     "facades": "tsx scripts/facades.ts",
     "roads:check": "tsx scripts/check/roads.ts",
     "world:check": "tsx scripts/check/world.ts",

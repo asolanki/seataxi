@@ -1,12 +1,12 @@
-// world:check places: every fare stop reachable on the route graph from every daily-shift start,
+// world:check places: every fare stop reachable on the route graph from every start (src/starts.ts),
 // standing on a drivable road (not a freeway), with a stop of its own, and with something near it
 // that names it where the game's data says there should be: a venue's hand-built look, a curated
 // shop sign, a storefront record's sign.
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { GlyphAtlasMeta } from '../../src/lettering.ts';
-import { DAILY_STARTS } from '../../src/lore.ts';
 import type { Place } from '../../src/routing.ts';
+import { STARTS } from '../../src/starts.ts';
 import { roadwayEdge } from './loadmap.ts';
 import { decodeLetterLines, lineText } from './world-buildings.ts';
 import { severityOf, type Finding, type World } from './worldgeo.ts';
@@ -43,9 +43,16 @@ export function checkPlaces(world: World, edit?: PlaceEdit): Finding[] {
   const focus = world.focus;
   const inFocus = (p: Place) => !focus || Math.hypot(at(p).x - focus.x, at(p).z - focus.z) <= focus.r;
 
-  // ---- reachable from every daily start, on the graph the router searches
-  const byName = new Map(places.map((p) => [p.name, p]));
-  const starts = DAILY_STARTS.map((s) => byName.get(s.place)).filter((p): p is Place => !!p);
+  // ---- reachable from every start (the picker's and the daily's), on the graph the router searches;
+  // a start searches from its nearest node
+  const starts = STARTS.map((s) => {
+    let node = 0, best = Infinity;
+    for (let n = 0; n < g.count; n++) {
+      const d = Math.hypot(g.pos[n * 3] - s.x, g.pos[n * 3 + 2] - s.z);
+      if (d < best) { best = d; node = n; }
+    }
+    return { name: s.name, node };
+  });
   const missed = new Map<Place, string[]>();
   for (const s of starts) {
     const seen = new Uint8Array(g.count);

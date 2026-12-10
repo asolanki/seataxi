@@ -6,17 +6,17 @@ import { ChaseCamera } from './camera';
 import { Car, GRAVITY, SOLID_GROUPS } from './car';
 import { Input } from './input';
 import { buildMap, fetchVectorChunk, loadMap, onMapStale } from './map';
-import { showLoading } from './loading';
+import { picker, type Choice } from './picker';
 import { GOLDEN, toonGradient } from './materials';
 import { Minimap } from './minimap';
 import { PostFX } from './post';
 import { createSky, DAY_SUN, daylight, MOUNTAIN_OUT_BELOW, type Daylight } from './sky';
 import { TireEffects } from './effects';
-import { compass, StreetLookup } from './streets';
+import { StreetLookup } from './streets';
 import { CarAudio, type DriveSound } from './audio';
 import { FareGame, FOOTING_TEXT, type RideReceipt } from './fares';
 import { Navigation, TIER_COLORS } from './navigation';
-import { CAMP_PASSED, CAREER_TIERS, DISPATCH, DRIVER_COSTS, DRIVER_CUT, FULL_AUTONOMY_RADIO, LIVERIES, loadAutonomy, MOUNTAIN_OUT, PARTNER_RADIO, RETRAIN_RATING, SEATTLE_MINIMUM_WAGE, SWEEP_NOTICES, type SlotId } from './lore';
+import { CAMP_PASSED, CAREER_TIERS, DISPATCH, DRIVER_COSTS, DRIVER_CUT, FULL_AUTONOMY_RADIO, LIVERIES, loadAutonomy, MOUNTAIN_OUT, PARTNER_RADIO, RETRAIN_RATING, SEATTLE_MINIMUM_WAGE, SLOTS, SWEEP_NOTICES, type Slot, type SlotId } from './lore';
 import { BOUNTIES, StuntTracker, STREAK_WINDOW } from './stunts';
 import { LedgerFeed } from './ledger';
 import type { VoidCause } from './shortcut';
@@ -43,7 +43,7 @@ import { Override } from './override';
 import { BoostFX } from './boostfx';
 import { drawPortrait } from './portraits';
 import { Challenges } from './challenges';
-import { BoardError, checkHandle, dailyPlayed, dailyShift, dateLabel, fetchBoard, loadHandle, markDailyPlayed, postScore, saveHandle, seattleDate, stream, type DailyShift, type ScoreSubmission } from './daily';
+import { BoardError, checkHandle, dailyShift, dateLabel, fetchBoard, loadHandle, postScore, saveHandle, seattleDate, stream, type DailyShift, type ScoreSubmission } from './daily';
 import { fileShift, liveryUnlocked, loadDriverFile, loadout, saveDriverFile, shiftRecord, tierAt, unlocked } from './career';
 import { Autopilot, blockLap } from './autopilot';
 
@@ -51,13 +51,13 @@ const STEP = 1 / 60;
 const MAX_STEPS_PER_FRAME = 5;
 const MS_TO_MPH = 2.23694;
 
-const loading = showLoading();
 // A deploy since this page loaded: the next map files are another build's, so ask for a reload.
 onMapStale(() => {
   document.getElementById('map-update')!.hidden = false;
   document.getElementById('map-reload')!.addEventListener('click', () => location.reload(), { once: true });
 });
-const [, map] = await Promise.all([RAPIER.init(), loadMap(loading.progress)]);
+// The map loads around the start the picker shows: the last one picked, or its pick if it beat us here.
+const [, map] = await Promise.all([RAPIER.init(), loadMap(picker.start, (loaded, total) => picker.progress(loaded, total))]);
 
 const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
 // Post-processing is per-pixel: the tier (perf.ts) caps the pixel ratio (1.5 on desktop keeps Retina crisp
@@ -215,7 +215,7 @@ const SLOT_LABELS: Record<SlotId, string> = {
   thu: 'Thursday sunset, Queen Anne',
 };
 /** "Friday night from SoDo": a daily shift's slot, starting where the day says. */
-const dailyLabel = (daily: DailyShift) => `${SLOT_LABELS[daily.slot.id].split(',')[0]} from ${daily.start.label}`;
+const dailyLabel = (daily: DailyShift) => `${SLOT_LABELS[daily.slot.id].split(',')[0]} from ${daily.start.name}`;
 /** Build id for score submissions. */
 const BUILD: string = import.meta.env.VITE_BUILD_SHA ?? 'dev';
 const SESSION = crypto.randomUUID();
@@ -258,11 +258,9 @@ game.onEvent = (kind) => {
     daily: daily ? { day: dateLabel(daily.date) } : undefined,
     handle: loadHandle(),
     // The shared picture names the place and the real date, not the slot's weekday.
-    place: daily ? daily.start.label : SLOT_LABELS[game.slot.id].split(', ')[1],
+    place: shiftPlace,
   });
   if (!daily) return;
-  markDailyPlayed(daily.date);
-  dailyDone = true;
   // The daily board: file the take-home once, under the saved handle or after asking for one.
   unfiled = {
     board: daily.board, handle: '', score: Math.round(takeHome * 100), seed: daily.seed, v: BUILD, session: SESSION,
@@ -276,11 +274,13 @@ game.onEvent = (kind) => {
 let today: DailyShift | null = null;
 const todayShift = () => {
   const date = seattleDate();
-  if (today?.date !== date) today = dailyShift(date, map.meta.places, router);
+  if (today?.date !== date) today = dailyShift(date);
   return today;
 };
 /** The daily the current (or last) shift is playing; null for a free shift. Retry replays it. */
 let dailyRun: DailyShift | null = null;
+/** Where the current (or last) shift began: its analytics event and the shared receipt name it. */
+let shiftPlace = '';
 /** The finished daily's score, until it is filed (once). */
 let unfiled: ScoreSubmission | null = null;
 /** Bumped per filing so a late reply never lands on a newer statement. */
@@ -437,13 +437,16 @@ let lapTime = 0;
 const LAP_SPEED = 11;
 /** The lap gives the car back after this long, wherever it is (s); the longest laps take about 3 minutes. */
 const LAP_TIMEOUT = 240;
-/** Start a shift: a free one where the taxi is, or `daily` from its start place with its seeded streams. */
-const startShift = (daily: DailyShift | null = null) => {
+/**
+ * Start a shift: a free one where the taxi is (in `slot`, else one dealt at random), or `daily` from
+ * its start place with its seeded streams.
+ */
+const startShift = (daily: DailyShift | null = null, slot?: Slot) => {
   audio.start();
   // Fares are priced across the whole map: on a joined map they wait for the squares' route
   // cliques (areas.bin), which arrive moments after the first frame.
   if (!world.isComplete) {
-    void world.complete.then(() => startShift(daily));
+    void world.complete.then(() => startShift(daily, slot));
     return;
   }
   challenges.cancel();
@@ -460,11 +463,12 @@ const startShift = (daily: DailyShift | null = null) => {
     const { x, y, z, yaw } = daily.start;
     placeCar(x, y, z, yaw);
     game.start(x, z, { slot: daily.slot, dispatch: daily.dispatch(), chatter: daily.chatter(), boost: daily.boost, bountyRate: 1, patience: kit.patience });
-  } else game.start(car.mesh.position.x, car.mesh.position.z, { patience: kit.patience });
+  } else game.start(car.mesh.position.x, car.mesh.position.z, { slot, patience: kit.patience });
   shiftRandom = daily ? stream(daily.seed, 'radio') : Math.random;
+  shiftPlace = daily ? daily.start.name : streets.neighborhood(car.mesh.position.x, car.mesh.position.z);
   track('shift_start', {
     slot: game.slot.id,
-    place: daily ? daily.start.label : streets.neighborhood(car.mesh.position.x, car.mesh.position.z),
+    place: shiftPlace,
     daily: daily ? 1 : 0,
   });
   moneyFeed.ledger.clear();
@@ -517,16 +521,21 @@ function endLap(arrived: boolean) {
   moneyFeed.ledger.add({ key: 'autopilot', amount: 0, tone: 'note', reason: 'Autopilot disengaged', detail: arrived ? 'lap complete · the car is yours again' : 'lap abandoned · the car is yours again' });
 }
 const playToday = () => startShift(todayShift());
-/** Whether this device finished today's shift; read on load and when going online (the date may
- * have rolled over), set when a daily ends. The start button's label reads it every HUD tick. */
-let dailyDone = dailyPlayed(seattleDate());
-/** Go online: the first shift of a Seattle day is the daily (ranked, with the board at the end);
- * once it's done on this device, Go online deals free shifts. */
-const goOnline = () => {
-  dailyDone = dailyPlayed(seattleDate());
-  if (dailyDone) startShift();
-  else playToday();
-};
+/**
+ * A pick on its way in: the taxi waits at its start, paused under the picker, until the stream
+ * hold lets go (the start's tiles and colliders are in); then the picker goes and the drive starts.
+ */
+let arriving: { choice: Choice; at: number } | null = null;
+function arrive(choice: Choice) {
+  challenges.cancel();
+  lap = null;
+  const { x, y, z, yaw } = choice.start;
+  car.placeAt(x, y, z, yaw);
+  arriving = { choice, at: performance.now() };
+}
+const nextPick = () => void picker.next().then(arrive);
+/** The far field and the deferred region stream once the first start is on screen. */
+let farField = false;
 // One more shift: a daily retries the same day (same seed), a free shift deals a new one.
 results.onRestart = () => startShift(dailyRun);
 results.onDaily = playToday;
@@ -539,7 +548,7 @@ results.onTick = (kind) => {
   else if (kind === 'promotion') audio.bounty(5);
   else audio.impact(0.9, 'land');
 };
-startButton.addEventListener('click', goOnline);
+startButton.addEventListener('click', () => startShift());
 muteButton.addEventListener('click', () => {
   audio.start();
   userMuted = !userMuted;
@@ -547,10 +556,31 @@ muteButton.addEventListener('click', () => {
   muteButton.setAttribute('aria-pressed', String(userMuted));
 });
 addEventListener('pointerdown', () => audio.start());
+/**
+ * Key hints (the help line, the keycaps on the Map, Menu and limiter, Tab on the riders, Enter on
+ * Go online) go once their key has been used, remembered on this device: a driver learns them once,
+ * then sees the road.
+ */
+const KEYS_USED = 'seataxi.keysUsed';
+const keysUsed = new Set<string>((() => { try { return JSON.parse(localStorage.getItem(KEYS_USED) ?? '[]') as string[]; } catch { return []; } })());
+const help = document.getElementById('help')!;
+function hideUsedHints() {
+  for (const el of document.querySelectorAll<HTMLElement>('[data-hint]')) {
+    el.hidden = el.dataset.hint!.split(' ').some((code) => keysUsed.has(code));
+  }
+  help.hidden = !help.querySelector('span:not([hidden])');
+}
+hideUsedHints();
+addEventListener('keydown', (e) => {
+  if (keysUsed.has(e.code) || !document.querySelector(`[data-hint~="${e.code}"]`)) return;
+  keysUsed.add(e.code);
+  try { localStorage.setItem(KEYS_USED, JSON.stringify([...keysUsed])); } catch { /* private mode: hints again next time */ }
+  hideUsedHints();
+});
 addEventListener('keydown', (e) => {
   audio.start();
   if (e.code === 'Enter' && !e.repeat && !(e.target instanceof HTMLButtonElement) && !menu.open &&
-      !minimap.expanded && !challenges.racing && (game.phase === 'idle' || game.phase === 'ended')) goOnline();
+      !minimap.expanded && !challenges.racing && (game.phase === 'idle' || game.phase === 'ended')) startShift();
   if (e.code === 'Tab' && game.phase === 'pickup' && !menu.open) { e.preventDefault(); if (!e.repeat) { game.cycleFocus(); flashRiderKey(); } }
   if (e.code === 'KeyH' && !e.repeat && !menu.open && unlocked(driverFile.points, 'horn')) audio.ownHorn();
 });
@@ -585,6 +615,12 @@ const OFFER_LATE = 15;
 const TOAST_SECONDS = 3;
 const TOAST_CHARS_PER_SECOND = 16;
 const TOAST_MAX_SECONDS = 9;
+/** The windshield shows a red alert at most this often (s); the money feed lists every one. */
+const ALERT_GAP = 30;
+/** Once the taxi is past TOAST_MOVING (m/s), a notice that has been up TOAST_GLANCE seconds goes. */
+const TOAST_GLANCE = 2.5;
+const TOAST_MOVING = 6;
+let toastUp = 0;
 
 /** Restart a one-shot CSS animation by toggling its class. */
 function restart(el: Element, cls = 'fresh') {
@@ -599,7 +635,6 @@ const phone = document.getElementById('phone')!;
 const appNav = document.getElementById('app-nav')!;
 const fareTitle = document.getElementById('fare-title')!;
 const objective = document.getElementById('fare-objective')!;
-const appIntro = document.getElementById('app-intro')!;
 const licence = document.getElementById('licence')!;
 const licenceStrikes = document.getElementById('licence-strikes')!;
 const licenceNext = document.getElementById('licence-next')!;
@@ -614,6 +649,13 @@ const menuClockOut = document.getElementById('menu-clock-out') as HTMLButtonElem
 const endShiftEarly = () => { menu.close(); game.clockOut(); };
 clockOut.addEventListener('click', endShiftEarly);
 menuClockOut.addEventListener('click', endShiftEarly);
+/** The menu's way across town: the picker again, between shifts. */
+const menuMove = document.getElementById('menu-move') as HTMLButtonElement;
+menuMove.addEventListener('click', () => {
+  menu.close();
+  picker.show();
+  nextPick();
+});
 const wallet = new Wallet();
 const riderCard = document.getElementById('rider-card')!;
 const riderPortrait = document.getElementById('rider-portrait') as HTMLCanvasElement;
@@ -633,6 +675,7 @@ let shownRiderSeed = -1;
 let shownStatus = '';
 let shownNotice = 0;
 let toastLeft = 0;
+let alertShownAt = -Infinity;
 let shownSpeech = 0;
 let bubbleLeft = 0;
 let shownRide = 0;
@@ -665,7 +708,8 @@ function updateFareHud(dt: number) {
   objective.textContent = game.target
     ? `${game.target.name} · ${(router.distance(game.route) / 1000).toFixed(1)} km. ${stopHint}`
     : game.phase === 'ended' ? 'Dispatch has logged off.' : 'Free drive. Go online to take rides.';
-  appIntro.hidden = active;
+  menuMove.disabled = active || challenges.racing;
+  menuMove.querySelector('small')!.textContent = active ? 'clock out first' : '';
   // Licence strikes this shift, and the retraining module's countdown while dispatch is paused.
   const strikes = active ? game.strikeFines.length : 0;
   licence.hidden = strikes === 0;
@@ -687,21 +731,41 @@ function updateFareHud(dt: number) {
   startButton.hidden = active || challenges.racing;
   // Keyboard hints (the Enter on the start button, Tab in the dispatch notice) are for keyboards.
   const touch = document.body.classList.contains('touch');
-  const enter = touch ? '' : ' · Enter';
-  startButton.textContent = !dailyDone ? `Start today's shift${enter}` : game.phase === 'ended' ? `Go online again${enter}` : `Go online${enter}`;
+  const label = game.phase === 'ended' ? 'Go online again' : 'Go online';
+  if (startButton.dataset.label !== label) {
+    startButton.dataset.label = label;
+    startButton.innerHTML = `${label} <kbd data-hint="Enter"${keysUsed.has('Enter') ? ' hidden' : ''}>Enter</kbd>`;
+  }
   const rating = game.rating;
   appRating.textContent = rating ? `★ ${rating.toFixed(2)}` : '';
   clockOut.hidden = menuClockOut.hidden = !active;
-  // SeaTaxi's notices land on the windshield, big, long enough to read; alerts in red.
+  // SeaTaxi's notices land on the windshield, big, long enough to read; alerts in red. Every alert
+  // (crash, incident, reset, tow) also lands in the money feed, so the windshield shows one at most
+  // every ALERT_GAP seconds: a rough first minute is not a wall of red.
   if (game.noticeSeq !== shownNotice) {
     shownNotice = game.noticeSeq;
-    toastText.textContent = touch ? game.message.replace('Tab picks which one', 'Tap a rider to pick which one') : game.message;
-    toast.classList.toggle('alert', game.messageTone === 'alert');
-    toast.hidden = false;
-    restart(toast);
-    toastLeft = Math.min(TOAST_MAX_SECONDS, TOAST_SECONDS + game.message.length / TOAST_CHARS_PER_SECOND);
-    if (active) restart(phone, 'buzz');
-  } else if (toastLeft > 0 && (toastLeft -= HUD_STEP) <= 0) toast.hidden = true;
+    const alert = game.messageTone === 'alert';
+    const now = performance.now() / 1000;
+    if (!alert || now - alertShownAt >= ALERT_GAP) {
+      if (alert) alertShownAt = now;
+      toastText.textContent = touch ? game.message.replace('Tab picks which one', 'Tap a rider to pick which one') : game.message;
+      toast.classList.toggle('alert', alert);
+      toast.hidden = false;
+      restart(toast);
+      toastLeft = Math.min(TOAST_MAX_SECONDS, TOAST_SECONDS + game.message.length / TOAST_CHARS_PER_SECOND);
+      toastUp = 0;
+      if (active) restart(phone, 'buzz');
+    }
+  } else if (toastLeft > 0) {
+    toastLeft -= HUD_STEP;
+    toastUp += HUD_STEP;
+    // A notice is a glance: with the taxi moving it goes after TOAST_GLANCE, the road comes first.
+    if (toastLeft <= 0 || (toastUp >= TOAST_GLANCE && car.speed > TOAST_MOVING)) {
+      toastLeft = 0;
+      toast.hidden = true;
+    }
+  }
+  tickerBox.classList.toggle('driving', car.speed > TOAST_MOVING);
   riderCard.hidden = !occupied;
   if (occupied && game.riderSeed !== shownRiderSeed) {
     shownRiderSeed = game.riderSeed;
@@ -839,6 +903,7 @@ const TICKER_SECONDS = 11;
 /** Headsign marquee speed (CSS px per second) for announcements longer than the sign. */
 const TICKER_SCROLL_SPEED = 55;
 const tickerText = document.getElementById('ticker-text')!;
+const tickerBox = document.getElementById('ticker')!;
 const ticker = {
   timer: 0,
   queue: [] as string[],
@@ -1022,7 +1087,7 @@ function updateStreetHud(dt: number) {
     streetName.textContent = shown ?? 'Off street';
     streetName.classList.toggle('off', shown === null);
   }
-  streetSub.textContent = `${streets.neighborhood(p.x, p.z)} · heading ${compass(heading.x, heading.z)}`;
+  streetSub.textContent = streets.neighborhood(p.x, p.z);
   const next = shown ? streets.nextCross(p.x, p.z, heading.x, heading.z, shown) : null;
   streetNext.textContent = next ? `Next: ${next}` : '';
 }
@@ -1064,7 +1129,7 @@ const whereTaxi = () => {
 };
 let last = performance.now();
 let accumulator = 0;
-/** The first frame has been drawn: the loading screen is gone and the far field streams in. */
+/** The first frame has been drawn (behind the picker, which stays up until a start is picked and in). */
 let started = false;
 let effectTime = 0;
 
@@ -1121,7 +1186,7 @@ const challenges = new Challenges(scene, router, map.meta.places, game, car, {
   },
   setTraffic: (racing) => traffic.setMix({ ...(racing ? CHALLENGE_TRAFFIC_MIX : FREE_TRAFFIC_MIX), night: nightLevel }),
 });
-const menu = new Menu(() => minimap.expanded || challenges.modal || photo.active);
+const menu = new Menu(() => minimap.expanded || challenges.modal || photo.active || picker.open);
 menu.onPanel = (panel) => {
   if (panel === 'challenges') challenges.refreshMenu();
   if (panel === 'daily') void showDailyPanel();
@@ -1146,7 +1211,7 @@ async function showDailyPanel() {
   const day = todayShift();
   const busy = game.phase === 'pickup' || game.phase === 'dropoff';
   menu.renderDaily({
-    date: dateLabel(day.date), start: day.start.label, slot: dailyLabel(day), weather: day.weather.label, theme: day.theme.line,
+    date: dateLabel(day.date), start: day.start.name, slot: dailyLabel(day), weather: day.weather.label, theme: day.theme.line,
     blocked: busy ? 'Clock out of this shift first.' : null,
   });
   menu.renderBoard({ state: 'loading' });
@@ -1328,13 +1393,15 @@ if (FLY_ENABLED) {
 // Every shader program the drive needs compiles behind the loading screen (the deferred region and
 // far field through stand-ins), so no frame of the first drive stalls on a link.
 await post.warm(scene, camera, world.standIns());
+// The game is ready to show the first pick (or wait for one).
+nextPick();
 renderer.setAnimationLoop((now) => {
   profiler.beginFrame();
   const frameDt = Math.min((now - last) / 1000, STEP * MAX_STEPS_PER_FRAME);
   last = now;
   if (density !== devicePixelRatio) { density = devicePixelRatio; resize(); }
   resolution.update(frameDt);
-  const paused = document.hidden || menu.open || challenges.modal || photo.active;
+  const paused = document.hidden || menu.open || challenges.modal || photo.active || picker.open;
   const dt = paused ? 0 : frameDt;
   // Flying parks the taxi, stops the shift and challenge clocks and silences the car; the city
   // (traffic, people, trains, ferries) keeps moving.
@@ -1352,6 +1419,22 @@ renderer.setAnimationLoop((now) => {
   // A teleport (challenge retry, reset, dispatch, dev move) holds the taxi until the destination
   // tiles and their colliders are resident. Priority loading starts on this call.
   const streamHold = world.streamHold(car.mesh.position.x, car.mesh.position.z);
+  if (arriving && !streamHold) {
+    // In: set it down again on the street that has now loaded under it, and drive.
+    const { choice, at } = arriving;
+    arriving = null;
+    const { x, y, z, yaw } = choice.start;
+    car.placeAt(x, y, z, yaw);
+    picker.close();
+    performance.mark('seataxi-shown');
+    track('start', { start: choice.start.id, mode: choice.mode, wait: Math.round(performance.now() - at) });
+    // Rides from the picker start on Saturday afternoon: daylight, like the tile that was picked.
+    if (choice.mode === 'rides') startShift(null, SLOTS.find((s) => s.id === 'sat'));
+    if (!farField) {
+      farField = true;
+      void world.loadFarField();
+    }
+  }
   while (accumulator >= STEP) {
     const drive = input.read();
     // The lap: the autopilot drives, whatever the controls say.
@@ -1520,10 +1603,8 @@ renderer.setAnimationLoop((now) => {
   profiler.endFrame();
   if (!started) {
     started = true;
-    loading.done();
     const mb = performance.getEntriesByType('resource').reduce((sum, e) => sum + ((e as PerformanceResourceTiming).transferSize || 0), 0) / 1e6;
     track('load', { ms: performance.now(), mb });
-    void world.loadFarField();
   }
 });
 

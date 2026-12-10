@@ -20,7 +20,7 @@
  *   line, or at a time limit.
  */
 import RAPIER from '@dimforge/rapier3d-compat';
-import { markDailyPlayed, seattleDate } from '../../src/daily';
+import { STARTS } from '../../src/starts';
 
 /** A waypoint: plan position, and the road height to match (null: any deck). */
 export type Waypoint = [number, number | null, number];
@@ -139,8 +139,8 @@ export function install(steps = 1) {
   frameDt = steps * STEP;
   const raf = window.requestAnimationFrame.bind(window);
   window.requestAnimationFrame = (cb) => raf(() => cb(((tick += steps) * 1000) / 60));
-  // A free shift, not today's daily (which would move the taxi to its own start); no sound.
-  markDailyPlayed(seattleDate());
+  // Free drive from the first start, past the picker (src/picker.ts reads ?start=); no sound.
+  history.replaceState(null, '', `${location.pathname}?start=${STARTS[0].id}`);
   localStorage.setItem('seataxi.settings', JSON.stringify({ quality: 'auto', volume: 0 }));
   Object.defineProperty(window, '__game', {
     configurable: true,
