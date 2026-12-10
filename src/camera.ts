@@ -7,6 +7,18 @@ const HEIGHT = 3.0;
 const BASE_FOV = 62;
 const SPEED_FOV = 28;
 /**
+ * The lens is set for a 16:10 screen: one narrower (a portrait phone, a 4:3 tablet) keeps that
+ * screen's horizontal field and sees more above and below, instead of a keyhole of the middle.
+ */
+const LENS_ASPECT = 1.6;
+
+/** The vertical fov (degrees) that shows `aspect` the width a LENS_ASPECT screen sees at `fov`. */
+export function screenFov(fov: number, aspect: number): number {
+  if (aspect >= LENS_ASPECT) return fov;
+  return THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(fov) / 2) * LENS_ASPECT / aspect));
+}
+
+/**
  * At speed the chase pulls in and drops: a tighter, lower frame makes the road come at you and
  * the car read as planted, instead of the camera ballooning away as it did before.
  */
@@ -99,6 +111,8 @@ export class ChaseCamera {
   private dipRate = 0;
   private landings = 0;
   private readonly aim = new THREE.Vector3();
+  /** The lens (degrees, at LENS_ASPECT), eased toward the speed's. */
+  private lens = BASE_FOV;
   /** 0..1 bullet-time swing (already eased by the caller) and the side it swings to (+1 left of travel). */
   private cine = 0;
   private cineSide = 1;
@@ -147,7 +161,8 @@ export class ChaseCamera {
     }, { passive: false });
   }
 
-  update(dt: number, car: Car): void {
+  /** `fovKick`: degrees of lens added this frame (boost), on top of the speed's. */
+  update(dt: number, car: Car, fovKick = 0): void {
     const p = car.mesh.position;
     this.carFwd.set(0, 0, 1).applyQuaternion(car.mesh.quaternion).setY(0).normalize();
     const v = car.body.linvel();
@@ -238,7 +253,8 @@ export class ChaseCamera {
     if (this.turnRoll !== 0) this.camera.rotateZ(this.turnRoll);
 
     const fov = BASE_FOV + SPEED_FOV * THREE.MathUtils.smoothstep(speed, 8, 55) + AIR_FOV * this.air + CINE_FOV * cine;
-    this.camera.fov += (fov - this.camera.fov) * (1 - Math.exp(-(cine > 0 ? CINE_FOV_RATE : 4) * dt));
+    this.lens += (fov - this.lens) * (1 - Math.exp(-(cine > 0 ? CINE_FOV_RATE : 4) * dt));
+    this.camera.fov = screenFov(this.lens + fovKick, this.camera.aspect);
     this.camera.updateProjectionMatrix();
   }
 }

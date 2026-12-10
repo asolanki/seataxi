@@ -628,6 +628,9 @@ const toplight = document.getElementById('toplight')!;
 const statusText = document.getElementById('status-text')!;
 const phone = document.getElementById('phone')!;
 const appNav = document.getElementById('app-nav')!;
+// A portrait phone folds the driver app to its one line (index.html): a tap opens the riders
+// waiting, and picking one folds it again.
+appNav.addEventListener('click', () => phone.classList.toggle('open'));
 const fareTitle = document.getElementById('fare-title')!;
 const objective = document.getElementById('fare-objective')!;
 const licence = document.getElementById('licence')!;
@@ -849,6 +852,7 @@ function updateOffers() {
       // Tap a rider to lead the route to them (Tab does the same, one rider at a time).
       li.addEventListener('click', () => {
         for (let n = game.offers.length; n > 0 && game.focused !== o; n--) game.cycleFocus();
+        phone.classList.remove('open');
       });
       li.style.setProperty('--tier', TIER_COLORS[o.tier]);
       if (!seenOffers.has(o.id)) { seenOffers.add(o.id); li.classList.add('fresh'); }
@@ -1495,7 +1499,7 @@ renderer.setAnimationLoop((now) => {
   } else if (photo.active) {
     photo.update(frameDt);
   } else {
-    chase.update(dt, car);
+    chase.update(dt, car, juice.fovKick);
     juice.apply(camera); // last camera change before render
   }
 
