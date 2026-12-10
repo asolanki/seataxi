@@ -20,8 +20,9 @@
  *   line, or at a time limit.
  * - A shift (`shiftAt`, `shiftGo`, `shiftStatus`): a naive driver starts a shift at a map place and
  *   drives the fare's own route the way a newcomer would: to the nearest rider, stop in the ring,
- *   then follow the route to the drop-off, on the same follower; stuck for 4 s, it resets. It
- *   records when each pickup and drop-off happened.
+ *   then follow the route to the drop-off, on the same follower at NAIVE_PACE times the street's
+ *   typical speed, among the free drive's traffic and people; stuck, it backs up, and after three goes
+ *   resets. It records when each pickup and drop-off happened, and the money and strikes.
  */
 import RAPIER from '@dimforge/rapier3d-compat';
 import { STARTS } from '../../src/starts';
@@ -89,7 +90,7 @@ interface Game {
   streetLife: { setMix(mix: object): void };
   setFreeCam(pos: null): void;
   /** The fare game (src/fares.ts), as much of it as the shift driver reads. */
-  game: { start(x: number, z: number): void; route: readonly number[]; phase: string; inZone: boolean; completed: number; earnings: number; timeLeft: number };
+  game: { start(x: number, z: number, options: { heading: [number, number] }): void; route: readonly number[]; phase: string; inZone: boolean; completed: number; earnings: number; elapsed: number; incidents: number; crashes: number };
   map: { meta: { places: { name: string; node: number; yaw: number }[] } };
 }
 
@@ -133,6 +134,9 @@ const LOOKAHEAD = 15;
 const END_SLACK = 6;
 const STALL_SECONDS = 4;
 const OFF_ROUTE = 25;
+/** The naive shift driver holds this much over a street's typical speed, up to NAIVE_TOP (m/s). */
+const NAIVE_PACE = 1.4;
+const NAIVE_TOP = 18;
 const NO_TRAFFIC = { sedan: 0, delivery: 0, wayfare: 0, subaru: 0, shuttle: 0, bus: 0, gig: 0, night: 0 };
 const NO_STREET_LIFE = { pedestrians: 0, scooters: 0, cyclists: 0, robots: 0, night: 0 };
 
@@ -570,36 +574,50 @@ function go(maxSeconds?: number) {
 // ---------------------------------------------------------------------------------------------
 // A shift
 
-/** What a naive shift did: game seconds of each pickup and drop-off, riders who ran out of time. */
-export interface ShiftResult { done: boolean; t: number; pickups: number[]; drops: number[]; late: number; resets: number; earnings: number; why: string }
+/**
+ * What a naive shift did, on the shift's own clock: seconds of each pickup and drop-off, riders who
+ * ran out of time, resets, incident reports and crashes, and every second [t, x, z, aboard, m/s, m left, strikes, $].
+ */
+export interface ShiftResult {
+  done: boolean; t: number; pickups: number[]; drops: number[]; late: number; resets: number; incidents: number; crashes: number;
+  earnings: number; why: string; trace: number[][];
+}
 
 let shiftResult: ShiftResult | null = null;
-let shiftStart: { x: number; z: number } | null = null;
+let shiftStart: { x: number; z: number; yaw: number } | null = null;
 
-/** Park the taxi at a map place's street node, facing along its street, with no traffic or street life. */
-function shiftAt(name: string): string | null {
+/**
+ * Park the taxi at `spec` (traffic and street life as the free drive has them): a map place's street node facing along
+ * its street, or `name@x,y,z,yaw` (a start of src/starts.ts: y the street's height, yaw atan2(dx, dz)).
+ */
+function shiftAt(spec: string): string | null {
   const game = g!;
-  const place = game.map.meta.places.find((p) => p.name === name);
-  const router = game.router as DistrictRouter;
-  const at = place && router.node(place.node);
-  if (!place || !at) return `no place ${name}`;
+  let at: [number, number, number, number];
+  if (spec.includes('@')) {
+    const v = spec.split('@')[1].split(',').map(Number);
+    if (v.length !== 4 || !v.every(Number.isFinite)) return `bad start ${spec}`;
+    at = [v[0], v[1], v[2], v[3]];
+  } else {
+    const place = game.map.meta.places.find((p) => p.name === spec);
+    const p = place && (game.router as DistrictRouter).node(place.node);
+    if (!place || !p) return `no place ${spec}`;
+    at = [p[0], p[1], p[2], place.yaw];
+  }
   game.setFreeCam(null);
-  game.traffic.setMix(NO_TRAFFIC);
-  game.streetLife.setMix(NO_STREET_LIFE);
-  const body = game.car.body;
-  body.setTranslation({ x: at[0], y: at[1] + 1.2, z: at[2] }, true);
-  body.setRotation({ x: 0, y: Math.sin(place.yaw / 2), z: 0, w: Math.cos(place.yaw / 2) }, true);
+  const body = game.car.body, [x, y, z, yaw] = at;
+  body.setTranslation({ x, y: y + 1.2, z }, true);
+  body.setRotation({ x: 0, y: Math.sin(yaw / 2), z: 0, w: Math.cos(yaw / 2) }, true);
   body.setLinvel({ x: 0, y: 0, z: 0 }, true);
   body.setAngvel({ x: 0, y: 0, z: 0 }, true);
-  shiftStart = { x: at[0], z: at[2] };
+  shiftStart = { x, z, yaw };
   return null;
 }
 
 /** Start a shift where shiftAt parked the taxi and drive it naively for `seconds` (or until it ends). */
 function shiftGo(seconds: number) {
   const game = g!, car = game.car, body = car.body, fares = game.game, router = game.router as DistrictRouter;
-  fares.start(shiftStart!.x, shiftStart!.z);
-  const f: ShiftResult = shiftResult = { done: false, t: 0, pickups: [], drops: [], late: 0, resets: 0, earnings: 0, why: '' };
+  fares.start(shiftStart!.x, shiftStart!.z, { heading: [Math.sin(shiftStart!.yaw), Math.cos(shiftStart!.yaw)] });
+  const f: ShiftResult = shiftResult = { done: false, t: 0, pickups: [], drops: [], late: 0, resets: 0, incidents: 0, crashes: 0, earnings: 0, why: '', trace: [] };
   const held = new Set<string>();
   const hold = (code: string, on: boolean) => {
     if (on === held.has(code)) return;
@@ -608,16 +626,19 @@ function shiftGo(seconds: number) {
   };
   let route: readonly number[] | null = null, version = -1;
   let pts: number[][] = [], cum: number[] = [], seg = 1;
-  let phase = fares.phase, still = 0, reset = 0;
+  let phase = fares.phase, still = 0, reset = 0, backing = 0, tries = 0, logged = 0;
   const finish = (why: string) => {
     f.done = true;
     f.why = why;
-    f.earnings = fares.earnings;
+    Object.assign(f, { earnings: fares.earnings, incidents: fares.incidents, crashes: fares.crashes });
     for (const c of [...held]) hold(c, false);
   };
   const frame = () => {
     if (f.done) return;
-    f.t += frameDt;
+    // The shift's clock, not frames: the page's patched requestAnimationFrame advances the game a
+    // step per callback, and this driver's is one of two each frame.
+    const dt = fares.elapsed - f.t;
+    f.t = fares.elapsed;
     if (fares.phase !== phase) {
       if (fares.phase === 'dropoff') f.pickups.push(round(f.t, 1));
       else if (phase === 'dropoff' && fares.phase === 'pickup') {
@@ -632,7 +653,7 @@ function shiftGo(seconds: number) {
       pts = [];
       for (const id of route) {
         const p = router.node(id);
-        if (p) pts.push([p[0], p[2], Math.min(20, router.speedOf(id)), p[1]]);
+        if (p) pts.push([p[0], p[2], Math.min(NAIVE_TOP, router.speedOf(id) * NAIVE_PACE), p[1]]);
       }
       pts = curveCap(pts);
       cum = [0];
@@ -659,8 +680,6 @@ function shiftGo(seconds: number) {
     let want = Math.sqrt(2 * 3 * Math.max(0, left - 4)) + 2;
     for (let i = Math.max(0, seg - 1); i < n && cum[i] < s + speed * 3 + 15; i++) want = Math.min(want, pts[i][2]);
     if (fares.inZone) want = 2;
-    hold('KeyW', speed < want);
-    hold('KeyS', speed > want + 2);
     const q = car.mesh.quaternion, fx = 2 * (q.x * q.z + q.w * q.y), fz = 1 - 2 * (q.x * q.x + q.y * q.y);
     const ahead = s + LOOKAHEAD + speed * 0.3;
     let i = seg;
@@ -669,12 +688,22 @@ function shiftGo(seconds: number) {
     const tx = pts[i - 1][0] + (pts[i][0] - pts[i - 1][0]) * k, tz = pts[i - 1][1] + (pts[i][1] - pts[i - 1][1]) * k;
     const dx = tx - p.x, dz = tz - p.z;
     const err = Math.atan2(dx * -fz + dz * fx, dx * fx + dz * fz);
-    hold('KeyD', err > 0.025);
-    hold('KeyA', err < -0.025);
-    // Stuck (against a wall, off the route) and not stopping for a rider: reset, as a newcomer would.
-    still = speed < 1 && !fares.inZone ? still + frameDt : 0;
-    if (reset > 0) { reset -= frameDt; if (reset <= 0) hold('KeyR', false); }
-    else if (still > STALL_SECONDS) { hold('KeyR', true); reset = 0.1; still = 0; f.resets++; }
+    // Stuck (a wall, a kerb, a turn too tight): back up with the wheel the other way, as a
+    // newcomer would; still stuck after three goes, reset.
+    if (backing > 0) backing -= dt;
+    hold('KeyW', backing <= 0 && speed < want);
+    hold('KeyS', backing > 0 || speed > want + 2);
+    hold('KeyD', backing > 0 ? err < 0 : err > 0.025);
+    hold('KeyA', backing > 0 ? err > 0 : err < -0.025);
+    still = speed < 1 && !fares.inZone && backing <= 0 ? still + dt : 0;
+    if (speed > 5) tries = 0;
+    if (reset > 0) { reset -= dt; if (reset <= 0) hold('KeyR', false); }
+    else if (still > 1.5 && tries < 3) { backing = 1.5; still = 0; tries++; }
+    else if (still > 1.5) { hold('KeyR', true); reset = 0.1; still = 0; tries = 0; f.resets++; }
+    if (f.t - logged >= 1) {
+      logged = f.t;
+      f.trace.push([round(f.t, 1), Math.round(p.x), Math.round(p.z), fares.phase === 'dropoff' ? 1 : 0, round(speed, 1), Math.round(left), fares.incidents, round(fares.earnings, 2)]);
+    }
     requestAnimationFrame(frame);
   };
   requestAnimationFrame(frame);

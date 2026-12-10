@@ -30,10 +30,12 @@ type Event = 'start' | 'pickup' | 'dropoff' | 'late' | 'warning' | 'gameover';
 
 /** How far a ride goes, shown by the colour of the rider's ring: red is round the corner, dark green across town. */
 export type Tier = 'red' | 'orange' | 'yellow' | 'green' | 'darkGreen';
-/** Straight-line metres from pickup to destination for each colour, and how often it comes up. */
+/** Metres by road from pickup to destination for each colour, and how often each comes up. */
 const TIERS: [Tier, number, number, number][] = [
-  ['red', 150, 450, 3], ['orange', 450, 800, 2.5], ['yellow', 800, 1300, 2], ['green', 1300, 2000, 1.5], ['darkGreen', 2000, 4000, 1],
+  ['red', 200, 500, 3], ['orange', 500, 1000, 2.5], ['yellow', 1000, 1700, 2], ['green', 1700, 2800, 1.5], ['darkGreen', 2800, 5600, 1],
 ];
+/** Streets run between this much and this much longer than the straight line: where to look for a colour's places. */
+const DETOUR: [number, number] = [1.1, 1.6];
 
 /** A rider waiting for a pickup: who, where to, and roughly what it pays. */
 export interface Offer {
@@ -42,7 +44,8 @@ export interface Offer {
   place: Place;
   dest: Place;
   tier: Tier;
-  /** Estimated fare before tips and the speed bonus. */
+  /** Route length (m) to the destination, and the fare it is quoted at before tips and the speed bonus. */
+  rideDistance: number;
   fare: number;
   name: string;
   rider: Rider;
@@ -56,16 +59,20 @@ const OFFER_COUNT = 5;
 const SPAWN_MIN = 60;
 const SPAWN_MAX = 400;
 const SPAWN_SPEED = 18;
-/** While no rider waits this close (m in a straight line), the next one does. */
-const SPAWN_NEAR = 160;
+/** While no rider waits this close (m by road), the next one does, on a short ride. */
+const SPAWN_NEAR = 200;
 /** Metres between two waiting riders. */
 const SPAWN_GAP = 50;
 /** Weight a spot straight ahead of the taxi gets over one behind it. */
 const AHEAD = 3;
+/** The close rider waits within this of straight ahead (cosine), where the start's street allows: in the first frame. */
+const AHEAD_IN_SIGHT = 0.8;
+/** Seconds without anyone jumping clear of the taxi before the next one is a new incident (a new licence strike). */
+const STRIKE_QUIET = 4;
+/** A newcomer who hasn't picked anyone up this long into the shift is told how. */
+const HINT_AFTER = 8;
 /** A waiting rider this far from the taxi (straight line, m) is gone; someone nearer takes their place. */
 const GONE = 600;
-/** Streets run about this much longer than the straight line here: for the offer's estimated fare. */
-const ROAD_FACTOR = 1.4;
 /** Places the shift's recent rides went to come up again at this fraction of their weight. */
 const RECENT_PLACES = 8;
 const RECENT_WEIGHT = 0.15;
@@ -167,6 +174,8 @@ export interface ShiftOptions {
   bountyRate?: number;
   /** Rider time multiplier (the career's priority dispatch on a free shift); default 1. */
   patience?: number;
+  /** The way the taxi faces at the start (x, z), so the first riders wait ahead of it. */
+  heading?: [number, number];
 }
 
 const cents = (v: number) => Math.round(v * 100) / 100;
@@ -273,6 +282,10 @@ export class FareGame {
   private chatter: () => number;
   private boost: ((place: Place) => number) | null = null;
   private patience = 1;
+  /** Seconds left until someone jumping clear is a new incident (and strike), not the same one. */
+  private quiet = 0;
+  /** The pickup hint has been shown this shift. */
+  private hinted = false;
 
   /** `random` drives shifts started without their own streams (free shifts); `lots` are the Dick's lots. */
   constructor(
@@ -340,11 +353,13 @@ export class FareGame {
     this.chatter = options.chatter ?? this.random;
     this.boost = options.boost ?? null;
     this.patience = options.patience ?? 1;
+    [this.hx, this.hz] = options.heading ?? [0, 0];
+    this.quiet = 0; this.hinted = false;
     this.slot = options.slot ?? this.pick(SLOTS.filter((s) => s !== this.slot));
     this.timeLeft = START_SECONDS; this.elapsed = 0; this.earnings = this.completed = 0;
     this.fares = this.tips = this.trainingData = this.kept = this.clips = this.incidents = this.incidentData = this.crashes = 0; this.bestStreak = 1; this.ratings = [];
     this.strikeFines = []; this.retraining = this.retrainings = this.scares = this.scareData = 0;
-    this.odometer = this.boostSeconds = this.fines = this.damage = 0; this.lastX = this.lastZ = NaN; this.hx = this.hz = 0;
+    this.odometer = this.boostSeconds = this.fines = this.damage = 0; this.lastX = this.lastZ = NaN;
     this.autonomy = null; this.lastRide = null; this.lastPlace = null; this.warned = false; this.chatCooldown = 0;
     this.offers = []; this.focused = null; this.manualFocus = false; this.recent = []; this.rider = ''; this.riderKind = null;
     this.bountyRate = options.bountyRate ?? bountyRate(loadAutonomy());
@@ -405,15 +420,20 @@ export class FareGame {
    * or plaza. It generates training data (for SeaTaxi, not you), you get a licence strike (the
    * first each shift a warning, then an escalating fine on the spot), and the ride loses a star;
    * from the RETRAINING_STRIKE-th strike on, the waiting riders leave for a retraining module.
-   * Returns the fine.
+   * Ploughing through one crowd is one incident: people who jump clear before the taxi has gone
+   * STRIKE_QUIET seconds without anyone jumping clear add footage, not strikes. Returns the fine,
+   * or null when it was part of the incident already reported.
    */
-  incident(label: string, where: Footing, dataValue: number): number {
+  incident(label: string, where: Footing, dataValue: number): number | null {
     if (this.phase !== 'pickup' && this.phase !== 'dropoff') return 0;
+    this.incidentData = cents(this.incidentData + dataValue);
+    const same = this.quiet > 0;
+    this.quiet = STRIKE_QUIET;
+    if (same) return null;
     const fines = DRIVER_COSTS.STRIKE_FINES;
     const fine = fines[Math.min(this.strikeFines.length, fines.length - 1)];
     this.strikeFines.push(fine);
     this.incidents++;
-    this.incidentData = cents(this.incidentData + dataValue);
     this.earnings = cents(this.earnings - fine);
     this.fines += fine;
     const strike = this.strikeFines.length;
@@ -441,6 +461,7 @@ export class FareGame {
     if (this.phase !== 'pickup' && this.phase !== 'dropoff') return;
     this.scares++;
     this.scareData = cents(this.scareData + dataValue);
+    this.quiet = STRIKE_QUIET;
   }
 
   /**
@@ -500,76 +521,119 @@ export class FareGame {
 
   /**
    * Top up the waiting riders to OFFER_COUNT on the streets within SPAWN_MAX of the taxi by road,
-   * more of them ahead of it, one always close, SPAWN_GAP apart.
+   * more of them ahead of it, SPAWN_GAP apart; one always waits close, going round the corner, so a
+   * newcomer's first ride is a short one.
    */
   private fillOffers() {
     if (this.retraining > 0 || this.offers.length >= OFFER_COUNT) return;
     const here = this.router.node(this.from);
     if (!here) return;
-    const spots: { node: number; x: number; y: number; z: number; weight: number }[] = [];
-    for (const [node, road] of this.router.within(this.from, SPAWN_MAX)) {
+    const spots: { node: number; road: number; ahead: number; junction: boolean; weight: number }[] = [];
+    const reach = this.router.within(this.from, SPAWN_MAX);
+    for (const [node, road] of reach) {
       if (road < SPAWN_MIN || this.router.speedOf(node) > SPAWN_SPEED) continue;
-      const [x, y, z] = this.router.node(node)!;
+      const [x, , z] = this.router.node(node)!;
       const dx = x - here[0], dz = z - here[2];
       const ahead = (dx * this.hx + dz * this.hz) / (Math.hypot(dx, dz) || 1);
-      spots.push({ node, x, y, z, weight: 1 + AHEAD * Math.max(0, ahead) });
+      spots.push({ node, road, ahead, junction: this.router.neighbours(node).length > 2, weight: 1 + AHEAD * Math.max(0, ahead) });
     }
     while (this.offers.length < OFFER_COUNT) {
       const waiting = this.offers.map((o) => this.router.node(o.place.node)!);
-      let open = spots.filter((s) => waiting.every((q) => Math.hypot(q[0] - s.x, q[2] - s.z) >= SPAWN_GAP));
-      if (!waiting.some((q) => Math.hypot(q[0] - here[0], q[2] - here[2]) < SPAWN_NEAR)) {
-        const close = open.filter((s) => Math.hypot(s.x - here[0], s.z - here[2]) < SPAWN_NEAR);
-        if (close.length) open = close;
+      const open = spots.filter((s) => {
+        const [x, , z] = this.router.node(s.node)!;
+        return waiting.every((q) => Math.hypot(q[0] - x, q[2] - z) >= SPAWN_GAP);
+      });
+      // Riders wait mid-block (no more than two ways on), not in the middle of a junction. The
+      // close rider (a short ride) stands nearer by road than everyone else, down the street ahead
+      // where there is one (at the next junction if nothing nearer is), else roughly ahead: the
+      // nearest rider is always one a newcomer can see and deliver.
+      const close = !this.offers.some((o) => (reach.get(o.place.node) ?? Infinity) < SPAWN_NEAR);
+      let pool = open.filter((s) => close === s.road < SPAWN_NEAR && !s.junction);
+      if (close) {
+        const sight = this.straightAhead(SPAWN_NEAR);
+        const inSight = pool.filter((s) => sight.has(s.node));
+        const corner = open.filter((s) => s.road < SPAWN_NEAR && sight.has(s.node));
+        const roughly = pool.filter((s) => s.ahead > AHEAD_IN_SIGHT);
+        pool = inSight.length ? inSight : corner.length ? corner : roughly.length ? roughly : pool;
       }
-      const spot = this.draw(open);
+      const first = close ? 1 : this.offers.some((o) => o.tier === 'red' || o.tier === 'orange') ? TIERS.length : 2;
+      const spot = this.draw(pool.length ? pool : open.filter((s) => !s.junction));
       if (!spot) return;
       spots.splice(spots.indexOf(spot), 1);
-      const offer = this.deal(spot);
+      const offer = this.deal(spot, first);
       if (offer) this.offers.push(offer);
     }
   }
 
+  /** Street nodes straight down the road ahead of the taxi (bending no more than ~20° a hop), up to `max` m. */
+  private straightAhead(max: number): Set<number> {
+    const out = new Set<number>();
+    let at = this.from, dx = this.hx, dz = this.hz, run = 0;
+    while ((dx || dz) && run < max) {
+      const p = this.router.node(at)!;
+      let next = -1, best = 0.94, l = 0;
+      for (const n of this.router.neighbours(at)) {
+        const q = this.router.node(n);
+        const len = q ? Math.hypot(q[0] - p[0], q[2] - p[2]) : 0;
+        const dot = len ? ((q![0] - p[0]) * dx + (q![2] - p[2]) * dz) / len : 0;
+        if (dot > best) { best = dot; next = n; l = len; }
+      }
+      if (next < 0) break;
+      const q = this.router.node(next)!;
+      dx = (q[0] - p[0]) / l; dz = (q[2] - p[2]) / l;
+      run += l;
+      at = next;
+      out.add(at);
+    }
+    return out;
+  }
+
   /**
-   * A rider at `spot`: a ride length (a short one whenever no red or orange rider is waiting),
-   * a named place at that distance, and someone who would go there. Null if nowhere routes.
+   * A rider at `spot`: a ride length (one of the `first` shortest colours if any place is that
+   * far, else red or orange, else any), a named place that far by road (or nearer, coloured by
+   * the road it really is), and someone who would go there. Null if nowhere routes.
    */
-  private deal(spot: { node: number; x: number; y: number; z: number }): Offer | null {
-    const short = this.offers.some((o) => o.tier === 'red' || o.tier === 'orange');
+  private deal(spot: { node: number }, first: number): Offer | null {
+    const [sx, , sz] = this.router.node(spot.node)!;
     const bands: { place: Place; weight: number }[][] = TIERS.map(() => []);
     let nearest = this.dests[0], near = Infinity;
     for (const place of this.dests) {
       const [x, z] = this.at(place);
-      const crow = Math.hypot(x - spot.x, z - spot.z);
+      const crow = Math.hypot(x - sx, z - sz);
       if (crow < near) { near = crow; nearest = place; }
-      const t = TIERS.findIndex(([, lo, hi]) => crow >= lo && crow < hi);
-      if (t < 0 || place === this.lastPlace) continue;
-      bands[t].push({ place, weight: (this.boost?.(place) ?? 1) * (this.recent.includes(place.name) ? RECENT_WEIGHT : 1) });
+      if (place === this.lastPlace) continue;
+      const weight = (this.boost?.(place) ?? 1) * (this.recent.includes(place.name) ? RECENT_WEIGHT : 1);
+      TIERS.forEach(([, lo, hi], i) => { if (crow * DETOUR[0] < hi && crow * DETOUR[1] >= lo) bands[i].push({ place, weight }); });
     }
-    const weigh = (only: boolean) => TIERS.map(([, , , weight], i) => ({ i, weight: bands[i].length && (!only || i < 2) ? weight : 0 }));
-    const tier = (short ? null : this.draw(weigh(true))) ?? this.draw(weigh(false));
-    if (!tier) return null;
-    const band = bands[tier.i];
-    for (let tries = 0; tries < 3; tries++) {
+    const weigh = (upTo: number) => TIERS.map(([, , , weight], i) => ({ i, weight: bands[i].length && i < upTo ? weight : 0 }));
+    const aim = this.draw(weigh(first)) ?? this.draw(weigh(2)) ?? this.draw(weigh(TIERS.length));
+    if (!aim) return null;
+    const band = bands[aim.i], [, lo, hi] = TIERS[aim.i];
+    // A few tries for a place that far by road; else the longest ride tried that is no farther.
+    let ride: { place: Place; distance: number } | null = null;
+    for (let tries = 0; tries < 4 && !(ride && ride.distance >= lo); tries++) {
       const c = this.draw(band);
-      if (!c) return null;
+      if (!c) break;
       band.splice(band.indexOf(c), 1);
-      if (!this.router.route(spot.node, c.place.node).length) continue;
-      const [x, z] = this.at(c.place);
-      const fits = RIDERS.filter((r) => r.to.includes(c.place.name));
-      const names = new Set([this.rider, ...this.offers.map((o) => o.name)]);
-      const next = this.router.neighbours(spot.node)[0];
-      const face = (next === undefined ? undefined : this.router.node(next)) ?? [spot.x, spot.y, spot.z + 1];
-      return {
-        id: this.nextOfferId++,
-        place: { name: `near ${nearest.name}`, node: spot.node, yaw: 0, face: [face[0], face[1], face[2]] },
-        dest: c.place, tier: TIERS[tier.i][0],
-        fare: FLAG_DROP + Math.hypot(x - spot.x, z - spot.z) * ROAD_FACTOR * PER_METER,
-        name: this.pick(NAMES.filter((n) => !names.has(n))),
-        rider: this.pick(fits.length ? fits : ANYONE),
-        seed: Math.floor(this.rng() * 2 ** 31),
-      };
+      const path = this.router.route(spot.node, c.place.node);
+      const distance = path.length ? this.router.distance(path) : Infinity;
+      if (distance >= TIERS[0][1] && distance < hi && (!ride || distance > ride.distance)) ride = { place: c.place, distance };
     }
-    return null;
+    if (!ride) return null;
+    const { place, distance } = ride;
+    const fits = RIDERS.filter((r) => r.to.includes(place.name));
+    const names = new Set([this.rider, ...this.offers.map((o) => o.name)]);
+    const next = this.router.neighbours(spot.node)[0];
+    const face = (next === undefined ? undefined : this.router.node(next)) ?? [sx, 0, sz + 1];
+    return {
+      id: this.nextOfferId++,
+      place: { name: `near ${nearest.name}`, node: spot.node, yaw: 0, face: [face[0], face[1], face[2]] },
+      dest: place, tier: TIERS.find(([, , top]) => distance < top)![0],
+      rideDistance: distance, fare: FLAG_DROP + distance * PER_METER,
+      name: this.pick(NAMES.filter((n) => !names.has(n))),
+      rider: this.pick(fits.length ? fits : ANYONE),
+      seed: Math.floor(this.rng() * 2 ** 31),
+    };
   }
 
   /** Lead the route (and the rider shown) to `offer`. */
@@ -602,10 +666,7 @@ export class FareGame {
     this.fillOffers();
     this.routeTimer = this.offers.length ? 0 : 0.8;
     this.refocus();
-    if (this.completed || this.ratings.length) return;
-    this.notify(this.offers.length
-      ? 'Riders are waiting nearby. Stop in a ring to pick one up: red rings are short rides, green ones go across town.'
-      : 'No riders reachable from here. Drive back onto the map and dispatch will find you.');
+    if (!this.offers.length && !this.completed && !this.ratings.length) this.notify('No riders reachable from here. Drive back onto the map and dispatch will find you.');
   }
 
   /** The retraining module is done: riders wait around the taxi again. */
@@ -649,6 +710,12 @@ export class FareGame {
     if (this.timeLeft === 0) { this.end('Shift complete. Dispatch has logged off. Please remain available.'); return; }
     if (!this.warned && this.timeLeft <= 20) { this.warned = true; this.onEvent?.('warning'); }
     this.chatCooldown = Math.max(0, this.chatCooldown - dt);
+    this.quiet = Math.max(0, this.quiet - dt);
+    // The rings explain themselves; only a newcomer who hasn't stopped in one yet gets told.
+    if (!this.hinted && this.elapsed >= HINT_AFTER && this.phase === 'pickup' && !this.completed && !this.ratings.length && this.offers.length) {
+      this.hinted = true;
+      this.notify('Stop in any ring to pick a rider up. Red rings are short rides; green ones cross town.');
+    }
     if (this.phase === 'dropoff') {
       this.rideTime += dt;
       if ((this.rideLeft = Math.max(0, this.rideLeft - dt)) === 0) { this.late(x, z); return; }

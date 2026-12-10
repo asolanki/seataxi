@@ -45,7 +45,7 @@ const idle: CarTelemetry = {
 
 function dailyGame(day: DailyShift, x: number, z: number) {
   const game = new FareGame(router, places);
-  game.start(x, z, { slot: day.slot, dispatch: day.dispatch(), chatter: day.chatter(), boost: day.boost, bountyRate: 1 });
+  game.start(x, z, { slot: day.slot, dispatch: day.dispatch(), chatter: day.chatter(), boost: day.boost, bountyRate: 1, heading: [Math.sin(day.start.yaw), Math.cos(day.start.yaw)] });
   return game;
 }
 
@@ -116,11 +116,16 @@ check(JSON.stringify(scriptedShift(days[2], 6)) !== JSON.stringify(a), 'the next
 check(stringifyFirst(day) === stringifyFirst(day), 'offers from a fixed spot are stable across calls');
 function stringifyFirst(d: DailyShift) { return firstOffers(d, fixed, 5).join('\n'); }
 
-// 2b. Licence strikes: escalating fines; the retraining module sends the waiting riders away until it ends.
+// 2b. Licence strikes: escalating fines; the retraining module sends the waiting riders away until
+// it ends; ploughing through one crowd is one strike.
 function struckGame(d: DailyShift, at: Place, strikes: number) {
   const [x, y, z] = node(at.node);
   const game = dailyGame(d, x, z);
-  const fines = Array.from({ length: strikes }, () => game.incident('pedestrian', 'crosswalk', 1));
+  const fines = Array.from({ length: strikes }, () => {
+    const fine = game.incident('pedestrian', 'crosswalk', 1);
+    for (let t = 0; t < 5; t++) game.update(1, x, y, z, idle);
+    return fine;
+  });
   const during = game.offers.length;
   for (let t = 0; t < 21; t++) game.update(1, x, y, z, idle);
   return { game, fines, during, after: game.offers.length };
@@ -133,17 +138,28 @@ check(struckGame(day, fixed, 3).game.retrainings === 0, 'a warning and two fines
 check(struck.during === 0 && struck.after > 0, 'no riders wait during the retraining module; they are back when it ends');
 struck.game.start(0, 0, { slot: day.slot, dispatch: day.dispatch(), chatter: day.chatter(), bountyRate: 1 });
 check(struck.game.strikeFines.length === 0 && struck.game.retraining === 0, 'strikes reset with the next shift');
+{
+  const [x, y, z] = node(fixed.node);
+  const game = dailyGame(day, x, z);
+  for (let i = 0; i < 12; i++) { game.incident('pedestrian', 'sidewalk', 1); game.update(0.5, x, y, z, idle); }
+  const crowd = game.strikeFines.length;
+  for (let t = 0; t < 5; t++) game.update(1, x, y, z, idle);
+  game.incident('pedestrian', 'crosswalk', 1);
+  check(crowd === 1 && game.strikeFines.length === 2 && game.earnings === -25,
+    `a dozen people jumping clear in 6 s is one strike (got ${crowd}); the next, after 5 s without one, is the second ($${game.earnings})`);
+}
 
-// 3. Every start (the picker's six; the daily draws from them) deals riders around the taxi, one of them
-// close and one a short ride.
+// 3. Every start (the picker's six; the daily draws from them) deals riders around the taxi; the nearest by
+// road is a short ride and the one the route leads to.
 for (const s of STARTS) {
-  const { x, z } = s;
+  const { x, z, yaw } = s;
   const game = new FareGame(router, places);
-  game.start(x, z);
-  const away = game.offers.map((o) => { const [ox, , oz] = node(o.place.node); return Math.hypot(ox - x, oz - z); });
-  const short = game.offers.some((o) => o.tier === 'red' || o.tier === 'orange');
-  check(game.offers.length === 5 && Math.min(...away) < 160 && short,
-    `start ${s.name}: ${game.offers.length} riders, nearest ${Math.round(Math.min(...away))} m, ${game.offers.map((o) => o.tier).join(' ')}`);
+  game.start(x, z, { heading: [Math.sin(yaw), Math.cos(yaw)] });
+  const from = router.nearest(x, z);
+  const road = game.offers.map((o) => router.distance(router.route(from, o.place.node)));
+  const nearest = game.offers[road.indexOf(Math.min(...road))];
+  check(game.offers.length === 5 && Math.min(...road) < 200 && (nearest.tier === 'red' || nearest.tier === 'orange') && game.focused === nearest,
+    `start ${s.name}: ${game.offers.length} riders; nearest ${Math.round(Math.min(...road))} m by road, ${nearest.tier}, ${game.focused === nearest ? 'leads' : 'NOT the route'}; ${game.offers.map((o) => o.tier).join(' ')}`);
 }
 // Every theme names places on the map (the ordinary day names none).
 const named = new Set(places.map((p) => p.name));

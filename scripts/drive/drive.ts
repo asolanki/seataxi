@@ -5,7 +5,8 @@
  *
  *   pnpm drive --url http://localhost:5173/ [--routes a,b] [--tier desktop|phone] [--out file.json]
  *              [--steps 1-5] [--plan] [--browser ws://… | http://host:port] [--chrome path]
- *   pnpm drive --shift "Pike Place Market,Capitol Hill Station" [--seconds 120]: a naive shift from each place
+ *   pnpm drive --shift "Pike Place Market;Capitol Hill@988.9,95.3,-273.5,-1.567" [--seconds 120]: a naive shift from each
+ *              place or start (name@x,y,z,yaw)
  *   pnpm drive compare before.json after.json
  *
  * Without --browser it launches Chrome headless (--chrome, or $CHROME, or the usual install path), in
@@ -170,11 +171,11 @@ async function main() {
     await tab.send('Page.navigate', { url: values.url });
     await tab.until('!!window.__drive && !!window.__game && performance.getEntriesByName("seataxi-deferred-done").length > 0', 300_000, 'the map');
     const shifts: Record<string, ShiftResult> = {};
-    for (const place of values.shift?.split(',') ?? []) {
+    for (const place of values.shift?.split(';') ?? []) {
       const r = shifts[place] = await driveShift(tab, place, Number(values.seconds), t.throttle);
-      console.log(`${place}: first pickup ${r.pickups[0] ?? '–'} s, first drop-off ${r.drops[0] ?? '–'} s, ` +
+      console.log(`${place.split('@')[0]}: first pickup ${r.pickups[0] ?? '–'} s, first drop-off ${r.drops[0] ?? '–'} s, ` +
         `${r.drops.filter((d) => d <= 60).length} rides in the first minute, ${r.drops.length} in ${Math.round(r.t)} s (${r.why}), ` +
-        `${r.late} late, ${r.resets} resets, $${r.earnings.toFixed(2)}; drop-offs at ${r.drops.join(', ') || '–'} s`);
+        `${r.late} late, ${r.resets} resets, ${r.incidents} incidents, ${r.crashes} crashes, $${r.earnings.toFixed(2)}; drop-offs at ${r.drops.join(', ') || '–'} s`);
       if (values.out) writeFileSync(values.out, JSON.stringify({ url: values.url, tier, date: suite.date, shifts }));
     }
     for (const name of names) {

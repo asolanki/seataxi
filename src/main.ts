@@ -371,6 +371,8 @@ stunts.onIncident = (label, where, dataValue, lostStreak, voided) => {
   const retraining = game.retrainings;
   const strikes = game.strikeFines.length;
   const fine = game.incident(label, where, dataValue);
+  // Part of the incident already reported: one crowd, one strike.
+  if (fine === null) return;
   const strike = game.strikeFines.length;
   const notes = [streakLost(lostStreak), voided ? `${BOUNTIES[voided].label.toLowerCase()} lost` : ''].filter(Boolean);
   const detail = `${label} ${FOOTING_TEXT[where]}`;
@@ -457,8 +459,8 @@ const startShift = (daily: DailyShift | null = null, slot?: Slot) => {
   if (daily) {
     const { x, y, z, yaw } = daily.start;
     placeCar(x, y, z, yaw);
-    game.start(x, z, { slot: daily.slot, dispatch: daily.dispatch(), chatter: daily.chatter(), boost: daily.boost, bountyRate: 1, patience: kit.patience });
-  } else game.start(car.mesh.position.x, car.mesh.position.z, { slot, patience: kit.patience });
+    game.start(x, z, { slot: daily.slot, dispatch: daily.dispatch(), chatter: daily.chatter(), boost: daily.boost, bountyRate: 1, patience: kit.patience, heading: [Math.sin(yaw), Math.cos(yaw)] });
+  } else game.start(car.mesh.position.x, car.mesh.position.z, { slot, patience: kit.patience, heading: [heading.x, heading.z] });
   shiftRandom = daily ? stream(daily.seed, 'radio') : Math.random;
   shiftPlace = daily ? daily.start.name : streets.neighborhood(car.mesh.position.x, car.mesh.position.z);
   track('shift_start', {
@@ -740,7 +742,7 @@ function updateFareHud(dt: number) {
     const now = performance.now() / 1000;
     if (!alert || now - alertShownAt >= ALERT_GAP) {
       if (alert) alertShownAt = now;
-      toastText.textContent = touch ? game.message.replace('Tab picks which one', 'Tap a rider to pick which one') : game.message;
+      toastText.textContent = game.message;
       toast.classList.toggle('alert', alert);
       toast.hidden = false;
       restart(toast);

@@ -13,6 +13,11 @@ const GOLD = '#f2b33d';
 /** Markers for the other riders waiting (fares.ts deals five at once). */
 const MARKERS = 4;
 const ARM_DOWN = Math.PI - 0.15;
+/** The ring's thickness (m) and the height of the pin over a waiting rider (m above the curb). */
+const RING_TUBE = 0.35;
+const PIN_HEIGHT = 3.4;
+/** Past this distance (m) a pin grows, up to 4x; it is drawn over buildings so a rider round the corner still shows. */
+const PIN_FULL = 40;
 
 // Road chevrons: a run painted on the tarmac along the route, marching forward.
 const CHEVRON_FIRST = 6; // m ahead of the taxi's nearest point on the route, so it never sits on them
@@ -48,7 +53,24 @@ const SIGN_INK = '#0b0b0d';
 
 type TurnKind = 'none' | 'left' | 'right' | 'uturn-left' | 'uturn-right';
 
-interface Marker { group: THREE.Group; ring: THREE.Mesh<THREE.TorusGeometry, THREE.MeshBasicMaterial>; beam: THREE.Mesh<THREE.CylinderGeometry, THREE.MeshBasicMaterial>; rider: THREE.Group }
+interface Marker {
+  group: THREE.Group;
+  ring: THREE.Mesh<THREE.TorusGeometry, THREE.MeshBasicMaterial>;
+  beam: THREE.Mesh<THREE.CylinderGeometry, THREE.MeshBasicMaterial>;
+  rider: THREE.Group;
+  pin: THREE.Mesh<THREE.ConeGeometry, THREE.MeshBasicMaterial>;
+}
+
+/**
+ * A pin bobs and turns so it catches the eye (`phase` keeps neighbours out of step), and grows
+ * with distance (`away`, m) so it stays readable down the street.
+ */
+function bob(m: THREE.Object3D, time: number, phase: number, away: number) {
+  const s = THREE.MathUtils.clamp(away / PIN_FULL, 1, 4);
+  m.scale.setScalar(s);
+  m.position.y = PIN_HEIGHT + (s - 1) * 1.2 + Math.sin(time * 3 + phase) * 0.25;
+  m.rotation.y = time * 2 + phase;
+}
 
 /** One painted chevron: a V band pointing along local +Z, lying flat in the XZ plane. */
 function chevronGeometry(): THREE.BufferGeometry {
@@ -128,6 +150,15 @@ function rider(coat: string): THREE.Group {
   return g;
 }
 
+/** Crazy Taxi's marker over a waiting rider's head: a pin in the ring's colour, unlit so it reads from down the street. */
+function pin(): THREE.Mesh<THREE.ConeGeometry, THREE.MeshBasicMaterial> {
+  const m = new THREE.Mesh(new THREE.ConeGeometry(0.75, 1.5, 4), new THREE.MeshBasicMaterial({ color: GOLD, depthTest: false, transparent: true }));
+  m.renderOrder = 10;
+  m.rotation.x = Math.PI;
+  m.position.y = PIN_HEIGHT;
+  return m;
+}
+
 /**
  * In-world guidance: a ring with a light beam over the target, the waiting rider on the curb,
  * a run of arcade chevrons painted along the route ahead of the taxi, an upright arrow at the
@@ -139,6 +170,8 @@ export class Navigation {
   private readonly fill: THREE.Mesh<THREE.CircleGeometry, THREE.MeshBasicMaterial>;
   private readonly waiting = rider('#e49561');
   private readonly walker = rider('#e49561');
+  private readonly beam: THREE.Mesh<THREE.CylinderGeometry, THREE.MeshBasicMaterial>;
+  private readonly waitingPin = pin();
   private readonly chevrons: THREE.InstancedMesh;
   private readonly chevronPaint: THREE.ShaderMaterial;
   private readonly chevronTint = new THREE.Color(GOLD);
@@ -177,7 +210,7 @@ export class Navigation {
 
   constructor(scene: THREE.Scene) {
     const gold = new THREE.MeshBasicMaterial({ color: GOLD, transparent: true, opacity: 0.85, depthWrite: false });
-    this.ring = new THREE.Mesh(new THREE.TorusGeometry(STOP_RING_RADIUS, 0.18, 6, 64), gold);
+    this.ring = new THREE.Mesh(new THREE.TorusGeometry(STOP_RING_RADIUS, RING_TUBE, 6, 64), gold);
     this.ring.rotation.x = -Math.PI / 2;
     this.ring.position.y = 0.15;
     this.fill = new THREE.Mesh(
@@ -186,12 +219,13 @@ export class Navigation {
     );
     this.fill.rotation.x = -Math.PI / 2;
     this.fill.position.y = 0.13;
-    const beam = new THREE.Mesh(
+    this.beam = new THREE.Mesh(
       new THREE.CylinderGeometry(0.7, 0.7, 70, 12, 1, true),
-      new THREE.MeshBasicMaterial({ color: GOLD, transparent: true, opacity: 0.28, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide }),
+      new THREE.MeshBasicMaterial({ color: GOLD, transparent: true, opacity: 0.45, depthWrite: false, side: THREE.DoubleSide }),
     );
-    beam.position.y = 35;
-    this.beacon.add(this.ring, this.fill, beam);
+    this.beam.position.y = 35;
+    this.beacon.add(this.ring, this.fill, this.beam);
+    this.waiting.add(this.waitingPin);
 
     this.walker.getObjectByName('arm')!.rotation.z = ARM_DOWN;
 
@@ -248,21 +282,23 @@ export class Navigation {
     // Guidance, not the world: photo mode hides whatever carries this flag.
     for (const o of [this.beacon, this.waiting, this.walker, this.chevrons, this.turnSign]) o.userData.guide = true;
     for (let i = 0; i < MARKERS; i++) {
-      const ring = new THREE.Mesh(new THREE.TorusGeometry(STOP_RING_RADIUS, 0.18, 6, 48), new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false }));
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(STOP_RING_RADIUS, RING_TUBE, 6, 48), new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false }));
       ring.rotation.x = -Math.PI / 2;
       ring.position.y = 0.15;
       const beam = new THREE.Mesh(
         new THREE.CylinderGeometry(0.5, 0.5, 40, 10, 1, true),
-        new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.22, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide }),
+        new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.4, depthWrite: false, side: THREE.DoubleSide }),
       );
       beam.position.y = 20;
       const waiting = rider('#7d8fa3');
+      const marker = pin();
+      waiting.add(marker);
       const group = new THREE.Group();
       group.add(ring, beam, waiting);
       group.visible = false;
       group.userData.guide = true;
       scene.add(group);
-      this.markers.push({ group, ring, beam, rider: waiting });
+      this.markers.push({ group, ring, beam, rider: waiting, pin: marker });
     }
     this.beacon.visible = this.waiting.visible = this.walker.visible = false;
   }
@@ -300,6 +336,9 @@ export class Navigation {
     // Pickup rings show how far the ride goes; the destination ring is gold.
     const tierColor = game.phase === 'pickup' && game.focused ? TIER_COLORS[game.focused.tier] : GOLD;
     this.ring.material.color.set(game.inZone ? '#1fb5a8' : tierColor);
+    this.beam.material.color.set(tierColor);
+    this.waitingPin.material.color.set(tierColor);
+    bob(this.waitingPin, time, 0, Math.hypot(car.x - p[0], car.z - p[2]));
 
     // The waiting rider faces the street and waves once the taxi is close.
     this.waiting.lookAt(p[0], this.waiting.position.y, p[2]);
@@ -380,7 +419,10 @@ export class Navigation {
       m.ring.material.color.set(color);
       m.beam.material.color.set(color);
       m.ring.material.opacity = aboard ? 0.3 : 0.75;
-      m.beam.material.opacity = aboard ? 0.08 : 0.22;
+      m.beam.material.opacity = aboard ? 0.1 : 0.4;
+      m.pin.material.color.set(color);
+      m.pin.visible = !aboard;
+      bob(m.pin, time, i, Math.hypot(car.x - p[0], car.z - p[2]));
       // The rider stands on the curb beside the stop, facing the street, waving when you're close.
       const q = o.place.face;
       let dx = q[0] - p[0], dz = q[2] - p[2];
