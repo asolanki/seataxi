@@ -2,7 +2,7 @@ import './fonts';
 import { track } from './telemetry';
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
-import { ChaseCamera } from './camera';
+import { ChaseCamera, lensScale } from './camera';
 import { Car, GRAVITY, SOLID_GROUPS } from './car';
 import { Input } from './input';
 import { buildMap, fetchVectorChunk, loadMap, onMapStale } from './map';
@@ -35,7 +35,7 @@ import { StreetLife, type PersonEvent } from './streetlife';
 import { Traffic } from './traffic';
 import { Encampments } from './encampments';
 import { Sitters } from './sitters';
-import { AdaptiveResolution, COARSE_POINTER, DESKTOP_TIER, PHONE_TIER, Profiler, type RenderTier } from './perf';
+import { AdaptiveResolution, COARSE_POINTER, DESKTOP_TIER, PHONE_TIER, Profiler, scaleTier, type RenderTier } from './perf';
 import { Menu, type Quality, type Settings } from './menu';
 import { Wallet } from './wallet';
 import { applyUiScale } from './ui';
@@ -1134,6 +1134,18 @@ const PRESETS: Record<Quality, { tier: RenderTier; scale: number | null }> = {
   phone: { tier: PHONE_TIER, scale: null },
 };
 let tier = DESKTOP_TIER;
+/**
+ * A screen narrower than a landscape one keeps its lens's width (camera.ts screenFov) and draws the
+ * city smaller: the detail ranges shrink with it, so a portrait phone draws what reads at its size.
+ */
+let lensK = lensScale(innerWidth, innerHeight);
+if (lensK < 1) world.setBudget(scaleTier(tier, lensK));
+addEventListener('resize', () => {
+  const k = lensScale(innerWidth, innerHeight);
+  if (k === lensK) return;
+  lensK = k;
+  world.setBudget(scaleTier(tier, k));
+});
 /** Switch the render tier: the canvas size, MSAA, shadow map and box, post passes, far-field reach and tile streaming. */
 function applyTier(next: RenderTier) {
   tier = next;
@@ -1148,7 +1160,7 @@ function applyTier(next: RenderTier) {
   sun.shadow.camera.updateProjectionMatrix();
   shadowTexel = (2 * next.shadowHalf) / next.shadowMap;
   for (const part of car.shadowParts) part.mesh.castShadow = part.size >= next.shadowMinPart;
-  world.setBudget(next);
+  world.setBudget(scaleTier(next, lensK));
   weather.setDropBudget(next === PHONE_TIER ? 0.5 : 1);
   resolution.setTuning(next.governor);
 }

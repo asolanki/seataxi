@@ -19,6 +19,15 @@ export function screenFov(fov: number, aspect: number): number {
 }
 
 /**
+ * How large the lens draws the city on a `width` x `height` screen against a landscape screen of
+ * the same short side, which the render tiers are tuned for: 1 down to LENS_ASPECT's width, then
+ * smaller (a portrait phone draws it at 1 / LENS_ASPECT).
+ */
+export function lensScale(width: number, height: number): number {
+  return Math.min(1, width / (LENS_ASPECT * Math.min(width, height)));
+}
+
+/**
  * At speed the chase pulls in and drops: a tighter, lower frame makes the road come at you and
  * the car read as planted, instead of the camera ballooning away as it did before.
  */

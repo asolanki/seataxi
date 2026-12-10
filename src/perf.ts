@@ -252,6 +252,20 @@ export const PHONE_TIER: RenderTier = {
   governor: PHONE_GOVERNOR,
 };
 
+/**
+ * The tier for a lens that draws the city `k` times the size the tier was tuned for (camera.ts
+ * lensScale): its detail ranges and LOD angle scale with it, so a house, a canopy or a kit drops to
+ * its coarser form at the same size on screen. Streaming reach is unchanged.
+ */
+export function scaleTier(tier: RenderTier, k: number): RenderTier {
+  if (k === 1) return tier;
+  return {
+    ...tier,
+    houseRange: tier.houseRange * k, blockRange: tier.blockRange * k, farLodAngle: tier.farLodAngle / k,
+    canopyRange: tier.canopyRange * k, canopyFar: tier.canopyFar * k, kitRangeScale: tier.kitRangeScale * k,
+  };
+}
+
 const SCALE_MIN = 0.6;
 const SCALE_STEP = 0.05;
 /** Seconds between changes: each one reallocates the canvas and the post target. */
