@@ -352,14 +352,16 @@ export function waterLevelRings(osm: OsmData, terrain: Float32Array): { lakes: R
     // Sample the ring outline rather than its interior: a lake's DEM surface is flat, so its
     // shoreline is as representative as its middle and line tests are enormously cheaper. Only
     // vertices inside the grid count; a lake that continues past the map edge (Lake Union does)
-    // would otherwise sample clamped border land and look like a hilltop pond.
-    const stride = Math.max(1, Math.floor(ring.length / 64));
+    // would otherwise sample clamped border land and look like a hilltop pond. Up to 64 of them,
+    // spread over the grid's own stretch of shore: spread over the whole ring, a lattice square
+    // holding a few hundred metres of Lake Washington's 80 km outline drew no sample at all and
+    // left the lake out (the East Channel south of I-90 stood as dry ground under the water).
+    const shore = ring.filter(([x, z]) => x >= X0 && x <= X1 && z >= Z0 && z <= Z1);
+    const stride = Math.max(1, Math.floor(shore.length / 64));
     let sum = 0;
     let n = 0;
-    for (let i = 0; i < ring.length; i += stride) {
-      const [x, z] = ring[i];
-      if (x < X0 || x > X1 || z < Z0 || z > Z1) continue;
-      sum += sampleGrid(terrain, x, z);
+    for (let i = 0; i < shore.length; i += stride) {
+      sum += sampleGrid(terrain, shore[i][0], shore[i][1]);
       n++;
     }
     const mean = sum / n;
