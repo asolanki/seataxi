@@ -74,6 +74,9 @@ const DESTINATIONS = new Map([
   ['Dr. Jose Rizal Park', 'Jose Rizal Park'], ['Pacific Tower', 'Pacific Tower'], ['El Centro de la Raza', 'El Centro de la Raza'],
   ['Jimi Hendrix Park', 'Jimi Hendrix Park'], ['Northwest African American Museum', 'Northwest African American Museum'],
   ['Standard Brewing', 'Standard Brewing'],
+  // Downtown Bellevue, over the lake: the mall, the park, the waterfront park, the bus hub and the towers.
+  ['Bellevue Square Mall', 'Bellevue Square'], ['Bellevue Downtown Park', 'Downtown Park'], ['Meydenbauer Bay Park', 'Meydenbauer Bay Park'],
+  ['Bellevue Transit Center', 'Bellevue Transit Center'], ['Lincoln Square', 'Lincoln Square'],
 ]);
 /**
  * Venues the OSM extract doesn't carry, at their street addresses (geocoded by hand; the place
