@@ -530,6 +530,8 @@ export async function buildPieces(cells: readonly CellId[], jobs: number): Promi
       const t = await runBuild(planFile, new URL('build.log', work));
       await writeFile(done, JSON.stringify({ key, inputs, wallS: t.wallS, rssMB: Math.round(t.rssMB) }, null, 1));
       console.log(`areas: ${id} built in ${t.wallS.toFixed(1)} s, ${t.rssMB.toFixed(0)} MB peak (log ${t.log})`);
+      // Its region seams as it laid them (heights-roads.ts solvedStreets), where CI's job log keeps them.
+      for (const line of (await readFile(t.log, 'utf8')).split('\n')) if (line.startsWith('road heights: region seam')) console.log(`areas: ${id} ${line.slice('road heights: '.length)}`);
       pieces.push({ id, owner: plan.owner, edges: plan.edges, dir: out, key, built: true, wallS: t.wallS, rssMB: t.rssMB });
     }
   };
