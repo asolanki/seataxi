@@ -282,6 +282,8 @@ export class Router {
   /** route()'s searches (and ride()'s), and prefetch()'s, which route() finishes when it asks for the same ends. */
   private readonly now = new Search();
   private readonly ahead = new Search();
+  /** within()'s queue. */
+  private readonly around = new Search();
   /** Routes are a pure function of their ends and what is loaded: the last few sources' routes by destination. */
   private readonly routes = new Map<number, Map<number, readonly number[]>>();
 
@@ -541,10 +543,51 @@ export class Router {
   }
 
   /**
+   * Every node within `max` metres of `from` by road over what is loaded (never across an unloaded
+   * district's jump), with its distance. Empty when `from` is not resident.
+   */
+  within(from: number, max: number): Map<number, number> {
+    const out = new Map<number, number>();
+    if (!this.node(from)) return out;
+    const heap = this.around;
+    heap.size = 0;
+    out.set(from, 0);
+    heap.push(from, 0);
+    const done = new Set<number>();
+    while (heap.size) {
+      const id = heap.pop();
+      if (done.has(id)) continue;
+      done.add(id);
+      const d = out.get(id)!;
+      const p = this.node(id)!;
+      const unloaded = id < this.transit && !this.loaded.has(this.backbone.district[id]) ? this.backbone.district[id] : -1;
+      for (const next of this.neighbours(id)) {
+        if (unloaded >= 0 && next < this.transit && this.backbone.district[next] === unloaded) continue;
+        const q = this.node(next);
+        if (!q) continue;
+        const nd = d + this.length(p, q);
+        if (nd > max || nd >= (out.get(next) ?? Infinity)) continue;
+        out.set(next, nd);
+        heap.push(next, nd);
+      }
+    }
+    return out;
+  }
+
+  /**
    * The cheapest route from `from` to `to` over what is loaded (jumps across the rest), `from`
    * first. Empty when either end is not resident or no route exists. Shared: never mutate it.
+   * With `avoid`, the cheapest that never passes that node, settling at most `budget` nodes (empty
+   * if that is not enough; not cached).
    */
-  route(from: number, to: number): readonly number[] {
+  route(from: number, to: number, avoid = -1, budget = Infinity): readonly number[] {
+    if (avoid >= 0) {
+      const search = this.now;
+      this.start(search, from, to, false);
+      if (!search.path && avoid !== from && avoid !== to && this.node(avoid)) search.closed[this.slot(avoid)] = search.stamp;
+      if (this.run(search, budget) < 0) search.reset();
+      return search.path ?? [];
+    }
     const hit = this.routes.get(from)?.get(to);
     if (hit) return hit;
     let search = this.ahead;

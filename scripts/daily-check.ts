@@ -6,7 +6,7 @@ import { gunzipSync } from 'node:zlib';
 import type { CarTelemetry } from '../src/car.ts';
 import { addDays, BoardError, checkHandle, dailyShift, fetchBoard, postScore, seattleDate, type DailyShift } from '../src/daily.ts';
 import { FareGame } from '../src/fares.ts';
-import { DAILY_THEMES, SCENARIOS, SLOTS } from '../src/lore.ts';
+import { DAILY_THEMES, SLOTS } from '../src/lore.ts';
 import { STARTS } from '../src/starts.ts';
 import { Router, type Place } from '../src/routing.ts';
 import { decodeBackbone, type DistrictsMeta, type RouteMeta } from '../src/districts.ts';
@@ -42,29 +42,20 @@ const idle: CarTelemetry = {
   speed: 0, forwardSpeed: 0, throttle: 0, braking: false, boosting: false, drifting: false, slipSpeed: 0, slipAngle: 0, grounded: 4, rear: [], torque: 0,
   airTime: 0, wheelSpin: 0, scrape: 0, landings: 0, landSpeed: 0, landAt: { x: 0, y: 0, z: 0 }, landIn: 0,
 };
-const airborne: CarTelemetry = { ...idle, grounded: 0 };
-const still = { impact: 0, landing: 0, hit: 0, kind: null };
 
 function dailyGame(day: DailyShift, x: number, z: number) {
   const game = new FareGame(router, places);
-  game.start(x, z, { slot: day.slot, dispatch: day.dispatch(), chatter: day.chatter(), boost: day.boost, bountyRate: 1 });
+  game.start(x, z, { slot: day.slot, dispatch: day.dispatch(), chatter: day.chatter(), boost: day.boost, bountyRate: 1, heading: [Math.sin(day.start.yaw), Math.cos(day.start.yaw)] });
   return game;
 }
 
 const offerLine = (o: FareGame['offers'][number]) =>
-  `${o.rider} (${o.scenario.label}) ${o.place.name} -> ${o.dest.name} ${o.tier} $${o.fare.toFixed(2)}`;
+  `${o.name} (${o.rider.who}) ${o.place.name} -> ${o.dest.name} ${o.tier} $${o.fare.toFixed(2)}`;
 
-/** The first `n` riders dispatch offers from a fixed spot when nobody gets picked up (they give up and are replaced). */
+/** The first `n` riders waiting around a fixed spot at the start of the shift. */
 function firstOffers(day: DailyShift, at: Place, n: number): string[] {
-  const [x, y, z] = node(at.node);
-  const game = dailyGame(day, x, z);
-  const seen = new Map<number, string>();
-  for (let t = 0; seen.size < n && t < 400; t++) {
-    for (const o of game.offers) if (!seen.has(o.id)) seen.set(o.id, offerLine(o));
-    // Airborne: never stops in a ring, so the riders wait out their patience.
-    game.update(1, x, y, z, airborne, still, false);
-  }
-  return [...seen.values()].slice(0, n);
+  const [x, , z] = node(at.node);
+  return dailyGame(day, x, z).offers.slice(0, n).map(offerLine);
 }
 
 /** A scripted shift: always take the focused rider, drive straight to them and on to their stop. */
@@ -74,7 +65,7 @@ function scriptedShift(day: DailyShift, rides: number) {
   const log: string[] = [];
   const at = (p: Place, seconds: number) => {
     const [px, py, pz] = node(p.node);
-    for (let t = 0; t < seconds; t += 0.25) game.update(0.25, px, py, pz, idle, still, false);
+    for (let t = 0; t < seconds; t += 0.25) game.update(0.25, px, py, pz, idle);
   };
   for (let i = 0; i < rides && (game.phase === 'pickup' || game.phase === 'dropoff'); i++) {
     // A rider waiting where the last one got out is already aboard.
@@ -84,9 +75,10 @@ function scriptedShift(day: DailyShift, rides: number) {
       if (!offer) break;
       at(offer.place, 6 + i);
     }
+    if (game.phase !== 'dropoff') break;
     log.push(`picked up ${game.rider}, heading to ${game.target?.name}`);
     at(game.target!, 20 + 3 * i);
-    if (game.lastRide) log.push(`dropped: $${game.lastRide.yours.toFixed(2)} ${game.lastRide.stars}* · said "${game.speech.text}"`);
+    if (game.lastRide) log.push(`dropped: $${game.lastRide.yours.toFixed(2)} ${game.lastRide.grade} ${game.lastRide.stars}* · said "${game.speech.text}"`);
   }
   log.push(`earnings $${game.earnings.toFixed(2)} after ${game.completed} rides`);
   return log;
@@ -124,45 +116,63 @@ check(JSON.stringify(scriptedShift(days[2], 6)) !== JSON.stringify(a), 'the next
 check(stringifyFirst(day) === stringifyFirst(day), 'offers from a fixed spot are stable across calls');
 function stringifyFirst(d: DailyShift) { return firstOffers(d, fixed, 5).join('\n'); }
 
-// 2b. Licence strikes: escalating fines, and the retraining pause delays the dealt riders without changing them.
-/** Offers from a fixed spot (riders waiting out their patience) and the second each appeared; `strikes` land at the start. */
-function offerTimeline(d: DailyShift, at: Place, n: number, strikes: number) {
+// 2b. Licence strikes: escalating fines; the retraining module sends the waiting riders away until
+// it ends; ploughing through one crowd is one strike.
+function struckGame(d: DailyShift, at: Place, strikes: number) {
   const [x, y, z] = node(at.node);
   const game = dailyGame(d, x, z);
-  const fines = Array.from({ length: strikes }, () => game.incident('pedestrian', 'crosswalk', 1));
-  const seen = new Map<number, { line: string; t: number }>();
-  let pausedDeals = 0;
-  for (let t = 0; seen.size < n && t < 600; t++) {
-    for (const o of game.offers) {
-      if (seen.has(o.id)) continue;
-      seen.set(o.id, { line: offerLine(o), t });
-      if (game.retraining > 0) pausedDeals++;
-    }
-    game.update(1, x, y, z, airborne, still, false);
-  }
-  return { game, fines, pausedDeals, offers: [...seen.values()].slice(0, n) };
+  const fines = Array.from({ length: strikes }, () => {
+    const fine = game.incident('pedestrian', 'crosswalk', 1);
+    for (let t = 0; t < 5; t++) game.update(1, x, y, z, idle);
+    return fine;
+  });
+  const during = game.offers.length;
+  for (let t = 0; t < 21; t++) game.update(1, x, y, z, idle);
+  return { game, fines, during, after: game.offers.length };
 }
-const calm = offerTimeline(day, fixed, 8, 0);
-const struck = offerTimeline(day, fixed, 8, 5);
-console.log(`\nFive strikes at the start of ${day.date}: fines ${struck.fines.join(', ')}; first offers at ${calm.offers.map((o) => o.t).join(', ')} s unpaused, ${struck.offers.map((o) => o.t).join(', ')} s after the strikes`);
+const struck = struckGame(day, fixed, 5);
+console.log(`\nFive strikes at the start of ${day.date}: fines ${struck.fines.join(', ')}; riders waiting ${struck.during} during the module, ${struck.after} after`);
 check(struck.fines.join() === '0,25,50,100,100', 'the first licence strike is a warning, then fines escalate $25, $50, $100 and stay at $100');
 check(struck.game.retrainings === 2 && struck.game.strikeFines.length === 5, 'the third and fourth fines each start a retraining module');
-check(offerTimeline(day, fixed, 4, 3).game.retrainings === 0, 'a warning and two fines do not pause dispatch');
-check(struck.pausedDeals === 3, 'no riders are dealt during the retraining module (only the three already waiting)');
-check(JSON.stringify(struck.offers.map((o) => o.line)) === JSON.stringify(calm.offers.map((o) => o.line)), 'the retraining pause deals the same riders as an unpaused shift of the same day');
-check(struck.offers.slice(3).every((o, i) => o.t - calm.offers[i + 3].t === 20), 'every later rider is dealt exactly the 20 s pause later');
+check(struckGame(day, fixed, 3).game.retrainings === 0, 'a warning and two fines do not pause dispatch');
+check(struck.during === 0 && struck.after > 0, 'no riders wait during the retraining module; they are back when it ends');
 struck.game.start(0, 0, { slot: day.slot, dispatch: day.dispatch(), chatter: day.chatter(), bountyRate: 1 });
 check(struck.game.strikeFines.length === 0 && struck.game.retraining === 0, 'strikes reset with the next shift');
-
-// 3. Every start (the picker's and the daily's) deals riders, and every theme names real riders.
-for (const s of STARTS) {
-  const game = new FareGame(router, places);
-  game.start(s.x, s.z);
-  check(game.offers.length === 3, `start ${s.name} deals ${game.offers.length} riders`);
+{
+  const [x, y, z] = node(fixed.node);
+  const game = dailyGame(day, x, z);
+  for (let i = 0; i < 12; i++) { game.incident('pedestrian', 'sidewalk', 1); game.update(0.5, x, y, z, idle); }
+  const crowd = game.strikeFines.length;
+  for (let t = 0; t < 5; t++) game.update(1, x, y, z, idle);
+  game.incident('pedestrian', 'crosswalk', 1);
+  check(crowd === 1 && game.strikeFines.length === 2 && game.earnings === -25,
+    `a dozen people jumping clear in 6 s is one strike (got ${crowd}); the next, after 5 s without one, is the second ($${game.earnings})`);
 }
-const labels = new Set(SCENARIOS.map((s) => s.label));
-const unknown = DAILY_THEMES.flatMap((t) => Object.keys(t.boost)).filter((label) => !labels.has(label));
-check(!unknown.length, `every theme tilts riders that exist${unknown.length ? `; unknown: ${unknown.join(', ')}` : ''}`);
+
+// 3. Every start (the picker's six; the daily draws from them) deals riders around the taxi; the nearest by
+// road is a short ride and the one the route leads to.
+for (const s of STARTS) {
+  const { x, z, yaw } = s;
+  const game = new FareGame(router, places);
+  game.start(x, z, { heading: [Math.sin(yaw), Math.cos(yaw)] });
+  const from = router.nearest(x, z);
+  const road = game.offers.map((o) => router.distance(router.route(from, o.place.node)));
+  const nearest = game.offers[road.indexOf(Math.min(...road))];
+  check(game.offers.length === 5 && Math.min(...road) < 200 && (nearest.tier === 'red' || nearest.tier === 'orange') && game.focused === nearest,
+    `start ${s.name}: ${game.offers.length} riders; nearest ${Math.round(Math.min(...road))} m by road, ${nearest.tier}, ${game.focused === nearest ? 'leads' : 'NOT the route'}; ${game.offers.map((o) => o.tier).join(' ')}`);
+  // Rolled in along the route to them and stopped, the ride's route goes on: no U-turn on the spot.
+  const [a, b] = game.route.slice(-2).map((n) => node(n));
+  game.update(0.1, a[0], a[1], a[2], idle);
+  for (let i = 0; i < 10 && game.phase === 'pickup'; i++) game.update(0.1, b[0], b[1], b[2], idle);
+  const [c, d] = game.route.slice(0, 2).map((n) => node(n));
+  const on = ((d[0] - c[0]) * (b[0] - a[0]) + (d[2] - c[2]) * (b[2] - a[2])) / ((Math.hypot(b[0] - a[0], b[2] - a[2]) * Math.hypot(d[0] - c[0], d[2] - c[2])) || 1);
+  check(game.phase === 'dropoff' && on > -0.5,
+    `start ${s.name}: picked up, the ride to ${game.target?.name} (${Math.round(router.distance(game.route))} m) goes on from the pickup (${on.toFixed(2)})`);
+}
+// Every theme names places on the map (the ordinary day names none).
+const named = new Set(places.map((p) => p.name));
+const empty = DAILY_THEMES.filter((t) => t.to.length && !t.to.some((name) => named.has(name)));
+check(!empty.length, `every theme names a place on the map${empty.length ? `; none for: ${empty.map((t) => t.line).join(' | ')}` : ''}`);
 
 // 4. Handles.
 const handles: [string, string | null][] = [

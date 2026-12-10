@@ -5,6 +5,8 @@
  *
  *   pnpm drive --url http://localhost:5173/ [--routes a,b] [--tier desktop|phone] [--out file.json]
  *              [--steps 1-5] [--plan] [--browser ws://… | http://host:port] [--chrome path]
+ *   pnpm drive --shift "Pike Place Market;Capitol Hill@988.9,95.3,-273.5,-1.567" [--seconds 120]: a naive shift from each
+ *              place or start (name@x,y,z,yaw)
  *   pnpm drive compare before.json after.json
  *
  * Without --browser it launches Chrome headless (--chrome, or $CHROME, or the usual install path), in
@@ -20,7 +22,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { browserUrl, Cdp, sleep, type Tab } from '../cdp.ts';
-import type { DriveResult, Planned } from './page';
+import type { DriveResult, Planned, ShiftResult } from './page';
 import { ROUTES } from './routes.ts';
 
 const TIERS = {
@@ -66,6 +68,23 @@ async function driveRoute(tab: Tab, name: string, throttle: number): Promise<Dri
   await tab.send('Emulation.setCPUThrottlingRate', { rate: 1 });
   const r = await tab.eval<DriveResult>('__drive.result()');
   return { ...r, length: planned.length, wall: wall() };
+}
+
+/** A naive shift from the map place `name` (see page.ts shiftGo). */
+async function driveShift(tab: Tab, name: string, seconds: number, throttle: number): Promise<ShiftResult> {
+  const err = await tab.eval<string | null>(`__drive.shiftAt(${JSON.stringify(name)})`);
+  if (err) throw new Error(err);
+  await tab.until('__drive.settled()', 240_000, `${name}'s tiles`);
+  await sleep(2000);
+  await tab.send('Page.bringToFront');
+  await tab.send('Emulation.setCPUThrottlingRate', { rate: throttle });
+  await tab.eval(`__drive.shiftGo(${seconds})`);
+  for (;;) {
+    await sleep(2000);
+    const s = await tab.eval<ShiftResult>('__drive.shiftStatus()');
+    if (process.stderr.isTTY) process.stderr.write(`  ${name}: ${Math.round(s.t)} s, ${s.drops.length} rides\x1b[K\r`);
+    if (s.done) { await tab.send('Emulation.setCPUThrottlingRate', { rate: 1 }); return s; }
+  }
 }
 
 const at = (x: number, z: number) => `${x},${z}`;
@@ -123,6 +142,8 @@ async function main() {
       steps: { type: 'string', default: '1' },
       browser: { type: 'string' },
       chrome: { type: 'string' },
+      shift: { type: 'string' },
+      seconds: { type: 'string', default: '120' },
     },
   });
   if (positionals[0] === 'compare') {
@@ -130,7 +151,7 @@ async function main() {
     console.log(compare(load(positionals[1]), load(positionals[2])));
     return;
   }
-  const names = values.routes ? values.routes.split(',') : Object.keys(ROUTES);
+  const names = values.shift ? [] : values.routes ? values.routes.split(',') : Object.keys(ROUTES);
   const unknown = names.filter((n) => !ROUTES[n]);
   if (unknown.length) throw new Error(`unknown routes: ${unknown.join(', ')} (known: ${Object.keys(ROUTES).join(', ')})`);
   const tier = values.tier as TierName;
@@ -149,6 +170,14 @@ async function main() {
     await tab.send('Emulation.setTouchEmulationEnabled', { enabled: t.touch, maxTouchPoints: t.touch ? 5 : 1 });
     await tab.send('Page.navigate', { url: values.url });
     await tab.until('!!window.__drive && !!window.__game && performance.getEntriesByName("seataxi-deferred-done").length > 0', 300_000, 'the map');
+    const shifts: Record<string, ShiftResult> = {};
+    for (const place of values.shift?.split(';') ?? []) {
+      const r = shifts[place] = await driveShift(tab, place, Number(values.seconds), t.throttle);
+      console.log(`${place.split('@')[0]}: first pickup ${r.pickups[0] ?? '–'} s, first drop-off ${r.drops[0] ?? '–'} s, ` +
+        `${r.drops.filter((d) => d <= 60).length} rides in the first minute, ${r.drops.length} in ${Math.round(r.t)} s (${r.why}), ` +
+        `${r.late} late, ${r.resets} resets, ${r.incidents} incidents, ${r.crashes} crashes, $${r.earnings.toFixed(2)}; drop-offs at ${r.drops.join(', ') || '–'} s`);
+      if (values.out) writeFileSync(values.out, JSON.stringify({ url: values.url, tier, date: suite.date, shifts }));
+    }
     for (const name of names) {
       if (values.plan) {
         const p = await tab.eval<Planned | { err: string }>(`__drive.plan(${JSON.stringify(ROUTES[name])})`);
@@ -164,7 +193,7 @@ async function main() {
     await tab.close();
     cdp.close();
   }
-  if (!values.plan) console.log(table(suite));
+  if (!values.plan && !values.shift) console.log(table(suite));
 }
 
 await main();

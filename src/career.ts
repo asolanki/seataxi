@@ -134,7 +134,7 @@ export function liveryUnlocked(points: number, id: LiveryId): boolean {
 export function shiftRecord(game: FareGame): ShiftRecord {
   const c = game.costs;
   return {
-    takeHome: game.fares + game.tips + game.trainingData - (c.lease + c.charging + c.insurance + c.fines + c.cleaning + c.damage),
+    takeHome: game.fares + game.tips + game.trainingData - (c.lease + c.charging + c.insurance + c.fines + c.damage),
     trainingData: game.trainingData, rides: game.completed, crashes: game.crashes, incidents: game.incidents, bestStreak: game.bestStreak,
   };
 }
