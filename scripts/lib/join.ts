@@ -12,6 +12,7 @@ import { readFile } from 'node:fs/promises';
 import { openContainer, viewOf, type BufferView } from '../../src/binview.ts';
 import type { CellId, Rect } from '../area.ts';
 import type { StreetNetwork } from './streets.ts';
+import { routeReach, turnarounds } from './routes.ts';
 import type { GraphBuild } from './tables.ts';
 
 type Vec3 = [number, number, number];
@@ -200,29 +201,26 @@ export function joinGraphs(
       if (ia !== ib) edges.add(`${ia},${ib}`);
     }
   }
-  // Islands are a global decision: the squares kept every node (routes.ts), the joined graph keeps
-  // the component holding the node nearest the spawn, as buildRoutes does for the core alone.
-  const adjacency = nodes.map(() => [] as number[]);
+  // Islands are a global decision: the pieces kept every node (routes.ts), the joined graph turns
+  // at its one-way dead ends and keeps what the node nearest the spawn reaches or is reached from,
+  // as buildRoutes does for the core alone.
   const edgeList = [...edges].map((e) => e.split(',').map(Number) as [number, number]);
-  for (const [a, b] of edgeList) adjacency[a].push(b);
+  const turned = turnarounds(nodes, edgeList);
   let root = -1;
   for (let i = 0, d = Infinity; i < nodes.length; i++) {
     const e = (nodes[i][0] - spawn.x) ** 2 + (nodes[i][2] - spawn.z) ** 2;
     if (e < d) { d = e; root = i; }
   }
-  const reached = new Set<number>([root]);
-  const queue = [root];
-  for (let i = 0; i < queue.length; i++) for (const next of adjacency[queue[i]]) {
-    if (!reached.has(next)) { reached.add(next); queue.push(next); }
-  }
+  const { kept: order, both: through } = routeReach(nodes.length, edgeList, root);
   const remap = new Map<number, number>();
-  const order = [...reached];
   order.forEach((id, k) => remap.set(id, k));
   const graph: GraphBuild = { nodes: order.map((i) => nodes[i]), edges: [], speed: order.map((i) => speed[i]) };
+  const both = order.map((i) => through[i]);
   for (const [a, b] of edgeList) if (remap.has(a) && remap.has(b)) graph.edges.push([remap.get(a)!, remap.get(b)!]);
   // Places: one stop per name and per node, as buildRoutes' `taken` keeps within one build. A
-  // place whose node the joined graph dropped (another piece owns it, or an island) moves to the
-  // nearest kept node within PLACE_RESNAP_M, as buildRoutes would have snapped it.
+  // place whose node the joined graph dropped (another piece owns it, or an island) or that routes
+  // do not go both ways through moves to the nearest such kept node within PLACE_RESNAP_M, as
+  // buildRoutes would have snapped it.
   const places: { name: string; node: number }[] = [];
   const names = new Set<string>();
   const taken = new Set<number>();
@@ -233,7 +231,7 @@ export function joinGraphs(
     let d = PLACE_RESNAP_M;
     graph.nodes.forEach((q, i) => {
       const e = Math.hypot(q[0] - p[0], q[2] - p[2]);
-      if (e < d && !taken.has(i)) { d = e; at = i; }
+      if (e < d && both[i] && !taken.has(i)) { d = e; at = i; }
     });
     return at;
   };
@@ -242,7 +240,7 @@ export function joinGraphs(
       if (names.has(p.name)) continue;
       const at = piece.graph.nodes[p.node];
       let node = remap.get(index.get(key(at)) ?? -1);
-      if (node === undefined || taken.has(node)) {
+      if (node === undefined || !both[node] || taken.has(node)) {
         const near = nearestKept(at);
         if (near < 0) { lost++; continue; }
         node = near;
@@ -253,7 +251,7 @@ export function joinGraphs(
       places.push({ name: p.name, node });
     }
   }
-  return { graph, places, audit: { nodes: nodes.length, kept: graph.nodes.length, edges: graph.edges.length, crossing, snapped, offMap, unresolved, lostPlaces: lost, movedPlaces: moved } };
+  return { graph, places, audit: { nodes: nodes.length, kept: graph.nodes.length, edges: graph.edges.length, crossing, snapped, offMap, unresolved, turned, lostPlaces: lost, movedPlaces: moved } };
 }
 
 /** Lakes from every piece: a lake is the same OSM polygon in each piece that sees it, so one copy per extent. */

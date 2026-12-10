@@ -1,17 +1,20 @@
 // world:check places: every fare stop reachable on the route graph from every start (src/starts.ts),
 // standing on a drivable road (not a freeway), with a stop of its own, and with something near it
 // that names it where the game's data says there should be: a venue's hand-built look, a curated
-// shop sign, a storefront record's sign.
+// shop sign, a storefront record's sign. And every drivable road on the route graph.
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { GlyphAtlasMeta } from '../../src/lettering.ts';
 import type { Place } from '../../src/routing.ts';
 import { STARTS } from '../../src/starts.ts';
-import { roadwayEdge } from './loadmap.ts';
+import { drivableRoads, roadwayEdge } from './loadmap.ts';
 import { decodeLetterLines, lineText } from './world-buildings.ts';
 import { severityOf, type Finding, type World } from './worldgeo.ts';
 
-export const PLACE_KINDS = ['place-unreachable', 'place-off-road', 'place-on-freeway', 'place-shared', 'place-unmarked'] as const;
+export const PLACE_KINDS = ['place-unreachable', 'place-off-road', 'place-on-freeway', 'place-shared', 'place-unmarked', 'road-unrouted'] as const;
+
+/** A drivable road with no route graph node this long (m): minor, major, severe. */
+const UNROUTED_LIMITS = [0, 50, 200];
 
 /** A stop's node this far outside the nearest drivable roadway (m), or off its surface vertically. */
 const OFF_ROAD_LIMITS = [3, 8, 20];
@@ -70,6 +73,22 @@ export function checkPlaces(world: World, edit?: PlaceEdit): Finding[] {
     const share = from.length / starts.length;
     found.push({ section: 'places', kind: 'place-unreachable', severity: share >= 1 ? 'severe' : share >= 0.5 ? 'major' : 'minor', name: p.name, x, y, z, value: from.length, unit: 'starts', detail: `no route from ${from.length} of ${starts.length} daily starts (${from.slice(0, 3).join(', ')}${from.length > 3 ? ', …' : ''})` });
   }
+
+  // ---- every drivable road on the route graph: one with no node on it is never a fare's or the
+  // nav's (an island the build dropped, a one-way with no way in, a piece of a cut way never joined)
+  let unrouted = 0, unroutedM = 0;
+  for (const road of drivableRoads(map, true)) {
+    if (road.mid.length || !road.hint.every(Number.isNaN)) continue;
+    const p = road.pts, n = p.length / 2;
+    let m = 0;
+    for (let i = 1; i < n; i++) m += Math.hypot(p[i * 2] - p[i * 2 - 2], p[i * 2 + 1] - p[i * 2 - 1]);
+    const x = p[(n >> 1) * 2], z = p[(n >> 1) * 2 + 1];
+    if (focus && Math.hypot(x - focus.x, z - focus.z) > focus.r) continue;
+    unrouted++;
+    unroutedM += m;
+    found.push({ section: 'places', kind: 'road-unrouted', severity: severityOf(m, UNROUTED_LIMITS)!, name: road.name || road.kind, x, z, value: m, unit: 'm', detail: `${Math.round(m)} m of ${road.kind} with no route graph node: no fare or route drives it` });
+  }
+  console.log(`places: ${unrouted} drivable roads (${(unroutedM / 1000).toFixed(1)} km) have no route graph node`);
 
   // ---- on a drivable road at its level; not on a freeway. A stop on the ground is measured on the
   // drawn roadway (the tiles' street field): the street table's polylines are simplified, and a
