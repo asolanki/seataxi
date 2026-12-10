@@ -36,7 +36,7 @@ else reports:
 
 | section | kinds |
 |---|---|
-| buildings | `floating` (a solid's wall foot over the ground or roof under it), `buried` (its top under the ground), `in-lane` (a wall inside a roadway at its level), `on-sidewalk` (a wall across the band walkers keep to), `lidar-height` (the roof off the 2021 lidar's; only with `data/cache/buildings.bin`), `letters-size`, `letters-mirrored`, `letters-off-street`, `letters-glyph` (storefront lettering) |
+| buildings | `floating` (a solid's wall foot over the ground or roof under it, unless posts hold it up: a canopy slab), `buried` (its top under the ground), `in-lane` (a wall inside a roadway at its level), `on-sidewalk` (a wall across the band walkers keep to), `lidar-height` (the roof off the 2021 lidar's; only with `data/cache/buildings.bin`), `letters-size`, `letters-mirrored`, `letters-off-street`, `letters-glyph` (storefront lettering) |
 | props | `prop-in-lane` (furniture, trees, park kits, street-name posts, sitters and camp items inside a roadway), `canopy-deck` (a canopy into a deck over it), `post-deck` (a light, signal, street-name post or park kit reaching into a deck over it), `walk-on-freeway` (an open sidewalk alongside a freeway) |
 | places | `place-unreachable` (from a daily-shift start), `place-off-road`, `place-on-freeway`, `place-shared` (two places on one stop), `place-unmarked` (a storefront record's sign not lettered near the stop) |
 | water | `road-underwater`, `water-open` (water the taxi can reach from a road with no collider between) |

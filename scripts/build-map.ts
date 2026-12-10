@@ -1160,7 +1160,7 @@ async function main() {
   const buildings = buildBuildings(
     outlines, parts, terrain, streetIndex, new StreetPoints(roads), land,
     (f) => skip.has(f.tags.name ?? '') || onStadiumSite(...ringCentroid(f.outer)), shopSigns,
-    new Set(fronts.frontages.map((f) => f.run.host)), wallColoursOf(fronts.frontages, looks.records), solver,
+    new Set(fronts.frontages.map((f) => f.run.host)), wallColoursOf(fronts.frontages, looks.records),
   );
   const glyphAtlas = buildGlyphAtlas();
   // Traced art on the hand-built landmarks (the Starbucks Center's Sirens) is paged with the storefronts'.
